@@ -22,10 +22,10 @@ jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({
 }));
 jest.mock('@/lib/model-stats/sync-enkrypt', () => ({ syncEnkryptBenchmarks: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/preferred-models', () => ({
-  getMonitoredModels: async () => {
+  getMonitoredModels: jest.fn(async () => {
     if (mockMonitoredModelsError) throw mockMonitoredModelsError;
     return mockMonitoredModels;
-  },
+  }),
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -48,6 +48,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { GET } from './route';
 
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
@@ -227,6 +228,43 @@ describe('GET /api/cron/sync-model-stats', () => {
     expect(buildScheduledJobFailureEvent).toHaveBeenCalledWith({ runId: 'run-id' }, error);
   });
 
+  it('starts the raw, enhanced, and monitored reads concurrently before awaiting any', async () => {
+    const rawStarted = Promise.withResolvers<void>();
+    const rawFinished = Promise.withResolvers<{ data: OpenRouterCatalogModel[] }>();
+    const enhancedStarted = Promise.withResolvers<void>();
+    const enhancedFinished = Promise.withResolvers<{ data: OpenRouterCatalogModel[] }>();
+    const monitoredStarted = Promise.withResolvers<void>();
+    const monitoredFinished = Promise.withResolvers<string[]>();
+    jest.mocked(getRawOpenRouterModels).mockImplementationOnce(async () => {
+      rawStarted.resolve();
+      return rawFinished.promise;
+    });
+    jest.mocked(getEnhancedOpenRouterModels).mockImplementationOnce(async () => {
+      enhancedStarted.resolve();
+      return enhancedFinished.promise;
+    });
+    jest.mocked(getMonitoredModels).mockImplementationOnce(async () => {
+      monitoredStarted.resolve();
+      return monitoredFinished.promise;
+    });
+
+    const responsePromise = GET(request());
+    await Promise.all([rawStarted.promise, enhancedStarted.promise, monitoredStarted.promise]);
+
+    expect(getRawOpenRouterModels).toHaveBeenCalledTimes(1);
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
+    expect(getMonitoredModels).toHaveBeenCalledTimes(1);
+    expect(syncOpenRouterModels).not.toHaveBeenCalled();
+    expect(invalidateModelStatsCache).not.toHaveBeenCalled();
+
+    rawFinished.resolve({ data: [monitoredModel] });
+    enhancedFinished.resolve({ data: [monitoredModel] });
+    monitoredFinished.resolve([monitoredModel.id]);
+    expect((await responsePromise).status).toBe(200);
+    expect(syncOpenRouterModels).toHaveBeenCalledWith([monitoredModel], [monitoredModel.id], []);
+    expect(invalidateModelStatsCache).toHaveBeenCalledTimes(1);
+  });
+
   it('fails without syncing when the monitored model list is unavailable', async () => {
     const error = new Error('No monitored models');
     mockMonitoredModelsError = error;
@@ -360,13 +398,14 @@ describe('GET /api/cron/sync-model-stats', () => {
     expect(invalidateModelStatsCache).not.toHaveBeenCalled();
   });
 
-  it.each(['raw', 'enhanced'] as const)(
+  it.each(['raw', 'enhanced', 'monitored'] as const)(
     'emits a failure without invalidating when fetching fails before writes (source: %s)',
     async source => {
       const error = new Error('upstream failed');
       if (source === 'raw') jest.mocked(getRawOpenRouterModels).mockRejectedValueOnce(error);
       if (source === 'enhanced')
         jest.mocked(getEnhancedOpenRouterModels).mockRejectedValueOnce(error);
+      if (source === 'monitored') mockMonitoredModelsError = error;
       const response = await GET(request());
 
       expect(response.status).toBe(500);

@@ -31,8 +31,20 @@ export function createVoiceTranscriptState(): VoiceTranscriptState {
   return { finalSegments: [], interim: '', transcript: '' };
 }
 
+const joinedFinalTranscripts = new WeakMap<readonly string[], string>();
+
+function joinedFinalTranscript(finalSegments: readonly string[]): string {
+  const cached = joinedFinalTranscripts.get(finalSegments);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const joined = finalSegments.join(' ');
+  joinedFinalTranscripts.set(finalSegments, joined);
+  return joined;
+}
+
 function renderTranscript(finalSegments: readonly string[], interim: string): string {
-  const finals = finalSegments.join(' ');
+  const finals = joinedFinalTranscript(finalSegments);
   if (!interim) {
     return finals;
   }
@@ -50,6 +62,9 @@ export function applyVoiceRecognitionResult(
   const normalized = normalizeSegment(result.transcript);
 
   if (result.isFinal) {
+    if (normalized.length === 0 && state.interim === '') {
+      return state;
+    }
     const finalSegments =
       normalized.length === 0 ? state.finalSegments : [...state.finalSegments, normalized];
     return {
@@ -57,6 +72,10 @@ export function applyVoiceRecognitionResult(
       interim: '',
       transcript: renderTranscript(finalSegments, ''),
     };
+  }
+
+  if (normalized === state.interim) {
+    return state;
   }
 
   return {

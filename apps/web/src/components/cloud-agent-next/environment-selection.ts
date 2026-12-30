@@ -2,6 +2,7 @@ import {
   type EnvironmentSelection as SharedEnvironmentSelection,
   requestedEnvironmentForSelection as sharedRequestedEnvironmentForSelection,
 } from '@kilocode/cloud-agent-sdk/environment-selection';
+import type { RequestedEnvironment } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   environmentMembers,
   type EnvironmentMemberResponse,
@@ -21,7 +22,6 @@ export {
   selectEnvironment,
   selectedEnvironment,
   environmentBlocksStart,
-  requestedEnvironmentForSelection,
   requiresEnvironmentChoice,
 } from '@kilocode/cloud-agent-sdk/environment-selection';
 
@@ -58,7 +58,7 @@ export function buildRequestedEnvironment(
   selection: EnvironmentSelection,
   launch: EnvironmentRepository,
   branches: AdditionalBranches
-): { id: string; repositories?: { repoFullName: string; branch: string }[] } | undefined {
+): RequestedEnvironment | undefined {
   if (selection.status !== 'selected') return undefined;
   const { environment } = selection;
   const repositories = additionalRepositories(environment, launch).flatMap(member => {

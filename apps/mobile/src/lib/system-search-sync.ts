@@ -149,7 +149,7 @@ export class SystemSearchIndexSync {
   private debounceWindowStartedAt: number | null = null;
   private runQueue: Promise<void> | null = null;
   private collectionVersion = 0;
-  private lastSyncedVersion = 0;
+  private lastSyncedVersion = -1;
   /**
    * The last catalog published successfully, bounded to one snapshot for the
    * auth epoch in which it was published and expiring after a fixed TTL.
@@ -193,6 +193,7 @@ export class SystemSearchIndexSync {
     this.detachRecentPrsSubscription?.();
     this.detachRecentPrsSubscription = null;
     this.debounceWindowStartedAt = null;
+    this.lastSyncedVersion = -1;
     this.sessionCatalogCache = null;
     this.clearDebounce();
   }
@@ -209,6 +210,16 @@ export class SystemSearchIndexSync {
    */
   syncNow(): Promise<SystemSearchSyncResult> {
     return this.enqueueSync(false);
+  }
+
+  /**
+   * The foreground-resume entry point: runs only when the cache has changed
+   * since the last successful sync, and lets a scheduled run reuse a fresh
+   * session catalog it already published. An explicit `syncNow()` still forces
+   * the work for unlock and catalog republishing.
+   */
+  syncOnResume(): Promise<SystemSearchSyncResult> {
+    return this.enqueueSync(true);
   }
 
   private markCollectionDirty(): void {

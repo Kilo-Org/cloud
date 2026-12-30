@@ -333,7 +333,17 @@ public final class TerminalView extends View {
 
             void sendTextToTerminal(CharSequence text) {
                 stopTextSelectionMode();
+                if (mTermSession == null) return;
+
                 final int textLengthInChars = text.length();
+                final int maxBatchSize = 1024;
+                int[] codePoints = new int[Math.min(textLengthInChars, maxBatchSize)];
+                int batchCount = 0;
+                boolean batchAltDown = false;
+
+                // Ensure cursor is shown when text is committed like on a key press.
+                if (textLengthInChars > 0 && mEmulator != null) mEmulator.setCursorBlinkState(true);
+
                 for (int i = 0; i < textLengthInChars; i++) {
                     char firstChar = text.charAt(i);
                     int codePoint;
@@ -383,7 +393,27 @@ public final class TerminalView extends View {
                         }
                     }
 
-                    inputCodePoint(codePoint, ctrlHeld, false);
+                    final boolean controlDown = ctrlHeld || mClient.readControlKey();
+                    final boolean altDown = mClient.readAltKey();
+                    if (mClient.onCodePoint(codePoint, controlDown, mTermSession)) continue;
+
+                    int mappedCodePoint = mapCodePoint(codePoint, controlDown);
+                    if (mappedCodePoint > -1) {
+                        if (batchCount > 0 && altDown != batchAltDown) {
+                            mTermSession.writeCodePoints(batchAltDown, codePoints, batchCount);
+                            batchCount = 0;
+                        }
+                        if (batchCount == codePoints.length) {
+                            mTermSession.writeCodePoints(batchAltDown, codePoints, batchCount);
+                            batchCount = 0;
+                        }
+                        batchAltDown = altDown;
+                        codePoints[batchCount++] = mappedCodePoint;
+                    }
+                }
+
+                if (batchCount > 0) {
+                    mTermSession.writeCodePoints(batchAltDown, codePoints, batchCount);
                 }
             }
 
@@ -793,6 +823,15 @@ public final class TerminalView extends View {
 
         if (mClient.onCodePoint(codePoint, controlDown, mTermSession)) return;
 
+        int mappedCodePoint = mapCodePoint(codePoint, controlDown);
+        if (mappedCodePoint > -1) {
+            // If left alt, send escape before the code point to make e.g. Alt+B and Alt+F work in readline:
+            mTermSession.writeCodePoint(altDown, mappedCodePoint);
+        }
+    }
+
+    /** Apply control-key and Bluetooth-keyboard code point mappings in place. */
+    private int mapCodePoint(int codePoint, boolean controlDown) {
         if (controlDown) {
             if (codePoint >= 'a' && codePoint <= 'z') {
                 codePoint = codePoint - 'a' + 1;
@@ -832,10 +871,9 @@ public final class TerminalView extends View {
                     codePoint = 0x005E; // CIRCUMFLEX ACCENT (^).
                     break;
             }
-
-            // If left alt, send escape before the code point to make e.g. Alt+B and Alt+F work in readline:
-            mTermSession.writeCodePoint(altDown, codePoint);
         }
+
+        return codePoint;
     }
 
     /** Input the specified keyCode if applicable and return if the input was consumed. */

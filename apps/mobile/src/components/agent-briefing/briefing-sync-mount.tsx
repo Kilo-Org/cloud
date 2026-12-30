@@ -3,11 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import {
-  useBriefingDismissals,
-  useBriefingInvalidation,
-  useBriefingPreferences,
-} from '@/lib/agent-briefing';
+import { useBriefingDismissals } from '@/lib/agent-briefing';
 import {
   briefingAccessDenied,
   briefingReportMissing,
@@ -15,6 +11,7 @@ import {
   readableBriefingOrganizationIds,
 } from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
+import { staleBriefingQueryKeys } from '@/lib/agent-briefing-stale';
 import {
   briefingDismissalKey,
   DISMISSAL_BATCH_CONCURRENCY,
@@ -33,6 +30,7 @@ import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
@@ -50,8 +48,6 @@ export function BriefingSyncMount() {
   const { userId } = useCurrentUserId();
   const { isActive } = useAppLifecycle();
   const offline = useOfflineBannerState();
-  const preferences = useBriefingPreferences();
-  useBriefingInvalidation(preferences.error);
   const { data, save } = useBriefingDismissals();
   const { mutateAsync: saveJournal, isPending: savingJournal } = save;
   const memberships = useOrganizationsList();
@@ -268,7 +264,7 @@ export function BriefingSyncMount() {
         }
         // The settled list already reached the cache through the journal's
         // optimistic write; one refresh covers the whole batch.
-        await client.invalidateQueries({ queryKey: trpc.agentBriefing.list.pathKey() });
+        await reconcileFirstPage(client, trpc.agentBriefing.list.pathFilter().queryKey);
       })();
     }, delay);
     return () => {
@@ -292,8 +288,11 @@ export function BriefingSyncMount() {
   ]);
 
   useEffect(() => {
-    if (isActive && !offline) {
-      void client.invalidateQueries({ queryKey: trpc.agentBriefing.pathKey() });
+    if (!isActive || offline) {
+      return;
+    }
+    for (const queryKey of staleBriefingQueryKeys(client, trpc.agentBriefing.pathKey())) {
+      void reconcileFirstPage(client, queryKey, { exact: true });
     }
   }, [client, isActive, offline, trpc]);
 

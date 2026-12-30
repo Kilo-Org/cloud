@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cliSessions,
@@ -14,6 +15,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
+
+const testRouter = createTRPCRouter({ unifiedSessions: unifiedSessionsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 describe('unifiedSessionsRouter organization scope', () => {
   let user: User;

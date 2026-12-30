@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import { InvoiceListScreen } from '@/components/invoice-list-screen';
@@ -5,12 +6,18 @@ import { OrganizationBoundary } from '@/components/organization/organization-bou
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useOrgBoundary, useOrgInvoicesPage } from '@/lib/hooks/use-organization-queries';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+
+const ORGANIZATION_INVOICES_QUERY_KEY = [['organizations', 'invoicesPage']] as const;
 
 export function OrganizationInvoicesScreen() {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { organizationId, org, isResolving } = useOrgBoundary();
   const { query, entries, hasMore, isRetentionLimited } = useOrgInvoicesPage(organizationId);
-  useRouteForegroundRefresh([[['organizations', 'invoicesPage']]]);
+  useRouteForegroundRefresh([ORGANIZATION_INVOICES_QUERY_KEY], {
+    onRefresh: () => reconcileFirstPage(queryClient, ORGANIZATION_INVOICES_QUERY_KEY),
+  });
 
   if (isResolving || organizationId == null || org == null) {
     // Only the transient membership read reserves the subtitle line: the
@@ -35,6 +42,7 @@ export function OrganizationInvoicesScreen() {
       subtitle={org.organizationName}
       backFallback={ORGANIZATION_HUB_PATH}
       query={query}
+      refreshQueryKey={ORGANIZATION_INVOICES_QUERY_KEY}
       entries={entries}
       hasMore={hasMore}
       isRetentionLimited={isRetentionLimited}

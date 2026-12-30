@@ -14,6 +14,9 @@ export const GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_VERSION = 1;
 
 const GitLabPositiveDecimalIdSchema = z.string().regex(/^[1-9][0-9]*$/);
 
+export const GitLabAuthTypeSchema = z.enum(['oauth', 'pat']);
+export type GitLabAuthType = z.infer<typeof GitLabAuthTypeSchema>;
+
 export const GitLabCredentialBrokerRequestSchema = z.discriminatedUnion('credential', [
   z
     .object({

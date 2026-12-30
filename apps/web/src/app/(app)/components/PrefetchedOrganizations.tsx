@@ -18,7 +18,12 @@ function isAbortError(error: unknown): boolean {
  * so the OrganizationSwitcher renders immediately without a loading skeleton.
  *
  * Uses tRPC's createTRPCOptionsProxy to generate the correct query key,
- * matching what the client-side `trpc.organizations.list.queryOptions()` produces.
+ * matching what the client-side `trpc.organizations.listSidebar.queryOptions()` produces.
+ *
+ * Routes whose server components still read the full organization-with-seats
+ * query (`/profile` and `/organizations`) prefetch `organizations.list` instead,
+ * so that React-cached read is shared with the page, then derive the lean
+ * sidebar cache entry from the same result.
  *
  * It also hands the resolved user to `SeedUserQuery`, which seeds the `['user']`
  * query the sidebar footer and the customer-source survey read, so both render
@@ -31,6 +36,7 @@ function isAbortError(error: unknown): boolean {
  */
 export async function PrefetchedOrganizations({
   children,
+  pathname,
 }: {
   /**
    * Optional subtree to hydrate. A layout can also render this component as a
@@ -38,6 +44,8 @@ export async function PrefetchedOrganizations({
    * state without wrapping or remounting the shell.
    */
   children?: ReactNode;
+  /** Request pathname used to pick the prefetch shape the page can share. */
+  pathname?: string | null;
 } = {}) {
   // Never schedule GC timers on this per-request client: they would retain query
   // options and `queryFn` closures that capture the request auth after the response.
@@ -61,9 +69,24 @@ export async function PrefetchedOrganizations({
       if (controller.signal.aborted) return;
       user = resolvedUser;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-      await queryClient.query(
-        trpc.organizations.list.queryOptions(undefined, { trpc: { abortOnUnmount: true } })
-      );
+      if (pathname === '/profile' || pathname === '/organizations') {
+        const organizations = await queryClient.query(
+          trpc.organizations.list.queryOptions(undefined, { trpc: { abortOnUnmount: true } })
+        );
+        queryClient.setQueryData(
+          trpc.organizations.listSidebar.queryOptions(undefined).queryKey,
+          organizations.map(({ organizationId, organizationName, role, inheritedChildren }) => ({
+            organizationId,
+            organizationName,
+            role,
+            inheritedChildren,
+          }))
+        );
+      } else {
+        await queryClient.query(
+          trpc.organizations.listSidebar.queryOptions(undefined, { trpc: { abortOnUnmount: true } })
+        );
+      }
     } catch (error) {
       // Timeout cancellations are expected; only genuine failures are reported.
       if (isCancelledError(error) || isAbortError(error)) return;

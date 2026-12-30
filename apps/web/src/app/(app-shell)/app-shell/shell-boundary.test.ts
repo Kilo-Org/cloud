@@ -219,7 +219,12 @@ const KILO_PATHS = [
 ];
 
 function mentionedKiloPaths(source: string): string[] {
-  return KILO_PATHS.filter(path => source.includes(path)).sort();
+  // Module import/export specifiers are not destinations rendered by the component.
+  const withoutModulePaths = source
+    .split('\n')
+    .filter(line => !/\bfrom\s+['"]/.test(line) && !/^\s*import\s+['"]/.test(line))
+    .join('\n');
+  return KILO_PATHS.filter(path => withoutModulePaths.includes(path)).sort();
 }
 
 describe('app shell reused components', () => {

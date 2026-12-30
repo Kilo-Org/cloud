@@ -58,6 +58,7 @@ export default defineConfig({
           exclude: WORKERS_UNIT_TEST_FILES.filter(
             file => file !== 'test/unit/oauth-params.test.ts'
           ),
+          hookTimeout: 20_000,
           testTimeout: 20_000,
         },
       },

@@ -113,7 +113,11 @@ function DataExportRow({ row, asOf }: { row: DataExportListRow; asOf: string | u
       </TableCell>
       <TableCell className="text-sm">
         <div className="flex flex-col gap-0.5">
-          <span>{row.currentSource ? 'Legacy generator state' : 'One-shot export'}</span>
+          <span>
+            {row.health.reasons.includes('retired_generator_state')
+              ? 'Legacy generator state'
+              : 'One-shot export'}
+          </span>
           <span className="text-muted-foreground text-xs tabular-nums">
             Generation {row.dispatchGeneration}
           </span>

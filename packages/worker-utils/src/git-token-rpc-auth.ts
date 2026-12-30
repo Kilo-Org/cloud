@@ -9,7 +9,7 @@ import {
   type GitTokenRpcMethod,
   type GitTokenRpcRoute,
 } from '@kilocode/sts-contracts';
-import { readStsToken } from './sts-sender.js';
+import { readStsToken } from './sts-sender';
 
 /** The bindings a `GIT_TOKEN_SERVICE` sender reads to mint its trailing RPC `auth` token. */
 export type GitTokenRpcAuthEnv = { STS?: unknown; STS_BROKER_CALLER_HMAC_KEY?: string };

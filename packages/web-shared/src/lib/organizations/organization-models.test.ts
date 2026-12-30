@@ -90,7 +90,7 @@ type MockByokKey = { providerId: string; serveCatalogModels: boolean };
 const mockByok = jest.fn<Promise<OpenRouterCatalogModel[]>, [readonly MockByokKey[]]>();
 const mockCustom = jest.fn<
   Promise<OpenRouterCatalogModel[]>,
-  [string, readonly string[], string | null]
+  [string, readonly string[], string | null, ReadonlySet<string>?]
 >();
 const mockEnabledKeys = jest.fn(async (_db: unknown, _owner: unknown): Promise<MockByokKey[]> => [
   { providerId: 'openai', serveCatalogModels: false },
@@ -339,6 +339,8 @@ beforeAll(async () => {
 beforeEach(() => {
   cache.resetModelStatsCacheForTests();
   jest.clearAllMocks();
+  mockIsNonTrialEnterprise.mockReset();
+  mockIsNonTrialEnterprise.mockImplementation(async () => false);
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(checkedAt));
   mockFetch = jest
@@ -1574,6 +1576,328 @@ describe('organization model producer publication', () => {
         expect(mockKiloRouteIneligibleCandidates).not.toHaveBeenCalled();
         expect(result.data.map(model => model.id)).toContain('provider/us-only');
       }
+    );
+  });
+});
+
+describe('candidate-scoped organization models', () => {
+  async function candidateResultIds(candidateIds: string[]) {
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false, candidateModelIds: new Set(candidateIds) }
+    );
+    return result.data.map(model => model.id);
+  }
+
+  it('skips BYOK, connection, and enterprise lookups on an unrestricted fast path', async () => {
+    mockEvaluatePolicy.mockReturnValueOnce({
+      policyRevision: 8,
+      memberGrant: { mode: 'unrestricted' },
+    });
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('provider/allowed'), catalogModel('provider/not-candidate')],
+    };
+    const candidateIds = new Set(['provider/allowed']);
+
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false, candidateModelIds: candidateIds }
+    );
+
+    expect(result.data.map(model => model.id)).toEqual(['provider/allowed']);
+    expect(mockCustom).toHaveBeenCalledWith('fixture-org', ['fixture-group'], null, candidateIds);
+    expect(mockEnabledKeys).not.toHaveBeenCalled();
+    expect(mockDirectByokCatalogServing).not.toHaveBeenCalled();
+    expect(mockByok).not.toHaveBeenCalled();
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).not.toHaveBeenCalled();
+    expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+    expect(mockAvailability).not.toHaveBeenCalled();
+  });
+
+  it('runs BYOK and direct BYOK policy rescue only when a candidate fails policy', async () => {
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('provider/allowed'), catalogModel('provider/blocked')],
+    };
+    await expect(candidateResultIds(['provider/allowed'])).resolves.toEqual(['provider/allowed']);
+    expect(mockEnabledKeys).not.toHaveBeenCalled();
+    expect(mockDirectByokCatalogServing).not.toHaveBeenCalled();
+
+    mockDirectByokCatalogServing.mockResolvedValueOnce(catalogServing(['provider/blocked']));
+    await expect(candidateResultIds(['provider/allowed', 'provider/blocked'])).resolves.toEqual([
+      'provider/allowed',
+      'provider/blocked',
+    ]);
+    expect(mockEnabledKeys).toHaveBeenCalledTimes(1);
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledTimes(1);
+    expect(mockAvailability).not.toHaveBeenCalled();
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).not.toHaveBeenCalled();
+    expect(mockByok).not.toHaveBeenCalled();
+  });
+
+  it('admits an inference provider BYOK model only when policy allows that rescue', async () => {
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [
+        catalogModel('provider/ceiling-inference'),
+        catalogModel('provider/deny-listed-inference'),
+        catalogModel('provider/allowed'),
+      ],
+    };
+    mockEnabledKeys.mockResolvedValueOnce([
+      { providerId: 'moonshotai', serveCatalogModels: false },
+    ]);
+
+    const ids = await candidateResultIds([
+      'provider/ceiling-inference',
+      'provider/deny-listed-inference',
+      'provider/allowed',
+    ]);
+
+    expect(ids).toEqual(['provider/ceiling-inference', 'provider/allowed']);
+    expect(mockEnabledKeys).toHaveBeenCalledTimes(1);
+    expect(mockInferenceProviderUserByok).toHaveBeenCalledWith('provider/ceiling-inference', [
+      'moonshotai',
+    ]);
+    expect(mockInferenceProviderUserByok).not.toHaveBeenCalledWith(
+      'provider/deny-listed-inference',
+      expect.anything()
+    );
+  });
+
+  it('runs data-collection BYOK rescue only for a training candidate under deny', async () => {
+    mockContext.organization.settings = { data_collection: 'deny' };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [
+        catalogModel('provider/allowed'),
+        catalogModel('provider/training', { mayTrainOnYourPrompts: true }),
+      ],
+    };
+    mockCustom.mockResolvedValueOnce([
+      catalogModel('kilo-internal/private', { mayTrainOnYourPrompts: true }),
+    ]);
+
+    const ids = await candidateResultIds([
+      'provider/allowed',
+      'provider/training',
+      'kilo-internal/private',
+    ]);
+
+    expect(ids).toEqual(['provider/allowed', 'kilo-internal/private']);
+    expect(mockAvailability).toHaveBeenCalledTimes(1);
+    expect(mockAvailability.mock.calls[0][0].map(model => model.id)).toEqual(['provider/training']);
+    expect(mockAvailability.mock.calls[0][1]).toEqual(['openai']);
+  });
+
+  it('skips data-collection rescue when no passing base candidate may train', async () => {
+    mockContext.organization.settings = { data_collection: 'deny' };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('provider/allowed')],
+    };
+
+    await expect(candidateResultIds(['provider/allowed'])).resolves.toEqual(['provider/allowed']);
+    expect(mockEnabledKeys).not.toHaveBeenCalled();
+    expect(mockDirectByokCatalogServing).not.toHaveBeenCalled();
+    expect(mockAvailability).not.toHaveBeenCalled();
+  });
+
+  it('loads bespoke direct BYOK models only for a missing direct BYOK candidate', async () => {
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('provider/allowed')],
+    };
+    await expect(candidateResultIds(['provider/allowed'])).resolves.toEqual(['provider/allowed']);
+    expect(mockByok).not.toHaveBeenCalled();
+
+    mockByok.mockResolvedValueOnce([
+      catalogModel('synthetic/private-model', { hasUserByokAvailable: true }),
+    ]);
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      {
+        countryCode: null,
+        includeEnkrypt: false,
+        candidateModelIds: new Set(['synthetic/private-model']),
+      }
+    );
+
+    expect(result.data.map(model => model.id)).toEqual(['synthetic/private-model']);
+    expect(result.data[0].hasUserByokAvailable).toBe(true);
+    expect(mockByok).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a direct BYOK model marked available during rescue tagging', async () => {
+    mockContext.organization.settings = { data_collection: 'deny' };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [
+        catalogModel('provider/allowed'),
+        catalogModel('provider/training', { mayTrainOnYourPrompts: true }),
+      ],
+    };
+    mockByok.mockResolvedValueOnce([
+      catalogModel('synthetic/private-model', { hasUserByokAvailable: true }),
+    ]);
+
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      {
+        countryCode: null,
+        includeEnkrypt: false,
+        candidateModelIds: new Set([
+          'provider/allowed',
+          'provider/training',
+          'synthetic/private-model',
+        ]),
+      }
+    );
+
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'synthetic/private-model',
+    ]);
+    expect(result.data[1].hasUserByokAvailable).toBe(true);
+  });
+
+  it('tags BYOK availability only for candidates blocked by BYOK-only rules', async () => {
+    mockProviderRoutes = {
+      'openai/gpt-5.5': new Set(['amazon-bedrock']),
+      'openai/gpt-5.3': new Set(['amazon-bedrock', 'azure']),
+    };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('openai/gpt-5.5'), catalogModel('openai/gpt-5.3')],
+    };
+    mockAvailability.mockImplementationOnce(async models =>
+      models.map(model => ({
+        ...model,
+        hasUserByokAvailable: model.id === 'openai/gpt-5.5',
+      }))
+    );
+
+    const ids = await candidateResultIds(['openai/gpt-5.5', 'openai/gpt-5.3']);
+
+    expect(ids).toEqual(['openai/gpt-5.5', 'openai/gpt-5.3']);
+    expect(mockAvailability).toHaveBeenCalledTimes(1);
+    expect(mockAvailability.mock.calls[0][0].map(model => model.id)).toEqual(['openai/gpt-5.5']);
+  });
+
+  it('skips public custom LLM catalog models when pre-tagging enterprise-dependent BYOK candidates', async () => {
+    mockProviderRoutes = {
+      'vendor/claude-custom': new Set(['anthropic']),
+    };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('vendor/claude-custom', { isCustomLlm: true })],
+    };
+
+    const ids = await candidateResultIds(['vendor/claude-custom']);
+
+    expect(ids).toEqual(['vendor/claude-custom']);
+    expect(mockAvailability).not.toHaveBeenCalled();
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).not.toHaveBeenCalled();
+  });
+
+  it('tags a connection before an enterprise-dependent BYOK-only rule', async () => {
+    mockProviderRoutes = {
+      'anthropic/claude-opus-5': new Set(['anthropic']),
+    };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('anthropic/claude-opus-5')],
+    };
+    mockTagClaude.mockImplementationOnce(async (_owner, models) =>
+      models.map(model =>
+        model.id === 'anthropic/claude-opus-5' ? { ...model, hasUserByokAvailable: true } : model
+      )
+    );
+    const ids = await candidateResultIds(['anthropic/claude-opus-5']);
+
+    expect(ids).toEqual(['anthropic/claude-opus-5']);
+    expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+  });
+
+  it('tags availability only for candidates refused by gateway settings', async () => {
+    mockContext.organization.settings = { data_region: 'eu' };
+    mockKiloRouteIneligible = ['provider/us-only'];
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('provider/allowed'), catalogModel('provider/us-only')],
+    };
+    mockAvailability.mockImplementationOnce(async models =>
+      models.map(model => ({
+        ...model,
+        hasUserByokAvailable: model.id === 'provider/us-only',
+      }))
+    );
+
+    const ids = await candidateResultIds(['provider/allowed', 'provider/us-only']);
+
+    expect(ids).toEqual(['provider/allowed', 'provider/us-only']);
+    expect(mockAvailability).toHaveBeenCalledTimes(1);
+    expect(mockAvailability.mock.calls[0][0].map(model => model.id)).toEqual(['provider/us-only']);
+    expect(mockPrepareChatGpt).toHaveBeenCalledTimes(1);
+    expect(mockPrepareClaude).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches full catalog membership filtered to the candidate ids', async () => {
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [
+        catalogModel('provider/allowed'),
+        catalogModel('provider/blocked'),
+        catalogModel('provider/training'),
+      ],
+    };
+    mockByok.mockResolvedValueOnce([
+      catalogModel('synthetic/private-model', { hasUserByokAvailable: true }),
+    ]);
+    mockByok.mockResolvedValueOnce([
+      catalogModel('synthetic/private-model', { hasUserByokAvailable: true }),
+    ]);
+    const candidateIds = new Set([
+      'provider/allowed',
+      'provider/blocked',
+      'provider/training',
+      'kilo-internal/private',
+      'synthetic/private-model',
+    ]);
+
+    const full = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false }
+    );
+    const candidate = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false, candidateModelIds: candidateIds }
+    );
+
+    expect(candidate.data.map(model => model.id)).toEqual(
+      full.data.map(model => model.id).filter(id => candidateIds.has(id))
+    );
+    expect(mockCustom).toHaveBeenLastCalledWith(
+      'fixture-org',
+      ['fixture-group'],
+      null,
+      candidateIds
     );
   });
 });

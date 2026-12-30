@@ -1144,6 +1144,232 @@ describe('environment service statement work', () => {
     ).toEqual([]);
   });
 
+  test('updateEnvironment leaves legacy plaintext rows untouched when plainVars is omitted', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) {
+          return [
+            {
+              key: 'LEGACY',
+              plainValue: 'legacy-value',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 1 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      name: 'Renamed',
+    });
+
+    expect(result).toEqual({ configurationRevision: 1 });
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          (statement.kind === 'delete' || statement.kind === 'insert') &&
+          statement.table === cloud_agent_environment_vars
+      )
+    ).toEqual([]);
+  });
+
+  test('updateEnvironment skips replacing plaintext rows when submitted plainVars matches stored rows', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table, selection }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) {
+          if (selection && typeof selection === 'object' && 'count' in selection) {
+            return [{ count: 1 }];
+          }
+          return [
+            {
+              key: 'PLAIN',
+              plainValue: 'same',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 1 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      plainVars: { PLAIN: 'same' },
+    });
+
+    expect(result).toEqual({ configurationRevision: 1 });
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          (statement.kind === 'delete' || statement.kind === 'insert') &&
+          statement.table === cloud_agent_environment_vars
+      )
+    ).toEqual([]);
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+      )
+    ).toEqual([]);
+  });
+
+  test('updateEnvironment replaces plaintext rows when a submitted plainVars key is removed', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table, selection }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) {
+          if (selection && typeof selection === 'object' && 'count' in selection) {
+            return [{ count: 1 }];
+          }
+          return [
+            {
+              key: 'KEEP',
+              plainValue: 'keep',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+            {
+              key: 'DROP',
+              plainValue: 'drop',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      plainVars: { KEEP: 'keep' },
+    });
+
+    expect(result).toEqual({ configurationRevision: 2 });
+    const deletes = fake.state.statements.filter(
+      statement => statement.kind === 'delete' && statement.table === cloud_agent_environment_vars
+    );
+    expect(deletes).toHaveLength(1);
+    const inserts = fake.state.statements.filter(
+      statement => statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+    );
+    expect(inserts).toHaveLength(1);
+    expect((inserts[0] as { rows: Array<{ key: string; value: string }> }).rows).toEqual([
+      { environment_id: ENV_ID, key: 'KEEP', value: 'keep', is_secret: false },
+    ]);
+  });
+
+  test('updateEnvironment replaces plaintext rows when a submitted plainVars value differs', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table, selection }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) {
+          if (selection && typeof selection === 'object' && 'count' in selection) {
+            return [{ count: 1 }];
+          }
+          return [
+            {
+              key: 'PLAIN',
+              plainValue: 'before',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      plainVars: { PLAIN: 'after' },
+    });
+
+    expect(result).toEqual({ configurationRevision: 2 });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'delete' && statement.table === cloud_agent_environment_vars
+      )
+    ).toHaveLength(1);
+    const inserts = fake.state.statements.filter(
+      statement => statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+    );
+    expect(inserts).toHaveLength(1);
+    expect((inserts[0] as { rows: Array<{ key: string; value: string }> }).rows).toEqual([
+      { environment_id: ENV_ID, key: 'PLAIN', value: 'after', is_secret: false },
+    ]);
+  });
+
+  test('updateEnvironment replaces a plaintext row when its value changes into a secret', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table, selection }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) {
+          if (selection && typeof selection === 'object' && 'count' in selection) {
+            return [{ count: 1 }];
+          }
+          return [
+            {
+              key: 'TOKENS',
+              plainValue: 'legacy-plain',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      plainVars: {},
+      secrets: [{ key: 'TOKENS', value: 'now-secret' }],
+    });
+
+    expect(result).toEqual({ configurationRevision: 2 });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'delete' && statement.table === cloud_agent_environment_vars
+      )
+    ).toHaveLength(1);
+    const inserts = fake.state.statements.filter(
+      statement => statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+    );
+    const rows = inserts.flatMap(
+      statement => (statement as { rows: Array<Record<string, unknown>> }).rows
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({ key: 'TOKENS', is_secret: true, value: expect.any(String) })
+    );
+  });
+
   test('updateEnvironment runs SSM before locking and rejects a concurrent change with CONFLICT', async () => {
     const preflight = environmentRow({
       owned_by_user_id: null,

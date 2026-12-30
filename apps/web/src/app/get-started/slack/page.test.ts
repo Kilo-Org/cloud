@@ -92,6 +92,39 @@ async function settleDeferredOrganizations(node: React.ReactNode) {
   return hydratedOrganizations(rendered);
 }
 
+function installBlockingOrganizationsQuery() {
+  let signal: AbortSignal | undefined;
+  const started = Promise.withResolvers<void>();
+  const queryOptions = jest.fn(
+    (_input: unknown, options?: { trpc?: { abortOnUnmount?: boolean } }) => ({
+      queryKey: ['organizations'],
+      queryFn: (context: { signal?: AbortSignal }) => {
+        const effectiveSignal =
+          options?.trpc?.abortOnUnmount && context?.signal
+            ? context.signal
+            : new AbortController().signal;
+        signal = effectiveSignal;
+        started.resolve();
+        return new Promise<unknown>((_, reject) => {
+          effectiveSignal.addEventListener(
+            'abort',
+            () => {
+              const error = new Error('request aborted');
+              error.name = 'AbortError';
+              reject(error);
+            },
+            { once: true }
+          );
+        });
+      },
+    })
+  );
+  jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+    organizations: { list: { queryOptions } },
+  } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+  return { started: started.promise, queryOptions, getSignal: () => signal };
+}
+
 function signInUser(overrides: Record<string, unknown>) {
   const auth = {
     user: {
@@ -298,6 +331,26 @@ describe('GetStartedSlackPage', () => {
     resolveContext();
     await jest.advanceTimersByTimeAsync(0);
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  test('aborts a timed-out organizations prefetch and suppresses cancellation errors', async () => {
+    jest.useFakeTimers();
+    signInUser({});
+    const query = installBlockingOrganizationsQuery();
+
+    const element = await renderPage();
+    await query.started;
+
+    expect(query.queryOptions).toHaveBeenCalledWith(undefined, {
+      trpc: { abortOnUnmount: true },
+    });
+    expect(query.getSignal()?.aborted).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(1500);
+
+    expect(query.getSignal()?.aborted).toBe(true);
+    expect(await settleDeferredOrganizations(element)).toBeUndefined();
     expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 

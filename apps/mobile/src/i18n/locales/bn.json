@@ -1697,6 +1697,37 @@
       "description_other": "আপনার নির্বাচিত অন্যান্য রিপোজিটরির জন্য কোড পর্যালোচক চালু আছে। নিচের রিপোজিটরিগুলো সেট আপ করা যায়নি এবং আপনার নির্বাচন থেকে সরিয়ে ফেলা হয়েছে:",
       "toast_one": "কোড পর্যালোচক সক্রিয় করা হয়েছে; {{count}}টি রিপোজিটরি বন্ধ করা হয়েছে। নিচের বিবরণগুলো দেখুন।",
       "title_one": "কোড পর্যালোচক সক্রিয় করার সময় {{count}}টি রিপোজিটরি বন্ধ করা হয়েছে"
+    },
+    "compute": {
+      "description": "প্রতিটি কোড পর্যালোচনা যে মেশিনে চলে তা নির্বাচন করুন। Kilo ডিফল্ট ডেডিকেটেড রিভিউ কম্পিউট ব্যবহার করে।",
+      "kiloDefaultDescription": "ডেডিকেটেড রিভিউ কম্পিউট",
+      "rowTitle": "বরাদ্দ",
+      "rowLabel": "কম্পিউট: {{value}}",
+      "savedUnavailable": "সংরক্ষিত কম্পিউট বরাদ্দটি উপলব্ধ নেই। Kilo ডিফল্ট বা অন্য কোনো বিকল্প নির্বাচন করুন।",
+      "loadFailed": "কম্পিউট বিকল্পগুলো লোড করা যায়নি।",
+      "reason": {
+        "kiloHosted": "কোড পর্যালোচনার জন্য Kilo-হোস্টেড কন্টেইনারের আকারগুলো উপলব্ধ নয়। Kilo ডিফল্ট বা একটি BYOC বরাদ্দ বেছে নিন।",
+        "unsupportedProvider": "এই কম্পিউট প্রোভাইডারটি কোড পর্যালোচনার জন্য উপলব্ধ নয়। Kilo ডিফল্ট বা একটি সমর্থিত BYOC বরাদ্দ বেছে নিন।",
+        "disabled": "এই সংস্থার জন্য কম্পিউট নির্বাচন সক্রিয় করা নেই।",
+        "notOffered": "এই কম্পিউট বরাদ্দটি আর দেওয়া হয় না।"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "নির্বাচিত কম্পিউট উপলব্ধ নয়",
+      "fallbackDefaultReason": "নির্বাচিত কম্পিউট বরাদ্দ উপলব্ধ নয়।",
+      "fallbackRunsOnDefault": "কোড পর্যালোচনা Kilo ডিফল্ট কম্পিউটে চলে।",
+      "byocTitle": "কোড পর্যালোচনা আপনার ক্লাউড কম্পিউট ব্যবহার করে",
+      "byocDescription": "প্রতিটি কোড পর্যালোচনা {{compute}}-এ চলে। আপনার ক্লাউড প্রদানকারী সেই কম্পিউটের বিল আপনার অ্যাকাউন্টে পাঠায়; Kilo ক্রেডিট শুধু মডেল ব্যবহারের খরচ বহন করে।",
+      "errorTitle": "ক্লাউড এজেন্টের মূল্য উপলব্ধ নয়",
+      "errorDescription": "কোড পর্যালোচনা ক্লাউড এজেন্ট ব্যবহার করে। আমরা এই অ্যাকাউন্টের কম্পিউট বিলিং যাচাই করতে পারিনি।",
+      "policyTitle": "কোড পর্যালোচনার কম্পিউট",
+      "policyIncluded": "অন্তর্ভুক্ত",
+      "policyRollout": "কোনো চার্জ নেই (রোলআউট)",
+      "policyUnavailable": "কোড পর্যালোচনার জন্য উপলব্ধ নয়",
+      "paidTitle": "কোড পর্যালোচনা অর্থপ্রদত্ত ক্লাউড এজেন্ট ব্যবহার করে",
+      "paidDescription": "প্রতিটি কোড পর্যালোচনা ক্লাউড এজেন্ট কম্পিউট ব্যবহার করে, যা একটি অর্থপ্রদত্ত রিসোর্স।",
+      "paidUsage": "কম্পিউট ব্যবহার: {{rate}}। কম্পিউট খরচ আপনার Kilo ক্রেডিট থেকে চার্জ করা হয়, মডেল ব্যবহারের থেকে আলাদাভাবে।",
+      "priceUnavailable": "মূল্য উপলব্ধ নয়"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "প্রদানকারী ত্রুটি",
     "metadataFailureTool": "সরঞ্জাম ত্রুটি",
     "metadataStopped": "সর্বশেষ চেষ্টা থামানো হয়েছে",
-    "metadataFailureOther": "অনির্দিষ্ট ত্রুটি"
+    "metadataFailureOther": "অনির্দিষ্ট ত্রুটি",
+    "capped": "সাম্প্রতিকতম ব্রিফিংগুলো দেখানো হচ্ছে।"
   },
   "systemSearch": {
     "couldNotOpenResult": "এই অনুসন্ধানের ফলাফল খোলা যায়নি"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "ট্রিগার ও ওয়েবহুক",
       "subtitle": "একটি ওয়েবহুক কল বা সময়সূচি থেকে Cloud Agent চালনা স্বয়ংক্রিয় করুন।",
+      "capped": "সাম্প্রতিকতম ট্রিগারগুলো দেখানো হচ্ছে।",
       "new": "নতুন ট্রিগার",
       "create": "ট্রিগার তৈরি করুন",
       "emptyTitle": "এখনও কোনো ট্রিগার নেই",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "ডিফল্টভাবে নতুন মডেল চালু করুন",
     "enableNewModelsNote": "কোনো চালু থাকা প্রোভাইডার নতুন মডেল অফার করলেই সদস্যরা সেগুলো ব্যবহার করতে পারবেন।",
     "disableNewModelsNote": "নতুন মডেলগুলো অ্যাডমিন মডেল ট্যাবে চালু না করা পর্যন্ত বন্ধ থাকে। প্রতিটি নতুন মডেল অডিট লগে তালিকাভুক্ত থাকে।",
-    "newModelsAutoTierRefusal": "ডিফল্টভাবে নতুন মডেল বন্ধ করার আগে রুট বা ফলব্যাক হিসেবে ব্যবহৃত যেকোনো Organization Auto টিয়ার প্রতিস্থাপন করুন।"
+    "newModelsAutoTierRefusal": "ডিফল্টভাবে নতুন মডেল বন্ধ করার আগে রুট বা ফলব্যাক হিসেবে ব্যবহৃত যেকোনো Organization Auto টিয়ার প্রতিস্থাপন করুন।",
+    "providersFilteredEmpty": "এই ফিল্টারগুলোর সাথে কোনো প্রোভাইডার মেলেনি।",
+    "providerFiltersTitle": "প্রোভাইডার ফিল্টার",
+    "providerFiltersOpen": "ফিল্টার",
+    "providerFilterNoTraining": "কোনো প্রশিক্ষণ নেই",
+    "providerFilterZdr": "জিরো ডেটা রিটেনশন (ZDR)",
+    "providerFilterReported": "রিপোর্ট করা",
+    "providerFilterNotGuaranteed": "নিশ্চিত নয়",
+    "providerFilterLocation": "সদর দপ্তর",
+    "providerFilterLocationEmpty": "সদর দপ্তরের কোনো তথ্য উপলব্ধ নেই।",
+    "providerFilterChipNoTraining": "কোনো প্রশিক্ষণ নেই: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "অবস্থান: {{value}}",
+    "providerFilterRemove": "{{filter}} সরান",
+    "providerMetadataError": "প্রোভাইডারের বিবরণ লোড করা যায়নি।",
+    "providerMetadataErrorDescription": "নীতিগত ব্যাজ ও সদর দপ্তর ফিল্টার দেখতে আবার চেষ্টা করুন।",
+    "providerBadgeSafetyOnly": "শুধু নিরাপত্তা",
+    "providerBadgeByokRequired": "BYOK প্রয়োজন"
   },
   "settingsSearch": {
     "placeholder": "সেটিংস খুঁজুন",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "নবায়ন হবে",
     "attentionPastDue": "{{date}}-এর আগে পেমেন্ট পুনরুদ্ধার প্রয়োজন।",
     "attentionPendingCancellation": "{{date}} পর্যন্ত অ্যাক্সেস সক্রিয় থাকবে।",
-    "staleRefresh": "আপনার কোডিং প্ল্যান রিফ্রেশ করা যায়নি।"
+    "staleRefresh": "আপনার কোডিং প্ল্যান রিফ্রেশ করা যায়নি।",
+    "cancelDialogTitle": "{{plan}} বাতিল করবেন?",
+    "cancelDialogMessage": "আপনার {{plan}} সাবস্ক্রিপশন {{date}} পর্যন্ত সক্রিয় থাকবে। এরপর বিলিং বন্ধ হবে, আপনি যদি এটি প্রতিস্থাপন না করে থাকেন তবে Kilo ইনস্টল করা {{provider}} কী মুছে ফেলবে এবং এই সাবস্ক্রিপশনের জন্য ইস্যু করা ক্রেডেনশিয়াল প্রত্যাহার করবে।",
+    "cancelAtPeriodEnd": "মেয়াদ শেষে বাতিল করুন",
+    "keepSubscription": "সাবস্ক্রিপশন রাখুন",
+    "cancelled": "কোডিং প্ল্যান সাবস্ক্রিপশন মেয়াদ শেষে বাতিল হবে",
+    "detailEmptyTitle": "সাবস্ক্রিপশন পাওয়া যায়নি",
+    "detailEmptyDescription": "এই কোডিং প্ল্যান সাবস্ক্রিপশনটি আর উপলভ্য নয়।"
   },
   "ssh": {
     "title": "SSH",

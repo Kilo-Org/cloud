@@ -679,6 +679,22 @@ describe('OssSponsorshipPage organization search', () => {
       tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
+    const setSelectValue = (optionText: string) => {
+      const option = Array.from(container.querySelectorAll('option')).find(
+        candidate => candidate.textContent === optionText
+      );
+      const select = option?.parentElement;
+      if (!option || !select) throw new Error(`${optionText} option missing`);
+      act(() => {
+        option.selected = true;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+    setSelectValue('Has Kilo Account');
+    setSelectValue('No GitHub');
+    setSelectValue('Code Reviews Enabled');
+    setSelectValue('Not Complete');
+
     const nameHeader = Array.from(container.querySelectorAll('th')).find(header =>
       header.textContent?.includes('Organization Name')
     );
@@ -686,6 +702,25 @@ describe('OssSponsorshipPage organization search', () => {
     act(() => {
       nameHeader.dispatchEvent(new Event('click', { bubbles: true }));
     });
+
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Search by name, email, or ID..."]'
+    );
+    if (!searchInput) throw new Error('Sponsorship search input missing');
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (!valueSetter) throw new Error('Input value setter missing');
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        valueSetter.call(searchInput, '  acme  ');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
 
     const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
       button.textContent?.includes('Export CSV')
@@ -699,7 +734,12 @@ describe('OssSponsorshipPage organization search', () => {
     expect(mockFetchCalls).toHaveLength(1);
     const url = new URL(mockFetchCalls[0], 'https://example.test');
     expect(url.pathname).toBe('/admin/api/oss-sponsorships/export');
+    expect(url.searchParams.get('search')).toBe('acme');
     expect(url.searchParams.get('tier')).toBe('2');
+    expect(url.searchParams.get('hasKiloAccount')).toBe('yes');
+    expect(url.searchParams.get('hasGitHubIntegration')).toBe('no');
+    expect(url.searchParams.get('hasCodeReviewsEnabled')).toBe('yes');
+    expect(url.searchParams.get('isOnboardingComplete')).toBe('no');
     expect(url.searchParams.get('sortField')).toBe('organizationName');
     expect(url.searchParams.get('sortDirection')).toBe('asc');
     expect(mockListInputs.some(input => input.limit === 200)).toBe(false);
@@ -708,6 +748,142 @@ describe('OssSponsorshipPage organization search', () => {
     expect(csv).toBe(sponsorshipsCsv(exportRows));
     expect(mockToast.success).toHaveBeenCalledWith('Exported 2 sponsorships');
     expect(exportButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('serializes search and boolean filters for the streamed export and omits default filters', async () => {
+    const exportRow = {
+      organizationName: 'Filter Org',
+      organizationId: 'org_filter',
+      email: 'filter@example.com',
+      kiloUserId: 'user_filter',
+      hasKiloAccount: true,
+      hasGitHubIntegration: false,
+      hasCodeReviewsEnabled: true,
+      isOnboardingComplete: false,
+      hasCompletedCodeReview: false,
+      hasKiloClawInstance: false,
+      lastCodeReviewDate: null,
+      tier: 2,
+      monthlyCreditsUsd: 100,
+      currentBalanceUsd: 50,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    mockSponsorships = [exportRow];
+    mockTotal = 1;
+    mockFetchHandler = () => new Response(sponsorshipsCsv([exportRow]), { status: 200 });
+    render();
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    let signalBlob: (() => void) | undefined;
+    URL.createObjectURL = blob => {
+      originalCreateObjectURL(blob);
+      signalBlob?.();
+      return 'blob:test';
+    };
+    const clickExportAndWait = async (button: Element) => {
+      const blobCreated = new Promise<void>(resolve => {
+        signalBlob = resolve;
+      });
+      try {
+        await act(async () => {
+          button.dispatchEvent(new Event('click', { bubbles: true }));
+        });
+        await act(async () => {
+          await blobCreated;
+        });
+      } finally {
+        signalBlob = undefined;
+      }
+    };
+    const findExportButton = () => {
+      const button = Array.from(container.querySelectorAll('button')).find(candidate =>
+        candidate.textContent?.includes('Export CSV')
+      );
+      if (!button) throw new Error('Export CSV button missing');
+      return button;
+    };
+
+    await clickExportAndWait(findExportButton());
+
+    expect(mockFetchCalls).toHaveLength(1);
+    const defaultUrl = new URL(mockFetchCalls[0], 'https://example.test');
+    expect(defaultUrl.pathname).toBe('/admin/api/oss-sponsorships/export');
+    for (const param of [
+      'search',
+      'tier',
+      'hasKiloAccount',
+      'hasGitHubIntegration',
+      'hasCodeReviewsEnabled',
+      'isOnboardingComplete',
+    ]) {
+      expect(defaultUrl.searchParams.has(param)).toBe(false);
+    }
+    expect(defaultUrl.searchParams.get('sortField')).toBe('createdAt');
+    expect(defaultUrl.searchParams.get('sortDirection')).toBe('desc');
+
+    mockFetchCalls.length = 0;
+    downloadedBlobs = [];
+    mockToast.success.mockReset();
+
+    const setSelectValue = (optionText: string) => {
+      const option = Array.from(container.querySelectorAll('option')).find(
+        candidate => candidate.textContent === optionText
+      );
+      const select = option?.parentElement;
+      if (!option || !select) throw new Error(`${optionText} option missing`);
+      act(() => {
+        option.selected = true;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    setSelectValue('Has Kilo Account');
+    setSelectValue('No GitHub');
+    setSelectValue('Code Reviews Enabled');
+    setSelectValue('Not Complete');
+
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Search by name, email, or ID..."]'
+    );
+    if (!searchInput) throw new Error('Sponsorship search input missing');
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (!valueSetter) throw new Error('Input value setter missing');
+
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        valueSetter.call(searchInput, '  acme  ');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    await clickExportAndWait(findExportButton());
+
+    expect(mockFetchCalls).toHaveLength(1);
+    const activeUrl = new URL(mockFetchCalls[0], 'https://example.test');
+    expect(activeUrl.pathname).toBe('/admin/api/oss-sponsorships/export');
+    expect(activeUrl.searchParams.get('search')).toBe('acme');
+    expect(activeUrl.searchParams.get('hasKiloAccount')).toBe('yes');
+    expect(activeUrl.searchParams.get('hasGitHubIntegration')).toBe('no');
+    expect(activeUrl.searchParams.get('hasCodeReviewsEnabled')).toBe('yes');
+    expect(activeUrl.searchParams.get('isOnboardingComplete')).toBe('no');
+    expect(activeUrl.searchParams.get('tier')).toBeNull();
+    expect(activeUrl.searchParams.get('sortField')).toBe('createdAt');
+    expect(activeUrl.searchParams.get('sortDirection')).toBe('desc');
+    expect(Array.from(activeUrl.searchParams.keys()).sort()).toEqual([
+      'hasCodeReviewsEnabled',
+      'hasGitHubIntegration',
+      'hasKiloAccount',
+      'isOnboardingComplete',
+      'search',
+      'sortDirection',
+      'sortField',
+    ]);
   });
 
   it('surfaces export error responses without downloading and resets the export state', async () => {

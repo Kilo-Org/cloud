@@ -1,7 +1,4 @@
-import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
@@ -18,7 +15,7 @@ import {
   reviseKFactoryDocument,
 } from '@/lib/kfactory/documents';
 import { readKFactoryJournalPage } from '@/lib/kfactory/journal';
-import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { createKFactoryTask, getKFactoryTaskSummary } from '@/lib/kfactory/tasks';
 import {
   createKFactoryMessageInputSchema,
@@ -65,46 +62,20 @@ async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
 }
 
 describe('KFactory task message routes contract', () => {
-  const databaseName = `kfactory_messages_routes_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
-  let db: ReturnType<typeof openKFactoryDatabase>['db'];
-  let created = false;
+  let testDatabase: KFactoryTestDatabase | undefined;
+  let databaseName: string;
+  let db: KFactoryTestDatabase['db'];
   let restoreEnv: (() => void) | undefined;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory message route tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    const pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory route test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('kfactory_messages_routes_test');
+    databaseName = testDatabase.databaseName;
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
     restoreEnv?.();
-    await db?.$client.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('supports two owner clients exchanging a question, answer and update with document links, cursors and guards', async () => {

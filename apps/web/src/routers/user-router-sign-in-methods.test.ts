@@ -138,11 +138,15 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createCallerForUser,
-  createNativeCallerForUser,
-  createSessionCallerForUser,
-} from '@/routers/test-utils';
+  createCallerForRouter,
+  createNativeCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { userRouter } from './user-router';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { buildOpenAiConnectAuthorization } from '@/lib/auth/openai/connect-oauth';
 import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
@@ -167,6 +171,14 @@ import {
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+
+const testRouter = createTRPCRouter({ user: userRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
+const createNativeCallerForUser = (userId: string, deviceSessionId: string) =>
+  createNativeCallerForRouter(testRouter, userId, deviceSessionId);
 
 const CONNECT_STATE = 'connect-state-fixture';
 const CONNECT_AUTH_URL = `https://auth.openai.com/api/accounts/authorize?state=${CONNECT_STATE}`;

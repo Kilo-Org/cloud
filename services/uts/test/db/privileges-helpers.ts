@@ -106,6 +106,7 @@ export const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: s
       'nonce',
       'authorization_details',
       'proven_auth_time',
+      'mobile_browser_verified',
     ],
     UPDATE: ['status', 'consumed_at', 'grant_id'],
   },

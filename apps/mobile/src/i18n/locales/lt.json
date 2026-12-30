@@ -1765,6 +1765,37 @@
       "description_other": "Code Reviewer įjungtas kitoms pasirinktoms saugykloms. Toliau nurodytų saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš pasirinkimo:",
       "toast_one": "Code Reviewer įjungtas; {{count}} saugykla buvo išjungta. Peržiūrėkite išsamią informaciją žemiau.",
       "title_one": "Įjungiant Code Reviewer, {{count}} saugykla buvo išjungta"
+    },
+    "compute": {
+      "description": "Pasirink mašiną, kurioje vykdoma kiekviena kodo peržiūra. „Kilo“ numatytasis naudoja skirtuosius peržiūros skaičiavimo išteklius.",
+      "kiloDefaultDescription": "Skirtieji peržiūros skaičiavimo ištekliai",
+      "rowTitle": "Paskirstymas",
+      "rowLabel": "Skaičiavimas: {{value}}",
+      "savedUnavailable": "Išsaugotas skaičiavimo paskirstymas nepasiekiamas. Pasirink Kilo numatytąjį arba kitą parinktį.",
+      "loadFailed": "Nepavyko įkelti skaičiavimo parinkčių.",
+      "reason": {
+        "kiloHosted": "„Kilo“ talpinamų konteinerių dydžiai neprieinami kodo peržiūroms. Pasirink „Kilo“ numatytąjį arba BYOC skyrimą.",
+        "unsupportedProvider": "Šis skaičiavimo teikėjas neprieinamas kodo peržiūroms. Pasirink „Kilo“ numatytąjį arba palaikomą BYOC skyrimą.",
+        "disabled": "Šiai organizacijai skaičiavimo pasirinkimas neįjungtas.",
+        "notOffered": "Šis skaičiavimo skyrimas nebeteikiamas."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Pasirinkta skaičiavimo aplinka nepasiekiama",
+      "fallbackDefaultReason": "Pasirinktas skaičiavimo išteklių paskirstymas nepasiekiamas.",
+      "fallbackRunsOnDefault": "Kodo peržiūros vykdomos naudojant Kilo numatytąją skaičiavimo aplinką.",
+      "byocTitle": "Kodo peržiūros naudoja tavo debesijos skaičiavimo išteklius",
+      "byocDescription": "Kiekviena kodo peržiūra vykdoma naudojant {{compute}}. Tavo debesijos teikėjas išrašys sąskaitą už tuos skaičiavimo išteklius tavo paskyrai; Kilo kreditai dengia tik modelio naudojimą.",
+      "errorTitle": "Debesijos agento kainodara nepasiekiama",
+      "errorDescription": "Kodo peržiūros naudoja debesijos agentus. Nepavyko patvirtinti šios paskyros skaičiavimo išteklių atsiskaitymo.",
+      "policyTitle": "Kodo peržiūros skaičiavimo aplinka",
+      "policyIncluded": "Įskaičiuota",
+      "policyRollout": "Nemokamai (diegimo metu)",
+      "policyUnavailable": "Neprieinama kodo peržiūroms",
+      "paidTitle": "Kodo peržiūros naudoja mokamus debesijos agentus",
+      "paidDescription": "Kiekviena kodo peržiūra naudoja debesijos agento skaičiavimo išteklius, mokamą išteklių.",
+      "paidUsage": "Skaičiavimo išteklių naudojimas: {{rate}}. Skaičiavimo išlaidos nuskaitomos iš tavo Kilo kreditų atskirai nuo modelio naudojimo.",
+      "priceUnavailable": "Kaina neprieinama"
     }
   },
   "securityAgent": {
@@ -5287,7 +5318,8 @@
     "metadataFailureProvider": "tiekėjo klaida",
     "metadataFailureTool": "įrankio klaida",
     "metadataStopped": "Paskutinis ėjimas buvo sustabdytas",
-    "metadataFailureOther": "nenurodyta klaida"
+    "metadataFailureOther": "nenurodyta klaida",
+    "capped": "Rodomos naujausios suvestinės."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepavyko atidaryti šio paieškos rezultato"
@@ -5455,6 +5487,7 @@
     "triggers": {
       "title": "Trigeriai ir žiniatinklio kabliukai",
       "subtitle": "Automatizuokite Cloud Agent paleidimus pagal žiniatinklio kabliuko iškvietimą arba grafiką.",
+      "capped": "Rodomi naujausi trigeriai.",
       "new": "Naujas trigeris",
       "create": "Sukurti trigerį",
       "emptyTitle": "Trigerių dar nėra",
@@ -5676,7 +5709,24 @@
     "enableNewModels": "Įjungti naujus modelius pagal numatytuosius nustatymus",
     "enableNewModelsNote": "Nariai gali naudoti naujus modelius, kai tik juos pasiūlo įjungtas teikėjas.",
     "disableNewModelsNote": "Nauji modeliai lieka išjungti, kol administratorius juos įjungia skirtuke „Modeliai“. Kiekvienas naujas modelis įtraukiamas į audito žurnalą.",
-    "newModelsAutoTierRefusal": "Prieš išjungdami naujų modelių įjungimą pagal numatytuosius nustatymus, pakeiskite bet kurį organizacijos „Auto“ lygmenį, naudojamą kaip maršrutą ar atsarginį variantą."
+    "newModelsAutoTierRefusal": "Prieš išjungdami naujų modelių įjungimą pagal numatytuosius nustatymus, pakeiskite bet kurį organizacijos „Auto“ lygmenį, naudojamą kaip maršrutą ar atsarginį variantą.",
+    "providersFilteredEmpty": "Nė vienas teikėjas neatitinka šių filtrų.",
+    "providerFiltersTitle": "Teikėjų filtrai",
+    "providerFiltersOpen": "Filtrai",
+    "providerFilterNoTraining": "Be mokymo",
+    "providerFilterZdr": "Nulinis duomenų išsaugojimas (ZDR)",
+    "providerFilterReported": "Nurodyta",
+    "providerFilterNotGuaranteed": "Negarantuota",
+    "providerFilterLocation": "Būstinė",
+    "providerFilterLocationEmpty": "Nėra informacijos apie būstinę.",
+    "providerFilterChipNoTraining": "Be mokymo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vieta: {{value}}",
+    "providerFilterRemove": "Pašalinti {{filter}}",
+    "providerMetadataError": "Nepavyko įkelti teikėjo informacijos.",
+    "providerMetadataErrorDescription": "Bandykite dar kartą, kad pamatytumėte politikos ženklelius ir būstinės filtrus.",
+    "providerBadgeSafetyOnly": "Tik saugumas",
+    "providerBadgeByokRequired": "Reikia BYOK"
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",
@@ -5709,7 +5759,14 @@
     "billingDateRenewsAt": "Atsinaujins",
     "attentionPastDue": "Būtina atkurti mokėjimą iki {{date}}.",
     "attentionPendingCancellation": "Prieiga išlieka aktyvi iki {{date}}.",
-    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų."
+    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų.",
+    "cancelDialogTitle": "Atšaukti {{plan}}?",
+    "cancelDialogMessage": "Jūsų {{plan}} prenumerata lieka aktyvi iki {{date}}. Tuo metu atsiskaitymas sustabdomas, Kilo ištrina įdiegtą {{provider}} raktą, jei jo nepakeitėte, ir panaikina šiai prenumeratai išduotą kredencialą.",
+    "cancelAtPeriodEnd": "Atšaukti laikotarpio pabaigoje",
+    "keepSubscription": "Palikti prenumeratą",
+    "cancelled": "Kodavimo plano prenumerata bus atšaukta laikotarpio pabaigoje",
+    "detailEmptyTitle": "Prenumerata nerasta",
+    "detailEmptyDescription": "Ši kodavimo plano prenumerata nebepasiekiama."
   },
   "ssh": {
     "title": "SSH",

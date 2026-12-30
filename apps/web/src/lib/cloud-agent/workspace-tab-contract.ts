@@ -1,8 +1,11 @@
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentWorktreeIdSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { isBindableSessionValue } from './workspace-scope';
 
-export const workspaceTabSessionIdMaxLength = 200;
+export const workspaceTabSessionIdMaxLength = STORED_SESSION_ID_MAX_LENGTH;
 export const workspaceTabSessionIdSchema = z
   .string()
   .min(1)

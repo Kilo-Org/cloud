@@ -102,6 +102,22 @@ function beginFirstPageFetch(query: Query): () => void {
   };
 }
 
+/**
+ * Track a page-one fetch only when `query.fetch` will actually start one, or
+ * will join a fetch this module already tracks as page one.
+ *
+ * `query.fetch` joins any in-flight fetch when `cancelRefetch` is not set, so
+ * an existing focus/stale refetch over retained pages is not a page-one fetch.
+ * Marking it as one would tell callers to cancel it and replay a page-one
+ * reconcile, replacing the retained pages with page one.
+ */
+function beginStartedFirstPageFetch(query: Query): (() => void) | null {
+  if (query.state.fetchStatus !== 'idle' && !hasInFlightFirstPageFetch(query)) {
+    return null;
+  }
+  return beginFirstPageFetch(query);
+}
+
 /** Whether a page-one fetch started by this module is in flight for `query`. */
 export function hasInFlightFirstPageFetch(query: Query): boolean {
   return (firstPageFetchCounts.get(query) ?? 0) > 0;
@@ -188,7 +204,7 @@ export function isReconcilableInfiniteQuery(query: Query): boolean {
 }
 
 async function refetchFirstPage(query: Query): Promise<void> {
-  const endFirstPageFetch = beginFirstPageFetch(query);
+  const endFirstPageFetch = beginStartedFirstPageFetch(query);
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY });
   } catch {
@@ -196,7 +212,7 @@ async function refetchFirstPage(query: Query): Promise<void> {
     // is a refresh, and pull-to-refresh or Retry reports the failure; clearing
     // the rows here would make a failed refresh look like an empty list.
   } finally {
-    endFirstPageFetch();
+    endFirstPageFetch?.();
   }
 }
 
@@ -208,13 +224,13 @@ async function refetchFirstPage(query: Query): Promise<void> {
  * or Retry asks again.
  */
 export async function retryFailedInfiniteFirstPage(query: Query): Promise<void> {
-  const endFirstPageFetch = beginFirstPageFetch(query);
+  const endFirstPageFetch = beginStartedFirstPageFetch(query);
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
   } catch {
     // The next reconnect or Retry asks again.
   } finally {
-    endFirstPageFetch();
+    endFirstPageFetch?.();
   }
 }
 

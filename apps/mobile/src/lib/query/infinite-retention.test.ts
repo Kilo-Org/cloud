@@ -145,6 +145,75 @@ describe('reconcileFirstPage', () => {
     unsubscribe();
   });
 
+  it('does not mark a joined multi-page refetch as a page-one fetch', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const releases: (() => void)[] = [];
+    let hold = false;
+    const calls: number[] = [];
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      calls.push(pageParam);
+      if (hold) {
+        await new Promise<void>(resolve => {
+          releases.push(resolve);
+        });
+      }
+      return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    const retained = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true });
+
+    calls.length = 0;
+    hold = true;
+    const backgroundRefetch = observer.refetch();
+    // The behavior fetches retained pages sequentially, so only page zero is
+    // pending while the reconcile joins the in-flight refetch.
+    await vi.waitFor(() => {
+      expect(releases).toHaveLength(1);
+    });
+
+    const reconcile = reconcileFirstPage(queryClient, prefix);
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    // The reconcile joined the in-flight multi-page refetch, which is not a
+    // page-one fetch whose cancellation should replay a page-one reconcile.
+    expect(retained && hasInFlightFirstPageFetch(retained)).toBe(false);
+    expect(calls).toEqual([0]);
+
+    // Let each retained page finish so the multi-page refetch completes.
+    releases.shift()?.();
+    await vi.waitFor(() => {
+      expect(releases).toHaveLength(1);
+    });
+    releases.shift()?.();
+    await vi.waitFor(() => {
+      expect(releases).toHaveLength(1);
+    });
+    releases.shift()?.();
+    await Promise.all([backgroundRefetch, reconcile]);
+
+    expect(calls).toEqual([0, 1, 2]);
+
+    expect(retained && hasInFlightFirstPageFetch(retained)).toBe(false);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    unsubscribe();
+  });
+
   it('re-anchors a trimmed start cursor so the refetch is page one, not the oldest retained page', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const calls: number[] = [];

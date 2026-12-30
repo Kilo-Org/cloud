@@ -24,8 +24,9 @@ consumed by the same Worker at batch1 with cap 50 (at most 50 more writer calls)
 publish to it only; the consumer and preparation are always in place. See
 [Enkrypt usage queue](README.md#enkrypt-usage-queue).
 
-Production uses batch32/parallelism2/cap225. The production cap `225` is a bounded single-knob
-trial; batch, fill timeout, parallelism, and retries are unchanged.
+Production uses batch32/parallelism2/cap225. The production cap `225` was introduced as a bounded
+single-knob trial with batch, fill timeout, parallelism, and retries unchanged; this change raises
+the EU batch size to 32 while keeping fill timeout, parallelism, and retries unchanged.
 Complete the production merge gate below before merge or deployment. Receipt mode at batch1/cap1 belongs
 to the preceding EU plumbing prerequisite, which must be deployed and verified first.
 **Merging this change arms an automatic production queue cutover.** The production

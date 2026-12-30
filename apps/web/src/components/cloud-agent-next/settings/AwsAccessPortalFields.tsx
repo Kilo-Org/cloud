@@ -1,30 +1,116 @@
 'use client';
-import { useId } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import { z } from 'zod';
-import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { awsAccessPortalRoleName, awsAccessPortalStartUrl } from '@/lib/byoc/aws-access-portal';
+import {
+  AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY,
+  awsAccessPortalRoleName,
+  awsAccessPortalStartUrl,
+  clearLegacyAwsAccessPortalStorage,
+} from '@/lib/byoc/aws-access-portal';
 
 export type AwsAccessPortal = { portalUrl: string; roleName: string };
 
-const STORAGE_KEY = 'cloud-agent:aws-access-portal';
+const LEGACY_STORAGE_KEY = AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY;
 const EMPTY: AwsAccessPortal = { portalUrl: '', roleName: '' };
 const storedSchema = z.object({ portalUrl: z.string().max(2048), roleName: z.string().max(128) });
-const STORAGE_OPTIONS = {
-  initializeWithValue: false,
-  deserializer: (raw: string): AwsAccessPortal => {
-    try {
-      return storedSchema.parse(JSON.parse(raw));
-    } catch {
-      return EMPTY;
-    }
-  },
-};
+
+export function getAwsAccessPortalStorageKey(
+  currentUserId?: string,
+  organizationId?: string
+): string | null {
+  if (!currentUserId?.trim()) return null;
+  const scope = organizationId ? `org:${encodeURIComponent(organizationId)}` : 'personal';
+  return `${LEGACY_STORAGE_KEY}:${encodeURIComponent(currentUserId)}:${scope}`;
+}
+
+function readStoredValue(key: string): AwsAccessPortal {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return EMPTY;
+    const parsed = storedSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : EMPTY;
+  } catch {
+    return EMPTY;
+  }
+}
 
 /** The portal and role stay in this browser. Kilo does not need them, so it never stores them. */
-export function useAwsAccessPortal() {
-  return useLocalStorage<AwsAccessPortal>(STORAGE_KEY, EMPTY, STORAGE_OPTIONS);
+export function useAwsAccessPortal({
+  currentUserId,
+  organizationId,
+}: {
+  currentUserId?: string;
+  organizationId?: string;
+} = {}): [AwsAccessPortal, Dispatch<SetStateAction<AwsAccessPortal>>] {
+  const storageKey = getAwsAccessPortalStorageKey(currentUserId, organizationId);
+  const scopeKey = JSON.stringify([currentUserId ?? null, organizationId ?? null]);
+  const [state, setState] = useState<{ key: string; value: AwsAccessPortal }>(() => ({
+    key: scopeKey,
+    value: EMPTY,
+  }));
+  const value = state.key === scopeKey ? state.value : EMPTY;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
+  const setValue = useCallback<Dispatch<SetStateAction<AwsAccessPortal>>>(
+    next => {
+      const previous = valueRef.current;
+      const resolved =
+        typeof next === 'function'
+          ? (next as (value: AwsAccessPortal) => AwsAccessPortal)(previous)
+          : next;
+      valueRef.current = resolved;
+      setState({ key: scopeKey, value: resolved });
+      if (typeof window === 'undefined' || !storageKey) return;
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(resolved));
+        if (typeof StorageEvent === 'function') {
+          window.dispatchEvent(new StorageEvent('local-storage', { key: storageKey }));
+        }
+      } catch (error) {
+        console.warn(`Error setting localStorage key “${storageKey}”:`, error);
+      }
+    },
+    [scopeKey, storageKey]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    clearLegacyAwsAccessPortalStorage();
+    if (!storageKey) {
+      valueRef.current = EMPTY;
+      setState({ key: scopeKey, value: EMPTY });
+      return;
+    }
+    const applyStoredValue = () => {
+      const stored = readStoredValue(storageKey);
+      valueRef.current = stored;
+      setState({ key: scopeKey, value: stored });
+    };
+    applyStoredValue();
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key && event.key !== storageKey) return;
+      applyStoredValue();
+    };
+    window.addEventListener('storage', handleStorageChange);
+    window.addEventListener('local-storage', handleStorageChange as EventListener);
+    return () => {
+      window.removeEventListener('storage', handleStorageChange);
+      window.removeEventListener('local-storage', handleStorageChange as EventListener);
+    };
+  }, [scopeKey, storageKey]);
+
+  return [value, setValue];
 }
 
 export function AwsAccessPortalFields({

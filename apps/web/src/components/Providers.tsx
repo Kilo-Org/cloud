@@ -5,8 +5,9 @@ import { ConfirmProvider } from '@/components/ui/confirm';
 import { TRPCContext } from '@/lib/trpc/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { PropsWithChildren } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SignInHintEmailSyncer } from '@/components/auth/SignInHintEmailSyncer';
+import { clearLegacyAwsAccessPortalStorage } from '@/lib/byoc/aws-access-portal';
 import { stepUpRequirementFromError } from '@/components/admin/step-up/step-up-error';
 import { AdminStepUpRoot } from '@/components/admin/step-up/AdminStepUpRoot';
 import { UtsSessionProvider } from '@/components/auth/UtsSessionProvider';
@@ -31,6 +32,9 @@ export function Providers({
         },
       })
   );
+  useEffect(() => {
+    clearLegacyAwsAccessPortalStorage();
+  }, []);
 
   return (
     <>

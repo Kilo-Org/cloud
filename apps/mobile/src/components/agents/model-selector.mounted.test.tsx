@@ -867,6 +867,20 @@ describe('ModelSelector chip availability disclosure', () => {
     expect(renderer.root.findAll(node => (node.type as string) === 'Lock')).toHaveLength(0);
   });
 
+  it('keeps a stored effort visible while the catalog options are deferred', () => {
+    const renderer = renderSelector({
+      value: 'saved-model',
+      variant: 'high',
+      options: [],
+      optionsDeferred: true,
+    });
+
+    expect(renderer.root.findAll(node => (node.type as string) === 'Brain')).toHaveLength(1);
+    expect(String(renderer.root.findAllByType('Pressable')[0]?.props.accessibilityLabel)).toContain(
+      'high'
+    );
+  });
+
   it('speaks a pinned effort of a single-variant locked model, matching the drawn badge', () => {
     const option = cliCatalogOption({ variants: ['high'] });
     const renderer = renderSelector({

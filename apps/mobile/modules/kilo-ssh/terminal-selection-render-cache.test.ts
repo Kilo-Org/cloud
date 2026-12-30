@@ -175,8 +175,10 @@ type WorkCounters = {
 
 type FakeHandle = {
   showing: boolean;
+  dragging: boolean;
   positionAtCursor(cx: number, cy: number, forceOrientationCheck: boolean): void;
   isShowing(): boolean;
+  isDragging(): boolean;
   hide(): void;
 };
 
@@ -253,6 +255,7 @@ type RenderCacheHarness = {
 function createHandle(label: 'start' | 'end', counters: WorkCounters): FakeHandle {
   const handle: FakeHandle = {
     showing: true,
+    dragging: false,
     positionAtCursor: () => {
       if (label === 'start') {
         counters.startPositions++;
@@ -262,6 +265,7 @@ function createHandle(label: 'start' | 'end', counters: WorkCounters): FakeHandl
       handle.showing = true;
     },
     isShowing: () => handle.showing,
+    isDragging: () => handle.dragging,
     hide: () => {
       counters.handleHides++;
       handle.showing = false;
@@ -536,6 +540,38 @@ describe('Android TextSelectionCursorController render geometry cache', () => {
       endPositions: recovered.endPositions + 1,
       invalidations: recovered.invalidations + 1,
     });
+  });
+
+  it('bypasses cache while either handle is dragging and revalidates after drag ends', () => {
+    const harness = createHarness();
+    harness.methods.show({});
+    harness.methods.render();
+
+    for (const handle of [harness.state.startHandle, harness.state.endHandle]) {
+      handle.dragging = true;
+      for (let i = 1; i <= 3; i++) {
+        const before = snapshot(harness.counters);
+        harness.methods.render();
+        expect(snapshot(harness.counters)).toEqual({
+          startPositions: before.startPositions + 1,
+          endPositions: before.endPositions + 1,
+          invalidations: before.invalidations + 1,
+        });
+      }
+
+      handle.dragging = false;
+      const afterRelease = snapshot(harness.counters);
+      harness.methods.render();
+      expect(snapshot(harness.counters)).toEqual({
+        startPositions: afterRelease.startPositions + 1,
+        endPositions: afterRelease.endPositions + 1,
+        invalidations: afterRelease.invalidations + 1,
+      });
+
+      const afterRevalidation = snapshot(harness.counters);
+      harness.methods.render();
+      expect(snapshot(harness.counters)).toEqual(afterRevalidation);
+    }
   });
 
   it('is a no-op when inactive and tolerates a null ActionMode', () => {

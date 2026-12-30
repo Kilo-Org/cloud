@@ -99,8 +99,9 @@ public class TextSelectionCursorController implements CursorController {
         final int viewWidth = terminalView.getWidth();
         final int viewHeight = terminalView.getHeight();
         final boolean handlesShowing = mStartHandle.isShowing() && mEndHandle.isShowing();
+        final boolean handlesDragging = mStartHandle.isDragging() || mEndHandle.isDragging();
 
-        if (mRenderGeometryValid && handlesShowing
+        if (mRenderGeometryValid && handlesShowing && !handlesDragging
             && mSelX1 == mRenderedSelX1 && mSelX2 == mRenderedSelX2
             && mSelY1 == mRenderedSelY1 && mSelY2 == mRenderedSelY2
             && topRow == mRenderedTopRow
@@ -128,7 +129,7 @@ public class TextSelectionCursorController implements CursorController {
         mRenderedViewHeight = viewHeight;
         mRenderedWindowX = windowX;
         mRenderedWindowY = windowY;
-        mRenderGeometryValid = true;
+        mRenderGeometryValid = !handlesDragging;
     }
 
     public void setInitialTextSelectionPosition(MotionEvent event) {

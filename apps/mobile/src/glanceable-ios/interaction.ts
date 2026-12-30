@@ -242,14 +242,15 @@ async function answerSessionCard(
   approvalKey: string
 ): Promise<GlanceableApproveResult> {
   try {
-    const scope = await readSignedInScope();
+    // Both reads are independent and read-only: overlap the keychain round trips
+    // while preserving the classification order below.
+    const [scope, scopes] = await Promise.all([readSignedInScope(), readSessionCardScopes()]);
     if (scope.status === 'unavailable') {
       return { kind: 'retryable' };
     }
     if (scope.status !== 'known' || scope.userId.length === 0) {
       return { kind: 'none' };
     }
-    const scopes = await readSessionCardScopes();
     if (scopes === null) {
       return { kind: 'retryable' };
     }

@@ -1684,7 +1684,19 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
   }
   for (const kind of ['format-check', 'dependency-cycle-check']) {
     const resolved = resolveTaskCommand(installTask({ kind }));
-    assert.deepEqual(filterPairs(resolved.steps[0]), [], `${kind} uses a full root install`);
+    assert.deepEqual(filterPairs(resolved.steps[0]), ['kilocode-monorepo'], `${kind} root install`);
+  }
+  const ciWiring = resolveTaskCommand(
+    installTask({ kind: 'ci-wiring-shard', shard: 1, total: 12 })
+  );
+  assert.deepEqual(filterPairs(ciWiring.steps[0]), [
+    'cloudflare-usage-ingest',
+    '@kilocode/env-config',
+    'kilocode-monorepo',
+  ]);
+  for (const kind of ['mobile-i18n-leftover', 'mobile-check-unused']) {
+    const resolved = resolveTaskCommand(installTask({ kind }));
+    assert.deepEqual(filterPairs(resolved.steps[0]), ['kilo-app...', 'kilocode-monorepo']);
   }
 });
 
@@ -1702,6 +1714,8 @@ test('seed manifest selects offline store with an online fallback and prefer-off
       'install',
       '--frozen-lockfile',
       '--ignore-scripts',
+      '--filter',
+      'kilocode-monorepo',
       `--config.store-dir=${storeDir}`,
       '--offline',
       '--prefer-offline',
@@ -1712,6 +1726,8 @@ test('seed manifest selects offline store with an online fallback and prefer-off
         'install',
         '--frozen-lockfile',
         '--ignore-scripts',
+        '--filter',
+        'kilocode-monorepo',
         `--config.store-dir=${storeDir}`,
         '--prefer-offline',
       ],
@@ -1732,6 +1748,8 @@ test('seed manifest selects offline store with an online fallback and prefer-off
       'install',
       '--frozen-lockfile',
       '--ignore-scripts',
+      '--filter',
+      'kilocode-monorepo',
       '--prefer-offline',
     ]);
     assert.equal(step.fallback, undefined);
@@ -1770,10 +1788,22 @@ test('executeTask prepends workspace node_modules/.bin and sets CI env', async (
       '',
     ].join('\n')
   );
-  const result = await executeTask(installTask({ kind: 'format-check' }), {
-    cwd: workDir,
-    stream: false,
-  });
+  const savedCi = process.env.CI;
+  const savedStrict = process.env.COREPACK_ENABLE_STRICT;
+  delete process.env.CI;
+  delete process.env.COREPACK_ENABLE_STRICT;
+  let result;
+  try {
+    result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+  } finally {
+    if (savedCi === undefined) delete process.env.CI;
+    else process.env.CI = savedCi;
+    if (savedStrict === undefined) delete process.env.COREPACK_ENABLE_STRICT;
+    else process.env.COREPACK_ENABLE_STRICT = savedStrict;
+  }
   assert.equal(result.status, 'success');
   const observed = JSON.parse(result.outputTail.trim().split('\n').at(-1));
   const binDir = resolve(workDir, 'node_modules', '.bin');
@@ -1782,7 +1812,7 @@ test('executeTask prepends workspace node_modules/.bin and sets CI env', async (
     `PATH starts with the workspace bin dir: ${observed.path}`
   );
   assert.equal(observed.ci, 'true');
-  assert.equal(observed.strict, process.env.COREPACK_ENABLE_STRICT ?? '0');
+  assert.equal(observed.strict, '0');
 });
 
 test('executeTask uses seed offline installs, retries online once, and works without a seed', async () => {

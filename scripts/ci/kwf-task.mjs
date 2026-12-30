@@ -128,13 +128,19 @@ function trpcInstallFilters(kind, input) {
 function installPlanFor(kind, input) {
   switch (kind) {
     case 'format-check':
-    case 'ci-wiring-shard':
-    case 'test-scripts-shard':
     case 'dependency-cycle-check':
-    case 'mobile-i18n-leftover':
-    case 'mobile-check-unused':
+      return { filters: [ROOT_PROJECT], ignoreScripts: true };
+    case 'ci-wiring-shard':
+      return {
+        filters: ['cloudflare-usage-ingest', '@kilocode/env-config', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'test-scripts-shard':
     case 'sts-db-lease-postgres':
       return { filters: [], ignoreScripts: true };
+    case 'mobile-i18n-leftover':
+    case 'mobile-check-unused':
+      return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
     case 'web-build':
       return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
     case 'lint-group':

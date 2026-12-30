@@ -418,6 +418,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test.each([
     'activeSessions.createWebTicket',
+    'cliSessionsV2.deleteWorktree',
     'cloudAgentNext.prepareSession',
     'cloudAgentNext.initiateFromPreparedSession',
     'cloudAgentNext.sendMessage',

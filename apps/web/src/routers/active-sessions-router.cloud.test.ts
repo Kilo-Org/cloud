@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -14,6 +15,10 @@ import { and, eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
 import { CLOUD_AGENT_CONNECTION_ID, activeSessionsRouter } from './active-sessions-router';
 import { resolveCloudCandidateStatus } from '@/lib/active-sessions-list';
+
+const testRouter = createTRPCRouter({ activeSessions: activeSessionsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(

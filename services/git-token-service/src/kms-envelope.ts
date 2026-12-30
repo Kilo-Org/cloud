@@ -1,5 +1,6 @@
 import {
   createGcpKmsDecrypter,
+  createGcpKmsDekSingleFlight,
   createGcpKmsEncrypter,
   GcpKmsError,
   GcpKmsIntegrityError,
@@ -7,6 +8,8 @@ import {
   parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
   type GcpKmsDekCache,
+  type GcpKmsDekFlight,
+  type GcpKmsDekSingleFlight,
   type GcpKmsEncrypter,
   type GcpKmsEnvelope,
   type PreparedGcpKmsSeal,
@@ -27,6 +30,7 @@ export type GitTokenKmsDekCacheOptions = {
 export type GitTokenKmsDekCache = {
   get(key: string): Uint8Array<ArrayBuffer> | undefined;
   set(key: string, dek: Uint8Array<ArrayBuffer>, authorizationId?: string): void;
+  runInFlight?(key: string, load: () => Promise<Uint8Array<ArrayBuffer>>): GcpKmsDekFlight;
   invalidateAuthorization(authorizationId: string): void;
   clear(): void;
 };
@@ -36,6 +40,8 @@ export type GitTokenKmsDekCacheProvider =
   | 'gitlab'
   | 'bitbucket-oauth'
   | 'bitbucket-workspace';
+
+const gitTokenKmsDekCacheFlights = new WeakMap<GitTokenKmsDekCache, GcpKmsDekSingleFlight>();
 
 /**
  * Bounded per-isolate DEK cache. Expiry is lazy against a monotonic clock, so it
@@ -53,10 +59,10 @@ export type GitTokenKmsDekCacheProvider =
 export function createGitTokenKmsDekCache(
   options: GitTokenKmsDekCacheOptions = {}
 ): GitTokenKmsDekCache {
-  const maxEntries = Math.max(
-    1,
-    Math.floor(options.maxEntries ?? DEFAULT_GIT_TOKEN_KMS_DEK_CACHE_MAX_ENTRIES)
-  );
+  const requestedMaxEntries = options.maxEntries ?? DEFAULT_GIT_TOKEN_KMS_DEK_CACHE_MAX_ENTRIES;
+  const maxEntries = Number.isFinite(requestedMaxEntries)
+    ? Math.max(1, Math.floor(requestedMaxEntries))
+    : 1;
   const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_GIT_TOKEN_KMS_DEK_CACHE_TTL_MS);
   const now = options.now ?? (() => performance.now());
   const entries = new Map<
@@ -77,7 +83,25 @@ export function createGitTokenKmsDekCache(
     }
   }
 
-  return {
+  function setEntry(key: string, dek: Uint8Array<ArrayBuffer>, authorizationId?: string): void {
+    drop(key);
+    const current = now();
+    sweepExpired(current);
+    while (entries.size >= maxEntries) {
+      const oldest = entries.keys().next();
+      if (oldest.done) break;
+      drop(oldest.value);
+    }
+    entries.set(key, {
+      dek: dek.slice(),
+      expiresAt: current + ttlMs,
+      ...(authorizationId === undefined ? {} : { authorizationId }),
+    });
+  }
+
+  const singleFlight = createGcpKmsDekSingleFlight({ maxEntries, set: setEntry });
+
+  const cache: GitTokenKmsDekCache = {
     get(key) {
       const entry = entries.get(key);
       if (!entry) return undefined;
@@ -90,31 +114,27 @@ export function createGitTokenKmsDekCache(
       entries.set(key, entry);
       return entry.dek.slice();
     },
-    set(key, dek, authorizationId) {
-      drop(key);
-      const current = now();
-      sweepExpired(current);
-      while (entries.size >= maxEntries) {
-        const oldest = entries.keys().next();
-        if (oldest.done) break;
-        drop(oldest.value);
-      }
-      entries.set(key, {
-        dek: dek.slice(),
-        expiresAt: current + ttlMs,
-        ...(authorizationId === undefined ? {} : { authorizationId }),
-      });
+    set: setEntry,
+    runInFlight(key, load) {
+      return singleFlight.runInFlight(key, undefined, load);
     },
     invalidateAuthorization(authorizationId) {
       for (const [key, entry] of entries) {
-        if (entry.authorizationId === authorizationId) drop(key);
+        if (entry.authorizationId === authorizationId || entry.authorizationId === undefined) {
+          drop(key);
+        }
       }
+      singleFlight.invalidateScope(authorizationId);
+      singleFlight.invalidateScope(undefined);
     },
     clear() {
       for (const key of entries.keys()) drop(key);
       entries.clear();
+      singleFlight.clear();
     },
   };
+  gitTokenKmsDekCacheFlights.set(cache, singleFlight);
+  return cache;
 }
 
 const defaultGitTokenKmsDekCache = createGitTokenKmsDekCache();
@@ -129,9 +149,15 @@ export function gitTokenKmsDekCacheScope(
 
 /** Adapts the shared cache for one decrypter call, tagging populated entries with `scope`. */
 export function gitTokenKmsDekCacheStoreFor(scope: string): GcpKmsDekCache {
+  const flights = gitTokenKmsDekCacheFlights.get(defaultGitTokenKmsDekCache);
   return {
     get: key => defaultGitTokenKmsDekCache.get(key),
     set: (key, dek) => defaultGitTokenKmsDekCache.set(key, dek, scope),
+    ...(flights === undefined
+      ? {}
+      : {
+          runInFlight: (key, load) => flights.runInFlight(key, scope, load),
+        }),
   };
 }
 

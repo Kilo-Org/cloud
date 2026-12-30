@@ -42,6 +42,7 @@ export function OrganizationInvoicesScreen() {
       subtitle={org.organizationName}
       backFallback={ORGANIZATION_HUB_PATH}
       query={query}
+      refreshQueryKey={ORGANIZATION_INVOICES_QUERY_KEY}
       entries={entries}
       hasMore={hasMore}
       isRetentionLimited={isRetentionLimited}

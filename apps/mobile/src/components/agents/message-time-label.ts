@@ -11,30 +11,41 @@ const dateTime = () =>
     timeStyle: 'short',
   });
 
+// The maximum time value a Date can represent (±8,640,000,000,000,000 ms).
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+// Scratch Dates reused by isSameLocalDay so day comparisons allocate nothing.
+// Local calendar fields are read synchronously before the next call overwrites them.
+const scratchA = new Date(0);
+const scratchB = new Date(0);
+
 /** The Date for a transcript timestamp, or null when it is absent or unusable. */
 function toTranscriptDate(created: number | undefined | null): Date | null {
-  if (created === undefined || created === null || !Number.isFinite(created) || created <= 0) {
+  if (created === undefined || created === null || !isValidTranscriptTime(created)) {
     return null;
   }
-  const date = new Date(created);
-  // A finite but out-of-range epoch (e.g. Number.MAX_VALUE) yields an Invalid Date,
-  // and Intl.DateTimeFormat.format throws on one.
-  return Number.isNaN(date.getTime()) ? null : date;
+  return new Date(created);
 }
 
 /** Whether a timestamp can be rendered at all. The builder and the marker share this rule. */
 export function isValidTranscriptTime(created: number | undefined | null): boolean {
-  return toTranscriptDate(created) !== null;
+  if (created === undefined || created === null || !Number.isFinite(created)) {
+    return false;
+  }
+  // A finite but out-of-range epoch (e.g. Number.MAX_VALUE) yields an Invalid Date,
+  // and Intl.DateTimeFormat.format throws on one. Check the range numerically instead
+  // of constructing a Date on every transcript rebuild.
+  return created > 0 && created <= MAX_DATE_MS;
 }
 
 /** Whether two epoch-ms instants fall on the same local calendar day. */
 export function isSameLocalDay(aMs: number, bMs: number): boolean {
-  const a = new Date(aMs);
-  const b = new Date(bMs);
+  scratchA.setTime(aMs);
+  scratchB.setTime(bMs);
   return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
+    scratchA.getFullYear() === scratchB.getFullYear() &&
+    scratchA.getMonth() === scratchB.getMonth() &&
+    scratchA.getDate() === scratchB.getDate()
   );
 }
 

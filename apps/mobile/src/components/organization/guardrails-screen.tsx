@@ -1,4 +1,4 @@
-import { canManageOrganization, isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -14,15 +14,42 @@ import { Lock, Mail } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { openExternalUrl } from '@/lib/external-link';
 import { useOrgGuardrails } from '@/lib/hooks/use-org-settings-queries';
-import {
-  isMoneyRole,
-  useOrgBoundary,
-  useOrgWithMembers,
-} from '@/lib/hooks/use-organization-queries';
+import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { isGuardrailsUnavailableError } from '@/lib/trpc-error';
 
 const TITLE_KEY = 'organizationGuardrails.title';
+
+function GuardrailsUnavailable({ organizationName }: Readonly<{ organizationName: string }>) {
+  const { t } = useTranslation();
+  return (
+    <View className="flex-1 bg-background">
+      <ScreenHeader
+        title={t(TITLE_KEY)}
+        subtitle={organizationName}
+        backFallback={ORGANIZATION_HUB_PATH}
+      />
+      <EmptyState
+        className="bg-background"
+        icon={Lock}
+        title={t('organizationGuardrails.unavailableTitle')}
+        description={t('organizationGuardrails.unavailable')}
+        action={
+          <StateAction
+            label={t('organizationGuardrails.contactSupport')}
+            icon={Mail}
+            onPress={() => {
+              void openExternalUrl(`mailto:${SUPPORT_EMAIL}`, {
+                label: t('organizationGuardrails.contactSupport'),
+              });
+            }}
+          />
+        }
+      />
+    </View>
+  );
+}
 
 /**
  * The organization's AI guardrails, natively: the input guardrail the web page
@@ -33,10 +60,8 @@ const TITLE_KEY = 'organizationGuardrails.title';
 export function OrganizationGuardrailsScreen() {
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const membership = useOrgWithMembers(organizationId);
   const allowed = canManageOrganization(role);
-  const guardrailsAvailable = isKiloEncryptEnabled(membership.data?.settings);
-  const query = useOrgGuardrails(organizationId, allowed && guardrailsAvailable);
+  const query = useOrgGuardrails(organizationId, allowed && !isResolving);
 
   if (isResolving || organizationId == null || org == null) {
     // Only the transient membership read reserves the subtitle line: the
@@ -63,58 +88,8 @@ export function OrganizationGuardrailsScreen() {
     );
   }
 
-  if (membership.data == null) {
-    return (
-      <View className="flex-1 bg-background">
-        <ScreenHeader
-          title={t(TITLE_KEY)}
-          subtitle={org.organizationName}
-          backFallback={ORGANIZATION_HUB_PATH}
-        />
-        {membership.isError ? (
-          <QueryError
-            className="bg-background"
-            message={t('organizationGuardrails.loadError')}
-            onRetry={() => void membership.refetch()}
-            isRetrying={membership.isFetching}
-          />
-        ) : (
-          <View className="gap-3 px-4 pt-3">
-            <Skeleton className="h-40 w-full rounded-lg bg-muted-soft" />
-            <Skeleton className="h-64 w-full rounded-lg bg-muted-soft" />
-          </View>
-        )}
-      </View>
-    );
-  }
-
-  if (!guardrailsAvailable) {
-    return (
-      <View className="flex-1 bg-background">
-        <ScreenHeader
-          title={t(TITLE_KEY)}
-          subtitle={org.organizationName}
-          backFallback={ORGANIZATION_HUB_PATH}
-        />
-        <EmptyState
-          className="bg-background"
-          icon={Lock}
-          title={t('organizationGuardrails.unavailableTitle')}
-          description={t('organizationGuardrails.unavailable')}
-          action={
-            <StateAction
-              label={t('organizationGuardrails.contactSupport')}
-              icon={Mail}
-              onPress={() => {
-                void openExternalUrl(`mailto:${SUPPORT_EMAIL}`, {
-                  label: t('organizationGuardrails.contactSupport'),
-                });
-              }}
-            />
-          }
-        />
-      </View>
-    );
+  if (isGuardrailsUnavailableError(query.error)) {
+    return <GuardrailsUnavailable organizationName={org.organizationName} />;
   }
 
   if (query.isPending) {

@@ -134,7 +134,7 @@ export const wiringSuiteSeconds = {
   'scripts/ci/deploy-candidate.test.mjs': 1,
   'scripts/ci/deploy-reader-probe.test.mjs': 1,
   'scripts/pnpm-store-node-cache.test.mjs': 1,
-  'scripts/ci/check-cache-key.test.mjs': 17,
+  'scripts/ci/check-cache-key.test.mjs': 4,
   'scripts/ci/pack-selected-tests.test.mjs': 1,
   'scripts/ci/selected-obligations.test.mjs': 66,
   'scripts/ci/run-packed-tests.test.mjs': 3,

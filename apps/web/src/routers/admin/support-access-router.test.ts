@@ -27,7 +27,21 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createBearerCallerForRouter,
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminSupportAccessRouter } from './admin-support-access-router';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ supportAccess: adminSupportAccessRouter }),
+});
+const createBearerCallerForUser = (userId: string) =>
+  createBearerCallerForRouter(testRouter, userId);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function insertRequester(overrides: Parameters<typeof insertTestUser>[0] = {}) {
   return insertTestUser({

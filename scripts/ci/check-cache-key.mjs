@@ -17,7 +17,8 @@
 // transitive dependency closure (including cross-workspace relative references
 // and root files read through them). An unresolved target, malformed manifest
 // or failed git lookup exits 0 with `cacheable=false` so the caller runs the
-// check without a cache entry.
+// check without a cache entry. Invalid CLI arguments print a usage line to
+// stderr and exit 2.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -847,10 +848,16 @@ export function computeCheckCacheKeys({
 
 function main() {
   const argv = process.argv.slice(2);
-  const batchRequested = argv.includes('--batch-workspaces');
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    process.stderr.write(`usage: ${error.message}\n`);
+    process.exitCode = 2;
+    return;
+  }
   let result = { cacheable: false, key: '' };
   try {
-    const args = parseArgs(argv);
     if (args.batchWorkspaces) {
       const entries = computeCheckCacheKeys({
         kind: args.kind,
@@ -864,7 +871,7 @@ function main() {
     }
     result = computeCheckCacheKey(args);
   } catch {
-    if (batchRequested) {
+    if (args.batchWorkspaces) {
       process.stdout.write('[]\n');
       return;
     }

@@ -1,7 +1,7 @@
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, type Operation, splitLink, type TRPCLink } from '@trpc/client';
-import { ORG_PENDING_INTERACTIONS_PROCEDURE } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, ORG_PENDING_INTERACTIONS_PROCEDURE } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from './auth-epoch';
@@ -14,6 +14,15 @@ import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
 const operationEpoch = z.number().int();
 const orgBoundInputSchema = z.object({ organizationId: canonicalOrganizationIdSchema });
+const customRouterInputSchema = z
+  .object({
+    organizationId: canonicalOrganizationIdSchema.optional(),
+    scope: z.enum(['user', 'org']).optional(),
+  })
+  .refine(
+    input =>
+      input.scope === undefined || (input.scope === 'org') === (input.organizationId !== undefined)
+  );
 /**
  * Delivery cleanup procedures the leaving grant may still mint a token for while auth teardown
  * runs. Registration and every other procedure stay fenced once sign-out starts.
@@ -30,6 +39,7 @@ const url = '/api/trpc';
  * The headers for one request's operations, all of one scope. Ordinary procedures use
  * personal access tokens; procedures in `MOBILE_UTS_ORG_BOUND_PROCEDURES` ride unbatched
  * single requests and mint an organization-bound token for their validated `organizationId`.
+ * Only custom routers can omit it for personal ownership.
  */
 async function requestHeaders(
   scope: string,
@@ -49,7 +59,12 @@ async function requestHeaders(
     if (opList.length !== 1) {
       throw new MobileUtsError('invalid_request');
     }
-    const parsedInput = orgBoundInputSchema.safeParse(first.input);
+    const schema =
+      scope === KILO_API_UTS_SCOPES.autoRoutingRead ||
+      scope === KILO_API_UTS_SCOPES.autoRoutingWrite
+        ? customRouterInputSchema
+        : orgBoundInputSchema;
+    const parsedInput = schema.safeParse(first.input);
     if (!parsedInput.success) {
       throw new MobileUtsError('invalid_request');
     }

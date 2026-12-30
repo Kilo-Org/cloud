@@ -5,6 +5,7 @@ import type { Env } from '../env';
 import { LIVE_LIMITS, reconnectHint, send, socketProtocol, socketTicket } from '../live/protocol';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
+  LiveTicketError,
   sameTicket,
   ticketSchema,
   verifyLiveTicket,
@@ -70,15 +71,24 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
     const token = socketTicket(request);
-    const ticket = token
-      ? await verifyTicket(
-          token,
-          this.env,
-          NOTIFICATION_SOCKET_CONTRACT.audience,
-          this.ctx,
-          'upgrade'
-        )
-      : undefined;
+    let ticket: LiveTicket | undefined;
+    try {
+      ticket = token
+        ? await verifyTicket(
+            token,
+            this.env,
+            NOTIFICATION_SOCKET_CONTRACT.audience,
+            this.ctx,
+            'upgrade'
+          )
+        : undefined;
+    } catch (error) {
+      if (!(error instanceof LiveTicketError)) throw error;
+      return Response.json(
+        { error: { code: error.code, message: error.message } },
+        { status: error.status, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     if (
       !ticket ||
       ticket.role !== NOTIFICATION_SOCKET_CONTRACT.role ||

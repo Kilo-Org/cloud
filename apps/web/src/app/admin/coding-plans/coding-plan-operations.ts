@@ -20,6 +20,42 @@ export const CODING_PLAN_OPERATIONS_QUERY_KEYS = [
 
 export type CodingPlanOperationsQueryKey = (typeof CODING_PLAN_OPERATIONS_QUERY_KEYS)[number];
 
+export type CodingPlanOperationsTab = 'insights' | 'subscriptions' | 'inventory-management';
+
+export type CodingPlanQueryFilter = { queryKey: readonly unknown[] };
+
+export type CodingPlanQueryProcedures = {
+  adminKeyInventory: { pathFilter(): CodingPlanQueryFilter };
+  adminRevocationQueue: { pathFilter(): CodingPlanQueryFilter };
+  adminListSubscriptions: { pathFilter(): CodingPlanQueryFilter };
+  adminSubscriptionOverview: { pathFilter(): CodingPlanQueryFilter };
+  adminInsights: { pathFilter(): CodingPlanQueryFilter };
+};
+
+// pathFilter matches every cached input for a procedure, unlike queryFilter
+// without an input which only matches queries whose input is undefined.
+export function getCodingPlanQueryFilters(
+  procedures: CodingPlanQueryProcedures
+): Record<CodingPlanOperationsQueryKey, CodingPlanQueryFilter> {
+  return {
+    inventoryCounts: procedures.adminKeyInventory.pathFilter(),
+    revocationQueue: procedures.adminRevocationQueue.pathFilter(),
+    subscriptions: procedures.adminListSubscriptions.pathFilter(),
+    subscriptionOverview: procedures.adminSubscriptionOverview.pathFilter(),
+    insights: procedures.adminInsights.pathFilter(),
+  };
+}
+
+// Each top-level tab only refreshes the queries it displays. Shared inventory
+// counts are included on every tab because they feed the plan selectors.
+export const CODING_PLAN_TAB_REFRESH_TARGETS: Readonly<
+  Record<CodingPlanOperationsTab, readonly CodingPlanOperationsQueryKey[]>
+> = {
+  insights: ['inventoryCounts', 'insights'],
+  subscriptions: ['inventoryCounts', 'subscriptions', 'subscriptionOverview'],
+  'inventory-management': ['inventoryCounts', 'revocationQueue'],
+};
+
 export type CodingPlanAdminMutationName =
   | 'uploadKeys'
   | 'markRevocationComplete'

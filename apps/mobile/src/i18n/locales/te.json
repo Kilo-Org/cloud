@@ -1711,6 +1711,23 @@
         "disabled": "ఈ సంస్థ కోసం కంప్యూట్ ఎంపిక ప్రారంభించబడలేదు.",
         "notOffered": "ఈ కంప్యూట్ కేటాయింపు ఇకపై అందించబడదు."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ఎంచుకున్న కంప్యూట్ అందుబాటులో లేదు",
+      "fallbackDefaultReason": "ఎంచుకున్న కంప్యూట్ కేటాయింపు అందుబాటులో లేదు.",
+      "fallbackRunsOnDefault": "కోడ్ సమీక్షలు Kilo డిఫాల్ట్ కంప్యూట్‌పై నడుస్తాయి.",
+      "byocTitle": "కోడ్ సమీక్షలు మీ క్లౌడ్ కంప్యూట్‌ను ఉపయోగిస్తాయి",
+      "byocDescription": "ప్రతి కోడ్ సమీక్ష {{compute}}పై నడుస్తుంది. మీ క్లౌడ్ ప్రొవైడర్ ఆ కంప్యూట్ ఖర్చును మీ ఖాతాకు బిల్ చేస్తుంది; Kilo క్రెడిట్‌లు మోడల్ వినియోగాన్ని మాత్రమే కవర్ చేస్తాయి.",
+      "errorTitle": "Cloud Agent ధర అందుబాటులో లేదు",
+      "errorDescription": "కోడ్ సమీక్షలు Cloud Agentsను ఉపయోగిస్తాయి. ఈ ఖాతా కోసం కంప్యూట్ బిల్లింగ్‌ను మేము ధృవీకరించలేకపోయాము.",
+      "policyTitle": "కోడ్ సమీక్ష కంప్యూట్",
+      "policyIncluded": "చేర్చబడింది",
+      "policyRollout": "ఛార్జ్ లేదు (రోల్అవుట్)",
+      "policyUnavailable": "కోడ్ సమీక్షలకు అందుబాటులో లేదు",
+      "paidTitle": "కోడ్ సమీక్షలు చెల్లింపు Cloud Agentsను ఉపయోగిస్తాయి",
+      "paidDescription": "ప్రతి కోడ్ సమీక్ష Cloud Agent కంప్యూట్‌ను ఉపయోగిస్తుంది, ఇది చెల్లింపు వనరు.",
+      "paidUsage": "కంప్యూట్ వినియోగం: {{rate}}. కంప్యూట్ ఖర్చులు మోడల్ వినియోగం నుండి విడిగా మీ Kilo క్రెడిట్‌లకు ఛార్జ్ చేయబడతాయి.",
+      "priceUnavailable": "ధర అందుబాటులో లేదు"
     }
   },
   "securityAgent": {
@@ -5107,7 +5124,8 @@
     "metadataFailureProvider": "ప్రొవైడర్ లోపం",
     "metadataFailureTool": "టూల్ లోపం",
     "metadataStopped": "చివరి టర్న్ ఆపివేయబడింది",
-    "metadataFailureOther": "పేర్కొనని లోపం"
+    "metadataFailureOther": "పేర్కొనని లోపం",
+    "capped": "ఇటీవలి బ్రీఫింగ్‌లు చూపబడుతున్నాయి."
   },
   "systemSearch": {
     "couldNotOpenResult": "ఈ శోధన ఫలితాన్ని తెరవలేకపోయాము"
@@ -5273,6 +5291,7 @@
     "triggers": {
       "title": "ట్రిగ్గర్లు & వెబ్హుక్లు",
       "subtitle": "వెబ్హుక్ కాల్ లేదా షెడ్యూల్ నుండి Cloud Agent రన్లను ఆటోమేట్ చేయండి.",
+      "capped": "ఇటీవలి ట్రిగ్గర్‌లు చూపబడుతున్నాయి.",
       "new": "కొత్త ట్రిగ్గర్",
       "create": "ట్రిగ్గర్ సృష్టించండి",
       "emptyTitle": "ఇంకా ట్రిగ్గర్లు లేవు",
@@ -5494,7 +5513,24 @@
     "enableNewModels": "కొత్త మోడల్లను డిఫాల్ట్‌గా ఆన్ చేయండి",
     "enableNewModelsNote": "ఆన్‌లో ఉన్న ప్రొవైడర్ కొత్త మోడల్లను అందించిన వెంటనే సభ్యులు వాటిని ఉపయోగించగలరు.",
     "disableNewModelsNote": "నిర్వాహకుడు మోడల్లు టాబ్‌లో వాటిని ఆన్ చేసే వరకు కొత్త మోడల్లు ఆఫ్‌లోనే ఉంటాయి. ప్రతి కొత్త మోడల్ ఆడిట్ లాగ్‌లో నమోదు చేయబడుతుంది.",
-    "newModelsAutoTierRefusal": "కొత్త మోడల్లను డిఫాల్ట్‌గా నిలిపివేయడానికి ముందు రూట్ లేదా ఫాల్‌బ్యాక్‌గా ఉపయోగించే ఏదైనా సంస్థ ఆటో టియర్‌ను భర్తీ చేయండి."
+    "newModelsAutoTierRefusal": "కొత్త మోడల్లను డిఫాల్ట్‌గా నిలిపివేయడానికి ముందు రూట్ లేదా ఫాల్‌బ్యాక్‌గా ఉపయోగించే ఏదైనా సంస్థ ఆటో టియర్‌ను భర్తీ చేయండి.",
+    "providersFilteredEmpty": "ఈ ఫిల్టర్లకు ఏ ప్రొవైడర్లు సరిపోలలేవు.",
+    "providerFiltersTitle": "ప్రొవైడర్ ఫిల్టర్లు",
+    "providerFiltersOpen": "ఫిల్టర్లు",
+    "providerFilterNoTraining": "ట్రైనింగ్ లేదు",
+    "providerFilterZdr": "జీరో డేటా రిటెన్షన్ (ZDR)",
+    "providerFilterReported": "నివేదించబడింది",
+    "providerFilterNotGuaranteed": "హామీ లేదు",
+    "providerFilterLocation": "ప్రధాన కార్యాలయం",
+    "providerFilterLocationEmpty": "ప్రధాన కార్యాలయ సమాచారం అందుబాటులో లేదు.",
+    "providerFilterChipNoTraining": "ట్రైనింగ్ లేదు: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "స్థానం: {{value}}",
+    "providerFilterRemove": "{{filter}} తీసివేయండి",
+    "providerMetadataError": "ప్రొవైడర్ వివరాలు లోడ్ కాలేదు.",
+    "providerMetadataErrorDescription": "పాలసీ బ్యాడ్జీలు మరియు ప్రధాన కార్యాలయ ఫిల్టర్లను చూడటానికి మళ్లీ ప్రయత్నించండి.",
+    "providerBadgeSafetyOnly": "భద్రత మాత్రమే",
+    "providerBadgeByokRequired": "BYOK అవసరం"
   },
   "settingsSearch": {
     "placeholder": "ప్రాధాన్యతల కోసం శోధన",

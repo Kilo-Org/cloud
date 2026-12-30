@@ -1181,6 +1181,23 @@
         "disabled": "اختيار الحوسبة غير مفعّل لهذه المؤسسة.",
         "notOffered": "لم يعد تخصيص الحوسبة هذا متاحًا."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "الحوسبة المحددة غير متاحة",
+      "fallbackDefaultReason": "تخصيص الحوسبة المحدد غير متاح.",
+      "fallbackRunsOnDefault": "تعمل مراجعات الكود على الحوسبة الافتراضية لـ Kilo.",
+      "byocTitle": "تستخدم مراجعات الكود الحوسبة السحابية الخاصة بك",
+      "byocDescription": "تعمل كل مراجعة كود على {{compute}}. يفوتر مزوّد السحابة الخاص بك تلك الحوسبة على حسابك؛ بينما تغطي أرصدة Kilo استخدام النماذج فقط.",
+      "errorTitle": "تسعير Cloud Agent غير متاح",
+      "errorDescription": "تستخدم مراجعات الكود Cloud Agents. تعذّر علينا التحقق من فوترة الحوسبة لهذا الحساب.",
+      "policyTitle": "حوسبة مراجعة الكود",
+      "policyIncluded": "مشمول",
+      "policyRollout": "دون رسوم (إطلاق تدريجي)",
+      "policyUnavailable": "غير متاح لمراجعات الكود",
+      "paidTitle": "تستخدم مراجعات الكود Cloud Agents المدفوعة",
+      "paidDescription": "تستخدم كل مراجعة كود حوسبة Cloud Agent، وهي مورد مدفوع.",
+      "paidUsage": "استخدام الحوسبة: {{rate}}. تُحتسب تكاليف الحوسبة من أرصدة Kilo الخاصة بك، بشكل منفصل عن استخدام النماذج.",
+      "priceUnavailable": "السعر غير متاح"
     }
   },
   "securityAgent": {
@@ -5497,7 +5514,8 @@
     "metadataFailureProvider": "خطأ في المزوّد",
     "metadataFailureTool": "خطأ في الأداة",
     "metadataStopped": "تم إيقاف الدور الأخير",
-    "metadataFailureOther": "خطأ غير محدد"
+    "metadataFailureOther": "خطأ غير محدد",
+    "capped": "يتم عرض أحدث التقارير."
   },
   "systemSearch": {
     "couldNotOpenResult": "تعذّر فتح نتيجة البحث هذه"
@@ -5667,6 +5685,7 @@
     "triggers": {
       "title": "المشغلات والويب هوك",
       "subtitle": "أتمت تشغيل Cloud Agent من استدعاء ويب هوك أو جدول زمني.",
+      "capped": "يتم عرض أحدث المشغلات.",
       "new": "مشغل جديد",
       "create": "أنشئ مشغلاً",
       "emptyTitle": "لا توجد مشغلات بعد",
@@ -5888,7 +5907,24 @@
     "enableNewModels": "تفعيل النماذج الجديدة افتراضيًا",
     "enableNewModelsNote": "يمكن للأعضاء استخدام النماذج الجديدة بمجرد أن يوفّرها مزوّد مفعّل.",
     "disableNewModelsNote": "تبقى النماذج الجديدة معطّلة حتى يفعّلها أحد المشرفين من تبويب النماذج. يُدرج كل نموذج جديد في سجل التدقيق.",
-    "newModelsAutoTierRefusal": "استبدل أي مستوى Organization Auto يُستخدم كمسار أو بديل قبل إيقاف تفعيل النماذج الجديدة افتراضيًا."
+    "newModelsAutoTierRefusal": "استبدل أي مستوى Organization Auto يُستخدم كمسار أو بديل قبل إيقاف تفعيل النماذج الجديدة افتراضيًا.",
+    "providersFilteredEmpty": "لا يوجد مزوّدون يطابقون عوامل التصفية هذه.",
+    "providerFiltersTitle": "عوامل تصفية المزوّدين",
+    "providerFiltersOpen": "عوامل التصفية",
+    "providerFilterNoTraining": "بدون تدريب",
+    "providerFilterZdr": "الاحتفاظ الصفري بالبيانات (ZDR)",
+    "providerFilterReported": "مُبلَّغ عنه",
+    "providerFilterNotGuaranteed": "غير مضمون",
+    "providerFilterLocation": "المقر الرئيسي",
+    "providerFilterLocationEmpty": "لا تتوفر معلومات عن المقر الرئيسي.",
+    "providerFilterChipNoTraining": "بدون تدريب: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "الموقع: {{value}}",
+    "providerFilterRemove": "إزالة {{filter}}",
+    "providerMetadataError": "تعذّر تحميل تفاصيل المزوّد.",
+    "providerMetadataErrorDescription": "أعد المحاولة لعرض شارات السياسات وعوامل تصفية المقر الرئيسي.",
+    "providerBadgeSafetyOnly": "السلامة فقط",
+    "providerBadgeByokRequired": "BYOK مطلوب"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

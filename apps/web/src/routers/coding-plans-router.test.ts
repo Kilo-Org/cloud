@@ -13,10 +13,16 @@ import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
 import { CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES } from '@/lib/coding-plans/admin-contract';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { rootRouter } from '@/routers/root-router';
+import { codingPlansRouter } from './coding-plans-router';
+import { byokRouter } from './byok-router';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import {
   isFakeByokKmsRequest,
@@ -72,7 +78,12 @@ const mockedGetBytePlusUsage = jest.mocked(getBytePlusUsage);
 const mockedRedisGet = jest.mocked(redisClient.get);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedRedisDel = jest.mocked(redisClient.del);
-const createRootCaller = createCallerFactory(rootRouter);
+const testRouter = createTRPCRouter({ codingPlans: codingPlansRouter, byok: byokRouter });
+const createRootCaller = createCallerFactory(testRouter);
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function createScopeCallerForUser(
   userId: string,

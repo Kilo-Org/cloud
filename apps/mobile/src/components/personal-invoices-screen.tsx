@@ -36,6 +36,7 @@ export function PersonalInvoicesScreen() {
       subtitle={t('invoices.personalPeriod')}
       backFallback={PROFILE_TAB_HREF}
       query={query}
+      refreshQueryKey={PERSONAL_INVOICES_QUERY_KEY}
       entries={entries}
       hasMore={hasMore}
       isRetentionLimited={isRetentionLimited}

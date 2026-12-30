@@ -333,11 +333,15 @@ describe('Magic Link Tokens', () => {
     });
 
     it('should not verify expired tokens', async () => {
-      // Create a token with very short expiration (0.06 minutes = ~3.6 seconds)
-      const created = await createMagicLinkToken(testEmail, 0.06);
-
-      // Wait for it to expire
-      await new Promise(resolve => setTimeout(resolve, 4000));
+      // Backdate both created_at and expires_at to satisfy check_expires_at_future (expires_at > created_at).
+      const created = await createMagicLinkToken(testEmail);
+      await db
+        .update(magic_link_tokens)
+        .set({
+          created_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+          expires_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        })
+        .where(eq(magic_link_tokens.token_hash, created.token_hash));
 
       const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
       expect(verified).toBeNull();

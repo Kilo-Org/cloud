@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   getEffectiveRemediationStatus,
+  isActiveAnalysisStatus,
   isActiveRemediationStatus,
 } from '@kilocode/app-shared/security-agent';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
@@ -43,22 +44,18 @@ export type PatchFindingsWithStatusDeltasResult<T extends PollableFinding> = {
   needsRefetch: boolean;
 };
 
-export function isActiveFindingAnalysisStatus(status: string | null | undefined): boolean {
-  return status === 'pending' || status === 'running';
-}
-
 export function isActiveFindingStatusSnapshot(
   snapshot: Pick<FindingStatusSnapshot, 'analysisStatus' | 'remediationStatus'>
 ): boolean {
   return (
-    isActiveFindingAnalysisStatus(snapshot.analysisStatus) ||
+    isActiveAnalysisStatus(snapshot.analysisStatus) ||
     isActiveRemediationStatus(snapshot.remediationStatus)
   );
 }
 
 export function isVisibleFindingActive(finding: PollableFinding): boolean {
   return (
-    isActiveFindingAnalysisStatus(finding.analysis_status) ||
+    isActiveAnalysisStatus(finding.analysis_status) ||
     isActiveRemediationStatus(getEffectiveRemediationStatus(finding.remediationSummary))
   );
 }
@@ -177,8 +174,8 @@ export function patchFindingsWithStatusDeltas<T extends PollableFinding>(
       // analysis transitions also populate `analysis`, `analysis_error`, and
       // `remediationCapability`, which a status snapshot cannot carry.
       if (
-        isActiveFindingAnalysisStatus(currentAnalysisStatus) &&
-        isActiveFindingAnalysisStatus(nextAnalysisStatus)
+        isActiveAnalysisStatus(currentAnalysisStatus) &&
+        isActiveAnalysisStatus(nextAnalysisStatus)
       ) {
         nextFinding = { ...nextFinding, analysis_status: snapshot.analysisStatus } as T;
         rowChanged = true;

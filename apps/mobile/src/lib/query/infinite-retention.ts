@@ -337,16 +337,20 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
 export async function reconcileFirstPage(
   queryClient: ReconcileQueryClient,
   queryKeyPrefix: readonly unknown[],
-  options: { exact?: boolean } = {}
+  options: { exact?: boolean; predicate?: (query: Query) => boolean } = {}
 ): Promise<void> {
-  const { exact = false } = options;
-  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix, exact });
+  const { exact = false, predicate } = options;
+  const filters = {
+    queryKey: queryKeyPrefix,
+    ...(exact ? { exact: true } : {}),
+    ...(predicate ? { predicate } : {}),
+  };
+  const entries = queryClient.getQueryCache().findAll(filters);
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
   const invalidated = queryClient.invalidateQueries({
-    queryKey: queryKeyPrefix,
-    ...(exact ? { exact: true } : {}),
+    ...filters,
     refetchType: 'none',
   });
   const refetches: Promise<void>[] = [];

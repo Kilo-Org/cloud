@@ -5,21 +5,68 @@
 // Bitbucket have no per-user GitHub authorization to check — their
 // connectivity is the integration status the s4 endpoints expose
 // (`getGitLabStatus` personal + org, `getBitbucketReadiness` org), so this
-// hook force-refetches that status and invalidates `providerReview` once the
-// provider answers connected.
+// hook force-refetches that status and reconciles the matching `providerReview`
+// queries once the provider answers connected.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 type ProviderConnectionPlatform = 'gitlab' | 'bitbucket';
 
-export type CheckProviderConnectionInput = {
+export type ProviderConnectionScope = {
   platform: ProviderConnectionPlatform;
-  /** The selected organization, or null for the personal scope. */
   organizationId: string | null;
 };
+
+export type CheckProviderConnectionInput = ProviderConnectionScope;
+
+function normalizedScopeOrganizationId(organizationId: string | null): string | undefined {
+  return organizationId === null || organizationId === '' ? undefined : organizationId;
+}
+
+function matchesOrganizationId(value: unknown, expected: string | undefined): boolean {
+  if (value === null || value === undefined || value === '') {
+    return expected === undefined;
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- cached tRPC input records carry unknown organization values at this key boundary.
+  return typeof value === 'string' && value === expected;
+}
+
+/**
+ * Whether a cached `providerReview` query belongs to the given provider and
+ * organization scope. Reads the tRPC meta input segment directly instead of
+ * parsing every cached entry; `null`, empty, and omitted organization ids all
+ * name the personal scope.
+ */
+export function matchesProviderConnectionScope(
+  queryKey: readonly unknown[],
+  scope: ProviderConnectionScope
+): boolean {
+  if (!Array.isArray(queryKey) || queryKey.length < 2) {
+    return false;
+  }
+  const meta = queryKey[1];
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- query keys are heterogeneous arrays of path strings and tRPC meta records, so object-vs-primitive cannot be narrowed statically.
+  if (typeof meta !== 'object' || meta === null) {
+    return false;
+  }
+  const input = (meta as { input?: unknown }).input;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- tRPC input records carry unknown values at this cached-key boundary.
+  if (typeof input !== 'object' || input === null) {
+    return false;
+  }
+  const { platform, organizationId } = input as {
+    platform?: unknown;
+    organizationId?: unknown;
+  };
+  return (
+    platform === scope.platform &&
+    matchesOrganizationId(organizationId, normalizedScopeOrganizationId(scope.organizationId))
+  );
+}
 
 /**
  * What the check learned. `connected` is whether the provider answered a live
@@ -84,7 +131,9 @@ export function useCheckProviderConnection() {
     mutationFn: async (input: CheckProviderConnectionInput) => {
       const status = await fetchProviderStatus(input);
       if (status.connected) {
-        await queryClient.invalidateQueries(trpc.providerReview.pathFilter());
+        await reconcileFirstPage(queryClient, trpc.providerReview.pathFilter().queryKey, {
+          predicate: query => matchesProviderConnectionScope(query.queryKey, input),
+        });
       }
       return status;
     },

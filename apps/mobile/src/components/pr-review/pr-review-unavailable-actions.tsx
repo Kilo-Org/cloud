@@ -14,7 +14,10 @@ import {
   isProviderRecoveryPlatform,
   useProviderPrScopeOrNull,
 } from '@/lib/pr-review/provider-pr-ref';
-import { useCheckProviderConnection } from '@/lib/pr-review/use-check-provider-connection';
+import {
+  matchesProviderConnectionScope,
+  useCheckProviderConnection,
+} from '@/lib/pr-review/use-check-provider-connection';
 import { useTRPC } from '@/lib/trpc';
 
 /**
@@ -24,8 +27,8 @@ import { useTRPC } from '@/lib/trpc';
  * same NOT_FOUND a deleted merge request produces, and Bitbucket does the same
  * for its workspace failures, so the state cannot tell the two apart. A retry
  * re-runs the read; the connection check re-reads the integration status and,
- * when connected, invalidates `providerReview` so every surface below it
- * refetches.
+ * when connected, reconciles the matching `providerReview` queries so the
+ * surfaces below it refetch.
  *
  * The check always ends in a visible outcome. When the connection cannot serve
  * this item — none at all, or one on another GitLab instance — the gate above
@@ -72,12 +75,18 @@ export function PrReviewUnavailableActions({
     // The reads that made this surface the unavailable one. Captured before
     // the check, because the check clears their errors as it refetches them,
     // and a read that now answers with data is the item itself.
+    const connectionScope = {
+      platform: providerPlatform,
+      organizationId: scope?.organizationId ?? null,
+    };
     const unavailableKeys = queryClient
       .getQueryCache()
       .findAll({
         queryKey: trpc.providerReview.pathFilter().queryKey,
         type: 'active',
-        predicate: query => query.state.status === 'error',
+        predicate: query =>
+          query.state.status === 'error' &&
+          matchesProviderConnectionScope(query.queryKey, connectionScope),
       })
       .map(query => query.queryKey);
     try {

@@ -61,4 +61,57 @@ describe('reconcileFirstPage exact matching', () => {
     unsubscribeBroad();
     unsubscribeNarrow();
   });
+
+  it('reconciles only the entries matching the predicate', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const matchingKey = [...prefix, { status: 'open', limit: 50, offset: 0 }];
+    const otherKey = [...prefix, { status: 'closed', limit: 50, offset: 0 }];
+    const calls = {
+      matching: [] as number[],
+      other: [] as number[],
+    };
+    const makeObserver = (queryKey: readonly unknown[], target: number[]) =>
+      new InfiniteQueryObserver(queryClient, {
+        queryKey,
+        queryFn: ({ pageParam }: { pageParam: number }): Promise<Page> => {
+          target.push(pageParam);
+          return Promise.resolve(page(`p${pageParam}`));
+        },
+        initialPageParam: 0,
+        getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+          lastPageParam + 1,
+      });
+    const matching = makeObserver(matchingKey, calls.matching);
+    const other = makeObserver(otherKey, calls.other);
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribeMatching = matching.subscribe(() => {});
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribeOther = other.subscribe(() => {});
+
+    await matching.refetch();
+    await other.refetch();
+    await matching.fetchNextPage();
+    await other.fetchNextPage();
+    expect(matching.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(other.getCurrentResult().data?.pages).toHaveLength(2);
+    calls.matching.length = 0;
+    calls.other.length = 0;
+
+    await reconcileFirstPage(queryClient, prefix, {
+      predicate: query =>
+        (query.queryKey[3] as { status?: unknown } | undefined)?.status === 'open',
+    });
+
+    // The matching entry refreshes page one...
+    expect(calls.matching).toEqual([0]);
+    expect(matching.getCurrentResult().data?.pages).toHaveLength(1);
+    // ...while the filtered-out sibling keeps its retained pages and is not
+    // marked stale.
+    expect(calls.other).toEqual([]);
+    expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    expect(other.getCurrentResult().data?.pages).toHaveLength(2);
+
+    unsubscribeMatching();
+    unsubscribeOther();
+  });
 });

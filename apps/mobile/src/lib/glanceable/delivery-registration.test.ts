@@ -1926,6 +1926,28 @@ describe('delivery session card tokens', () => {
     });
   });
 
+  it('reuses the observed registration when a session card token is unregistered', async () => {
+    trpcMock.registerActivityToken.mutate.mockResolvedValueOnce({
+      success: true,
+      registration: { id: 'reg:session-token-observed:session-1', updatedAt: '7' },
+    });
+    const card = sessionCard('session-token-observed');
+    registerSessionActivityToken('session-activity-1', card, SCOPE);
+    await settle();
+    trpcMock.lookupDeliveryRegistrations.query.mockClear();
+
+    const result = await getGlanceableDelivery().unregisterTokens(
+      'session',
+      Promise.resolve('session-token-observed')
+    );
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [{ id: 'reg:session-token-observed:session-1', updatedAt: '7' }],
+    });
+  });
+
   it('starts distinct session card registrations concurrently', async () => {
     const pending: (() => void)[] = [];
     trpcMock.registerActivityToken.mutate.mockImplementation(

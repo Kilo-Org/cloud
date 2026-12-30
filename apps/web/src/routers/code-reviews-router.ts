@@ -5,6 +5,7 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   getGitHubConnectionStatusForOwner,
+  getGitLabConnectionStatusRowForOwner,
   getIntegrationForOwner,
   updateIntegrationMetadataForOwner,
 } from '@/lib/integrations/db/platform-integrations';
@@ -18,6 +19,7 @@ import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integra
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
@@ -123,8 +125,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
   getGitLabStatus: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
-      const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
-      const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
+      const owner = { type: 'user' as const, id: ctx.user.id };
+      const integration = await getGitLabConnectionStatusRowForOwner(owner);
 
       // An existing row that cannot serve a review is a different state from
       // "never connected": the account already authorized this integration, so
@@ -139,7 +141,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         };
       }
 
-      if (integration.integration_status !== 'active') {
+      if (!isPlatformIntegrationHealthy(integration)) {
         return {
           connected: false,
           reconnectRequired: true,
@@ -175,7 +177,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
           accountLogin: integration.platform_account_login,
           repositorySelection: integration.repository_access,
           installedAt: integration.installed_at,
-          instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
+          instanceUrl: parseGitLabWebhookMetadata({
+            gitlab_instance_url: integration.gitlab_instance_url,
+          }).instanceUrl,
         },
       };
     }),

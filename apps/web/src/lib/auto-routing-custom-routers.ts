@@ -516,6 +516,8 @@ function customRouterStatusContext(router: CustomRouterDefinition): CustomRouter
 
 type CustomRouterStatusSnapshot = {
   variants: Map<string, CustomRouterVariantStatus[]>;
+  // Only keys whose status entry carried `aliasTarget` (including explicit null) are stored.
+  aliasTargets: Map<string, string | null>;
   pausedBenchmark: CustomRouterStatusResponse['pausedBenchmark'];
   activeBenchmark: CustomRouterStatusResponse['activeBenchmark'];
 };
@@ -523,8 +525,15 @@ type CustomRouterStatusSnapshot = {
 function statusSnapshotFromResponse(
   response: CustomRouterStatusResponse
 ): CustomRouterStatusSnapshot {
+  const variants = new Map<string, CustomRouterVariantStatus[]>();
+  const aliasTargets = new Map<string, string | null>();
+  for (const entry of response.entries) {
+    variants.set(entry.key, entry.variants);
+    if (entry.aliasTarget !== undefined) aliasTargets.set(entry.key, entry.aliasTarget);
+  }
   return {
-    variants: new Map(response.entries.map(entry => [entry.key, entry.variants])),
+    variants,
+    aliasTargets,
     pausedBenchmark: response.pausedBenchmark,
     activeBenchmark: response.activeBenchmark,
   };
@@ -630,11 +639,13 @@ function toSummaryFromStatuses(
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.variants.get(key) ?? [];
+    const hasAliasTarget = statuses?.aliasTargets.has(key) ?? false;
     return {
       key,
       entry,
       needsClientEval: needsClientEval(clientEval.has(key), variants),
       variants,
+      ...(hasAliasTarget ? { aliasTarget: statuses?.aliasTargets.get(key) ?? null } : {}),
     };
   });
   return {

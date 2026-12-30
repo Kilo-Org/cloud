@@ -1,10 +1,12 @@
 import 'server-only';
+import { TRPCError } from '@trpc/server';
 import { type db } from '@kilocode/web-shared/lib/drizzle';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   getEnabledByokProviders,
   getModelUserByokProviders,
   type ByokOwner,
+  type DirectByokCatalogServing,
   type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
@@ -26,24 +28,48 @@ import {
   openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
   type OpenAiChatGptOwner,
+  type OpenAiChatGptStoredConnection,
+  type OpenAiChatGptStoredConnectionLoader,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { resolveClaudeBillingModel } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { resolveConnectionConnector } from '@kilocode/web-shared/lib/ai-gateway/connector';
 import {
   getGrantedClaudeBillingConnection,
   type ClaudeBillingOwner,
+  type GrantedClaudeBillingConnectionLoader,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import {
+  evaluateEffectiveModelAccessPolicy,
   getEffectiveModelDecision,
   resolveOrganizationMemberModelPolicy,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
+  getOrganizationGroupPolicyContext,
+  type OrganizationGroupPolicyContext,
+} from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
+import {
   isByokPrivateModelId,
   isByokPrivateProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import type { User } from '@kilocode/db/schema';
+
+/**
+ * Lazy, request-scoped loaders shared with a parallel model-admission check.
+ * Every loader is optional; callers that omit them keep the existing fresh
+ * primary reads.
+ */
+export type BalanceCheckSharedReads = {
+  loadPolicyContext?: () => Promise<OrganizationGroupPolicyContext>;
+  loadEnabledByokProviders?: (owner: ByokOwner) => Promise<EnabledByokProvider[]>;
+  loadDirectByokCatalogServing?: (
+    keys: readonly EnabledByokProvider[],
+    policy?: EffectiveOrganizationModelPolicy
+  ) => Promise<DirectByokCatalogServing>;
+  loadGrantedClaudeBillingConnection?: GrantedClaudeBillingConnectionLoader;
+  loadOpenAiChatGptStoredConnection?: OpenAiChatGptStoredConnectionLoader;
+};
 
 export type BalanceCheckModelEligibility = {
   isFree: boolean;
@@ -82,6 +108,7 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
   modelId: string;
   organizationId?: string;
   includeSharedServicesConnection?: boolean;
+  sharedReads?: BalanceCheckSharedReads;
 }): Promise<BalanceCheckModelEligibility> {
   const [eligibility] = await computeCloudAgentNextBalanceCheckEligibilities({
     fromDb: params.fromDb,
@@ -89,6 +116,7 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
     modelIds: [params.modelId],
     organizationId: params.organizationId,
     includeSharedServicesConnection: params.includeSharedServicesConnection,
+    sharedReads: params.sharedReads,
   });
   return eligibility;
 }
@@ -98,7 +126,10 @@ type OwnerBillingContext = {
   organizationId?: string;
   loadEnabledKeys: () => Promise<EnabledByokProvider[]>;
   loadMemberPolicy: (organizationId: string) => Promise<EffectiveOrganizationModelPolicy>;
-  loadDirectByokCatalogModelIds: () => Promise<ReadonlySet<string>>;
+  loadDirectByokCatalogModelIds: (
+    enabledKeys: readonly EnabledByokProvider[],
+    policy?: EffectiveOrganizationModelPolicy
+  ) => Promise<ReadonlySet<string>>;
   hasChatGptAvailableForModel: (modelId: string) => Promise<boolean>;
   resolveClaudeBillingForModel: (modelId: string) => Promise<ClaudeBillingModelEligibility>;
 };
@@ -113,38 +144,64 @@ function createOwnerBillingContext(params: {
   user: Pick<User, 'id'>;
   organizationId?: string;
   includeSharedServicesConnection?: boolean;
+  sharedReads?: BalanceCheckSharedReads;
 }): OwnerBillingContext {
-  const { fromDb, user, organizationId, includeSharedServicesConnection } = params;
+  const { fromDb, user, organizationId, includeSharedServicesConnection, sharedReads } = params;
   const owner: ByokOwner = organizationId
     ? { type: 'organization', id: organizationId }
     : { type: 'user', id: user.id };
 
   let enabledKeys: Promise<EnabledByokProvider[]> | undefined;
-  const loadEnabledKeys = () => (enabledKeys ??= getEnabledByokProviders(fromDb, owner));
+  const loadEnabledKeys = () =>
+    (enabledKeys ??= sharedReads?.loadEnabledByokProviders
+      ? sharedReads.loadEnabledByokProviders(owner)
+      : getEnabledByokProviders(fromDb, owner));
 
   // Callers authorize organization access first, which also admits Kilo admins
   // and parent-organization owners who hold no membership row.
   let memberPolicy: Promise<EffectiveOrganizationModelPolicy> | undefined;
-  const loadMemberPolicy = (orgId: string) =>
-    (memberPolicy ??= resolveOrganizationMemberModelPolicy({
-      organizationId: orgId,
-      kiloUserId: user.id,
-      allowNonMember: true,
-      fromDb,
+  const loadMemberPolicy = (orgId: string) => {
+    if (memberPolicy) return memberPolicy;
+    if (!sharedReads?.loadPolicyContext) {
+      return (memberPolicy = resolveOrganizationMemberModelPolicy({
+        organizationId: orgId,
+        kiloUserId: user.id,
+        allowNonMember: true,
+        fromDb,
+      }));
+    }
+    const evaluate = evaluateEffectiveModelAccessPolicy;
+    return (memberPolicy = sharedReads.loadPolicyContext().then(evaluate, error => {
+      if (!(error instanceof TRPCError) || error.code !== 'UNAUTHORIZED') throw error;
+      return getOrganizationGroupPolicyContext({
+        organizationId: orgId,
+        subject: { type: 'member', kiloUserId: user.id, allowNonMember: true },
+        fromDb,
+      }).then(evaluate);
     }));
+  };
 
   let directByokCatalogModelIds: Promise<ReadonlySet<string>> | undefined;
-  const loadDirectByokCatalogModelIds = () => {
-    directByokCatalogModelIds ??= (async () => {
-      if (organizationId) {
-        return getAllowedDirectByokCatalogModelIds(
-          organizationId,
-          await loadMemberPolicy(organizationId)
-        );
-      }
-      return getDirectByokCatalogModelIds(owner);
-    })();
-    return directByokCatalogModelIds;
+  const loadDirectByokCatalogModelIds = (
+    enabled: readonly EnabledByokProvider[],
+    policy?: EffectiveOrganizationModelPolicy
+  ) => {
+    if (directByokCatalogModelIds) return directByokCatalogModelIds;
+    if (sharedReads?.loadDirectByokCatalogServing) {
+      const loadServing = sharedReads.loadDirectByokCatalogServing.bind(sharedReads);
+      const serving =
+        organizationId && !policy
+          ? loadMemberPolicy(organizationId).then(resolved => loadServing(enabled, resolved))
+          : loadServing(enabled, policy);
+      return (directByokCatalogModelIds = serving.then(result => new Set(result.keys())));
+    }
+    if (organizationId) {
+      const resolvedPolicy = policy ? Promise.resolve(policy) : loadMemberPolicy(organizationId);
+      return (directByokCatalogModelIds = resolvedPolicy.then(resolved =>
+        getAllowedDirectByokCatalogModelIds(organizationId, resolved)
+      ));
+    }
+    return (directByokCatalogModelIds = getDirectByokCatalogModelIds(owner));
   };
 
   const chatGptOwnerAvailability = new Map<string, Promise<boolean>>();
@@ -155,8 +212,23 @@ function createOwnerBillingContext(params: {
       available = (async () => {
         // A payload the KMS service cannot open counts as no usable connection, so the
         // ordinary balance check applies. A database failure still propagates.
-        const stored = await getOpenAiChatGptStoredConnection(chatGptOwner).catch(
-          (error: unknown) => {
+        let stored: OpenAiChatGptStoredConnection | null;
+        if (sharedReads?.loadOpenAiChatGptStoredConnection) {
+          const read = await sharedReads.loadOpenAiChatGptStoredConnection(chatGptOwner);
+          if (read && 'kind' in read) {
+            if (read.kind === 'unreadable') {
+              console.warn(
+                '[openai-chatgpt] balance check skips an unreadable stored connection: %s (%s)',
+                read.causeName,
+                key
+              );
+            }
+            stored = null;
+          } else {
+            stored = read;
+          }
+        } else {
+          stored = await getOpenAiChatGptStoredConnection(chatGptOwner).catch((error: unknown) => {
             if (!(error instanceof CredentialKmsError)) throw error;
             console.warn(
               '[openai-chatgpt] balance check skips an unreadable stored connection: %s (%s)',
@@ -164,8 +236,8 @@ function createOwnerBillingContext(params: {
               key
             );
             return null;
-          }
-        );
+          });
+        }
         if (!stored?.isEnabled || stored.connection.status !== 'connected') return false;
         // The shared row bills the organization only while the person who connected
         // it is usable. A row that records no connector still counts.
@@ -200,7 +272,9 @@ function createOwnerBillingContext(params: {
   let claudeOwnerEligibility: Promise<ClaudeBillingModelEligibility> | undefined;
   const loadClaudeOwnerEligibility = () =>
     (claudeOwnerEligibility ??= (async (): Promise<ClaudeBillingModelEligibility> => {
-      const granted = await getGrantedClaudeBillingConnection(claudeOwner, fromDb);
+      const granted = sharedReads?.loadGrantedClaudeBillingConnection
+        ? await sharedReads.loadGrantedClaudeBillingConnection(claudeOwner)
+        : await getGrantedClaudeBillingConnection(claudeOwner, fromDb);
       if (!granted) return 'none';
       const row = granted.connection;
       if (row.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
@@ -240,6 +314,7 @@ export async function computeCloudAgentNextBalanceCheckEligibilities(params: {
   modelIds: readonly string[];
   organizationId?: string;
   includeSharedServicesConnection?: boolean;
+  sharedReads?: BalanceCheckSharedReads;
 }): Promise<BalanceCheckModelEligibility[]> {
   const uniqueModelIds = [...new Set(params.modelIds)];
   if (uniqueModelIds.length === 0) return [];
@@ -316,6 +391,7 @@ async function computePaidEligibility(
         enabledKeys,
         enabledProviderIds: enabled,
         modelId,
+        policy,
       }));
     hasUserByokAvailable = hasUserByokAvailable || hasDirectByok;
   }
@@ -353,6 +429,7 @@ async function hasDirectByokForModel(params: {
   enabledKeys: readonly EnabledByokProvider[];
   enabledProviderIds: ReadonlySet<string>;
   modelId: string;
+  policy?: EffectiveOrganizationModelPolicy;
 }): Promise<boolean> {
   const modelId = params.modelId.toLowerCase();
   const { context } = params;
@@ -388,7 +465,10 @@ async function hasDirectByokForModel(params: {
   if (!catalogModeCapable) {
     return false;
   }
-  const catalogModelIds = await context.loadDirectByokCatalogModelIds();
+  const catalogModelIds = await context.loadDirectByokCatalogModelIds(
+    params.enabledKeys,
+    params.policy
+  );
   return catalogModelIds.has(modelId);
 }
 

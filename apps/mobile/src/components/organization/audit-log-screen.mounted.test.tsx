@@ -27,6 +27,7 @@ import { i18n } from '@/i18n';
 // above; the screen reaches this adapter through `use-manual-refresh`, and
 // importing the mocked module here is how the test reads its spy.
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { formatDate } from '@/lib/format';
 import { auditEntryDetail } from './audit-log-detail';
 import { type AuditLogFilters, auditLogFiltersToInput } from '@/lib/organization/audit-log-filters';
 import { OrganizationAuditLogScreen } from './audit-log-screen';
@@ -934,6 +935,9 @@ describe('OrganizationAuditLogScreen filters', () => {
     pageHook.entries = entries(2);
     const { renderer, unmount } = await mount();
     await openSheet(renderer);
+    expect(
+      renderer.root.findByType('SheetScrollView').props.automaticallyAdjustKeyboardInsets
+    ).toBe(true);
 
     const actions = renderer.root.findAllByType('ChoiceRow');
     expect(actions.length).toBeGreaterThan(0);
@@ -951,6 +955,8 @@ describe('OrganizationAuditLogScreen filters', () => {
       (settingsAction.props.onPress as () => void)();
     });
     const emailInput = renderer.root.findByType('Input');
+    expect(emailInput.props.value).toBeUndefined();
+    expect(emailInput.props.defaultValue).toBe('');
     await act(() => {
       (emailInput.props.onChangeText as (value: string) => void)(' owner@example.com ');
     });
@@ -1009,6 +1015,9 @@ describe('OrganizationAuditLogScreen filters', () => {
     });
 
     const startButton = nodeByTestId(renderer, 'audit-log-filter-start-date');
+    expect(startButton.props.accessibilityLabel).toContain(
+      i18n.t('organization.auditLog.filters.anyDate')
+    );
     await act(() => {
       (startButton.props.onPress as () => void)();
     });
@@ -1017,18 +1026,27 @@ describe('OrganizationAuditLogScreen filters', () => {
     await act(() => {
       (startPicker.props.onValueChange as (event: unknown, date: Date) => void)({}, startDate);
     });
+    expect(
+      nodeByTestId(renderer, 'audit-log-filter-start-date').props.accessibilityLabel
+    ).toContain(
+      formatDate(startDate, i18n.language, { year: 'numeric', month: 'short', day: 'numeric' })
+    );
 
     const endButton = nodeByTestId(renderer, 'audit-log-filter-end-date');
+    expect(endButton.props.accessibilityLabel).toContain(
+      i18n.t('organization.auditLog.filters.anyDate')
+    );
     await act(() => {
       (endButton.props.onPress as () => void)();
     });
     const endPicker = renderer.root.findByType('NativeDateTimePicker');
+    const endDate = new Date(2026, 0, 9, 12);
     await act(() => {
-      (endPicker.props.onValueChange as (event: unknown, date: Date) => void)(
-        {},
-        new Date(2026, 0, 9, 12)
-      );
+      (endPicker.props.onValueChange as (event: unknown, date: Date) => void)({}, endDate);
     });
+    expect(nodeByTestId(renderer, 'audit-log-filter-end-date').props.accessibilityLabel).toContain(
+      formatDate(endDate, i18n.language, { year: 'numeric', month: 'short', day: 'numeric' })
+    );
     expect(renderer.root.findByType('SheetHeader').props.doneDisabled).toBe(true);
     expect(
       renderer.root
@@ -1097,11 +1115,16 @@ describe('OrganizationAuditLogScreen filters', () => {
     });
     expect(pageHook.filters?.action).toEqual(['organization.settings.change']);
     await openSheet(renderer);
+    const emailInput = renderer.root.findByType('Input');
+    await act(() => {
+      (emailInput.props.onChangeText as (value: string) => void)('owner@example.com');
+    });
     const clearInSheet = nodeByTestId(renderer, 'audit-log-filter-clear-all');
     await act(() => {
       (clearInSheet.props.onPress as () => void)();
     });
     expect(pageHook.filters?.action).toEqual([]);
+    expect(renderer.root.findByType('Input').props.defaultValue).toBe('');
     unmount();
   });
 });

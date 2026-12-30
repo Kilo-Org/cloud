@@ -15,8 +15,8 @@ import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { FilterChip } from '@/components/ui/filter-chip';
+import { FormField } from '@/components/ui/form-field';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
-import { Input } from '@/components/ui/input';
 import { RowGroup, RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { SearchField } from '@/components/ui/search-field';
 import { Sheet } from '@/components/ui/sheet';
@@ -59,6 +59,7 @@ export function AuditLogFilterSheetView({
   const [draft, setDraft] = useState<AuditLogFilterDraft>(() => filtersToDraft(filters));
   const [actionSearch, setActionSearch] = useState('');
   const [activePicker, setActivePicker] = useState<'start' | 'end' | null>(null);
+  const [formEpoch, setFormEpoch] = useState(0);
   const wasVisible = useRef(visible);
 
   useEffect(() => {
@@ -66,6 +67,7 @@ export function AuditLogFilterSheetView({
       setDraft(filtersToDraft(filters));
       setActionSearch('');
       setActivePicker(null);
+      setFormEpoch(current => current + 1);
     }
     wasVisible.current = visible;
   }, [visible, filters]);
@@ -126,8 +128,20 @@ export function AuditLogFilterSheetView({
     setDraft(filtersToDraft(EMPTY_AUDIT_LOG_FILTERS));
     setActionSearch('');
     setActivePicker(null);
+    setFormEpoch(current => current + 1);
     onClearAll();
   };
+
+  const startDateValue =
+    draft.customStartDate === undefined
+      ? t('organization.auditLog.filters.anyDate')
+      : formatDate(draft.customStartDate, i18n.language, DATE_OPTIONS);
+  const endDateValue =
+    draft.customEndDate === undefined
+      ? t('organization.auditLog.filters.anyDate')
+      : formatDate(draft.customEndDate, i18n.language, DATE_OPTIONS);
+  const startDateAccessibilityLabel = `${t('organization.auditLog.filters.startDate')}, ${startDateValue}`;
+  const endDateAccessibilityLabel = `${t('organization.auditLog.filters.endDate')}, ${endDateValue}`;
 
   return (
     <Sheet
@@ -153,6 +167,7 @@ export function AuditLogFilterSheetView({
       <SheetScrollView
         className="flex-1 bg-card"
         contentContainerClassName={SCREEN_BODY_CLASS}
+        automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
       >
         <View className="gap-2">
@@ -193,22 +208,21 @@ export function AuditLogFilterSheetView({
         </View>
 
         <View className="gap-2">
-          <FormFieldLabel label={t('organization.auditLog.filters.actorEmailLabel')} />
-          <Input
-            value={draft.actorEmail}
+          <FormField
+            key={formEpoch}
+            label={t('organization.auditLog.filters.actorEmailLabel')}
+            defaultValue={draft.actorEmail}
             autoCapitalize="none"
             autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
             keyboardType="email-address"
             placeholder={t('login.emailAddress')}
-            accessibilityLabel={t('organization.auditLog.filters.actorEmailLabel')}
             className="rounded-md border border-input bg-background text-sm text-foreground"
+            error={
+              draftError === 'actorEmail' ? t('organization.inviteMember.emailError') : undefined
+            }
             onChangeText={value => {
               setDraft(current => ({ ...current, actorEmail: value }));
             }}
-          />
-          <AccessibleStatus
-            message={draftError === 'actorEmail' ? t('organization.inviteMember.emailError') : null}
-            className="text-sm"
           />
         </View>
 
@@ -249,17 +263,13 @@ export function AuditLogFilterSheetView({
                 <FormFieldLabel label={t('organization.auditLog.filters.startDate')} />
                 <Button
                   variant="outline"
-                  accessibilityLabel={t('organization.auditLog.filters.startDate')}
+                  accessibilityLabel={startDateAccessibilityLabel}
                   testID="audit-log-filter-start-date"
                   onPress={() => {
                     setActivePicker(current => (current === 'start' ? null : 'start'));
                   }}
                 >
-                  <Text>
-                    {draft.customStartDate === undefined
-                      ? t('organization.auditLog.filters.anyDate')
-                      : formatDate(draft.customStartDate, i18n.language, DATE_OPTIONS)}
-                  </Text>
+                  <Text>{startDateValue}</Text>
                 </Button>
                 {activePicker === 'start' ? (
                   <>
@@ -294,17 +304,13 @@ export function AuditLogFilterSheetView({
                 <FormFieldLabel label={t('organization.auditLog.filters.endDate')} />
                 <Button
                   variant="outline"
-                  accessibilityLabel={t('organization.auditLog.filters.endDate')}
+                  accessibilityLabel={endDateAccessibilityLabel}
                   testID="audit-log-filter-end-date"
                   onPress={() => {
                     setActivePicker(current => (current === 'end' ? null : 'end'));
                   }}
                 >
-                  <Text>
-                    {draft.customEndDate === undefined
-                      ? t('organization.auditLog.filters.anyDate')
-                      : formatDate(draft.customEndDate, i18n.language, DATE_OPTIONS)}
-                  </Text>
+                  <Text>{endDateValue}</Text>
                 </Button>
                 {activePicker === 'end' ? (
                   <>

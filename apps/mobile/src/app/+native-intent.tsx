@@ -437,7 +437,7 @@ export function redirectSystemPath({
     // Dev-only organization audit log states
     // (`kiloapp:///dev/org-audit-log-fixture/<state>`).
     const orgAuditLogFixture =
-      /(?:^|\/)dev\/org-audit-log-fixture\/(loading|empty|empty-filtered|error|happy|sheet)\/?$/.exec(
+      /(?:^|\/)dev\/org-audit-log-fixture\/(loading|empty|empty-filtered|error|happy|sheet|sheet-custom)\/?$/.exec(
         path
       );
     if (orgAuditLogFixture) {

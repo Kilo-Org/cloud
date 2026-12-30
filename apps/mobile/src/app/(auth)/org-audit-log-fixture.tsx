@@ -12,7 +12,15 @@ import {
 } from '@/lib/organization/audit-log-filters';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 
-const FIXTURE_STATES = ['loading', 'empty', 'empty-filtered', 'error', 'happy', 'sheet'] as const;
+const FIXTURE_STATES = [
+  'loading',
+  'empty',
+  'empty-filtered',
+  'error',
+  'happy',
+  'sheet',
+  'sheet-custom',
+] as const;
 type OrgAuditLogFixtureState = (typeof FIXTURE_STATES)[number];
 
 function fixtureState(value: string | undefined): OrgAuditLogFixtureState {
@@ -70,6 +78,13 @@ const SHEET_FILTERED = normalizeAuditLogFilters({
   timeRange: 'all',
 });
 
+const SHEET_CUSTOM_FILTERED = normalizeAuditLogFilters({
+  action: ['organization.settings.change'],
+  actorEmail: 'owner@example.com',
+  timeRange: 'custom',
+  startTime: '2026-01-01T12:00:00.000Z',
+});
+
 /**
  * Development-only route for the design gate: the audit log's loading, empty,
  * filtered-empty, error, happy and open filter-sheet states without a backend.
@@ -92,6 +107,8 @@ export default function OrgAuditLogFixtureRoute() {
     filters = FILTERED;
   } else if (active === 'sheet') {
     filters = SHEET_FILTERED;
+  } else if (active === 'sheet-custom') {
+    filters = SHEET_CUSTOM_FILTERED;
   }
 
   return (
@@ -111,7 +128,7 @@ export default function OrgAuditLogFixtureRoute() {
         onRefresh={() => undefined}
         onRetry={() => undefined}
         onLoadMore={() => undefined}
-        initialSheetOpen={active === 'sheet'}
+        initialSheetOpen={active === 'sheet' || active === 'sheet-custom'}
       />
     </View>
   );

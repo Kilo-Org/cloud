@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "cancelDialogTitle": "Ghairi {{plan}}?",
+    "cancelDialogMessage": "Usajili wako wa {{plan}} unabaki hai hadi {{date}}. Wakati huo, malipo yanasimama, Kilo hufuta ufunguo wa {{provider}} uliosakinishwa ikiwa hujauibadilisha, na kubatilisha kitambulisho kilichotolewa kwa usajili huu.",
+    "cancelAtPeriodEnd": "Ghairi mwishoni mwa kipindi",
+    "keepSubscription": "Endeleza usajili",
+    "cancelled": "Usajili wa Mpango wa Uandishi wa Programu utaghairiwa mwishoni mwa kipindi",
+    "detailEmptyTitle": "Usajili haukupatikana",
+    "detailEmptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
   },
   "ssh": {
     "title": "SSH",

@@ -1,3 +1,4 @@
+import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
 import {
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocationRequest,
@@ -67,7 +68,7 @@ export function toSelectableAllocation(value: string | null): SelectableSandboxA
 }
 
 export function repositoryRowKey(fullName: string, platform: string): string {
-  return `${platform}:${fullName.trim().toLowerCase()}`;
+  return `${platform}:${canonicalRepoFullName(fullName)}`;
 }
 
 export function splitRepositoryName(fullName: string): { owner: string; name: string } {

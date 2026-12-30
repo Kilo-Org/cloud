@@ -1,11 +1,14 @@
 import { z } from 'zod';
-import type {
-  HostedGitHubRepositoryIdentity,
-  HostedGitHubRepositoryScope,
-  ListHostedWorkspaceGitHubRepositoriesParams,
-  ListHostedWorkspaceGitHubRepositoriesResult,
-  ResolveHostedWorkspaceGitHubRepositoriesParams,
-  ResolveHostedWorkspaceGitHubRepositoriesResult,
+import {
+  hostedGitHubRepositoryFullNameSchema,
+  hostedGitHubRepositoryIdentitySchema,
+  hostedGitHubRepositoryScopeSchema,
+  type HostedGitHubRepositoryIdentity,
+  type HostedGitHubRepositoryScope,
+  type ListHostedWorkspaceGitHubRepositoriesParams,
+  type ListHostedWorkspaceGitHubRepositoriesResult,
+  type ResolveHostedWorkspaceGitHubRepositoriesParams,
+  type ResolveHostedWorkspaceGitHubRepositoriesResult,
 } from '@kilocode/worker-utils/github-authorization';
 import { GitHubTokenGenerationError, type GitHubTokenService } from './github-token-service.js';
 import type { GitHubEgressRoutes } from './github-egress.js';
@@ -19,19 +22,12 @@ const PAGE_SIZE = 100;
 const MAX_PAGE = 100;
 const MAX_PAGE_BYTES = 1024 * 1024;
 export const HOSTED_GITHUB_REQUEST_TIMEOUT_MS = 4_000;
-const fullNameSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/);
-const repositoryIdSchema = z.int().positive();
+const repositoryIdSchema = hostedGitHubRepositoryIdentitySchema.shape.id;
 const pageSchema = z.int().min(1).max(MAX_PAGE);
 const additionalIdsSchema = z.array(repositoryIdSchema).max(5);
-const scopeSchema: z.ZodType<HostedGitHubRepositoryScope> = z.object({
-  userId: z.string().min(1),
-  organizationId: z.uuid(),
-  integrationId: z.uuid(),
-  primaryRepo: fullNameSchema,
-});
 const repositorySchema = z.object({
   id: repositoryIdSchema,
-  full_name: fullNameSchema,
+  full_name: hostedGitHubRepositoryFullNameSchema,
   private: z.boolean(),
   archived: z.boolean(),
   disabled: z.boolean(),
@@ -86,7 +82,7 @@ export class HostedWorkspaceGitHubRepositories {
   async list(
     params: ListHostedWorkspaceGitHubRepositoriesParams
   ): Promise<ListHostedWorkspaceGitHubRepositoriesResult> {
-    const scope = scopeSchema.safeParse(params);
+    const scope = hostedGitHubRepositoryScopeSchema.safeParse(params);
     if (!scope.success) return unavailable('access_denied');
     const page = pageSchema.safeParse(params.page);
     if (!page.success) return unavailable('repository_unavailable');
@@ -143,7 +139,7 @@ export class HostedWorkspaceGitHubRepositories {
   async resolve(
     params: ResolveHostedWorkspaceGitHubRepositoriesParams
   ): Promise<ResolveHostedWorkspaceGitHubRepositoriesResult> {
-    const scope = scopeSchema.safeParse(params);
+    const scope = hostedGitHubRepositoryScopeSchema.safeParse(params);
     if (!scope.success) return unavailable('access_denied');
     const ids = additionalIdsSchema.safeParse(params.additionalRepositoryIds);
     if (!ids.success || new Set(ids.data).size !== ids.data.length) {

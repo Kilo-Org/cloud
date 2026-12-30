@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { ReviewRepositoryAssignments } from './ReviewRepositoryAssignments';
+import { getGitHubAppInstallationErrorMessage } from './github-app-outcome';
 
 let mockRole: 'workflow' | 'agent_only' | null | undefined = 'workflow';
 let mockStatus = 'connected';
@@ -282,6 +283,22 @@ test('disconnected agent access is not represented as currently available', () =
   expect(html).toContain('Disconnected from this Kilo organization');
   expect(html).toContain('access is unavailable until fresh verification');
   expect(html).not.toContain('github-model-selector');
+});
+
+test.each([
+  ['claimed_by_other_owner', 'installation_already_claimed'],
+  ['shared_installation_disabled', 'shared_installation_disabled'],
+  ['incompatible_workflow', 'incompatible_workflow'],
+])('uses canonical installation error copy for %s', (connectionError, canonicalCode) => {
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  mockSearchParams = new URLSearchParams({ github_connection_error: connectionError });
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  const canonicalMessage = getGitHubAppInstallationErrorMessage(canonicalCode);
+  expect(canonicalMessage).toBeDefined();
+  expect(html).toContain(canonicalMessage!);
 });
 
 test('tells a user that organization SSO sign-in is required instead of asking for a retry', () => {

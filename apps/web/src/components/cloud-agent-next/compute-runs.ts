@@ -1,3 +1,6 @@
+import { isComputeRunActive } from '@kilocode/app-shared/cloud-agent';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
+
 import { SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE } from './sandbox-descriptor';
 
 export type ComputeRunTime = {
@@ -22,7 +25,7 @@ export function formatComputeDuration(seconds: number): string {
 /** Omits the date for runs that happened entirely on the current day. */
 export function formatComputeRunTime(run: ComputeRunTime, now: Date, timeZone?: string): string {
   const start = new Date(run.startedAt);
-  const end = run.running || run.stoppedAt === null ? null : new Date(run.stoppedAt);
+  const end = isComputeRunActive(run) ? null : parseTimestamp(run.stoppedAt);
   const day = new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeZone });
   const today = day.format(now);
   const onlyToday = day.format(start) === today && (end === null || day.format(end) === today);

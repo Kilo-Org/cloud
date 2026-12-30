@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
-import { downloadKFactoryDocumentRevisionForOwner } from '@/lib/kfactory/runtime';
+import {
+  downloadKFactoryDocumentRevisionForOwner,
+  getKFactoryDocumentRevisionDownloadMetadataForOwner,
+} from '@/lib/kfactory/runtime';
 
 const TaskId = z.uuid();
 const DocumentId = z.uuid();
@@ -39,17 +42,16 @@ export async function HEAD(
   }
 
   try {
-    const download = await downloadKFactoryDocumentRevisionForOwner(
+    const metadata = await getKFactoryDocumentRevisionDownloadMetadataForOwner(
       admission.ownerId,
       taskId.data,
       documentId.data,
       revisionId.data
     );
-    if (!download) return new Response(null, { status: 404, headers: noStore });
-    await download.stream.cancel();
+    if (!metadata) return new Response(null, { status: 404, headers: noStore });
     return new Response(null, {
       status: 200,
-      headers: downloadHeaders(download.mediaType, download.fileName),
+      headers: downloadHeaders(metadata.mediaType, metadata.fileName),
     });
   } catch {
     console.warn('KFactory document download unavailable');

@@ -559,6 +559,23 @@ describe('completed read display cache', () => {
     expect(reads.count).toBe(cachedBefore);
   });
 
+  it('prunes expired cache entries when caching a distinct part', () => {
+    const reads = { count: 0 };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const parts = Array.from({ length: READ_DISPLAY_CACHE_MAX_ENTRIES }, () =>
+      makeCountingPart(reads, validDisplay)
+    );
+    for (const part of parts) {
+      resolveReadCodeBody(part);
+    }
+
+    now.mockReturnValue(1_000 + READ_DISPLAY_CACHE_TTL_MS);
+    const deleteSpy = vi.spyOn(WeakMap.prototype, 'delete');
+    const fresh = makeCountingPart(reads, validDisplay);
+    expect(resolveReadCodeBody(fresh)?.text).toBe('# Title');
+    expect(deleteSpy.mock.calls.length).toBeGreaterThanOrEqual(READ_DISPLAY_CACHE_MAX_ENTRIES);
+  });
+
   it('expires an entry after the TTL', () => {
     const reads = { count: 0 };
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);

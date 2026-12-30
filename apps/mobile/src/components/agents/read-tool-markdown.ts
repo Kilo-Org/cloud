@@ -204,38 +204,67 @@ export const READ_DISPLAY_CACHE_TTL_MS = 30_000;
 type ReadDisplayCacheEntry = {
   display: ReadFileDisplay | undefined;
   createdAt: number;
+  node: ReadDisplayRecencyNode;
+};
+
+type ReadDisplayRecencyNode = {
+  createdAt: number;
   partRef: WeakRef<ToolPart>;
 };
 
 let readDisplayCache = new WeakMap<ToolPart, ReadDisplayCacheEntry>();
-const readDisplayRecency: ReadDisplayCacheEntry[] = [];
+const readDisplayRecency: ReadDisplayRecencyNode[] = [];
 
-function removeFromRecency(entry: ReadDisplayCacheEntry): void {
-  const index = readDisplayRecency.indexOf(entry);
+function removeFromRecency(node: ReadDisplayRecencyNode): void {
+  const index = readDisplayRecency.indexOf(node);
   if (index !== -1) {
     readDisplayRecency.splice(index, 1);
+  }
+}
+
+function deleteCurrentCacheEntry(node: ReadDisplayRecencyNode): void {
+  const part = node.partRef.deref();
+  if (part && readDisplayCache.get(part)?.node === node) {
+    readDisplayCache.delete(part);
+  }
+}
+
+function pruneReadDisplayRecency(now: number): void {
+  for (let index = readDisplayRecency.length - 1; index >= 0; index -= 1) {
+    const node = readDisplayRecency[index];
+    if (node) {
+      const part = node.partRef.deref();
+      const expired = now - node.createdAt >= READ_DISPLAY_CACHE_TTL_MS;
+      if (!part || expired) {
+        deleteCurrentCacheEntry(node);
+        readDisplayRecency.splice(index, 1);
+      }
+    }
   }
 }
 
 function cacheReadDisplay(part: ToolPart, display: ReadFileDisplay | undefined): void {
   const existing = readDisplayCache.get(part);
   if (existing) {
-    removeFromRecency(existing);
+    removeFromRecency(existing.node);
   }
-  const entry: ReadDisplayCacheEntry = {
-    display,
-    createdAt: Date.now(),
+  const now = Date.now();
+  pruneReadDisplayRecency(now);
+  const node: ReadDisplayRecencyNode = {
+    createdAt: now,
     partRef: new WeakRef(part),
   };
+  const entry: ReadDisplayCacheEntry = {
+    display,
+    createdAt: now,
+    node,
+  };
   readDisplayCache.set(part, entry);
-  readDisplayRecency.push(entry);
+  readDisplayRecency.push(node);
   while (readDisplayRecency.length > READ_DISPLAY_CACHE_MAX_ENTRIES) {
     const oldest = readDisplayRecency.shift();
     if (oldest) {
-      const oldestPart = oldest.partRef.deref();
-      if (oldestPart && readDisplayCache.get(oldestPart) === oldest) {
-        readDisplayCache.delete(oldestPart);
-      }
+      deleteCurrentCacheEntry(oldest);
     }
   }
 }
@@ -255,12 +284,12 @@ function resolveReadDisplay(part: ToolPart): ReadFileDisplay | undefined {
   if (cached) {
     const now = Date.now();
     if (now - cached.createdAt < READ_DISPLAY_CACHE_TTL_MS) {
-      removeFromRecency(cached);
-      readDisplayRecency.push(cached);
+      removeFromRecency(cached.node);
+      readDisplayRecency.push(cached.node);
       return cached.display;
     }
     readDisplayCache.delete(part);
-    removeFromRecency(cached);
+    removeFromRecency(cached.node);
   }
   const display =
     parseReadFileDisplay(part.state.metadata) ?? parseReadOutputFallback(part.state.output);

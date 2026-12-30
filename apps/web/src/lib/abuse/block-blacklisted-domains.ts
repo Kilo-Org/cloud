@@ -54,7 +54,8 @@ export function emailDomainMatchesBlacklist(
  * lowercased stored domain against two deduplicated text[] parameters keeps the
  * bind count constant while matching exact entries, entries below the
  * registrable domain, and strict subdomain rows on label boundaries. Legacy
- * rows with a null `email_domain` stay eligible for the Node-side match.
+ * rows with a null `email_domain` and `.invalid` fallback rows stay eligible
+ * for the Node-side host match.
  */
 function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
   const candidateDomains = new Set<string>();
@@ -109,16 +110,18 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
       UNION
       SELECT dd.email_domain
       FROM distinct_domains dd
-      CROSS JOIN LATERAL generate_series(1, length(lower(dd.email_domain))) AS positions(position)
       JOIN suffix_domains suffix
-        ON substr(lower(dd.email_domain), positions.position + 1) = suffix.domain
-      WHERE substr(lower(dd.email_domain), positions.position, 1) = '.'
+        ON right(lower(dd.email_domain), length(suffix.domain) + 1) = '.' || suffix.domain
     ) AS matched
   )::text[]`;
 
   return (
     or(
       sql`${kilocode_users.email_domain} = ANY(${matchedDomainsSql})`,
+      // `extractEmailDomain` stores unresolved hosts as `<host>.invalid`. The
+      // host can still fall under a resolvable blacklist entry, so admit these
+      // fallback rows for the Node-side host match.
+      sql`lower(${kilocode_users.email_domain}) LIKE '%.invalid'`,
       isNull(kilocode_users.email_domain)
     ) ?? sql`false`
   );

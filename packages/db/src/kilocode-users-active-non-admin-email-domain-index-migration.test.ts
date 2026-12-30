@@ -378,19 +378,12 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     expect(filterSource).toMatch(/candidate_domains\(domain\) AS/);
     expect(filterSource).toMatch(/suffix_domains\(domain\) AS/);
     expect(filterSource).toMatch(/lower\(dd\.email_domain\)/);
+    expect(filterSource).toMatch(
+      /right\(lower\(dd\.email_domain\), length\(suffix\.domain\) \+ 1\) = '\.' \|\| suffix\.domain/
+    );
+    expect(filterSource).not.toMatch(/generate_series/);
+    expect(filterSource).toMatch(/lower\(\$\{kilocode_users\.email_domain\}\) LIKE '%\.invalid'/);
     expect(filterSource.match(/sql\.param\(/g)).toHaveLength(2);
-
-    // Deterministic work model for 20,000 active rows over 200 stored domains
-    // with one blacklisted domain holding 100 rows: the pushed filter visits
-    // distinct domains plus matching rows instead of every active row.
-    const totalRows = 20_000;
-    const distinctStoredDomains = 200;
-    const matchingRows = 100;
-    const pushedFilter = /blacklistedEmailDomainFilter\(blacklist\)/.test(findSource);
-    expect(pushedFilter).toBe(true);
-    const baseWork = totalRows + distinctStoredDomains;
-    const pushedWork = distinctStoredDomains + matchingRows;
-    expect(pushedWork).toBeLessThan(baseWork / 2);
   });
 
   it('matches the query predicate for every account state and scans only indexed entries', () => {

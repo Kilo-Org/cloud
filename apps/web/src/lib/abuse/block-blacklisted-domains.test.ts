@@ -139,6 +139,22 @@ describe('findBlacklistedEmailHosts', () => {
     expect(await unblockedMatches(['localhost'])).toContain(invalidFallback.id);
   });
 
+  it('matches invalid fallback rows under a resolvable blacklist parent', async () => {
+    const fallback = await insertTestUser({
+      google_user_email: 'user@sub.example.com',
+      email_domain: 'sub.example.com.invalid',
+    });
+    const other = await insertTestUser({
+      google_user_email: 'user@example.org',
+      email_domain: 'example.org',
+    });
+
+    const matches = await unblockedMatches(['example.com']);
+
+    expect(matches).toContain(fallback.id);
+    expect(matches).not.toContain(other.id);
+  });
+
   it('does not widen a subdomain blacklist entry to unrelated sibling subdomains', async () => {
     const unrelated = await insertTestUser({
       google_user_email: 'a@evil.example.com',

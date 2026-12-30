@@ -255,7 +255,7 @@ beforeEach(() => {
   // have narrowed this one to the missing-permission branch.
   mockHasSecurityReviewPermissions.mockImplementation(() => true);
   mockGetSecurityAgentConfigWithStatus.mockResolvedValue(null);
-  mockGetRemediationAttemptHistory.mockResolvedValue([]);
+  mockGetRemediationAttemptHistory.mockResolvedValue({ attempts: [], hasMore: false });
   mockEnqueueBacklogFindings.mockResolvedValue(0);
   mockSaveSecurityAgentConfigWithRevision.mockResolvedValue({ newRevision: 1 });
   mockCheckDependabotAlertsAvailability.mockResolvedValue([]);
@@ -1549,7 +1549,57 @@ describe('getAnalysis remediation timeline', () => {
       findingState: { status: 'open' },
       status: 'completed',
       remediationAttempts: [],
+      remediationAttemptsHasMore: false,
     });
+  });
+
+  it('returns remediation history truncation metadata', async () => {
+    mockGetRemediationAttemptHistory.mockResolvedValue({
+      attempts: [{ id: 'attempt-1' }],
+      hasMore: true,
+    });
+
+    const result = await createHandlers().getAnalysis.handler({
+      ctx: context,
+      input: { findingId },
+    });
+
+    expect(result).toMatchObject({
+      remediationAttempts: [{ id: 'attempt-1' }],
+      remediationAttemptsHasMore: true,
+    });
+  });
+
+  it('selects the deterministic boundary when occurred_at and created_at tie', async () => {
+    const effectiveAt = '2026-04-29 03:00:00.000+00';
+    await db.insert(security_audit_log).values(
+      Array.from({ length: 105 }, (_, index) => ({
+        id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+        owned_by_organization_id: orgId,
+        owned_by_user_id: null,
+        action:
+          index % 2 === 0
+            ? SecurityAuditLogAction.RemediationQueued
+            : SecurityAuditLogAction.RemediationFailed,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: effectiveAt,
+        created_at: effectiveAt,
+      }))
+    );
+
+    const result = await createHandlers().getAnalysis.handler({
+      ctx: context,
+      input: { findingId },
+    });
+
+    expect(result.remediationTimeline).toHaveLength(100);
+    const expectedActions = Array.from({ length: 100 }, (_, offset) => {
+      const index = offset + 5;
+      return index % 2 === 0 ? 'security.remediation.queued' : 'security.remediation.failed';
+    });
+    expect(result.remediationTimeline.map(event => event.action)).toEqual(expectedActions);
   });
 });
 

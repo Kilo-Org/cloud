@@ -955,7 +955,7 @@ async function getRemediationTimeline(findingId: string): Promise<RemediationTim
         inArray(security_audit_log.action, [...REMEDIATION_TIMELINE_ACTIONS])
       )
     )
-    .orderBy(desc(effectiveAt))
+    .orderBy(desc(effectiveAt), desc(security_audit_log.created_at), desc(security_audit_log.id))
     .limit(REMEDIATION_TIMELINE_LIMIT);
 
   return rows.reverse().map(row => ({
@@ -2337,7 +2337,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         }
 
         const owner = deps.resolveOwner(ctx, input);
-        const [configWithStatus, integration, remediationAttempts, remediationTimeline] =
+        const [configWithStatus, integration, remediationAttemptHistory, remediationTimeline] =
           await Promise.all([
             getSecurityAgentConfigWithStatus(owner),
             deps.getIntegration(ctx, input),
@@ -2369,7 +2369,8 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           cliSessionId: finding.cli_session_id,
           remediationSummary: decoratedFinding.remediationSummary ?? null,
           remediationCapability: decoratedFinding.remediationCapability,
-          remediationAttempts,
+          remediationAttempts: remediationAttemptHistory.attempts,
+          remediationAttemptsHasMore: remediationAttemptHistory.hasMore,
           remediationTimeline,
         };
       },

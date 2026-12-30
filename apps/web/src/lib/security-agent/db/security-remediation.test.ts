@@ -315,21 +315,34 @@ describe('getLatestRemediationSummaries', () => {
 });
 
 describe('getRemediationAttemptHistory', () => {
-  it('bounds the descending history to the most recent 50 attempts', async () => {
+  it('bounds the descending history to the most recent 50 attempts and reports truncation', async () => {
     const limits: unknown[] = [];
     mockSelect.mockReturnValue(
       createSelectChain([makeAttemptRow()], undefined, value => limits.push(value))
     );
 
-    await getRemediationAttemptHistory('finding-1');
+    const history = await getRemediationAttemptHistory('finding-1');
 
-    expect(limits).toEqual([50]);
+    expect(limits).toEqual([51]);
+    expect(history).toMatchObject({ hasMore: false });
+    expect(history.attempts).toHaveLength(1);
+  });
+
+  it('returns only 50 attempts and marks hasMore when an attempt beyond the limit exists', async () => {
+    mockSelect.mockReturnValue(
+      createSelectChain(Array.from({ length: 51 }, () => makeAttemptRow()))
+    );
+
+    const history = await getRemediationAttemptHistory('finding-1');
+
+    expect(history.attempts).toHaveLength(50);
+    expect(history.hasMore).toBe(true);
   });
 
   it('selects only the columns consumed by serialization', async () => {
     mockSelect.mockReturnValue(createSelectChain([makeAttemptRow()]));
 
-    const attempts = await getRemediationAttemptHistory('finding-1');
+    const { attempts, hasMore } = await getRemediationAttemptHistory('finding-1');
 
     const selection = mockSelect.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(selection).not.toBe(security_remediation_attempts);
@@ -362,6 +375,7 @@ describe('getRemediationAttemptHistory', () => {
       'validation_evidence',
     ]);
     expect(attempts).toHaveLength(1);
+    expect(hasMore).toBe(false);
     expect(attempts[0]).toMatchObject({
       id: 'attempt-1',
       attemptNumber: 1,

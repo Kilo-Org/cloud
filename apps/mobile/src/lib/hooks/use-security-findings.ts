@@ -175,23 +175,29 @@ function findingStatusesMatch(left: FindingStatusSnapshot, right: FindingStatusS
   );
 }
 
-function shouldPollFindingStatusSnapshot(
-  snapshot: Pick<FindingStatusSnapshot, 'analysisStatus' | 'remediationStatus'> | undefined,
+function findingStatusPollInterval(
+  statusData: FindingStatusSnapshot[] | undefined,
   statusUpdatedAt: number | undefined,
   analysisUpdatedAt: number
-): boolean {
+): number | false {
   // Before the first status response the full analysis is the only signal that
-  // a run is active. A terminal snapshot stops the poll only when it is newer
-  // than the full analysis, so a cached terminal status cannot silence a new
-  // run that just made the analysis active again.
-  if (!snapshot) {
-    return true;
+  // a run is active. A terminal or empty response stops the poll only when it
+  // is newer than the full analysis, so a cached snapshot cannot silence a new
+  // run that just made the analysis active again. A timestamp tie counts as
+  // stale so polling waits for a response that is strictly newer.
+  if (statusData === undefined) {
+    return ANALYSIS_POLL_INTERVAL_MS;
   }
-  return (
+  const statusIsStale = (statusUpdatedAt ?? 0) <= analysisUpdatedAt;
+  const snapshot = statusData[0];
+  if (!snapshot) {
+    return statusIsStale ? ANALYSIS_POLL_INTERVAL_MS : false;
+  }
+  const active =
     isActiveAnalysisStatus(snapshot.analysisStatus) ||
     isActiveRemediationStatus(snapshot.remediationStatus) ||
-    (statusUpdatedAt ?? 0) < analysisUpdatedAt
-  );
+    statusIsStale;
+  return active ? ANALYSIS_POLL_INTERVAL_MS : false;
 }
 
 /**
@@ -222,13 +228,7 @@ export function useSecurityAnalysis(scope: string, findingId: string, enabled = 
     ...trpc.securityAgent.getFindingStatuses.queryOptions({ findingIds: [findingId] }),
     enabled: enabled && isPersonal && analysisActive,
     refetchInterval: query =>
-      shouldPollFindingStatusSnapshot(
-        query.state.data?.[0],
-        query.state.dataUpdatedAt,
-        analysisUpdatedAt
-      )
-        ? ANALYSIS_POLL_INTERVAL_MS
-        : false,
+      findingStatusPollInterval(query.state.data, query.state.dataUpdatedAt, analysisUpdatedAt),
   });
   const organizationStatus = useQuery({
     ...trpc.organizations.securityAgent.getFindingStatuses.queryOptions({
@@ -237,13 +237,7 @@ export function useSecurityAnalysis(scope: string, findingId: string, enabled = 
     }),
     enabled: enabled && !isPersonal && analysisActive,
     refetchInterval: query =>
-      shouldPollFindingStatusSnapshot(
-        query.state.data?.[0],
-        query.state.dataUpdatedAt,
-        analysisUpdatedAt
-      )
-        ? ANALYSIS_POLL_INTERVAL_MS
-        : false,
+      findingStatusPollInterval(query.state.data, query.state.dataUpdatedAt, analysisUpdatedAt),
   });
   const statusQuery = isPersonal ? personalStatus : organizationStatus;
   const statusSnapshot = statusQuery.data?.[0];
@@ -254,11 +248,14 @@ export function useSecurityAnalysis(scope: string, findingId: string, enabled = 
         remediationStatus: getEffectiveRemediationStatus(analysis.data.remediationSummary),
       }
     : null;
-  const statusChanged =
-    statusSnapshot !== undefined &&
-    analysisSnapshot !== null &&
-    !findingStatusesMatch(statusSnapshot, analysisSnapshot);
   const statusUpdatedAt = statusQuery.dataUpdatedAt;
+  const statusResponseReceived = statusQuery.data !== undefined;
+  const statusChanged =
+    enabled &&
+    statusResponseReceived &&
+    analysisSnapshot !== null &&
+    statusUpdatedAt > analysisUpdatedAt &&
+    (statusSnapshot === undefined || !findingStatusesMatch(statusSnapshot, analysisSnapshot));
   const refetchAnalysis = analysis.refetch;
 
   useEffect(() => {

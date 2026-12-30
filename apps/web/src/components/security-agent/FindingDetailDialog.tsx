@@ -2722,6 +2722,7 @@ type FindingRemediationProps = {
   unavailableReason: string | null | undefined;
   unavailableCopy: string | null;
   attempts: RemediationAttempt[];
+  attemptsHasMore: boolean;
   canStart: boolean;
   isAwaitingStart: boolean;
   actionStatusMessage?: string;
@@ -2736,6 +2737,7 @@ function FindingRemediation({
   unavailableReason,
   unavailableCopy,
   attempts,
+  attemptsHasMore,
   canStart,
   isAwaitingStart,
   actionStatusMessage,
@@ -2791,7 +2793,8 @@ function FindingRemediation({
           {attempts.length > 0 && (
             <AccordionItem value="attempts" className="border-border">
               <AccordionTrigger className="min-h-control-touch py-3 no-underline hover:no-underline">
-                Remediation attempt history ({attempts.length})
+                Remediation attempt history ({attempts.length}
+                {attemptsHasMore ? '+' : ''})
               </AccordionTrigger>
               <AccordionContent className="pb-5">
                 <div className="space-y-3">
@@ -3426,6 +3429,7 @@ export function FindingDetailDialog({
               unavailableReason={remediationCapability?.startReason}
               unavailableCopy={effectiveRemediationUnavailableCopy}
               attempts={remediationAttempts}
+              attemptsHasMore={analysisData?.remediationAttemptsHasMore ?? false}
               canStart={canStartRemediation}
               isAwaitingStart={isAwaitingRemediationStart}
               actionStatusMessage={

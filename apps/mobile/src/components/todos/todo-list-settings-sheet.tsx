@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the sheet keeps its membership gate, pending states, and form contract together */
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BackHandler, Pressable, View } from 'react-native';
 
@@ -8,6 +8,7 @@ import { normalizeAgentMode } from '@/components/agents/mode-normalize';
 import { ModeSelector } from '@/components/agents/mode-selector';
 import { ModelSelector } from '@/components/agents/model-selector';
 import { RepoSelector } from '@/components/agents/repo-selector';
+import { buildRepoSections } from '@/components/agents/repo-sections';
 import { PickerSheet } from '@/components/picker-sheet';
 import { NameField } from '@/components/todos/list-settings-name-field';
 import { ListSettingsPendingSheet } from '@/components/todos/list-settings-pending-sheet';
@@ -18,10 +19,13 @@ import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
+import { createGatewayOption } from '@/lib/hooks/use-session-model-options';
 import { reportNothing, useTodoListMutations, useTodoLists } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { type ModelPickerBridge, type RepoPickerBridge } from '@/lib/picker-bridge';
+import { modelPickerSlot, repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import {
   TODO_LIST_EMOJI_MAX_LENGTH,
   TODO_LIST_NAME_MAX_LENGTH,
@@ -61,8 +65,85 @@ function ListSettingsForm({
   const headerTopInset = useFormSheetHeaderTopInset();
   const { create, update } = useTodoListMutations(organizationId, reportNothing);
   const scope = organizationId ?? undefined;
-  const { repositories, recents, groups } = useNewSessionRepos({ organizationId: scope });
-  const { models, isLoading: isLoadingModels, refetch: catalogRefetch } = useAvailableModels(scope);
+  const [repoPickerOpened, setRepoPickerOpened] = useState(false);
+  const [modelPickerOpened, setModelPickerOpened] = useState(false);
+  // Both pickers fetch only after the user opens them: reopening the list
+  // settings sheet to edit a name or emoji must not touch provider lists, the
+  // recent-repository ranking, or the model catalog.
+  const { repositories, recents, groups } = useNewSessionRepos({
+    organizationId: scope,
+    enabled: repoPickerOpened,
+  });
+  const {
+    models,
+    isLoading: isLoadingModels,
+    isError: isErrorModels,
+    isFetched: isFetchedModels,
+    refetch: catalogRefetch,
+  } = useAvailableModels(scope, 'member', { enabled: modelPickerOpened });
+  const repoLoading = repoPickerOpened && groups.some(group => group.status === 'loading');
+  const catalogLoaded = isFetchedModels || isErrorModels || models.length > 0;
+  const modelCatalogLoading = modelPickerOpened && !catalogLoaded && isLoadingModels;
+  const sessionModels = useMemo(() => models.map(model => createGatewayOption(model)), [models]);
+
+  // The slot bridges are written by the picker triggers. These refs identify
+  // the bridge this sheet owns, so deferred updates never overwrite another
+  // screen's bridge or write after the picker closed and cleared its slot.
+  const ownedRepoBridgeRef = useRef<RepoPickerBridge | null>(null);
+  const ownedModelBridgeRef = useRef<ModelPickerBridge | null>(null);
+
+  const handleRepoOpen = useCallback(() => {
+    setRepoPickerOpened(true);
+    ownedRepoBridgeRef.current = repoPickerSlot.get(UNFENCED_ROUTE_KEY) ?? null;
+  }, []);
+
+  const handleModelOpen = useCallback(() => {
+    setModelPickerOpened(true);
+    ownedModelBridgeRef.current = modelPickerSlot.get(UNFENCED_ROUTE_KEY) ?? null;
+  }, []);
+
+  const handleRepoChange = useCallback((selection: string) => {
+    setGitUrl(todoListGitUrl(selection));
+  }, []);
+
+  const handleModelSelect = useCallback((modelId: string, nextVariant: string) => {
+    setModel(modelId);
+    setVariant(nextVariant || null);
+  }, []);
+
+  useEffect(() => {
+    if (!repoPickerOpened) {
+      return;
+    }
+    const current = repoPickerSlot.get(UNFENCED_ROUTE_KEY);
+    if (!ownedRepoBridgeRef.current || current !== ownedRepoBridgeRef.current) {
+      return;
+    }
+    const next: RepoPickerBridge = {
+      ...current,
+      sections: buildRepoSections({ repositories, recents }),
+      isLoading: repoLoading,
+    };
+    ownedRepoBridgeRef.current = next;
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, next);
+  }, [repoPickerOpened, repositories, recents, repoLoading]);
+
+  useEffect(() => {
+    if (!modelPickerOpened) {
+      return;
+    }
+    const current = modelPickerSlot.get(UNFENCED_ROUTE_KEY);
+    if (!ownedModelBridgeRef.current || current !== ownedModelBridgeRef.current) {
+      return;
+    }
+    const next: ModelPickerBridge = {
+      ...current,
+      options: sessionModels,
+      isLoading: modelCatalogLoading,
+    };
+    ownedModelBridgeRef.current = next;
+    modelPickerSlot.set(UNFENCED_ROUTE_KEY, next);
+  }, [modelPickerOpened, sessionModels, modelCatalogLoading]);
 
   const nameRef = useRef(list?.name ?? '');
   const emojiRef = useRef(list?.emoji ?? '');
@@ -227,11 +308,11 @@ function ListSettingsForm({
               value={todoListRepoSelection(gitUrl, repositories)}
               repositories={repositories}
               recents={recents}
-              isLoading={groups.some(group => group.status === 'loading')}
+              isLoading={repoLoading}
               organizationId={organizationId}
-              onChange={selection => {
-                setGitUrl(todoListGitUrl(selection));
-              }}
+              deferRows={!repoPickerOpened}
+              onOpen={handleRepoOpen}
+              onChange={handleRepoChange}
             />
           </View>
 
@@ -253,15 +334,14 @@ function ListSettingsForm({
             value={model ?? ''}
             variant={variant ?? ''}
             options={models}
-            isLoading={isLoadingModels}
+            isLoading={modelCatalogLoading}
+            optionsDeferred={!modelPickerOpened}
+            onOpen={handleModelOpen}
             onRetryModels={() => {
               void catalogRefetch();
             }}
             acceptsVariant
-            onSelect={(modelId, nextVariant) => {
-              setModel(modelId);
-              setVariant(nextVariant || null);
-            }}
+            onSelect={handleModelSelect}
           />
           {saving ? <ActivityIndicator color={colors.mutedForeground} /> : null}
           <AccessibleStatus

@@ -16,6 +16,10 @@ const state = vi.hoisted(() => ({
   update: vi.fn(),
   create: vi.fn(),
   favorites: [] as string[],
+  deferModels: false,
+  modelsLoading: false,
+  modelsFetched: true,
+  modelsError: false,
   models: [
     { id: 'test/initial', name: 'Initial Model', variants: ['low', 'medium'], isPreferred: false },
     { id: 'test/chosen', name: 'Chosen Model', variants: ['high', 'max'], isPreferred: false },
@@ -79,7 +83,29 @@ vi.mock('@/lib/hooks/use-available-models', async importOriginal => {
   const actual = await importOriginal<typeof AvailableModels>();
   return {
     ...actual,
-    useAvailableModels: () => ({ models: state.models, isLoading: false, refetch: vi.fn() }),
+    useAvailableModels: (
+      _organizationId?: string,
+      _audience?: string,
+      options?: { enabled?: boolean }
+    ) => {
+      const enabled = options?.enabled !== false;
+      if (state.deferModels && !enabled) {
+        return {
+          models: [],
+          isLoading: false,
+          isError: false,
+          isFetched: false,
+          refetch: vi.fn(),
+        };
+      }
+      return {
+        models: state.deferModels && !state.modelsFetched ? [] : state.models,
+        isLoading: state.modelsLoading,
+        isError: state.modelsError,
+        isFetched: state.modelsFetched,
+        refetch: vi.fn(),
+      };
+    },
   };
 });
 vi.mock('@/lib/hooks/use-todos', () => ({
@@ -217,6 +243,14 @@ beforeEach(async () => {
   await i18n.changeLanguage('en');
   state.update.mockReset();
   state.create.mockReset();
+  state.deferModels = false;
+  state.modelsLoading = false;
+  state.modelsFetched = true;
+  state.modelsError = false;
+  state.models = [
+    { id: 'test/initial', name: 'Initial Model', variants: ['low', 'medium'], isPreferred: false },
+    { id: 'test/chosen', name: 'Chosen Model', variants: ['high', 'max'], isPreferred: false },
+  ];
   modelPickerSlot.clearAll();
 });
 
@@ -328,4 +362,120 @@ describe('To-do list settings model picker return', () => {
       expect(renderedTree().findAllByType('TestRoute')).toHaveLength(0);
     }
   );
+
+  it('keeps a deferred model field unselected until opened, then fills the picker live', () => {
+    state.deferModels = true;
+    state.modelsFetched = false;
+    state.modelsLoading = true;
+    const renderStack = () =>
+      createElement(PickerRouteStack, {
+        settings: createElement(TodoListSettingsSheet, {
+          listId: null,
+          organizationId: null,
+        }),
+        picker: createElement(ModelPickerContent),
+      });
+
+    act(() => {
+      renderer = TestRenderer.create(renderStack());
+    });
+
+    const notSelected = i18n.t('common.notSelected');
+    expect(textContent(renderedTree())).toContain(notSelected);
+    expect(textContent(renderedTree())).not.toContain(i18n.t('common.noModelsAvailable'));
+
+    const modelTrigger = renderedTree().find(
+      node =>
+        (node.type as string) === 'Pressable' &&
+        String(node.props.accessibilityLabel).includes(notSelected)
+    );
+    press(modelTrigger);
+
+    const loadingState = renderedTree().find(
+      node =>
+        (node.type as string) === 'EmptyState' &&
+        (node.props as { title?: string }).title === i18n.t('common.loading')
+    );
+    expect(loadingState).toBeDefined();
+    expect(
+      renderedTree().findAll(
+        node =>
+          (node.type as string) === 'EmptyState' &&
+          (node.props as { title?: string }).title === i18n.t('common.noModelsAvailable')
+      )
+    ).toHaveLength(0);
+
+    state.modelsFetched = true;
+    state.modelsLoading = false;
+    act(() => {
+      renderer?.update(renderStack());
+    });
+
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).toMatchObject({ isLoading: false });
+    const chosenRow = renderedTree().find(
+      node =>
+        (node.type as string) === 'Pressable' &&
+        String(node.props.accessibilityLabel).includes('test/chosen')
+    );
+    expect(chosenRow).toBeDefined();
+  });
+
+  it('leaves the loading state for the empty picker when a deferred catalog fails', () => {
+    state.deferModels = true;
+    state.modelsFetched = false;
+    state.modelsLoading = true;
+    state.modelsError = false;
+    state.models = [];
+    const renderStack = () =>
+      createElement(PickerRouteStack, {
+        settings: createElement(TodoListSettingsSheet, {
+          listId: null,
+          organizationId: null,
+        }),
+        picker: createElement(ModelPickerContent),
+      });
+
+    act(() => {
+      renderer = TestRenderer.create(renderStack());
+    });
+
+    const notSelected = i18n.t('common.notSelected');
+    const modelTrigger = renderedTree().find(
+      node =>
+        (node.type as string) === 'Pressable' &&
+        String(node.props.accessibilityLabel).includes(notSelected)
+    );
+    press(modelTrigger);
+
+    expect(
+      renderedTree().findAll(
+        node =>
+          (node.type as string) === 'EmptyState' &&
+          (node.props as { title?: string }).title === i18n.t('common.loading')
+      )
+    ).toHaveLength(1);
+
+    state.modelsFetched = true;
+    state.modelsLoading = false;
+    state.modelsError = true;
+    act(() => {
+      renderer?.update(renderStack());
+    });
+
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).toMatchObject({ isLoading: false });
+    expect(
+      renderedTree().findAll(
+        node =>
+          (node.type as string) === 'EmptyState' &&
+          (node.props as { title?: string }).title === i18n.t('common.loading')
+      )
+    ).toHaveLength(0);
+    expect(
+      renderedTree().findAll(
+        node =>
+          (node.type as string) === 'EmptyState' &&
+          (node.props as { title?: string }).title === i18n.t('common.noModelsAvailable')
+      )
+    ).toHaveLength(1);
+  });
 });

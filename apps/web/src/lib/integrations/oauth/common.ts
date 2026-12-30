@@ -105,6 +105,8 @@ export type HandleStatefulOAuthConnectOptions = Omit<ResolveConnectOwnerOptions,
   platform: StandardOAuthPlatform;
   source: string;
   buildOAuthUrl: (state: string) => string;
+  /** Pre-validated organization ID from a trusted route segment; overrides the query parameter. */
+  organizationId?: string | null;
 };
 
 export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions & {
@@ -315,23 +317,27 @@ export async function handleStatefulPlatformOAuthConnect(
   request: NextRequest,
   options: HandleStatefulOAuthConnectOptions
 ): Promise<Response> {
-  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  const parsed =
+    options.organizationId !== undefined
+      ? { ok: true as const, organizationId: options.organizationId }
+      : parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
   if (!parsed.ok) return invalidOrganizationIdResponse();
   const { organizationId } = parsed;
   try {
     const auth = await getUserFromAuth({ adminOnly: false });
-    if (auth.authFailedResponse) {
+    if (auth.authFailedResponse || !auth.user) {
       return redirectToSignInForOAuthConnect(request);
     }
     const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationId);
     if (scopeMismatch) return scopeMismatch;
     return await startStatefulOAuthConnect(request, {
       ...options,
+      organizationId,
       user: auth.user,
       ssoContext: buildInteractiveOrganizationSsoContext(auth),
     });
   } catch (error) {
-    return oauthConnectFailure(request, options.platform, error, options.source);
+    return oauthConnectFailure(request, options.platform, error, options.source, organizationId);
   }
 }
 
@@ -353,7 +359,10 @@ export async function startStatefulOAuthConnect(
     requireActiveOrganizationSubscription,
     ssoContext,
   } = options;
-  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  const parsed =
+    options.organizationId !== undefined
+      ? { ok: true as const, organizationId: options.organizationId }
+      : parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
   if (!parsed.ok) return invalidOrganizationIdResponse();
   const { organizationId } = parsed;
   const { owner } = await resolveOAuthConnectOwner(organizationId, user, {
@@ -434,11 +443,9 @@ function oauthConnectFailure(
   request: NextRequest,
   platform: OAuthConnectPlatform,
   error: unknown,
-  source: string
+  source: string,
+  organizationId: string | null
 ): Response {
-  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
-  if (!parsed.ok) return invalidOrganizationIdResponse();
-  const { organizationId } = parsed;
   const errorCode =
     reportOAuthConnectFailure(platform, error, source, organizationId) ?? 'oauth_init_failed';
 

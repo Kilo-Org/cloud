@@ -672,7 +672,7 @@ const storedTool = {
 };
 const toolLookup = { messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' };
 
-describe('/api/trpc managed personal history', () => {
+describe('/api/trpc managed personal sessions', () => {
   const origin = 'https://cloud-agent-next.kilosessions.ai';
   const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
   const kilo = 'ses_uts_route_forward_01';
@@ -753,6 +753,42 @@ describe('/api/trpc managed personal history', () => {
       return `${url.origin}${url.pathname}`;
     });
   }
+
+  test('forwards the mobile write bearer and sole-session guard on a personal worktree delete', async () => {
+    const token = await policyFixture.token({
+      sub: owner.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      sid: crypto.randomUUID(),
+    });
+    const guarded = {
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      onlyIfSoleSessionId: 'ses_12345678901234567890123456',
+    };
+    const result = {
+      success: true,
+      deletedSessionIds: [guarded.onlyIfSoleSessionId],
+      cleanup: 'pending',
+    };
+    upstream.mockResolvedValueOnce(Response.json({ result: { data: result } }));
+
+    const response = await trpcPostBatch(
+      ['cliSessionsV2.deleteWorktree'],
+      [{ ...guarded, organizationId: null }],
+      token
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual([{ result: { data: result } }]);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const request = new Request(...upstream.mock.calls[0]);
+    expect(request.url).toBe(`${origin}/trpc/deleteWorktree`);
+    expect(request.headers.get('authorization') === `Bearer ${token}`).toBe(true);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.method).toBe('POST');
+    expect(request.redirect).toBe('error');
+    await expect(request.json()).resolves.toEqual(guarded);
+  });
 
   test('forwards the signed mobile bearer for personal runtime and first page', async () => {
     const token = await historyToken(owner, readScope);

@@ -2878,6 +2878,28 @@ describe('cli-sessions-v2-router', () => {
       });
     }
 
+    it('refuses unguarded and organization worktree deletes before forwarding a UTS bearer', async () => {
+      const caller = cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        userBearerClientId: 'kilo-mobile',
+      });
+      const worktreeId = `worktree_${crypto.randomUUID()}` as const;
+      const guarded = { worktreeId, onlyIfSoleSessionId: 'ses_12345678901234567890123456' };
+      const forbidden = { code: 'FORBIDDEN' };
+      jest.mocked(createControlTokenForRequest).mockClear();
+      await expect(
+        caller.deleteWorktree({ worktreeId, organizationId: null })
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        caller.deleteWorktree({ ...guarded, organizationId: testOrganization.id })
+      ).rejects.toMatchObject(forbidden);
+      await expect(
+        signedCaller().deleteWorktree({ ...guarded, organizationId: null })
+      ).rejects.toMatchObject(forbidden);
+      expect(createControlTokenForRequest).not.toHaveBeenCalled();
+    });
+
     it('binds stored-session reads and writes to the organization the credential signs', async () => {
       const personalSessionId = 'ses_signed_scope_personal';
       await db.insert(cli_sessions_v2).values({

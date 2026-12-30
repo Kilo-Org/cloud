@@ -2979,6 +2979,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   deleteWorktree: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(WorktreeInputSchema.extend({ onlyIfSoleSessionId: sessionIdField.optional() }))
     .output(
       z.object({
@@ -2990,6 +2991,10 @@ export const cliSessionsV2Router = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
       await assertWorktreeScope(ctx, organizationId);
+      const utsBearer = ctx.userBearerFamily === 'uts';
+      if (utsBearer && (organizationId !== null || onlyIfSoleSessionId === undefined)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+      }
       try {
         if (
           ctx.scopedUtsBrowserSession === true &&
@@ -2998,15 +3003,14 @@ export const cliSessionsV2Router = createTRPCRouter({
         ) {
           return await deleteScopedSoleWorktree(ctx, { worktreeId, onlyIfSoleSessionId });
         }
-        const client = createCloudAgentNextClient(
-          (
-            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-              headers: ctx.headersList,
-              organizationId: organizationId ?? undefined,
-              tokenSource: 'cloud-agent',
-            })
-          ).token
-        );
+        const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+          headers: ctx.headersList,
+          organizationId: organizationId ?? undefined,
+          tokenSource: 'cloud-agent',
+        });
+        const client = utsBearer
+          ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
+          : createCloudAgentNextClient(token);
         return await client.deleteWorktree({
           worktreeId,
           ...(onlyIfSoleSessionId ? { onlyIfSoleSessionId } : {}),

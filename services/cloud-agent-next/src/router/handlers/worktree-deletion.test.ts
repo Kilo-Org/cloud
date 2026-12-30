@@ -830,11 +830,16 @@ describe('deleteWorktree authorization and completion', () => {
     expect(f.begin).not.toHaveBeenCalled();
 
     const guarded = { worktreeId, onlyIfSoleSessionId: kiloId(0) };
+    // Omitting the organization cannot authorize an organization or another owner's worktree.
+    f.begin.mockRejectedValueOnce(new Error('worktree_access_denied'));
+    await expect(caller.deleteWorktree(guarded)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     f.begin.mockRejectedValueOnce(new Error(WORKTREE_MEMBERSHIP_CHANGED));
     await expect(caller.deleteWorktree(guarded)).rejects.toMatchObject({
       code: 'CONFLICT',
       message: WORKTREE_MEMBERSHIP_CHANGED,
     });
+    expect(f.beginSession).not.toHaveBeenCalled();
+    expect(f.cleanup).not.toHaveBeenCalled();
     expect(f.deleteContent).not.toHaveBeenCalled();
 
     await expect(caller.deleteWorktree(guarded)).resolves.toEqual({

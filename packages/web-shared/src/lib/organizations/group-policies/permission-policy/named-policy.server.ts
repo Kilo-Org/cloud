@@ -511,8 +511,13 @@ export async function getNamedPolicyV2MemberSnapshot(
           : 'Direct organization membership is required.',
     });
   }
-  const features = parseOrganizationFeatures(state.gatewayConfig);
-  const managed = memberPolicyState({ plan: state.plan }, features, organizationId);
+  const managed =
+    state.plan === 'enterprise' &&
+    memberPolicyState(
+      { plan: state.plan },
+      parseOrganizationFeatures(state.gatewayConfig),
+      organizationId
+    );
   const policyRevision = state.policyRevision ?? 0;
   if (!managed) {
     return validateMemberSnapshot(organizationId, policyRevision, false, [], executionOs);
@@ -552,6 +557,9 @@ export async function assertNamedPolicyMembersCompatible(
       code: 'UNAUTHORIZED',
       message: 'Direct organization membership is required.',
     });
+  }
+  if (!memberships.some(({ plan }) => plan === 'enterprise')) {
+    return;
   }
   const features = await readOrganizationFeatures(tx);
   if (!memberships.some(({ plan }) => memberPolicyState({ plan }, features, organizationId))) {

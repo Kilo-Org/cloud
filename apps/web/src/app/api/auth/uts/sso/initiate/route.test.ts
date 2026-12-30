@@ -629,6 +629,132 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   });
 });
 
+describe('JA4 registration overlaps the authority write on initiate', () => {
+  const JA4 = 't13d1516h2_8daaf6cafe';
+  let originalFetch: typeof fetch;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    jest.mocked(stsServiceTokenWithin).mockReset();
+    jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-sso-ja4-token');
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  async function flushEventLoop(): Promise<void> {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  test.each(['create_binding', 'recover_authority', 'store_continuation'] as const)(
+    '%s starts the JA4 fetch before the DB write resolves and waits for both',
+    async operation => {
+      const dbGate = Promise.withResolvers<unknown>();
+      const ja4Gate = Promise.withResolvers<Response>();
+      const fetchCalls: Array<{ url: string; body: string | null }> = [];
+      globalThis.fetch = jest.fn(async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        fetchCalls.push({
+          url,
+          body: typeof init?.body === 'string' ? init.body : null,
+        });
+        return ja4Gate.promise;
+      }) as typeof fetch;
+
+      if (operation === 'create_binding') {
+        authorityRead.mockResolvedValue({ kind: 'unbound' });
+        binding.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof createBrowserBindingWithContinuation>
+        );
+      } else if (operation === 'recover_authority') {
+        authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+        recover.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof recoverBrowserAuthority>
+        );
+      } else {
+        authorityRead.mockResolvedValue({ kind: 'initial', authority: AUTHORITY });
+        store.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof storeBrowserContinuation>
+        );
+      }
+
+      const responsePromise = GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+
+      // Let the request reach the database write and its overlapped JA4 registration.
+      await flushEventLoop();
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0]?.url).toBe(`${ISSUER}/internal/signup-ja4`);
+      const sentBody = JSON.parse(fetchCalls[0]?.body ?? '{}');
+      expect(sentBody.ja4).toBe(JA4);
+      // The request must not have produced a redirect while the JA4 fetch is pending.
+      const settled = await Promise.race([
+        responsePromise.then(() => 'settled' as const),
+        flushEventLoop().then(() => 'pending' as const),
+      ]);
+      expect(settled).toBe('pending');
+
+      if (operation === 'create_binding') {
+        dbGate.resolve({ cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax' });
+      } else if (operation === 'recover_authority') {
+        dbGate.resolve({ authority: AUTHORITY, setCookies: [] });
+      } else {
+        dbGate.resolve(true);
+      }
+      await flushEventLoop();
+      const stillPending = await Promise.race([
+        responsePromise.then(() => 'settled' as const),
+        flushEventLoop().then(() => 'pending' as const),
+      ]);
+      expect(stillPending).toBe('pending');
+
+      ja4Gate.resolve(new Response(null, { status: 204 }));
+      const response = await responsePromise;
+      expect(response.status).toBe(303);
+      const location = new URL(response.headers.get('location') ?? '');
+      expect(sentBody.state).toBe(location.searchParams.get('state'));
+      expect(sentBody.code_challenge).toBe(location.searchParams.get('code_challenge'));
+      expect(fetchCalls).toHaveLength(1);
+    }
+  );
+
+  test('a create_binding rejection fails fast with 503 while the JA4 fetch is still pending', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dbGate = Promise.withResolvers<never>();
+    const ja4Gate = Promise.withResolvers<Response>();
+    const fetchCalls: string[] = [];
+    authorityRead.mockResolvedValue({ kind: 'unbound' });
+    binding.mockReturnValue(
+      dbGate.promise as unknown as ReturnType<typeof createBrowserBindingWithContinuation>
+    );
+    globalThis.fetch = jest.fn(input => {
+      fetchCalls.push(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      );
+      return ja4Gate.promise;
+    }) as typeof fetch;
+    try {
+      const responsePromise = GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+      await flushEventLoop();
+      expect(fetchCalls).toHaveLength(1);
+
+      dbGate.reject(new Error('binding failed'));
+      const response = await responsePromise;
+      expect(response.status).toBe(503);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: { route: '/api/auth/uts/sso/initiate', operation: 'create_binding' },
+      });
+      ja4Gate.resolve(new Response(null, { status: 204 }));
+      await flushEventLoop();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
 describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
   function errorEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
     return spy.mock.calls.flatMap(call => {

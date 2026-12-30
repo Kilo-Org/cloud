@@ -253,6 +253,34 @@ describe('ToolPartDetailBody routing', () => {
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
   });
 
+  it('forwards a shared read display and todo model to their bodies including cached nulls', () => {
+    const readDisplay = {
+      path: 'src/main.ts',
+      text: 'const x = 1;',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    };
+    const readRoot = renderBody({
+      part: makeToolPart('read', completedState),
+      readDisplay,
+    });
+    const readBodies = findByType(readRoot, ReadToolCardBody);
+    expect(readBodies).toHaveLength(1);
+    const readProps = readBodies[0]?.props as { readDisplay?: unknown } | undefined;
+    expect(readProps?.readDisplay).toBe(readDisplay);
+
+    const todoRoot = renderBody({
+      part: makeToolPart('todoread', completedState),
+      todoModel: null,
+    });
+    const todoBodies = findByType(todoRoot, TodoToolCardBody);
+    expect(todoBodies).toHaveLength(1);
+    const todoProps = todoBodies[0]?.props as { todoModel?: unknown } | undefined;
+    expect(todoProps?.todoModel).toBeNull();
+  });
+
   it('forwards a todo model to the todo body', () => {
     const todoModel = { tasks: [], truncated: false };
     const root = renderBody({ part: makeToolPart('todoread', completedState), todoModel });

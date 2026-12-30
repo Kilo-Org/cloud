@@ -3,7 +3,7 @@ import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { i18n } from '@/i18n';
 
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
-import { isMarkdownPath, resolveReadCodeBody } from './read-tool-markdown';
+import { isMarkdownPath, type ReadFileDisplay, resolveReadFileDisplay } from './read-tool-markdown';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getToolDisplay } from './tool-card-display';
 import {
@@ -18,6 +18,7 @@ import { toolPartInput } from './tool-part-input';
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
   resultModel?: ResultRowsModel;
+  readDisplay?: ReadFileDisplay | null;
   todoModel?: TodoListModel | null;
 };
 
@@ -29,7 +30,9 @@ export function shouldCenterPartDetail(
   const imageFailed =
     options === true || options === false ? options : (options.imageFailed ?? false);
   const resultModel = options === true || options === false ? undefined : options.resultModel;
-  const todoModel = options === true || options === false ? undefined : options.todoModel;
+  const providedReadDisplay =
+    options === true || options === false ? undefined : options.readDisplay;
+  const providedTodoModel = options === true || options === false ? undefined : options.todoModel;
   if (!isToolPart(part)) {
     return false;
   }
@@ -49,10 +52,13 @@ export function shouldCenterPartDetail(
 
   switch (tool) {
     case 'read': {
-      const body = resolveReadCodeBody(part);
+      const display =
+        providedReadDisplay !== undefined
+          ? (providedReadDisplay ?? undefined)
+          : resolveReadFileDisplay(part);
       const filePath = fields.filePath ?? '';
-      if (body && (!hasImages || isMarkdownPath(filePath))) {
-        return body.text === '';
+      if (display && (!hasImages || isMarkdownPath(filePath))) {
+        return display.text === '';
       }
       return hasState && (hasImages || !output);
     }
@@ -62,7 +68,7 @@ export function shouldCenterPartDetail(
     }
     case 'todoread':
     case 'todowrite': {
-      const model = todoModel !== undefined ? todoModel : buildTodoListModel(part);
+      const model = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
       return model ? model.tasks.length === 0 : hasState && !output;
     }
     case 'glob':

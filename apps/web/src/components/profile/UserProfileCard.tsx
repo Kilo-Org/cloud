@@ -5,7 +5,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { getInitialsFromName } from '@/lib/utils';
 import { Mail, Linkedin, Github, Edit } from 'lucide-react';
-import { EditProfileDialog } from './EditProfileDialog';
+import { EditProfileDialog, type ProfileUpdatedFields } from './EditProfileDialog';
 import type { ContributorChampionTier } from '@kilocode/db/schema-types';
 
 type UserProfileCardProps = {
@@ -36,23 +36,38 @@ export function UserProfileCard({
   contributorChampionTier,
 }: UserProfileCardProps) {
   const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [currentName, setCurrentName] = useState(name);
+  const [currentImageUrl, setCurrentImageUrl] = useState(imageUrl);
+  const [currentHasCustomAvatar, setCurrentHasCustomAvatar] = useState(hasCustomAvatar);
+  const [currentLinkedinUrl, setCurrentLinkedinUrl] = useState(linkedinUrl);
+  const [currentGithubUrl, setCurrentGithubUrl] = useState(githubUrl);
+
+  function handleProfileUpdated(fields: ProfileUpdatedFields) {
+    if (fields.display_name !== undefined) setCurrentName(fields.display_name);
+    if ('image_url' in fields) {
+      setCurrentImageUrl(fields.image_url ?? null);
+      setCurrentHasCustomAvatar(Boolean(fields.image_url));
+    }
+    if (fields.linkedin_url !== undefined) setCurrentLinkedinUrl(fields.linkedin_url);
+    if (fields.github_url !== undefined) setCurrentGithubUrl(fields.github_url);
+  }
 
   const effectiveGithubUrl = githubOAuthDisplayName
     ? `https://github.com/${githubOAuthDisplayName}`
-    : githubUrl;
+    : currentGithubUrl;
 
   return (
     <>
       <section aria-label="User profile" className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center space-x-4">
           <Avatar className="h-14 w-14 shrink-0">
-            {imageUrl ? <AvatarImage src={imageUrl} alt={name} /> : null}
+            {currentImageUrl ? <AvatarImage src={currentImageUrl} alt={currentName} /> : null}
             <AvatarFallback className="text-xl">
-              {getInitialsFromName(name || email)}
+              {getInitialsFromName(currentName || email)}
             </AvatarFallback>
           </Avatar>
           <div className="min-w-0 flex-1">
-            <h2 className="text-foreground truncate text-xl font-semibold">{name}</h2>
+            <h2 className="text-foreground truncate text-xl font-semibold">{currentName}</h2>
             <p className="text-muted-foreground flex items-center text-sm">
               <Mail className="mr-1.5 h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{email}</span>
@@ -67,7 +82,7 @@ export function UserProfileCard({
             <div className="mt-2 flex flex-col gap-1">
               <ProfileLink
                 icon={<Linkedin className="mr-1.5 h-3.5 w-3.5" />}
-                url={linkedinUrl}
+                url={currentLinkedinUrl}
                 label="LinkedIn"
               />
               <ProfileLink
@@ -91,13 +106,14 @@ export function UserProfileCard({
       <EditProfileDialog
         open={editDialogOpen}
         onOpenChange={setEditDialogOpen}
-        displayName={name}
+        displayName={currentName}
         email={email}
-        imageUrl={imageUrl}
-        hasCustomAvatar={hasCustomAvatar}
-        linkedinUrl={linkedinUrl}
-        githubUrl={githubUrl}
+        imageUrl={currentImageUrl}
+        hasCustomAvatar={currentHasCustomAvatar}
+        linkedinUrl={currentLinkedinUrl}
+        githubUrl={currentGithubUrl}
         githubLinkedViaOAuth={Boolean(githubOAuthDisplayName)}
+        onProfileUpdated={handleProfileUpdated}
       />
     </>
   );

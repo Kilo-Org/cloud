@@ -66,13 +66,15 @@ export async function convertCustomLlmToCatalogModel(publicId: string, model: Cu
 export async function listAvailableCustomLlms(
   organizationId: string,
   groupIds: readonly string[],
-  countryCode: string | null
+  countryCode: string | null,
+  candidateModelIds?: ReadonlySet<string>
 ) {
   const rows = [...(await getCustomLlmsById()).values()].filter(
     row =>
       !isPublicCustomLlm(row.definition) &&
       hasCustomLlmAccess(row.definition, organizationId, groupIds) &&
-      !isCustomLlmDeniedInCountry(row.definition, countryCode)
+      !isCustomLlmDeniedInCountry(row.definition, countryCode) &&
+      (candidateModelIds === undefined || candidateModelIds.has(row.public_id))
   );
   return await Promise.all(
     rows.map(row => convertCustomLlmToCatalogModel(row.public_id, row.definition))

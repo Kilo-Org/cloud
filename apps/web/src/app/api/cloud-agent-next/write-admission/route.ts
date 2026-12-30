@@ -15,6 +15,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
+import { storedCloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
 const admissionPayerFields = {
@@ -25,7 +26,7 @@ const admissionPayerFields = {
 
 const admissionInput = z.union([
   z.strictObject({
-    cloudAgentSessionId: z.string().min(1).max(256),
+    cloudAgentSessionId: storedCloudAgentSessionIdSchema,
     ...admissionPayerFields,
   }),
   z.strictObject({

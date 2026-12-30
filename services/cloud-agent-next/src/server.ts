@@ -25,6 +25,7 @@ import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
+import { parseTraceContext, runWithTraceContext } from './trace.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
@@ -1585,21 +1586,24 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
   // The preview marker selects the physical sandbox DO's port path, so a client
   // copy never passes ingress, whichever route later forwards the request.
   const request = withoutPreviewMarkers(incoming);
-  const url = new URL(request.url);
-  if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
-    return handlePreviewRequest(request, env, undefined, ctx);
-  }
-  if (url.pathname === UTS_PREVIEW_OPEN_PATH) {
-    return handlePreviewOpen(request, env, ctx);
-  }
-  if (
-    url.pathname === '/terminal' &&
-    request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-  ) {
-    return handleTerminalWebSocket(request, env, ctx);
-  }
+  const traceContext = parseTraceContext(request.headers);
+  return runWithTraceContext(traceContext, () => {
+    const url = new URL(request.url);
+    if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
+      return handlePreviewRequest(request, env, undefined, ctx);
+    }
+    if (url.pathname === UTS_PREVIEW_OPEN_PATH) {
+      return handlePreviewOpen(request, env, ctx);
+    }
+    if (
+      url.pathname === '/terminal' &&
+      request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+    ) {
+      return handleTerminalWebSocket(request, env, ctx);
+    }
 
-  return app.fetch(request, env, ctx);
+    return app.fetch(request, env, ctx);
+  });
 }
 
 const worker = {

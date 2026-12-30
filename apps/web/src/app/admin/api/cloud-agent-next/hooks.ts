@@ -16,14 +16,28 @@ function enabledForInterval(params: CloudAgentNextHealthFilters) {
   return Boolean(params.startDate && params.endDate);
 }
 
-export function useCloudAgentNextHealthOverview(
+export function useCloudAgentNextHealthSummary(
+  params: CloudAgentNextHealthFilters,
+  enabled = true
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.admin.cloudAgentNext.getHealthSummary.queryOptions(params),
+    enabled: enabled && enabledForInterval(params),
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60 * 1000,
+  });
+}
+
+export function useCloudAgentNextHealthTopErrors(
   params: CloudAgentNextHealthFilters,
   enabled = true,
   responsibility: CloudAgentFailureResponsibilityFilter = 'all'
 ) {
   const trpc = useTRPC();
   return useQuery({
-    ...trpc.admin.cloudAgentNext.getHealthOverview.queryOptions({ ...params, responsibility }),
+    ...trpc.admin.cloudAgentNext.getHealthTopErrors.queryOptions({ ...params, responsibility }),
     enabled: enabled && enabledForInterval(params),
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,

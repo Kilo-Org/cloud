@@ -108,6 +108,195 @@ export type IdentityTokenSource = {
  */
 export type IdentityInvalidation = 'dropped' | 'refused' | 'timed_out';
 
+/** The default cap on per-token rejection records held by one tracker instance. */
+const MAX_REJECTED_TOKENS = 16;
+
+type RejectedTokenRecord = {
+  generation: number | undefined;
+  confirmedDrop: boolean;
+  inFlight: Set<Promise<void>>;
+};
+
+/** Per-token identity rejection state shared by the STS HTTP clients. */
+export type IdentityRejectionTracker = {
+  /** Fetches an identity token, waiting out any active invalidation and refusing rejected ones. */
+  acquireToken(
+    deadline: number,
+    purpose: string,
+    getGeneration?: () => number | undefined
+  ): Promise<{ token: string; generation: number | undefined }>;
+  /** Wraps the identity source so each refused token's invalidation is tracked per token. */
+  trackedIdentityFor(deadline: number): IdentityTokenSource;
+  /** Records a token STS refused at the given generation, unless tracking is unsupported. */
+  recordRejectedToken(token: string, generation: number | undefined): void;
+  /** Clamps a captured generation down to the lowest generation that token was rejected at. */
+  effectiveGeneration(token: string, captured: number | undefined): number | undefined;
+};
+
+/**
+ * Tracks identity-token rejections and their in-flight invalidations in one bounded map, so the
+ * two states a token carries cannot desynchronize when an invalidation hangs or confirms late.
+ */
+export function createIdentityRejectionTracker(
+  identity: IdentityTokenSource
+): IdentityRejectionTracker {
+  const records = new Map<string, RejectedTokenRecord>();
+  const sourceInvalidate = identity.invalidate;
+
+  function evictOldest(): void {
+    for (const [token, record] of records) {
+      if (record.inFlight.size === 0) {
+        records.delete(token);
+        return;
+      }
+    }
+    const oldest = records.keys().next().value;
+    if (oldest !== undefined) records.delete(oldest);
+  }
+
+  function ensureCapacity(): void {
+    if (records.size >= MAX_REJECTED_TOKENS) evictOldest();
+  }
+
+  function storeRejected(token: string, generation: number, confirmedDrop: boolean): void {
+    const existing = records.get(token);
+    if (existing !== undefined) {
+      if (existing.generation === undefined || generation < existing.generation) {
+        existing.generation = generation;
+      }
+      if (confirmedDrop) existing.confirmedDrop = true;
+      return;
+    }
+    ensureCapacity();
+    records.set(token, { generation, confirmedDrop, inFlight: new Set() });
+  }
+
+  function hasInFlight(token: string): boolean {
+    const record = records.get(token);
+    return record !== undefined && record.inFlight.size > 0;
+  }
+
+  function trackedIdentityFor(deadline: number): IdentityTokenSource {
+    if (sourceInvalidate === undefined) return identity;
+    return Object.assign(() => identity(), {
+      invalidate: async (token: string) => {
+        const existing = records.get(token);
+        const myGeneration = existing?.generation;
+        let record = existing;
+        if (record === undefined) {
+          ensureCapacity();
+          record = { generation: undefined, confirmedDrop: false, inFlight: new Set() };
+          records.set(token, record);
+        }
+        const pending = Promise.withResolvers<void>();
+        record.inFlight.add(pending.promise);
+        // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline, and
+        // clear an unconfirmed rejection once no invalidation for the token remains active so a
+        // later attempt that receives the same token can still reach STS.
+        const release = () => {
+          record.inFlight.delete(pending.promise);
+          const current = records.get(token);
+          if (current === record && !record.confirmedDrop && record.inFlight.size === 0) {
+            records.delete(token);
+          }
+          pending.resolve();
+        };
+        const expiry = clearableTimeout(deadline - Date.now());
+        expiry.signal.addEventListener('abort', release, { once: true });
+        try {
+          const dropped = await sourceInvalidate.call(identity, token);
+          if (dropped) {
+            const current = records.get(token);
+            const generation = myGeneration ?? current?.generation;
+            if (generation !== undefined) {
+              if (current === undefined) {
+                storeRejected(token, generation, true);
+              } else {
+                current.generation =
+                  current.generation === undefined
+                    ? generation
+                    : Math.min(current.generation, generation);
+                current.confirmedDrop = true;
+              }
+            }
+          }
+          return dropped;
+        } finally {
+          expiry.signal.removeEventListener('abort', release);
+          expiry.clear();
+          release();
+        }
+      },
+    });
+  }
+
+  async function waitForInvalidation(token: string, deadline: number): Promise<void> {
+    for (;;) {
+      const record = records.get(token);
+      if (record === undefined || record.inFlight.size === 0) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new StsTransportError('timeout', 'STS identity invalidation timed out');
+      }
+      const snapshot = [...record.inFlight];
+      const timeout = clearableTimeout(remaining);
+      const aborted = Promise.withResolvers<never>();
+      const onAbort = () =>
+        aborted.reject(new StsTransportError('timeout', 'STS identity invalidation timed out'));
+      timeout.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        await Promise.race([Promise.all(snapshot), aborted.promise]);
+      } finally {
+        timeout.signal.removeEventListener('abort', onAbort);
+        timeout.clear();
+      }
+    }
+  }
+
+  async function acquireToken(
+    deadline: number,
+    purpose: string,
+    getGeneration?: () => number | undefined
+  ): Promise<{ token: string; generation: number | undefined }> {
+    let generation = getGeneration?.();
+    let token = await identityWithin(identity, deadline, purpose);
+    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    if (hasInFlight(token)) {
+      await waitForInvalidation(token, deadline);
+      generation = getGeneration?.();
+      token = await identityWithin(identity, deadline, purpose);
+      if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+    }
+    const record = records.get(token);
+    if (record !== undefined && record.generation !== undefined) {
+      throw new StsTransportError(
+        'upstream_unavailable',
+        'STS identity source returned a previously rejected token'
+      );
+    }
+    return { token, generation };
+  }
+
+  function recordRejectedToken(token: string, generation: number | undefined): void {
+    if (sourceInvalidate === undefined || generation === undefined) return;
+    storeRejected(token, generation, false);
+  }
+
+  function effectiveGeneration(token: string, captured: number | undefined): number | undefined {
+    if (captured === undefined) return undefined;
+    const record = records.get(token);
+    if (record === undefined || record.generation === undefined) return captured;
+    return Math.min(captured, record.generation);
+  }
+
+  return {
+    acquireToken,
+    trackedIdentityFor,
+    recordRejectedToken,
+    effectiveGeneration,
+  };
+}
+
 /**
  * The identity token, or a `timeout` rejection once `deadline` passes first. `purpose` names the
  * read in that rejection, for example `a mint`.

@@ -1,4 +1,5 @@
 import { type MessageInfo, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { memo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -20,10 +21,12 @@ import {
   isPartStreaming,
   isPatchPart,
   isReasoningPart,
+  isSubtaskPart,
   isTextPart,
   isToolPart,
 } from './part-types';
 import { ReasoningPartRenderer } from './reasoning-part-renderer';
+import { SubtaskPartRenderer } from './subtask-part-renderer';
 import { TextPartRenderer } from './text-part-renderer';
 import { ToolPartRenderer } from './tool-part-renderer';
 import { type OpenChildSession } from './child-session-section';
@@ -39,7 +42,11 @@ type PartRendererProps = {
   resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
 };
 
-export function PartRenderer({
+function renderNestedPart(props: PartRendererProps) {
+  return <PartRenderer {...props} />;
+}
+
+function PartRendererImpl({
   part,
   messageInfo,
   isStreaming,
@@ -66,7 +73,7 @@ export function PartRenderer({
         <ToolPartRenderer
           part={part}
           getChildMessages={getChildMessages}
-          renderPart={props => <PartRenderer {...props} />}
+          renderPart={renderNestedPart}
           onOpenChildSession={onOpenChildSession}
           modelOptions={modelOptions}
           resolveRemoteMcpView={resolveRemoteMcpView}
@@ -96,6 +103,13 @@ export function PartRenderer({
   if (isCompactionPart(part)) {
     return <CompactionSeparator info={messageInfo} isStreaming={isStreaming} />;
   }
+  if (isSubtaskPart(part)) {
+    return (
+      <MessageErrorBoundary>
+        <SubtaskPartRenderer part={part} />
+      </MessageErrorBoundary>
+    );
+  }
   // Standalone PatchPart (`type: 'patch'`) carries only file paths — no diff
   // text — so the diff engine cannot apply. The web renderer renders null for
   // it (apps/web/src/components/cloud-agent-next/PartRenderer.tsx:398-404).
@@ -124,6 +138,38 @@ export function PartRenderer({
       </MessageErrorBoundary>
     );
   }
-  // step-start, step-finish, snapshot, agent, retry, subtask — not rendered
+  // step-start, step-finish, snapshot, agent, retry — not rendered
   return null;
 }
+
+function arePartRendererPropsEqual(
+  prev: Readonly<PartRendererProps>,
+  next: Readonly<PartRendererProps>
+): boolean {
+  if (prev.part !== next.part) {
+    return false;
+  }
+  const { part } = prev;
+  if (isCompactionPart(part)) {
+    return prev.messageInfo === next.messageInfo && prev.isStreaming === next.isStreaming;
+  }
+  if (isReasoningPart(part)) {
+    const prevPartStreaming = Boolean(prev.isStreaming) && isPartStreaming(part);
+    const nextPartStreaming = Boolean(next.isStreaming) && isPartStreaming(part);
+    return (
+      prevPartStreaming === nextPartStreaming &&
+      prev.defaultReasoningExpanded === next.defaultReasoningExpanded
+    );
+  }
+  if (isToolPart(part)) {
+    return (
+      prev.getChildMessages === next.getChildMessages &&
+      prev.onOpenChildSession === next.onOpenChildSession &&
+      prev.modelOptions === next.modelOptions &&
+      prev.resolveRemoteMcpView === next.resolveRemoteMcpView
+    );
+  }
+  return true;
+}
+
+export const PartRenderer = memo(PartRendererImpl, arePartRendererPropsEqual);

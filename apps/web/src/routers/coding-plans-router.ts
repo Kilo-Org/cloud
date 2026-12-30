@@ -1,5 +1,5 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -81,7 +81,10 @@ import {
 
 const CodingPlanIdSchema = z.enum(CODING_PLAN_IDS);
 const CodingPlanProviderIdSchema = UserByokProviderIdSchema;
-const SubscriptionIdSchema = z.string().uuid();
+const SubscriptionIdSchema = z
+  .string()
+  .uuid()
+  .transform(id => id.toLowerCase());
 const BillingHistoryInputSchema = z.object({
   subscriptionId: SubscriptionIdSchema,
   cursor: z.string().optional(),
@@ -119,6 +122,17 @@ const CodingPlanUsageOutputSchema = z.object({
     windows: CodingPlanQuotaWindowsSchema,
   }),
 });
+
+const MAX_CODING_PLAN_USAGE_BATCH_SIZE = 50;
+const USAGE_BATCH_CONCURRENCY = 5;
+const CodingPlanUsageBatchEntrySchema = z.union([
+  z.object({ ok: z.literal(true), data: CodingPlanUsageOutputSchema }),
+  z.object({
+    ok: z.literal(false),
+    error: z.enum(['NOT_FOUND', 'PRECONDITION_FAILED', 'BAD_GATEWAY', 'INTERNAL_SERVER_ERROR']),
+  }),
+]);
+const CodingPlanUsageBatchOutputSchema = z.record(z.string(), CodingPlanUsageBatchEntrySchema);
 
 const codingPlanSubscriptionColumns = {
   id: coding_plan_subscriptions.id,
@@ -615,11 +629,15 @@ function adminSubscriptionStatusFilter(
   return codingPlanDisplayStatusPredicate(status, 'coding_plan_subscriptions');
 }
 
-/** Reports an unexpected failure and answers without its text, which can name internal services. */
-function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+function reportUnexpectedCodingPlanError(error: unknown, operation: string): void {
   captureException(sanitizeErrorForTelemetry(error), {
     tags: { area: 'coding-plans', operation },
   });
+}
+
+/** Reports an unexpected failure and answers without its text, which can name internal services. */
+function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+  reportUnexpectedCodingPlanError(error, operation);
   return new TRPCError({
     code: 'INTERNAL_SERVER_ERROR',
     message: 'We could not complete this Coding Plan request. Please try again.',
@@ -676,6 +694,17 @@ function codingPlanMutationError(
     codingPlanError(error, codingPlanErrorRules[operation]) ??
     unexpectedCodingPlanError(error, operation)
   );
+}
+
+function codingPlanUsageBatchError(error: unknown) {
+  if (error instanceof CodingPlanUsageEligibilityError) {
+    return { ok: false as const, error: 'PRECONDITION_FAILED' as const };
+  }
+  if (error instanceof CodingPlanUsageError) {
+    return { ok: false as const, error: 'BAD_GATEWAY' as const };
+  }
+  reportUnexpectedCodingPlanError(error, 'getUsageBatch');
+  return { ok: false as const, error: 'INTERNAL_SERVER_ERROR' as const };
 }
 
 export const codingPlansRouter = createTRPCRouter({
@@ -776,6 +805,7 @@ export const codingPlansRouter = createTRPCRouter({
   }),
 
   getSubscriptionDetail: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .query(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
@@ -805,6 +835,68 @@ export const codingPlansRouter = createTRPCRouter({
           cause: error,
         });
       }
+    }),
+
+  getUsageBatch: baseProcedure
+    .meta({ mcpExcluded: true })
+    .input(
+      z.object({
+        subscriptionIds: z.array(SubscriptionIdSchema).max(MAX_CODING_PLAN_USAGE_BATCH_SIZE),
+      })
+    )
+    .output(CodingPlanUsageBatchOutputSchema)
+    .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      const subscriptionIds = [...new Set(input.subscriptionIds)];
+      if (subscriptionIds.length === 0) {
+        return {};
+      }
+
+      const subscriptions = await db
+        .select(codingPlanSubscriptionColumns)
+        .from(coding_plan_subscriptions)
+        .leftJoin(
+          coding_plan_key_inventory,
+          eq(coding_plan_key_inventory.id, coding_plan_subscriptions.key_inventory_id)
+        )
+        .where(
+          and(
+            eq(coding_plan_subscriptions.user_id, ctx.user.id),
+            inArray(coding_plan_subscriptions.id, subscriptionIds)
+          )
+        );
+
+      const subscriptionsById = new Map(subscriptions.map(row => [row.id, row]));
+      const results: z.infer<typeof CodingPlanUsageBatchOutputSchema> = {};
+      const ownedSubscriptions: CodingPlanSubscriptionRow[] = [];
+      for (const subscriptionId of subscriptionIds) {
+        const subscription = subscriptionsById.get(subscriptionId);
+        if (subscription) {
+          ownedSubscriptions.push(subscription);
+        } else {
+          results[subscriptionId] = { ok: false, error: 'NOT_FOUND' };
+        }
+      }
+
+      let nextIndex = 0;
+      async function worker() {
+        while (nextIndex < ownedSubscriptions.length) {
+          const subscription = ownedSubscriptions[nextIndex++];
+          try {
+            const data = await getCodingPlanUsageResponse(ctx.user.id, subscription);
+            results[subscription.id] = { ok: true, data };
+          } catch (error) {
+            results[subscription.id] = codingPlanUsageBatchError(error);
+          }
+        }
+      }
+
+      await Promise.all(
+        Array.from({ length: Math.min(USAGE_BATCH_CONCURRENCY, ownedSubscriptions.length) }, () =>
+          worker()
+        )
+      );
+      return results;
     }),
 
   getBillingHistory: baseProcedure
@@ -889,6 +981,7 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   cancel: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);

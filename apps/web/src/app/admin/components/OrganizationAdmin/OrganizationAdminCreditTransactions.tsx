@@ -5,14 +5,14 @@ import { BooleanBadge } from '@/components/ui/boolean-badge';
 import {
   useAdminOrganizationCreditTransactions,
   useAdminOrganizationNextCreditExpiration,
+  useInvalidateOrganizationCredits,
 } from '@/app/admin/api/organizations/hooks';
 import { ErrorCard } from '@/components/ErrorCard';
 import { LoadingCard } from '@/components/LoadingCard';
 import { FormattedMicrodollars } from '@/components/organizations/FormattedMicrodollars';
 import { Button } from '@/components/ui/button';
 import { Loader2, Receipt } from 'lucide-react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { formatRelativeTime, formatDateOnly } from '@/lib/admin-utils';
 import { useAdminCreditManagementPermission } from '@/app/admin/useAdminCreditManagementPermission';
@@ -116,27 +116,8 @@ export function OrganizationAdminCreditTransactions({
 }: {
   organizationId: string;
 }) {
-  const queryClient = useQueryClient();
-  const trpc = useTRPC();
+  const invalidateOrganizationCredits = useInvalidateOrganizationCredits();
   const { canManageCredits } = useAdminCreditManagementPermission();
-
-  const invalidateOrgCreditQueries = () => {
-    void queryClient.invalidateQueries({
-      queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.organizations.admin.creditTransactions.queryKey({ organizationId }),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.organizations.admin.nextCreditExpiration.queryKey({ organizationId }),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.organizations.getExpiringCredits.queryKey({ organizationId }),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.organizations.getCreditBlocks.queryKey({ organizationId }),
-    });
-  };
 
   const consumeCreditsMutation = useMutation({
     mutationFn: async (amount_usd: number) => {
@@ -154,7 +135,7 @@ export function OrganizationAdminCreditTransactions({
       }
     },
     onSuccess: () => {
-      invalidateOrgCreditQueries();
+      invalidateOrganizationCredits({ organizationId });
       toast.success('Credits consumed');
     },
     onError: err => {
@@ -174,7 +155,7 @@ export function OrganizationAdminCreditTransactions({
       }
     },
     onSuccess: () => {
-      invalidateOrgCreditQueries();
+      invalidateOrganizationCredits({ organizationId });
       toast.success('Expiration check completed');
     },
     onError: err => {
@@ -182,12 +163,10 @@ export function OrganizationAdminCreditTransactions({
     },
   });
 
-  const {
-    data: credit_transactions = [],
-    isLoading,
-    error,
-    refetch,
-  } = useAdminOrganizationCreditTransactions(organizationId);
+  const { data, isLoading, error, refetch } =
+    useAdminOrganizationCreditTransactions(organizationId);
+  const credit_transactions = data?.transactions ?? [];
+  const totalCount = data?.total_count ?? 0;
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString('en-US', {
@@ -220,7 +199,7 @@ export function OrganizationAdminCreditTransactions({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle>
             <Receipt className="mr-2 inline h-5 w-5" />
-            Credit Transactions ({credit_transactions.length})
+            Credit Transactions ({totalCount})
           </CardTitle>
           <div className="flex flex-wrap items-center gap-3">
             <NextCreditExpiration organizationId={organizationId} />
@@ -290,7 +269,7 @@ export function OrganizationAdminCreditTransactions({
           <p className="text-muted-foreground text-sm">No credit transactions found</p>
         ) : (
           <div className="space-y-4">
-            {credit_transactions.slice(0, 10).map(transaction => (
+            {credit_transactions.map(transaction => (
               <div
                 key={transaction.id}
                 className="flex items-center justify-between border-b pb-4 last:border-b-0"
@@ -361,9 +340,9 @@ export function OrganizationAdminCreditTransactions({
                 </div>
               </div>
             ))}
-            {credit_transactions.length > 10 && (
+            {totalCount > credit_transactions.length && (
               <p className="text-muted-foreground text-center text-sm">
-                Showing 10 of {credit_transactions.length} transactions
+                Showing {credit_transactions.length} of {totalCount} transactions
               </p>
             )}
           </div>

@@ -371,7 +371,9 @@
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
-      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו."
+      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו.",
+      "manageConnectedApps": "ניהול אפליקציות מחוברות",
+      "manageConnectedAppsSubtitle": "סקירת אפליקציות של צד שלישי המחוברות לחשבון שלך"
     },
     "providerKeys": {
       "title": "מפתחות ספקים",
@@ -452,7 +454,23 @@
         "loadFailed": "לא ניתן היה לטעון את ההגדרה הזו.",
         "personalDescriptionEnabled": "בקשות שמפתחות ה-BYOK שלך, החיבור ל-ChatGPT או הקישור ל-Claude לא יכולים לשרת (מגבלת קצב, אזילת מכסה או כשל) ימשיכו בספקים של Kilo עצמה ויחויבו בקרדיטים שלך ב-Kilo.",
         "personalDescriptionDisabled": "בקשות שמפתחות ה-BYOK שלך, החיבור ל-ChatGPT או הקישור ל-Claude לא יכולים לשרת (מגבלת קצב, אזילת מכסה או כשל) ייכשלו בשגיאה במקום. הקרדיטים שלך ב-Kilo לא ישמשו עבורן לעולם."
-      }
+      },
+      "catalogMode": {
+        "title": "שימוש במזהי מודלים מקטלוג Kilo",
+        "enableTitle": "להשתמש במזהי מודלים מקטלוג Kilo עבור מפתח {{provider}}?",
+        "enableMessage": "המפתח ישמש למודלים מקטלוג Kilo כגון moonshotai/kimi-k2.6, ומזהי מודלים שמתחילים ב-{{prefix}} יפסיקו לעבוד איתו. מודלים ללא מזהה קטלוגי לא יהיו זמינים יותר דרך מפתח זה.",
+        "enableConfirm": "שימוש במזהי מודלים מהקטלוג",
+        "disableTitle": "להשתמש במזהי מודלים של הספק עבור מפתח {{provider}}?",
+        "disableMessage": "המפתח יפסיק לשמש למודלים מקטלוג Kilo וישמש במקום זאת למזהי מודלים שמתחילים ב-{{prefix}}.",
+        "disableOrgMessage": "המפתח יפסיק לשמש למודלים מקטלוג Kilo וישמש במקום זאת למזהי מודלים שמתחילים ב-{{prefix}}. מגבלות מודלים וספקים של הארגון לא יחולו יותר על בקשות דרך מפתח זה.",
+        "disableConfirm": "שימוש במזהי מודלים של הספק",
+        "enabled": "המפתח משמש כעת למזהי מודלים מקטלוג Kilo",
+        "disabled": "המפתח משמש כעת למזהי מודלים של הספק"
+      },
+      "priority": "עדיפות {{position}}",
+      "moveUp": "העבר את {{provider}} למעלה",
+      "moveDown": "העבר את {{provider}} למטה",
+      "reordered": "{{provider}} הועבר לעדיפות {{position}} מתוך {{total}}."
     },
     "dataExport": {
       "title": "הנתונים שלך",
@@ -1075,6 +1093,87 @@
       "title": "פתרון שרשורי סקירה שתוקנו",
       "githubSubtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סמן את שרשור הסקירה הזה כנפתר. זה כולל סקירה ידנית שמפרסמת ל-PR. שרשורים עם תגובות, שרשורים של מחברים אחרים וממצאים ללא ראיה ודאית יישארו פתוחים.",
       "gitlabSubtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סמן את שרשור הסקירה הזה כנפתר. רק סקירות אוטומטיות מסמנות שרשורים כנפתרים; סקירה ידנית משאירה אותם פתוחים. שרשורים עם תגובות, שרשורים של מחברים אחרים וממצאים ללא ראיה ודאית יישארו פתוחים."
+    },
+    "excludedBranches": {
+      "title": "ענפי בסיס מדולגים",
+      "hint": "סוקר הקוד לא יסקור אוטומטית בקשות משיכה מהענפים האלה באף מאגר. השמות מדויקים ורגישים לאותיות גדולות וקטנות.",
+      "fieldLabel": "שם הענף",
+      "placeholder": "שם-הענף",
+      "listLabel": "ענפים מדולגים",
+      "add": "הוספה",
+      "remove": "הסרת {{branch}}",
+      "emptyTitle": "אין ענפים מדולגים",
+      "invalid": "יש להשתמש בשם ענף באורך של 1-255 תווים, ללא רווחים או תווי בקרה.",
+      "limit": "ניתן לדלג על עד {{max}} ענפים בכל המאגרים.",
+      "count_one": "{{displayCount}} ענף",
+      "count_two": "{{displayCount}} ענפים",
+      "count_other": "{{displayCount}} ענפים"
+    },
+    "bitbucketOAuth": {
+      "title": "חיבור Bitbucket",
+      "attentionTitle": "הגישה ל-Bitbucket דורשת טיפול",
+      "attentionOverviewDescription": "חיבור Bitbucket זה דורש טיפול לפני שהמאגרים יהיו זמינים.",
+      "reconnectDescription": "חיבור ה-OAuth של Bitbucket לא יכול להשתמש בפרטי הזיהוי הנוכחיים שלו. נתק את Bitbucket מ-Kilo, ואז חבר אותו מחדש באמצעות OAuth.",
+      "readOnlyTitle": "אינטגרציה ארגונית לקריאה בלבד",
+      "readOnlyWorkspaceSelection": "אפשר להציג את חיבור Bitbucket. בעלים של הארגון או מנהל חיובים חייב לבחור סביבת עבודה לפני שהגישה למאגרים תהיה זמינה.",
+      "readOnlyReconnect": "אפשר להציג את חיבור Bitbucket. בעלים של הארגון או מנהל חיובים חייב לנתק את Bitbucket ולחבר אותו מחדש באמצעות OAuth.",
+      "waitingOtherUserTitle": "בחירת סביבת העבודה ממתינה למשתמש אחר",
+      "waitingOtherUserDescription": "רק המשתמש שחיבר את Bitbucket יכול לבחור את סביבת העבודה. בקש ממנו לבחור אותה לפני שהגישה למאגרים תהיה זמינה.",
+      "noWorkspacesTitle": "אין סביבות עבודה זמינות ב-Bitbucket",
+      "noWorkspacesDescription": "נתק את Bitbucket, ואז חבר מחדש את OAuth עם חשבון שיכול לגשת לסביבת העבודה.",
+      "chooseWorkspaceTitle": "בחירת סביבת עבודה",
+      "chooseWorkspaceDescription": "בחר את סביבת העבודה של Bitbucket שארגון Kilo זה צריך להשתמש בה.",
+      "workspaceGroupLabel": "סביבת עבודה של Bitbucket",
+      "selectWorkspace": "בחירת סביבת עבודה",
+      "selectFailed": "לא ניתן היה לבחור את סביבת העבודה של Bitbucket. נסה שוב.",
+      "manageConnection": "ניהול חיבור",
+      "disconnectTitle": "לנתק את Bitbucket?",
+      "disconnectMessage": "Kilo תפסיק לסקור בקשות משיכה של Bitbucket עבור הארגון הזה. אפשר להתחבר מחדש בכל עת.",
+      "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "לא ניתן היה להסיר את הוובהוק המנוהל אוטומטית; מחק אותו ב-GitLab או סנכרן מחדש את הוובהוקים.",
+      "followUp": "תקן את הגישה או את הגדרות הפרויקט ב-GitLab, ולאחר מכן בחר אותן שוב ושמור.",
+      "toast_two": "סוקר הקוד הופעל; {{count}} מאגרים הושבתו. בדוק את הפרטים שלמטה.",
+      "toast_other": "סוקר הקוד הופעל; {{count}} מאגרים הושבתו. בדוק את הפרטים שלמטה.",
+      "title_two": "{{count}} מאגרים הושבתו במהלך הפעלת סוקר הקוד",
+      "title_other": "{{count}} מאגרים הושבתו במהלך הפעלת סוקר הקוד",
+      "description_one": "סוקר הקוד מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגר שלהלן והוא הוסר מהבחירה שלך:",
+      "description_two": "סוקר הקוד מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגרים שלהלן והם הוסרו מהבחירה שלך:",
+      "description_other": "סוקר הקוד מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגרים שלהלן והם הוסרו מהבחירה שלך:",
+      "toast_one": "סוקר הקוד הופעל; {{count}} מאגר כובה. בדוק את הפרטים שלמטה.",
+      "title_one": "{{count}} מאגר כובה בעת הפעלת סוקר הקוד"
+    },
+    "compute": {
+      "description": "בחר את המכונה שעליה תרוץ כל סקירת קוד. ברירת המחדל של Kilo משתמשת במחשוב הייעודי לסקירה.",
+      "kiloDefaultDescription": "מחשוב ייעודי לסקירה",
+      "rowTitle": "הקצאה",
+      "rowLabel": "מחשוב: {{value}}",
+      "savedUnavailable": "הקצאת המחשוב השמורה אינה זמינה. יש לבחור את ברירת המחדל של Kilo או אפשרות אחרת.",
+      "loadFailed": "לא ניתן היה לטעון את אפשרויות המחשוב.",
+      "reason": {
+        "kiloHosted": "גדלי הקונטיינרים המתארחים ב-Kilo אינם זמינים לסקירות קוד. בחר את ברירת המחדל של Kilo או הקצאת BYOC.",
+        "unsupportedProvider": "ספק המחשוב הזה אינו זמין לסקירות קוד. בחר את ברירת המחדל של Kilo או הקצאת BYOC נתמכת.",
+        "disabled": "בחירת המחשוב אינה מופעלת עבור הארגון הזה.",
+        "notOffered": "הקצאת המחשוב הזו כבר לא מוצעת."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "המחשוב שנבחר אינו זמין",
+      "fallbackDefaultReason": "הקצאת המחשוב שנבחרה אינה זמינה.",
+      "fallbackRunsOnDefault": "סקירות קוד פועלות על מחשוב ברירת המחדל של Kilo.",
+      "byocTitle": "סקירות קוד משתמשות במחשוב הענן שלך",
+      "byocDescription": "כל סקירת קוד פועלת על {{compute}}. ספק הענן שלך מחייב את החשבון שלך עבור המחשוב הזה; קרדיטים של Kilo מכסים רק שימוש במודלים.",
+      "errorTitle": "תמחור סוכן הענן אינו זמין",
+      "errorDescription": "סקירות קוד משתמשות בסוכני ענן. לא הצלחנו לאמת את חיוב המחשוב עבור החשבון הזה.",
+      "policyTitle": "מחשוב סקירת קוד",
+      "policyIncluded": "כלול",
+      "policyRollout": "ללא חיוב (הפצה)",
+      "policyUnavailable": "לא זמין לסקירות קוד",
+      "paidTitle": "סקירות קוד משתמשות בסוכני ענן בתשלום",
+      "paidDescription": "כל סקירת קוד משתמשת במחשוב של סוכן ענן, משאב בתשלום.",
+      "paidUsage": "שימוש במחשוב: {{rate}}. עלויות המחשוב מחויבות בקרדיטים שלך ב-Kilo, בנפרד משימוש במודלים.",
+      "priceUnavailable": "המחיר לא זמין"
     }
   },
   "securityAgent": {
@@ -1855,7 +1954,11 @@
       "manualOverrides": "עקיפות ידניות",
       "openSettingsToReview": "פתח את ההגדרות כדי לסקור",
       "profileSelection": "בחירת פרופיל",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "מודלים חינמיים זמינים",
+      "eligibilityLimitedDescription": "היתרה שלך היא {{balance}}. Cloud Agent דורש מינימום של {{minimum}} כדי להשתמש בכל המודלים; מודלים חינמיים ומודלים עם מפתח משלך נשארים זמינים.",
+      "limitedAccessModelBlocked": "המודל שנבחר דורש קרדיטים. בחר מודל חינמי או מודל BYOK כדי להתחיל.",
+      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל."
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",
@@ -1944,7 +2047,9 @@
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",
       "updatedFileCount": "עודכנו {{displayCount}} קבצים.",
       "updatedFileCount_other": "עודכנו {{displayCount}} קבצים.",
-      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים."
+      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים.",
+      "subtask": "תת-משימה",
+      "subtaskPrompt": "הנחיה: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "הכלי {{label}}, {{status}}",
@@ -2094,7 +2199,13 @@
         "header": "כותרת",
         "question": "שאלה",
         "options": "אפשרויות"
-      }
+      },
+      "fileDiagnostics": "אבחון קבצים",
+      "diagnosticError": "שגיאה",
+      "loadingFullOutput": "מציג תצוגה מקדימה. טוען את הפלט המלא…",
+      "fullOutputUnavailable": "הפלט המלא אינו זמין עוד. מציג תצוגה מקדימה.",
+      "fullOutputTooLarge": "הפלט המלא גדול מדי להצגה כאן. מציג תצוגה מקדימה.",
+      "fullOutputFailed": "לא ניתן היה לטעון את הפלט המלא. מציג תצוגה מקדימה."
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."
@@ -2569,6 +2680,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "runtimeContinuation": {
+      "title": "המשך אוטומטי",
+      "interrupted": "התגובה הקודמת נקטעה.",
+      "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+      "output-limit": "התגובה הגיעה למגבלת טוקני הפלט."
     }
   },
   "bootstrap": {
@@ -2787,7 +2904,51 @@
     "productsUnavailablePlay": "מוצרי Google Play לא זמינים",
     "purchaseDifferentAccountPlay": "הרכישה הזו ב-Google Play אינה מקושרת לחשבון Kilo שלך. היכנס לחשבון Google שבו בוצעה הרכישה, ונסה שוב.",
     "purchaseMissingPurchaseToken": "הרכישה ב-Google Play לא כללה אסימון רכישה.",
-    "shareReferral": "שיתוף הפניה"
+    "shareReferral": "שיתוף הפניה",
+    "referrals": {
+      "appliedBonusValue": "שווי הבונוס שהוחל",
+      "appliedRewards": "תגמולים שהוחלו",
+      "eligibilityActiveDescription": "אפשר לשתף עכשיו. תגמולים שהושגו יישארו ממתינים עד להנפקת הבסיס החודשית האישית והזכאית הבאה של Kilo Pass, ואז התגמול הממתין הוותיק ביותר יוחל אוטומטית.",
+      "eligibilityActiveTitle": "אתה מוכן להנפקה החודשית הזכאית הבאה.",
+      "eligibilityInactiveDescription": "אפשר להמשיך לשתף. תגמולים שהושגו יישארו ממתינים עד שתיווצר הנפקת בסיס חודשית אישית וזכאית של Kilo Pass, ואז התגמול הממתין הוותיק ביותר יוחל אוטומטית.",
+      "eligibilityInactiveTitle": "התגמולים יישארו ממתינים עד שהמסלול החודשי שלך יופעל.",
+      "eligibilityLabel": "זכאות",
+      "eligibilityNoPassDescription": "כל תגמול יוחל אוטומטית על בונוס הקרדיט החודשי הזכאי הבא שלך כשיש לך Kilo Pass חודשי פעיל.",
+      "eligibilityNoPassTitle": "כל משתמש Kilo יכול להפנות — תגמול דורש Kilo Pass פעיל.",
+      "eligibilityPausedDescription": "מסלולים בביטול או בהשהיה משאירים תגמולים שהושגו ממתינים עד שהמסלול החודשי יחזור לפעילות או יתחדש עם הנפקת בסיס זכאית, ואז התגמול הממתין הוותיק ביותר יוחל אוטומטית.",
+      "eligibilityPausedTitle": "התגמולים ממתינים להנפקה החודשית הזכאית הבאה שלך.",
+      "eligibilityYearlyDescription": "אפשר להמשיך לשתף ולהרוויח. תגמולים ממתינים יוחלו אוטומטית רק על הנפקת Kilo Pass חודשית זכאית בעתיד.",
+      "eligibilityYearlyTitle": "מסלולים שנתיים עדיין לא יכולים להחיל תגמולי הפניות.",
+      "errorTitle": "לא ניתן לטעון את תגמולי ההפניות",
+      "historyLabel": "היסטוריית תגמולים",
+      "loadingLabel": "תגמולי ההפניות של Kilo Pass בטעינה",
+      "noRewardsDescription": "שתף את קישור ההפניה שלך ל-Kilo Pass כדי להרוויח בונוס חודשי עתידי שיישאר ממתין עד שיוחל אוטומטית.",
+      "noRewardsTitle": "אין עדיין תגמולי הפניות",
+      "pendingBonusValue": "שווי בונוס ממתין",
+      "pendingRewards": "תגמולים ממתינים",
+      "referrerCapReachedDescription": "הוענקו {{granted}} מתוך {{limit}} תגמולי מפנה. אפשר להמשיך לשתף — מופנים זכאים עדיין יכולים להרוויח את התגמול שלהם, אבל אתה לא תרוויח תגמול מפנה נוסף.",
+      "referrerCapReachedTitle": "הגעת למגבלת תגמולי המפנה",
+      "referrerRewardsGranted": "תגמולי מפנה שהוענקו",
+      "referrerRewardsGrantedValue": "{{granted}} מתוך {{limit}}",
+      "rewardApplied": "הוחל ב-{{date}}",
+      "rewardEarned": "הושג ב-{{date}}",
+      "rewardExpires": "פג תוקף ב-{{date}}",
+      "rewardReviewRequired": "נדרשת בדיקה של התמיכה לפני שהתגמול הזה משתנה.",
+      "roleReferee": "הפניה שבה השתמשת",
+      "roleReferrer": "הפניה ששיתפת",
+      "rowTitle": "תגמולי הפניות",
+      "statusApplied": "הוחל",
+      "statusCanceled": "התגמול בוטל",
+      "statusExpired": "תגמול שפג תוקפו",
+      "statusPending": "ממתין להנפקה",
+      "statusReviewRequired": "נדרשת בדיקה",
+      "statusReversed": "הוחזר",
+      "summaryLabel": "סיכום תגמולים",
+      "tierUnknown": "מסלול Kilo Pass",
+      "title": "הפניות Kilo Pass",
+      "totalBonusValue": "שווי הבונוס הכולל",
+      "totalRewards": "סך התגמולים"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5059,7 +5220,8 @@
     "metadataFailureProvider": "שגיאת ספק",
     "metadataFailureTool": "שגיאת כלי",
     "metadataStopped": "הסבב האחרון הופסק",
-    "metadataFailureOther": "שגיאה לא צוינה"
+    "metadataFailureOther": "שגיאה לא צוינה",
+    "capped": "מוצגות הדוחות העדכניות ביותר."
   },
   "systemSearch": {
     "couldNotOpenResult": "לא ניתן היה לפתוח את תוצאת החיפוש הזו"
@@ -5148,7 +5310,29 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "activeUsers": "משתמשים פעילים",
+    "activeBots": "בוטים פעילים",
+    "activeBotsCount_one": "+ {{displayCount}} בוט",
+    "activeBotsCount_two": "+ {{displayCount}} בוטים",
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
+    "featureAdoption": {
+      "title": "אימוץ תכונות",
+      "description": "צפייה בתכונות ארגון שהוגדרו או היו בשימוש.",
+      "featuresAdopted": "תכונות שאומצו",
+      "progressA11y": "{{percent}}% מהתכונות אומצו",
+      "emptyTitle": "אין עדיין נתוני אימוץ תכונות",
+      "emptyDescription": "פרטי האימוץ יוצגו לאחר שהארגון יגדיר או ישתמש בתכונת Enterprise.",
+      "notEnabled": "לא מופעל",
+      "notUsed": "לא בשימוש",
+      "sourceControlTitle": "בקרת מקור",
+      "sourceControlDescription": "חיבור GitHub או GitLab כדי לשלב מאגרים ותהליכי פיתוח ב-Kilo.",
+      "codeReviewerDescription": "הפעלת ביקורות בעזרת AI על בקשות משיכה או בקשות מיזוג.",
+      "securityAgentDescription": "ניטור מאגרים לאיתור ממצאי אבטחה והזדמנויות תיקון.",
+      "teamWorkflowTitle": "תהליך עבודה של הצוות",
+      "teamWorkflowDescription": "חיבור Slack, Discord או Linear כדי לשלב את Kilo בתהליך העבודה של הצוות.",
+      "cloudAgentDescription": "התחלת סשן Cloud Agent לעבודת פיתוח של הארגון."
+    }
   },
   "integrations": {
     "title": "אינטגרציות",
@@ -5204,6 +5388,7 @@
     "triggers": {
       "title": "טריגרים ווובהוקים",
       "subtitle": "אוטומציה של הרצות Cloud Agent מקריאת וובהוק או מלוח זמנים.",
+      "capped": "מוצגים הטריגרים העדכניים ביותר.",
       "new": "טריגר חדש",
       "create": "צור טריגר",
       "emptyTitle": "אין טריגרים עדיין",
@@ -5281,7 +5466,18 @@
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+      },
+      "skipIfRunning": "דלג אם הרצה קודמת עדיין מתבצעת",
+      "skipIfRunningDescriptionWebhook": "בקשות וובהוק מאושרות ומדולגות בזמן שהרצה מתבצעת.",
+      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת.",
+      "sandboxHelp": "האפשרות אוטומטי משתמשת בברירות המחדל של המאגר והארגון של Cloud Agent. בחירת ארגז חול עשויה להשפיע על חיובי המחשוב.",
+      "sandboxLoading": "טוען אפשרויות ארגז חול...",
+      "sandboxLoadFailed": "לא ניתן היה לטעון את אפשרויות ארגז החול. נסו שוב כדי לשנות את ארגז החול, או בחרו באוטומטי.",
+      "sandboxUnavailableSaved": "ארגז החול השמור אינו מוצע עוד. הוא נשמר אלא אם כן תבחרו בארגז חול אחר או באוטומטי.",
+      "sandboxUnavailableSelected": "ארגז החול שנבחר אינו זמין. בחרו בארגז חול אחר או באוטומטי.",
+      "sandboxRetry": "נסו שוב לטעון אפשרויות ארגז חול",
+      "sandboxDedicatedLegacy": "סטנדרטי ייעודי (מדור קודם)",
+      "sandboxUnavailableSuffix": "(לא זמין)"
     }
   },
   "sessionShare": {
@@ -5410,7 +5606,28 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "enableNewModels": "הפעל מודלים חדשים כברירת מחדל",
+    "enableNewModelsNote": "חברים יכולים להשתמש במודלים חדשים ברגע שספק מופעל מציע אותם.",
+    "disableNewModelsNote": "מודלים חדשים יישארו מושבתים עד שמנהל יפעיל אותם בלשונית מודלים. כל מודל חדש נרשם ביומן הביקורת.",
+    "newModelsAutoTierRefusal": "החלף כל שכבת Organization Auto שמשמשת כנתיב או כגיבוי לפני השבתת מודלים חדשים כברירת מחדל.",
+    "providersFilteredEmpty": "אין ספקים שמתאימים למסננים האלה.",
+    "providerFiltersTitle": "מסנני ספקים",
+    "providerFiltersOpen": "מסננים",
+    "providerFilterNoTraining": "ללא אימון",
+    "providerFilterZdr": "שמירת נתונים אפסית (ZDR)",
+    "providerFilterReported": "דווח",
+    "providerFilterNotGuaranteed": "לא מובטח",
+    "providerFilterLocation": "מטה",
+    "providerFilterLocationEmpty": "אין מידע זמין על המטה.",
+    "providerFilterChipNoTraining": "ללא אימון: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "מיקום: {{value}}",
+    "providerFilterRemove": "הסר {{filter}}",
+    "providerMetadataError": "לא ניתן היה לטעון את פרטי הספק.",
+    "providerMetadataErrorDescription": "נסה שוב כדי לראות תגי מדיניות ומסנני מטה.",
+    "providerBadgeSafetyOnly": "בטיחות בלבד",
+    "providerBadgeByokRequired": "נדרש BYOK"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",
@@ -5443,7 +5660,14 @@
     "billingDateRenewsAt": "מתחדש ב־",
     "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
     "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
-    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך.",
+    "cancelDialogTitle": "לבטל את {{plan}}?",
+    "cancelDialogMessage": "המנוי שלך ל־{{plan}} יישאר פעיל עד {{date}}. במועד זה החיוב ייפסק, Kilo ימחק את מפתח {{provider}} המותקן אם לא החלפת אותו, ויבטל את ההרשאה שהונפקה עבור המנוי הזה.",
+    "cancelAtPeriodEnd": "ביטול בסוף התקופה",
+    "keepSubscription": "השאר את המנוי",
+    "cancelled": "מנוי תוכנית הקידוד יבוטל בסוף התקופה",
+    "detailEmptyTitle": "המנוי לא נמצא",
+    "detailEmptyDescription": "מנוי תוכנית הקידוד הזה אינו זמין עוד."
   },
   "ssh": {
     "title": "SSH",

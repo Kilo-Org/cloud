@@ -52,7 +52,12 @@ import {
 import { live } from './live/routes';
 import { LiveTicketError } from './live/ticket';
 import { notifications } from './notifications/routes';
-import { parseTraceContext, traceLogFields } from './trace';
+import {
+  parseTraceContext,
+  rpcTraceMetadata,
+  traceLogFields,
+  type RpcTraceMetadata,
+} from './trace';
 
 type AppContext = {
   Bindings: Env;
@@ -84,12 +89,16 @@ function durableObjectFailureOutcome(error: unknown): string {
 async function call<T>(
   c: C,
   sessionID: string,
-  operation: (stub: DurableObjectStub<SessionSyncDO>) => Promise<Result<T>>,
+  operation: (
+    stub: DurableObjectStub<SessionSyncDO>,
+    metadata: RpcTraceMetadata | undefined
+  ) => Promise<Result<T>>,
   name: DiagnosticOperation,
   options: { idempotent?: boolean } = {}
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
   const trace = parseTraceContext(c.req.raw.headers);
+  const metadata = rpcTraceMetadata(trace);
   const maxAttempts = options.idempotent === true ? 2 : 1;
   return timed(c.req.raw, 'doMs', async () => {
     for (let attempt = 1; ; attempt++) {
@@ -119,7 +128,7 @@ async function call<T>(
       const started = metricsEnabled(c.env) ? performance.now() : 0;
       let result: Result<T>;
       try {
-        result = await operation(stub);
+        result = await operation(stub, metadata);
       } catch (error) {
         const retryTransient =
           canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
@@ -279,7 +288,14 @@ app.get('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
-  return respond(await call(c, input.sessionID, async s => await s.getState(input), 'getState'));
+  return respond(
+    await call(
+      c,
+      input.sessionID,
+      async (s, metadata) => await s.getState(input, metadata),
+      'getState'
+    )
+  );
 });
 
 app.put('/v1/sessions/:id', sessionWrite, async c => {
@@ -297,7 +313,7 @@ app.put('/v1/sessions/:id', sessionWrite, async c => {
   const result = await call(
     c,
     input.sessionID,
-    async s => await s.register(input, c.get('hostedProducer')),
+    async (s, metadata) => await s.register(input, c.get('hostedProducer'), metadata),
     'register'
   );
   if (!result.ok) return failure(result.error);
@@ -309,7 +325,12 @@ app.delete('/v1/sessions/:id', sessionRead, async c => {
   if (!sessionID.ok) return failure(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
   return respond(
-    await call(c, input.sessionID, async s => await s.deleteSession(input), 'deleteSession')
+    await call(
+      c,
+      input.sessionID,
+      async (s, metadata) => await s.deleteSession(input, metadata),
+      'deleteSession'
+    )
   );
 });
 
@@ -324,7 +345,7 @@ app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
     await call(
       c,
       input.sessionID,
-      async s => await s.applyBatch(input, c.get('hostedProducer')),
+      async (s, metadata) => await s.applyBatch(input, c.get('hostedProducer'), metadata),
       'applyBatch',
       { idempotent: true }
     )
@@ -347,7 +368,7 @@ app.put('/v1/sessions/:id/status', sessionWrite, async c => {
     await call(
       c,
       input.sessionID,
-      stub => stub.setStatus(input, c.get('hostedProducer')),
+      (stub, metadata) => stub.setStatus(input, c.get('hostedProducer'), metadata),
       'setStatus'
     )
   );
@@ -372,7 +393,7 @@ app.get('/v1/sessions/:id/entities', sessionRead, async c => {
   const result = await call(
     c,
     input.sessionID,
-    async s => await s.readEntities(input),
+    async (s, metadata) => await s.readEntities(input, metadata),
     'readEntities'
   );
   if (!result.ok) return failure(result.error);
@@ -405,7 +426,7 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const begun = await call(
     c,
     input.sessionID,
-    async s => await s.beginBlob(input, c.get('hostedProducer')),
+    async (s, metadata) => await s.beginBlob(input, c.get('hostedProducer'), metadata),
     'beginBlob'
   );
   if (!begun.ok) return failure(begun.error);
@@ -435,7 +456,7 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
     await call(
       c,
       input.sessionID,
-      async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
+      async (s, metadata) => await s.abortBlob(attemptInput, c.get('hostedProducer'), metadata),
       'abortBlob'
     );
     throw error;
@@ -444,7 +465,7 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
     await call(
       c,
       input.sessionID,
-      async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
+      async (s, metadata) => await s.abortBlob(attemptInput, c.get('hostedProducer'), metadata),
       'abortBlob'
     );
     return failure(uploaded.error);
@@ -453,8 +474,13 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const committed = await call(
     c,
     input.sessionID,
-    async s =>
-      await s.commitBlob(attemptInput, c.get('hostedProducer'), uploaded.value ?? undefined),
+    async (s, metadata) =>
+      await s.commitBlob(
+        attemptInput,
+        c.get('hostedProducer'),
+        uploaded.value ?? undefined,
+        metadata
+      ),
     'commitBlob'
   );
   if (!committed.ok) return failure(committed.error);
@@ -470,7 +496,7 @@ app.get('/v1/sessions/:id/blobs/:hash', sessionRead, async c => {
   const located = await call(
     c,
     input.sessionID,
-    async s => await s.locateBlob(input),
+    async (s, metadata) => await s.locateBlob(input, metadata),
     'locateBlob'
   );
   if (!located.ok) return failure(located.error);

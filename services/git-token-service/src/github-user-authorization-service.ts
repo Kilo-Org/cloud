@@ -12,7 +12,7 @@ import {
   lockGitHubGrant,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { buildGitHubRepositoryApiUrl, resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
@@ -50,6 +50,11 @@ import {
   createGitHubCommitSignerFromEnv,
   type KmsCommitSigner,
 } from './github-commit-signing-kms.js';
+import { logPersonalCommitSigningAllowlistUnavailable } from './github-personal-commit-signing.js';
+import {
+  buildPersonalCommitSigningMembershipQuery,
+  resolveGitHubPersonalCommitSigningAllowlist,
+} from '@kilocode/worker-utils/personal-commit-signing';
 
 export type GitAuthorConfig = {
   name: string;
@@ -133,12 +138,57 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
   );
 }
 
+function personalCommitSigningAllowlistForUser(
+  env: GitHubUserAuthorizationEnv,
+  kiloUserId: string
+) {
+  return resolveGitHubPersonalCommitSigningAllowlist({
+    enabledUserIds: env.GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS,
+    enabledOrganizationIds: env.GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS,
+    kiloUserId,
+  });
+}
+
+function personalCommitSigningMembershipExists(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  organizationIds: readonly string[]
+) {
+  return exists(buildPersonalCommitSigningMembershipQuery(db, kiloUserId, organizationIds));
+}
+
+function personalCommitSigningMembershipSelection(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  organizationIds: readonly string[],
+  guarded: boolean
+) {
+  const membership = personalCommitSigningMembershipExists(db, kiloUserId, organizationIds);
+  if (!guarded) return sql<boolean>`${membership}`.as('personal_commit_signing_member');
+  return sql<boolean>`case when ${user_github_app_tokens.signing_public_key} is not null
+    and (${user_github_app_tokens.signing_key_encrypted} is not null
+      or ${user_github_app_tokens.signing_key_kms_key_arn} is not null)
+    and ${user_github_app_tokens.signing_key_version} > 0
+    and ${user_github_app_tokens.connection_generation} is not null
+    then ${membership}
+    else false end`.as('personal_commit_signing_member');
+}
+
+export type GitHubRepoPushPermissionProbeResult =
+  | { ok: true; repository?: GitHubProbedRepositoryMetadata }
+  | { ok: false; selection: Extract<UserAuthorizationSelection, { selected: false }> };
+
 export type GitHubRepoPushPermissionCache = {
   get(key: string): boolean;
   getRepository(key: string): GitHubProbedRepositoryMetadata | undefined;
   set(key: string, authorizationId: string, repository?: GitHubProbedRepositoryMetadata): void;
   invalidateAuthorization(authorizationId: string): void;
   clear(): void;
+  getOrProbe?(
+    key: string,
+    authorizationId: string,
+    probe: () => Promise<GitHubRepoPushPermissionProbeResult>
+  ): Promise<GitHubRepoPushPermissionProbeResult>;
 };
 
 export function createGitHubRepoPushPermissionCache(
@@ -153,48 +203,101 @@ export function createGitHubRepoPushPermissionCache(
     string,
     { authorizationId: string; expiresAt: number; repository?: GitHubProbedRepositoryMetadata }
   >();
-  return {
-    get(key) {
-      const entry = entries.get(key);
-      if (!entry) return false;
-      if (Date.now() >= entry.expiresAt) {
-        entries.delete(key);
-        return false;
-      }
+  const inFlight = new Map<
+    string,
+    { authorizationId: string; promise: Promise<GitHubRepoPushPermissionProbeResult> }
+  >();
+
+  function getLiveEntry(key: string, refreshRecency: boolean) {
+    const entry = entries.get(key);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      entries.delete(key);
+      return undefined;
+    }
+    if (refreshRecency) {
       // Refresh recency without extending the insertion-based expiry.
       entries.delete(key);
       entries.set(key, entry);
-      return true;
+    }
+    return entry;
+  }
+
+  function setEntry(
+    key: string,
+    authorizationId: string,
+    repository: GitHubProbedRepositoryMetadata | undefined
+  ) {
+    entries.delete(key);
+    entries.set(key, {
+      authorizationId,
+      expiresAt: Date.now() + ttlMs,
+      ...(repository === undefined ? {} : { repository }),
+    });
+    while (entries.size > maxEntries) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
+  }
+
+  return {
+    get(key) {
+      return getLiveEntry(key, true) !== undefined;
     },
     getRepository(key) {
-      const entry = entries.get(key);
-      if (!entry) return undefined;
-      if (Date.now() >= entry.expiresAt) {
-        entries.delete(key);
-        return undefined;
-      }
-      return entry.repository;
+      return getLiveEntry(key, false)?.repository;
     },
     set(key, authorizationId, repository) {
-      entries.delete(key);
-      entries.set(key, {
-        authorizationId,
-        expiresAt: Date.now() + ttlMs,
-        ...(repository === undefined ? {} : { repository }),
-      });
-      while (entries.size > maxEntries) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        entries.delete(oldest);
+      setEntry(key, authorizationId, repository);
+    },
+    async getOrProbe(key, authorizationId, probe) {
+      const cached = getLiveEntry(key, true);
+      if (cached) {
+        return cached.repository === undefined
+          ? { ok: true }
+          : { ok: true, repository: cached.repository };
       }
+      const existing = inFlight.get(key);
+      if (existing?.authorizationId === authorizationId) {
+        return existing.promise;
+      }
+      if (existing !== undefined || inFlight.size >= maxEntries) {
+        // Overflow probes are untracked, so they must not write cache entries:
+        // another probe for the same key may start later and complete first.
+        return probe();
+      }
+      const entry = { authorizationId } as {
+        authorizationId: string;
+        promise: Promise<GitHubRepoPushPermissionProbeResult>;
+      };
+      entry.promise = (async () => {
+        // Yield before invoking the probe so the entry is visible to concurrent callers.
+        await Promise.resolve();
+        try {
+          const result = await probe();
+          if (result.ok && ttlMs > 0 && inFlight.get(key) === entry) {
+            setEntry(key, authorizationId, result.repository);
+          }
+          return result;
+        } finally {
+          if (inFlight.get(key) === entry) inFlight.delete(key);
+        }
+      })();
+      inFlight.set(key, entry);
+      return entry.promise;
     },
     invalidateAuthorization(authorizationId) {
       for (const [key, entry] of entries) {
         if (entry.authorizationId === authorizationId) entries.delete(key);
       }
+      for (const [key, entry] of inFlight) {
+        if (entry.authorizationId === authorizationId) inFlight.delete(key);
+      }
     },
     clear() {
       entries.clear();
+      inFlight.clear();
     },
   };
 }
@@ -219,6 +322,19 @@ export type GitHubUserAuthorizationDependencies = {
   /** Test seam: override the shared repository push-permission cache. */
   repoPushPermissionCache?: GitHubRepoPushPermissionCache;
 };
+
+async function lockGitHubIdentityAndGrant(
+  tx: Parameters<typeof lockGitHubIdentity>[0],
+  kiloUserId: string,
+  expected: GitHubIdentityPrecondition
+): Promise<AuthorizationRow | undefined> {
+  let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+  if (!authorization) return undefined;
+  await lockGitHubGrant(tx, authorization.github_user_id);
+  authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+  if (!authorization) throw new GitHubIdentityConflictError();
+  return authorization;
+}
 
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
   constructor(
@@ -246,18 +362,54 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { selected: false, reason: 'insufficient_user_access' };
     }
     const [owner, repo] = repoParts as [string, string];
+    const allowlist = personalCommitSigningAllowlistForUser(this.env, params.userId);
+    const membershipOrganizationIds =
+      params.allowCommitSigning === true && allowlist.decision === 'organization_membership'
+        ? allowlist.organizationIds
+        : undefined;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
-    let [authorization] = await db
-      .select()
-      .from(user_github_app_tokens)
-      .where(
-        and(
-          eq(user_github_app_tokens.kilo_user_id, params.userId),
-          eq(user_github_app_tokens.github_app_type, 'standard'),
-          availableKiloAccount(db, params.userId)
-        )
+    const baseAuthorizationSelection = getTableColumns(user_github_app_tokens);
+    let membershipLookupFailed = false;
+    // Membership lookup errors must only withhold the signing grant, never
+    // fail the whole authorization selection (and its fallback path).
+    const queryAuthorization = async (
+      where: SQL | undefined
+    ): Promise<
+      Array<typeof user_github_app_tokens.$inferSelect & { personalCommitSigningMember?: boolean }>
+    > => {
+      if (membershipOrganizationIds !== undefined && !membershipLookupFailed) {
+        try {
+          return await db
+            .select({
+              ...baseAuthorizationSelection,
+              personalCommitSigningMember: personalCommitSigningMembershipSelection(
+                db,
+                params.userId,
+                membershipOrganizationIds,
+                true
+              ),
+            })
+            .from(user_github_app_tokens)
+            .where(where)
+            .limit(1);
+        } catch {
+          logPersonalCommitSigningAllowlistUnavailable('membership_lookup_failed');
+          membershipLookupFailed = true;
+        }
+      }
+      return db
+        .select(baseAuthorizationSelection)
+        .from(user_github_app_tokens)
+        .where(where)
+        .limit(1);
+    };
+    let [authorization] = await queryAuthorization(
+      and(
+        eq(user_github_app_tokens.kilo_user_id, params.userId),
+        eq(user_github_app_tokens.github_app_type, 'standard'),
+        availableKiloAccount(db, params.userId)
       )
-      .limit(1);
+    );
     if (!authorization) return { selected: false, reason: 'no_user_authorization' };
     if (
       authorization.revoked_at ||
@@ -267,6 +419,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { selected: false, reason: 'revoked' };
     }
 
+    let refreshedToken: string | undefined;
     try {
       if (
         authorization.credential_source === 'github_app' &&
@@ -280,24 +433,27 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         if (refreshResult === 'transient_failure') {
           return { selected: false, reason: 'refresh_failed' };
         }
-        const [reloaded] = await db
-          .select()
-          .from(user_github_app_tokens)
-          .where(
-            and(
-              eq(user_github_app_tokens.id, authorization.id),
-              availableKiloAccount(db, params.userId)
-            )
+        const [reloaded] = await queryAuthorization(
+          and(
+            eq(user_github_app_tokens.id, authorization.id),
+            availableKiloAccount(db, params.userId)
           )
-          .limit(1);
+        );
         if (!reloaded || reloaded.revoked_at) {
           this.invalidateCredentialCaches(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
+        if (
+          typeof refreshResult === 'object' &&
+          reloaded.id === refreshResult.authorization.id &&
+          reloaded.credential_version === refreshResult.authorization.credential_version
+        ) {
+          refreshedToken = refreshResult.accessToken;
+        }
         authorization = reloaded;
       }
 
-      const token = await this.decryptCredential(authorization, 'access');
+      const token = refreshedToken ?? (await this.decryptCredential(authorization, 'access'));
       // Same base override the PR-review client honors (apps/web), so a dev
       // stub serving api.github.com is probed through the stub instead of
       // rejecting the stub token against real GitHub and revoking the row. An
@@ -315,10 +471,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         authorization.github_user_id,
         `${owner}/${repo}`.toLowerCase(),
       ]);
-      let probedRepository: GitHubProbedRepositoryMetadata | undefined;
-      if (pushPermissionCache.get(pushPermissionCacheKey)) {
-        probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
-      } else {
+      const probePushPermission = async (): Promise<GitHubRepoPushPermissionProbeResult> => {
         const endpoint = buildGitHubRepositoryApiUrl(owner, repo, apiBaseUrl);
         let response: Response;
         try {
@@ -332,7 +485,10 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
             },
           });
         } catch {
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
         if (response.status === 401) {
           await this.revokeCurrentGeneration(db, authorization, 'github_token_rejected');
@@ -341,7 +497,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           } catch {
             // A failed body cancellation must not change the revocation outcome.
           }
-          return { selected: false, reason: 'revoked' };
+          return { ok: false, selection: { selected: false, reason: 'revoked' } };
         }
         if (response.status !== 200) {
           try {
@@ -349,14 +505,20 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           } catch {
             // A failed body cancellation still fails closed.
           }
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
 
         let repositoryBody: unknown;
         try {
           repositoryBody = response.body && (await readBoundedJsonBody(response.body, 64 * 1024));
         } catch {
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
         const repositoryAccess = RepositoryAccessSchema.safeParse(repositoryBody);
         if (
@@ -364,12 +526,32 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           !repositoryAccess.data.permissions.push ||
           repositoryAccess.data.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()
         ) {
-          return { selected: false, reason: 'insufficient_user_access' };
+          return {
+            ok: false,
+            selection: { selected: false, reason: 'insufficient_user_access' },
+          };
         }
-        probedRepository =
+        const repository =
           repositoryAccess.data.id !== undefined && repositoryAccess.data.node_id !== undefined
             ? { id: repositoryAccess.data.id, nodeId: repositoryAccess.data.node_id }
             : undefined;
+        return repository === undefined ? { ok: true } : { ok: true, repository };
+      };
+      let probedRepository: GitHubProbedRepositoryMetadata | undefined;
+      if (pushPermissionCache.getOrProbe) {
+        const probeResult = await pushPermissionCache.getOrProbe(
+          pushPermissionCacheKey,
+          authorization.id,
+          probePushPermission
+        );
+        if (!probeResult.ok) return probeResult.selection;
+        probedRepository = probeResult.repository;
+      } else if (pushPermissionCache.get(pushPermissionCacheKey)) {
+        probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
+      } else {
+        const probeResult = await probePushPermission();
+        if (!probeResult.ok) return probeResult.selection;
+        probedRepository = probeResult.repository;
         pushPermissionCache.set(pushPermissionCacheKey, authorization.id, probedRepository);
       }
 
@@ -390,8 +572,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           );
       }
       const email = `${authorization.github_user_id}+${authorization.github_login}@users.noreply.github.com`;
-      // The row conditions are cheap and go first, so an account without a
-      // stored key never reads organization membership.
+      const membershipAllowsSigning =
+        allowlist.decision === 'enabled' ||
+        (allowlist.decision === 'organization_membership' &&
+          (authorization as { personalCommitSigningMember?: boolean })
+            .personalCommitSigningMember === true);
       let gitSigning: GitHubCommitSigningGrant | undefined;
       if (
         params.allowCommitSigning === true &&
@@ -400,7 +585,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           authorization.signing_key_kms_key_arn !== null) &&
         authorization.signing_key_version > 0 &&
         authorization.connection_generation !== null &&
-        (await this.personalCommitSigningEnabledFor(params.userId, db))
+        membershipAllowsSigning
       ) {
         gitSigning = {
           authorizationId: authorization.id,
@@ -464,28 +649,65 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { ok: false, reason };
     };
 
+    const allowlist = personalCommitSigningAllowlistForUser(this.env, params.kiloUserId);
+    if (allowlist.decision === 'disabled') {
+      return deny('feature_disabled');
+    }
+    const membershipOrganizationIds =
+      allowlist.decision === 'organization_membership' ? allowlist.organizationIds : undefined;
+
     // The rollout check and the row read share one connection when the Worker
     // has one. A missing binding still fails closed: the allowlist refuses an
     // organization check it cannot run, and an enabled user then fails on the
     // read below.
     const db = this.env.HYPERDRIVE ? this.getDatabase() : undefined;
-    if (!(await this.personalCommitSigningEnabledFor(params.kiloUserId, db))) {
+    if (membershipOrganizationIds !== undefined && db === undefined) {
+      logPersonalCommitSigningAllowlistUnavailable('database_not_configured');
       return deny('feature_disabled');
     }
 
     const database = db ?? this.getDatabase();
-    const [authorization] = await database
-      .select()
-      .from(user_github_app_tokens)
-      .where(
-        and(
-          eq(user_github_app_tokens.kilo_user_id, params.kiloUserId),
-          eq(user_github_app_tokens.github_app_type, 'standard'),
-          availableKiloAccount(database, params.kiloUserId)
+    const authorizationSelection = {
+      ...getTableColumns(user_github_app_tokens),
+      ...(membershipOrganizationIds === undefined
+        ? {}
+        : {
+            personalCommitSigningMember: personalCommitSigningMembershipSelection(
+              database,
+              params.kiloUserId,
+              membershipOrganizationIds,
+              false
+            ),
+          }),
+    };
+    let authorization: typeof user_github_app_tokens.$inferSelect | undefined;
+    try {
+      [authorization] = await database
+        .select(authorizationSelection)
+        .from(user_github_app_tokens)
+        .where(
+          and(
+            eq(user_github_app_tokens.kilo_user_id, params.kiloUserId),
+            eq(user_github_app_tokens.github_app_type, 'standard'),
+            availableKiloAccount(database, params.kiloUserId)
+          )
         )
-      )
-      .limit(1);
+        .limit(1);
+    } catch (error) {
+      if (membershipOrganizationIds !== undefined) {
+        logPersonalCommitSigningAllowlistUnavailable('membership_lookup_failed');
+        return deny('feature_disabled');
+      }
+      throw error;
+    }
     if (!authorization) return deny('not_connected');
+    if (
+      membershipOrganizationIds !== undefined &&
+      (authorization as { personalCommitSigningMember?: boolean }).personalCommitSigningMember !==
+        true
+    ) {
+      return deny('feature_disabled');
+    }
     if (
       authorization.revoked_at !== null ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
@@ -738,16 +960,23 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (grantId === undefined && 'liveGrantId' in reloaded && reloaded.liveGrantId !== null) {
         return 'grant_not_bound';
       }
-      return this.toConnectedResult(reloaded);
+      const preDecryptedToken =
+        typeof refreshResult === 'object' &&
+        reloaded.id === refreshResult.authorization.id &&
+        reloaded.credential_version === refreshResult.authorization.credential_version
+          ? refreshResult.accessToken
+          : undefined;
+      return this.toConnectedResult(reloaded, preDecryptedToken);
     }
 
     return this.toConnectedResult(authorization);
   }
 
   private async toConnectedResult(
-    authorization: AuthorizationRow
+    authorization: AuthorizationRow,
+    preDecryptedToken?: string
   ): Promise<GitHubUserAccessTokenResult> {
-    const token = await this.decryptCredential(authorization, 'access');
+    const token = preDecryptedToken ?? (await this.decryptCredential(authorization, 'access'));
     return {
       connected: true,
       token,
@@ -768,11 +997,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     expected: GitHubIdentityPrecondition
   ): Promise<void> {
     await db.transaction(async tx => {
-      let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      const authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
       if (!authorization) return;
-      await lockGitHubGrant(tx, authorization.github_user_id);
-      authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-      if (!authorization) throw new GitHubIdentityConflictError();
       await this.deleteCurrentAuthorization(tx, authorization);
     });
   }
@@ -807,11 +1033,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
   > {
     const attemptId = newGitHubDisconnectReservationId();
     return db.transaction(async tx => {
-      let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      const authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
       if (!authorization) return { status: 'deleted' } as const;
-      await lockGitHubGrant(tx, authorization.github_user_id);
-      authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-      if (!authorization) throw new GitHubIdentityConflictError();
       if (authorization.credential_source === 'provided_token' || authorization.revoked_at) {
         await this.deleteCurrentAuthorization(tx, authorization);
         return { status: 'deleted' } as const;
@@ -845,11 +1068,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     return db.transaction(async tx => {
       let authorization: AuthorizationRow | undefined;
       try {
-        const initial = await lockGitHubIdentity(tx, kiloUserId, expected);
-        if (initial) {
-          await lockGitHubGrant(tx, initial.github_user_id);
-          authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-        }
+        authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
       } catch (error) {
         if (!(error instanceof GitHubIdentityConflictError)) throw error;
         await releaseRefreshLease(tx, lease);
@@ -949,11 +1168,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       // Short locked transaction: validate the precondition and delete local-only
       // grants, but never hold the locks across provider or KMS calls.
       const validated = await db.transaction(async tx => {
-        let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+        const authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
         if (!authorization) return null;
-        await lockGitHubGrant(tx, authorization.github_user_id);
-        authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-        if (!authorization) throw new GitHubIdentityConflictError();
         if (authorization.credential_source === 'provided_token' || authorization.revoked_at) {
           await this.deleteCurrentAuthorization(tx, authorization);
           return null;

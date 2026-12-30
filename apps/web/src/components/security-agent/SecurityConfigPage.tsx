@@ -20,6 +20,7 @@ export function SecurityConfigPage() {
     isLoadingPermission,
     isEnabled,
     configData,
+    isLoadingRepositories,
     allRepositories,
     handleSaveConfig,
     handleToggleEnabled,
@@ -104,6 +105,7 @@ export function SecurityConfigPage() {
         repositories={allRepositories}
         viewState={{
           enabled: isEnabled ?? false,
+          isLoadingRepositories,
           isSaving: isSavingConfig,
           isToggling: isTogglingEnabled,
         }}

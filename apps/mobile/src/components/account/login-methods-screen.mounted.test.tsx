@@ -11,8 +11,11 @@ import type * as ReactQuery from '@tanstack/react-query';
 const state = vi.hoisted(() => ({
   providers: [] as { provider: string; email: string }[],
   error: false,
+  userId: 'user-1' as string | undefined,
+  connectedAppsIssuer: 'https://issuer.example.test' as string | undefined,
   unlinkMutationOptions: vi.fn(),
   openAppShellHandoff: vi.fn(),
+  openExternalUrl: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -40,6 +43,20 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 vi.mock('@/lib/app-shell-handoff', () => ({
   openAppShellHandoff: state.openAppShellHandoff,
 }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ utsUserId: state.userId }),
+}));
+vi.mock('@/lib/auth/uts-config', () => ({
+  mobileUtsConfig: () => {
+    if (!state.connectedAppsIssuer) {
+      throw new Error('Mobile sign-in is unavailable for this API environment or scope set');
+    }
+    return { issuer: state.connectedAppsIssuer };
+  },
+}));
+vi.mock('@/lib/external-link', () => ({
+  openExternalUrl: state.openExternalUrl,
+}));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.example.test' }));
 vi.mock('@/lib/trpc', () => ({
@@ -53,7 +70,11 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Plus: 'Plus' }));
+vi.mock('@/components/ui/icons', () => ({
+  Globe: 'Globe',
+  KeyRound: 'KeyRound',
+  Plus: 'Plus',
+}));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalChevronRight: 'ChevronRight' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -93,8 +114,11 @@ beforeEach(() => {
     { provider: 'google', email: 'ada@example.test' },
   ];
   state.error = false;
+  state.userId = 'user-1';
+  state.connectedAppsIssuer = 'https://issuer.example.test';
   state.unlinkMutationOptions.mockClear();
   state.openAppShellHandoff.mockClear();
+  state.openExternalUrl.mockClear();
 });
 
 afterEach(() => {
@@ -146,6 +170,40 @@ describe('LoginMethodsScreen', () => {
       { page: 'connected-accounts' },
       expect.objectContaining({ retryOnError: true })
     );
+  });
+
+  it('opens the account-bound connected apps page', async () => {
+    const root = await mount();
+    const manageRow = root.findAll(
+      node =>
+        Object.is(node.type, 'Pressable') &&
+        node.findAll(child => child.props.children === 'Manage connected apps').length > 0
+    );
+
+    const [firstRow] = manageRow;
+    if (!firstRow) {
+      throw new Error('missing manage-connected-apps row');
+    }
+    act(() => {
+      (firstRow.props.onPress as () => void)();
+    });
+
+    expect(state.openExternalUrl).toHaveBeenCalledWith(
+      'https://issuer.example.test/signin/apps?account=user-1',
+      expect.objectContaining({ retryOnError: true })
+    );
+  });
+
+  it('omits the connected apps row when no UTS issuer is available', async () => {
+    state.connectedAppsIssuer = undefined;
+    const root = await mount();
+
+    expect(
+      root.findAll(
+        node => Object.is(node.type, 'Text') && node.props.children === 'Manage connected apps'
+      )
+    ).toHaveLength(0);
+    expect(state.openExternalUrl).not.toHaveBeenCalled();
   });
 
   it('shows the empty state when no method is linked', async () => {

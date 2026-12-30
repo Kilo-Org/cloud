@@ -2,6 +2,7 @@ import { hkdfSync } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
 import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 import { POST } from './route';
@@ -16,6 +17,13 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
 }));
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
+
+const ROUTE = '/api/auth/verify-turnstile';
 
 const originalFetch = global.fetch;
 const originalEnv = process.env;
@@ -165,6 +173,217 @@ describe('POST /api/auth/verify-turnstile rate limit', () => {
 
     expect((await verifyFrom('1.2.3.4')).status).toBe(503);
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/auth/verify-turnstile siteverify failure attribution', () => {
+  const request = () => createRequest(JSON.stringify({ token: 'turnstile-token' }), '192.0.2.1');
+  const secrets = ['test-turnstile-secret', 'turnstile-token', '192.0.2.1'];
+
+  function siteverifyEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
+    return spy.mock.calls.flatMap(call => {
+      try {
+        const parsed = JSON.parse(String(call[0]));
+        return parsed?.event === 'turnstile.siteverify.error' ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  let errorSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    errorSpy.mockRestore();
+  });
+
+  it('logs and captures non-2xx Siteverify responses without reading the error body', async () => {
+    const upstream = Response.json({ error: 'sensitive-upstream-body' }, { status: 502 });
+    const jsonSpy = jest.spyOn(upstream, 'json');
+    jest.mocked(global.fetch).mockResolvedValueOnce(upstream);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Turnstile verification unavailable',
+    });
+    expect(response.cookies.get('turnstile_jwt')).toBeUndefined();
+    expect(jsonSpy).not.toHaveBeenCalled();
+    expect(siteverifyEvents(errorSpy)).toEqual([
+      {
+        event: 'turnstile.siteverify.error',
+        route: ROUTE,
+        operation: 'siteverify_http',
+        status: 502,
+      },
+    ]);
+    const logged = String(errorSpy.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('sensitive-upstream-body');
+    expect(logged).not.toContain('test-turnstile-secret');
+    expect(logged).not.toContain('turnstile-token');
+    expect(logged).not.toContain('192.0.2.1');
+    expect(captureMessage).toHaveBeenCalledTimes(1);
+    expect(captureMessage).toHaveBeenCalledWith('turnstile.siteverify.http_error', {
+      level: 'error',
+      tags: { route: ROUTE, operation: 'siteverify_http', status: 502 },
+    });
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('reports a Siteverify timeout with bounded attribution', async () => {
+    const failure = new DOMException(
+      'Timed out test-turnstile-secret turnstile-token 192.0.2.1',
+      'TimeoutError'
+    );
+    jest.mocked(global.fetch).mockRejectedValueOnce(failure);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Turnstile verification unavailable',
+    });
+    expect(siteverifyEvents(errorSpy)).toEqual([
+      {
+        event: 'turnstile.siteverify.error',
+        route: ROUTE,
+        operation: 'siteverify_fetch',
+        errorName: 'TimeoutError',
+      },
+    ]);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain(failure.message);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const [captured, context] = jest.mocked(captureException).mock.calls[0] ?? [];
+    expect(captured).toBeInstanceOf(Error);
+    expect(captured).not.toBe(failure);
+    expect(String((captured as Error).message)).not.toContain(failure.message);
+    for (const secret of secrets) {
+      expect(String((captured as Error).message)).not.toContain(secret);
+      expect(String((captured as Error).stack)).not.toContain(secret);
+    }
+    expect(context).toEqual({ tags: { route: ROUTE, operation: 'siteverify_fetch' } });
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  it('redacts the secret, submitted token, and client address from network failures', async () => {
+    const failure = new TypeError(
+      'fetch failed secret=test-turnstile-secret token=turnstile-token ip=192.0.2.1'
+    );
+    jest.mocked(global.fetch).mockRejectedValueOnce(failure);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(siteverifyEvents(errorSpy)).toEqual([
+      {
+        event: 'turnstile.siteverify.error',
+        route: ROUTE,
+        operation: 'siteverify_fetch',
+        errorName: 'TypeError',
+      },
+    ]);
+    const logged = String(errorSpy.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('test-turnstile-secret');
+    expect(logged).not.toContain('turnstile-token');
+    expect(logged).not.toContain('192.0.2.1');
+    expect(logged).not.toContain(failure.message);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const [captured, context] = jest.mocked(captureException).mock.calls[0] ?? [];
+    expect(captured).not.toBe(failure);
+    const capturedError = captured as Error;
+    expect(capturedError.message).toContain('[redacted]');
+    expect(capturedError.stack).toContain('[redacted]');
+    for (const secret of secrets) {
+      expect(capturedError.message).not.toContain(secret);
+      expect(capturedError.stack).not.toContain(secret);
+    }
+    expect(context).toEqual({ tags: { route: ROUTE, operation: 'siteverify_fetch' } });
+  });
+
+  it('reports JSON parse failures with bounded attribution and redaction', async () => {
+    const failure = new SyntaxError(
+      'malformed JSON test-turnstile-secret turnstile-token 192.0.2.1'
+    );
+    const upstream = new Response('{"success":', { status: 200 });
+    jest.spyOn(upstream, 'json').mockRejectedValueOnce(failure);
+    jest.mocked(global.fetch).mockResolvedValueOnce(upstream);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Turnstile verification unavailable',
+    });
+    expect(siteverifyEvents(errorSpy)).toEqual([
+      {
+        event: 'turnstile.siteverify.error',
+        route: ROUTE,
+        operation: 'siteverify_parse_json',
+        errorName: 'SyntaxError',
+      },
+    ]);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain(failure.message);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const [captured, context] = jest.mocked(captureException).mock.calls[0] ?? [];
+    const capturedError = captured as Error;
+    for (const secret of secrets) {
+      expect(capturedError.message).not.toContain(secret);
+      expect(capturedError.stack).not.toContain(secret);
+    }
+    expect(context).toEqual({ tags: { route: ROUTE, operation: 'siteverify_parse_json' } });
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a non-Error throw', 'sensitive-string-throw', 'NonError'],
+    [
+      'a malformed error name',
+      Object.assign(new Error('failure'), { name: 'bad name sensitive' }),
+      'Error',
+    ],
+  ])('attributes %s with a bounded error name', async (_label, thrown, expectedName) => {
+    jest.mocked(global.fetch).mockRejectedValueOnce(thrown);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(siteverifyEvents(errorSpy)).toEqual([
+      {
+        event: 'turnstile.siteverify.error',
+        route: ROUTE,
+        operation: 'siteverify_fetch',
+        errorName: expectedName,
+      },
+    ]);
+    const logged = String(errorSpy.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('sensitive-string-throw');
+    expect(logged).not.toContain('bad name sensitive');
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const [captured, context] = jest.mocked(captureException).mock.calls[0] ?? [];
+    expect(captured).toBeInstanceOf(Error);
+    expect(context).toEqual({ tags: { route: ROUTE, operation: 'siteverify_fetch' } });
+  });
+
+  it.each([
+    ['a successful verification', { success: true, hostname: 'localhost' }, 200],
+    ['a rejected token', { success: false, 'error-codes': ['invalid-input-response'] }, 400],
+    ['a schema mismatch', { success: true }, 503],
+  ] as const)('stays quiet for a 200 OK %s', async (_label, payload, status) => {
+    jest.mocked(global.fetch).mockResolvedValueOnce(Response.json(payload));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(status);
+    expect(siteverifyEvents(errorSpy)).toEqual([]);
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(captureMessage).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
   });
 });
 

@@ -1,9 +1,10 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { SignJWT } from 'jose';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import worker from '../../src/index';
 import { instrument, jsonResponse } from '../../src/metrics';
-import { grant, newSessionID, personal, sha256, testEnv } from '../helpers';
+import { grant, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import type { Env } from '../../src/env';
 import {
   eraseAuthorization,
@@ -16,6 +17,180 @@ beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0.5);
 });
 afterEach(() => vi.restoreAllMocks());
+
+function analyticsEnv() {
+  const writeDataPoint = vi.fn();
+  return {
+    writeDataPoint,
+    env: { ...testEnv, SESSION_SYNC_METRICS: { writeDataPoint } },
+  };
+}
+
+async function requestMetric(
+  env: Env,
+  writeDataPoint: ReturnType<typeof vi.fn>,
+  request: Request
+): Promise<{ status: number; point: { blobs: string[]; doubles: number[] } }> {
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(request, env, ctx);
+  const status = response.status;
+  await response.text();
+  await waitOnExecutionContext(ctx);
+  expect(writeDataPoint).toHaveBeenCalledTimes(1);
+  return {
+    status,
+    point: writeDataPoint.mock.calls[0]![0] as { blobs: string[]; doubles: number[] },
+  };
+}
+
+it.each(['user', 'organization'] as const)(
+  'attributes authenticated live, presence and notification requests to the bounded %s tenant',
+  async tenantType => {
+    const userID = `metrics-tenant-${crypto.randomUUID()}`;
+    const organizationID = crypto.randomUUID();
+    const principal = tenantType === 'user' ? personal(userID) : member(userID, organizationID);
+    const granted = await grant(principal);
+    const tenantID = tenantType === 'user' ? userID : organizationID;
+
+    const routes = [
+      {
+        path: '/v1/sessions',
+        method: 'GET',
+        body: undefined,
+        expectedRoute: 'GET /v1/sessions',
+      },
+      {
+        path: '/v1/presence/ticket',
+        method: 'POST',
+        body: JSON.stringify({ role: 'viewer' }),
+        expectedRoute: 'POST /v1/presence/ticket',
+      },
+      {
+        path: '/v1/notifications/ticket',
+        method: 'POST',
+        body: undefined,
+        expectedRoute: 'POST /v1/notifications/ticket',
+      },
+    ] as const;
+
+    for (const route of routes) {
+      const { writeDataPoint, env } = analyticsEnv();
+      const { status, point } = await requestMetric(
+        env,
+        writeDataPoint,
+        new Request(`https://session-sync.test${route.path}`, {
+          method: route.method,
+          headers: {
+            authorization: `Bearer ${granted}`,
+            ...(route.body === undefined ? {} : { 'content-type': 'application/json' }),
+          },
+          ...(route.body === undefined ? {} : { body: route.body }),
+        })
+      );
+      expect(status).toBe(200);
+      expect(point.blobs).toEqual([route.expectedRoute, '200', '', tenantType]);
+      expect(JSON.stringify(point)).not.toContain(tenantID);
+      expect(JSON.stringify(point)).not.toContain(userID);
+    }
+  }
+);
+
+it.each(['user', 'organization'] as const)(
+  'attributes authenticated socket admission requests to the bounded %s tenant',
+  async tenantType => {
+    const userID = `metrics-socket-${crypto.randomUUID()}`;
+    const organizationID = crypto.randomUUID();
+    const principal = tenantType === 'user' ? personal(userID) : member(userID, organizationID);
+    const tenantID = tenantType === 'user' ? userID : organizationID;
+    const granted = await grant(principal);
+
+    const mint = analyticsEnv();
+    const mintCtx = createExecutionContext();
+    const mintResponse = await worker.fetch(
+      new Request('https://session-sync.test/v1/presence/ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${granted}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ role: 'viewer' }),
+      }),
+      mint.env,
+      mintCtx
+    );
+    expect(mintResponse.status).toBe(200);
+    const { ticket } = (await mintResponse.json()) as { ticket: string };
+    await waitOnExecutionContext(mintCtx);
+    expect(mint.writeDataPoint.mock.calls[0]![0]).toMatchObject({
+      blobs: ['POST /v1/presence/ticket', '200', '', tenantType],
+    });
+
+    const socket = analyticsEnv();
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(
+      new Request('https://session-sync.test/v1/presence', {
+        headers: {
+          upgrade: 'websocket',
+          authorization: `Bearer ${ticket}`,
+          'cf-connecting-ip': '198.51.100.10',
+        },
+      }),
+      socket.env,
+      ctx
+    );
+    expect(response.status).toBe(101);
+    response.webSocket?.accept();
+    response.webSocket?.close(1000, 'Test completed');
+    await waitOnExecutionContext(ctx);
+    expect(socket.writeDataPoint).toHaveBeenCalledTimes(1);
+    const point = socket.writeDataPoint.mock.calls[0]![0] as { blobs: string[] };
+    expect(point.blobs).toEqual(['GET /v1/presence', '101', '', tenantType]);
+    expect(JSON.stringify(point)).not.toContain(tenantID);
+    expect(JSON.stringify(point)).not.toContain(userID);
+  }
+);
+
+it.each(['user', 'organization'] as const)(
+  'attributes cloud-agent presence runner admission requests to the bounded %s tenant',
+  async tenantType => {
+    const userID = `metrics-runner-${crypto.randomUUID()}`;
+    const organizationID = crypto.randomUUID();
+    const tenantID = tenantType === 'user' ? userID : organizationID;
+    const handle = await new SignJWT({})
+      .setProtectedHeader({ alg: 'HS256' })
+      .setAudience(['cloud-agent-next:runtime-', 'crede' + 'ntial-proxy'].join(''))
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(new TextEncoder().encode('synthetic-hosted-presence-handle-value'));
+    const { writeDataPoint, env } = analyticsEnv();
+    const runnerEnv: Env = {
+      ...env,
+      CLOUD_AGENT_SYNC_AUTH: {
+        authorizeUpload: async () => null,
+        authorizePresenceRunner: async () => ({
+          userID,
+          instanceID: `hosted-${crypto.randomUUID()}`,
+          ...(tenantType === 'organization' ? { organizationID } : {}),
+          expiresAt: Date.now() + 3_600_000,
+        }),
+      },
+    };
+    const { status, point } = await requestMetric(
+      runnerEnv,
+      writeDataPoint,
+      new Request('https://session-sync.test/v1/presence/ticket', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${handle}`,
+          'content-type': 'application/json',
+          'x-kilo-runtime-proxy-origin': 'synthetic-origin-proof',
+        },
+        body: JSON.stringify({ role: 'runner' }),
+      })
+    );
+    expect(status).toBe(200);
+    expect(point.blobs).toEqual(['POST /v1/presence/ticket', '200', '', tenantType]);
+    expect(JSON.stringify(point)).not.toContain(tenantID);
+    expect(JSON.stringify(point)).not.toContain(userID);
+  }
+);
 
 it('records one bounded datapoint with actual streamed bytes and no identifiers', async () => {
   const writeDataPoint = vi.fn();

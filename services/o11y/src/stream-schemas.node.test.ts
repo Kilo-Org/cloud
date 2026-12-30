@@ -213,6 +213,65 @@ describe('metrics stream schema contracts', () => {
     expect(empty.record.kilo_user_id).toBe('');
   });
 
+  it('bounds the API metrics organization label in AE blob9 and preserves the stream', async () => {
+    const baseParams = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      isAnonymous: false,
+      isStreaming: false,
+      userByok: false,
+      provider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable: [],
+      toolsUsed: [],
+      ttfbMs: 10,
+      completeRequestMs: 20,
+      statusCode: 200,
+    });
+    const write = async (organizationId: string | undefined) => {
+      const params = { ...baseParams, organizationId };
+      const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      expect(aeDataPoints).toHaveLength(1);
+      expect(records).toHaveLength(1);
+      return {
+        blob9: aeDataPoints[0].blobs?.[8],
+        aeDataPoint: aeDataPoints[0],
+        record: records[0][0] as Record<string, unknown>,
+      };
+    };
+
+    const distinctIds = ['org-1', 'org-2', 'org-3'];
+    const outcomes = await Promise.all(distinctIds.map(write));
+    for (const outcome of outcomes) {
+      expect(outcome.blob9).toBe('organization');
+    }
+    for (const [index, organizationId] of distinctIds.entries()) {
+      expect(JSON.stringify(outcomes[index].aeDataPoint)).not.toContain(organizationId);
+      expect(outcomes[index].record.organization_id).toBe(organizationId);
+    }
+
+    const padded = await write('  org-4  ');
+    expect(padded.blob9).toBe('organization');
+    expect(JSON.stringify(padded.aeDataPoint)).not.toContain('org-4');
+    expect(padded.record.organization_id).toBe('  org-4  ');
+
+    for (const empty of ['', '   ', undefined]) {
+      const outcome = await write(empty);
+      expect(outcome.blob9).toBe('');
+      expect(outcome.record.organization_id).toBe(empty);
+    }
+
+    const observedLabels = new Set(
+      [...outcomes, padded, await write(''), await write('   '), await write(undefined)].map(
+        outcome => outcome.blob9
+      )
+    );
+    expect([...observedLabels].sort()).toEqual(['', 'organization']);
+  });
+
   it('bounds oversized tool lists while preserving full counts in both outputs', async () => {
     const oversizedTool = `function:${'y'.repeat(10_000)}`;
     const toolsAvailable = Array.from(

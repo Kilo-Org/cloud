@@ -35,6 +35,19 @@ const mockFoldersOptions = jest.fn((input: unknown, options?: TrpcQueryOptions) 
 }));
 const mockCaptureException = jest.fn();
 const mockQueryClientOptions: unknown[] = [];
+const mockInvalidateSidebarAccess = jest.fn();
+const mockSidebarAccessScope = {
+  deadlineAt: 0,
+  run: jest.fn(),
+  invalidate: (...args: unknown[]) => mockInvalidateSidebarAccess(...args),
+};
+const mockCreateSidebarAccessScope = jest.fn((_deadlineAt: number) => mockSidebarAccessScope);
+const mockBindSidebarAccessScope = jest.fn();
+jest.mock('@/routers/sidebar-prefetch-access', () => ({
+  createSidebarPrefetchAccessScope: (deadlineAt: number) =>
+    mockCreateSidebarAccessScope(deadlineAt),
+  bindSidebarPrefetchAccessScope: (...args: unknown[]) => mockBindSidebarAccessScope(...args),
+}));
 jest.mock('@tanstack/react-query', () => {
   const actual = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
   return {
@@ -139,6 +152,28 @@ it('reuses layout auth by forwarding resolvedAuth to the tRPC context', async ()
 it('falls back to context auth when no resolved auth is supplied', async () => {
   await PrefetchedCloudSidebar(scope);
   expect(mockCreateTRPCContext).toHaveBeenCalledWith(undefined);
+});
+
+it('binds the prefetch access scope to the request context and invalidates it on completion', async () => {
+  const context = {};
+  mockCreateTRPCContext.mockResolvedValueOnce(context);
+  await PrefetchedCloudSidebar(scope);
+  expect(mockCreateSidebarAccessScope).toHaveBeenCalledWith(expect.any(Number));
+  expect(mockBindSidebarAccessScope).toHaveBeenCalledWith(context, mockSidebarAccessScope);
+  expect(mockInvalidateSidebarAccess).toHaveBeenCalled();
+});
+
+it('invalidates the prefetch access scope at the deadline while queries are pending', async () => {
+  const pending = Promise.withResolvers<unknown>();
+  mockWorkspaces.mockImplementation(async () => pending.promise);
+  const promise = PrefetchedCloudSidebar(scope);
+  await flushTicks();
+  expect(mockBindSidebarAccessScope).toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(1_500);
+  await promise;
+  expect(mockInvalidateSidebarAccess).toHaveBeenCalled();
+  pending.resolve({ workspaces: [] });
+  await flushTicks();
 });
 
 it('disables query cache GC timers on the per-request client', async () => {

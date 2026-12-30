@@ -1,10 +1,10 @@
 import { NextRequest } from 'next/server';
 import { POST } from './route';
-import { POST as bindBrowser } from '../../uts/binding/route';
 import {
   createAuthenticationOptions,
   verifyAuthentication,
   verifyAuthenticationOwner,
+  PasskeyVerificationError,
 } from '@/lib/auth/passkey';
 import { auditAuthRoute } from '@/lib/auth/auth-audit';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -15,15 +15,14 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   consumeBrowserContinuation,
-  createBrowserBinding,
   publishBrowserAuthority,
   readBrowserAuthority,
-  recoverBrowserAuthority,
   storeBrowserContinuation,
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 jest.mock('@/lib/auth/firewall-rate-limit', () => ({
   checkFirewallRateLimit: async () => ({ rateLimited: false }),
@@ -92,12 +91,30 @@ const authority = {
   state: 'live',
 } as BrowserAuthority;
 
-function submit(body: unknown, cookie: string, browserOrigin = origin, web = true) {
+function primeVerifiedBrowser() {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority,
+    credential: 'synthetic',
+  });
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue({
+    binding_hash: authority.binding_hash,
+    generation: authority.generation,
+    user_id: authority.user_id,
+    kind: 'passkey_start',
+    proof_hash: 'synthetic',
+    captcha_guid: null,
+    facts: null,
+    expires_at: '2099-01-01T00:00:00Z',
+  });
+}
+
+function submit(body: unknown, cookie: string, browserOrigin: string | null = origin, web = true) {
   return POST(
     new NextRequest(`${origin}/api/auth/passkey/authenticate`, {
       method: 'POST',
       headers: {
-        origin: browserOrigin,
+        ...(browserOrigin === null ? {} : { origin: browserOrigin }),
         cookie,
         'content-type': 'application/json',
         ...(web ? { [PASSKEY_WEB_SIGN_IN_HEADER]: '1' } : {}),
@@ -241,11 +258,19 @@ test('an unbound or foreign-origin Web request never delegates to native', async
 
 test('an unmarked native caller keeps the ticket path without a scoped read', async () => {
   jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'fixture-native-ticket' });
-  expect(await (await submit(verify, '', origin, false)).json()).toEqual({
+  expect(await (await submit(verify, '', null, false)).json()).toEqual({
     ticket: 'fixture-native-ticket',
   });
   expect(readBrowserAuthority).not.toHaveBeenCalled();
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('an Origin-bearing request without the web header is refused, never given a native ticket', async () => {
+  jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'fixture-native-ticket' });
+  const response = await submit(verify, '', origin, false);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: 'browser_session_refused' });
+  expect(verifyAuthentication).not.toHaveBeenCalled();
 });
 
 test('a marked browser cannot opt out of the established-session check', async () => {
@@ -261,91 +286,76 @@ test('a marked browser cannot opt out of the established-session check', async (
   expect(readBoundBrowserSubject).not.toHaveBeenCalled();
 });
 
-test('rollback never adopts a marker, wrong origin, ambient legacy token or stale client', async () => {
-  jest.mocked(utsBrowserSessionEnvironment).mockReturnValue(null);
-  jest
-    .mocked(browserSessionSetup)
-    .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? setup : null));
-  const ended = { ...authority, state: 'ended', family: null, user_id: null } as const;
-  const jar = 'kilo-web-binding-fixture=fixture; next-auth.session-token=older';
-  const unbound = await bindBrowser(
-    new Request(`${origin}/api/auth/uts/binding`, { method: 'POST', headers: { origin } })
-  );
-  expect(unbound.status).toBe(404);
-  const bind = (source: string) =>
-    bindBrowser(
-      new Request(`${origin}/api/auth/uts/binding`, {
-        method: 'POST',
-        headers: { origin: source, cookie: jar },
-      })
-    );
-  expect((await bind('https://elsewhere.example.test')).status).toBe(403);
-  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'ended', authority: ended });
-  expect((await submit(verify, jar, origin, false)).status).toBe(403);
-  expect((await submit(verify, jar, 'https://elsewhere.example.test')).status).toBe(403);
-  expect(readBrowserAuthority).toHaveBeenCalledTimes(1);
-  jest
-    .mocked(readBrowserAuthority)
-    .mockResolvedValueOnce({ kind: 'missing_credential', authority });
-  const missing = await bind(origin);
-  expect(missing.status).toBe(409);
-  expect(missing.headers.getSetCookie()).toEqual([]);
-  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unavailable' });
-  expect((await submit({ action: 'options' }, jar)).status).toBe(503);
-  jest
-    .mocked(readBrowserAuthority)
-    .mockResolvedValueOnce({ kind: 'current', authority, credential: 'old' });
-  expect((await submit({ action: 'options' }, jar)).status).toBe(409);
-  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'ended', authority: ended });
-  jest
-    .mocked(consumeBrowserContinuation)
-    .mockResolvedValueOnce({ kind: 'passkey_start', facts: null } as BrowserContinuation);
-  expect((await submit(verify, jar)).status).toBe(409);
-  expect(verifyAuthentication).not.toHaveBeenCalled();
-  expect(verifyAuthenticationOwner).not.toHaveBeenCalled();
-  expect(createAuthenticationOptions).not.toHaveBeenCalled();
-  expect(recoverBrowserAuthority).not.toHaveBeenCalled();
-  expect(createBrowserBinding).not.toHaveBeenCalled();
-  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+test('starts the browser-session lookup before assertion verification settles', async () => {
+  primeVerifiedBrowser();
+  jest.mocked(verifyAuthenticationOwner).mockImplementation(async () => {
+    await Promise.resolve();
+    expect(readBoundBrowserSubject).toHaveBeenCalled();
+    return 'viewer';
+  });
+  jest.mocked(readBoundBrowserSubject).mockResolvedValue({ status: 'admitted', userId: 'viewer' });
+  jest.mocked(storeBrowserContinuation).mockResolvedValue(true);
+
+  const response = await submit(verify, 'synthetic-scoped-cookies');
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    outcome: 'browser_session_current',
+    receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+  });
 });
 
-test.each([true, false])(
-  'rollback: a verified initial binding is eligible for legacy only without opt-in (%s)',
-  async optIn => {
-    jest.mocked(utsBrowserSessionEnvironment).mockReturnValue(null);
-    jest
-      .mocked(browserSessionSetup)
-      .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? setup : null));
-    const initial = { ...authority, state: 'initial', family: null, user_id: null } as const;
-    const jar = 'kilo-web-binding-fixture=verified-initial';
-    jest
-      .mocked(readBrowserAuthority)
-      .mockImplementation(async cookie =>
-        cookie === jar ? { kind: 'initial', authority: initial } : { kind: 'unavailable' }
-      );
-    const options = { challengeId, options: { challenge: 'synthetic' } };
-    jest.mocked(createAuthenticationOptions).mockResolvedValue(options);
-    jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'ordinary-native-fixture' });
-    const started = await submit({ action: 'options' }, jar, origin, optIn);
-    const refused = { error: 'browser_session_ended' };
-    expect(started.status).toBe(optIn ? 409 : 200);
-    expect(await started.json()).toEqual(optIn ? refused : options);
-    const verified = await submit(verify, jar, origin, optIn);
-    expect(verified.status).toBe(optIn ? 409 : 200);
-    expect(await verified.json()).toEqual(optIn ? refused : { ticket: 'ordinary-native-fixture' });
-    expect(verified.headers.getSetCookie()).toEqual([]);
-    expect(auditAuthRoute).toHaveBeenLastCalledWith(
-      { route: '/api/auth/passkey/authenticate', ip: optIn ? null : '192.0.2.1' },
-      expect.anything(),
-      expect.any(Function)
+test('an assertion refusal takes precedence over a failed browser-session read', async () => {
+  primeVerifiedBrowser();
+  jest
+    .mocked(verifyAuthenticationOwner)
+    .mockRejectedValue(
+      new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed)
     );
-    expect((await submit(verify, `${jar}; ${jar}`, origin, optIn)).status).toBe(503);
-    expect((await submit(verify, 'kilo-web-binding-forged=bad', origin, optIn)).status).toBe(503);
-    expect((await submit(verify, jar, 'https://elsewhere.example.test', optIn)).status).toBe(403);
-    expect(verifyAuthentication).toHaveBeenCalledTimes(optIn ? 0 : 1);
-    expect(createAuthenticationOptions).toHaveBeenCalledTimes(optIn ? 0 : 1);
-    expect(verifyAuthenticationOwner).not.toHaveBeenCalled();
-    expect(storeBrowserContinuation).not.toHaveBeenCalled();
-    expect(publishBrowserAuthority).not.toHaveBeenCalled();
-  }
-);
+  jest.mocked(readBoundBrowserSubject).mockRejectedValue(new Error('synthetic read failure'));
+
+  const response = await submit(verify, 'synthetic-scoped-cookies');
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'VERIFICATION_FAILED' });
+});
+
+test('an assertion refusal takes precedence over an unavailable browser-session read', async () => {
+  primeVerifiedBrowser();
+  let notifyOwnerStarted: () => void = () => {};
+  const ownerStarted = new Promise<void>(resolve => {
+    notifyOwnerStarted = resolve;
+  });
+  let rejectOwner: (error: unknown) => void = () => {};
+  jest.mocked(verifyAuthenticationOwner).mockImplementation(() => {
+    notifyOwnerStarted();
+    return new Promise((_resolve, reject) => {
+      rejectOwner = reject;
+    });
+  });
+  jest.mocked(readBoundBrowserSubject).mockResolvedValue({
+    status: 'unavailable',
+    reason: 'synthetic_unavailable',
+    retryAfterSeconds: 7,
+  });
+  const pending = submit(verify, 'synthetic-scoped-cookies');
+  await ownerStarted;
+  rejectOwner(new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed));
+
+  const response = await pending;
+
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'VERIFICATION_FAILED' });
+});
+
+test('a failed start continuation calls neither assertion verification nor the browser read', async () => {
+  primeVerifiedBrowser();
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(undefined);
+
+  const response = await submit(verify, 'synthetic-scoped-cookies');
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: 'browser_session_ended' });
+  expect(verifyAuthenticationOwner).not.toHaveBeenCalled();
+  expect(readBoundBrowserSubject).not.toHaveBeenCalled();
+});

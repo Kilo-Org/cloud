@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { analysisCreditAdmissionResultSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger } from './logger.js';
+import { traceHeaders, type TraceContext } from './trace.js';
 
 /** The peer's three answers plus the locally-produced `refused` outcome. */
 export const AnalysisCreditAdmissionSchema = z.discriminatedUnion('outcome', [
@@ -68,6 +69,7 @@ export async function readAnalysisCreditAdmission(params: {
   authToken: string;
   organizationId?: string;
   timeoutMs?: number;
+  trace?: TraceContext;
 }): Promise<AnalysisCreditAdmission> {
   const input = JSON.stringify(
     params.organizationId ? { organizationId: params.organizationId } : {}
@@ -79,7 +81,10 @@ export async function readAnalysisCreditAdmission(params: {
         `https://cloud-agent-next/trpc/getAnalysisCreditAdmission?input=${encodeURIComponent(input)}`,
         {
           method: 'GET',
-          headers: { Authorization: `Bearer ${params.authToken}` },
+          headers: {
+            Authorization: `Bearer ${params.authToken}`,
+            ...traceHeaders(params.trace),
+          },
           redirect: 'manual',
           signal: AbortSignal.timeout(params.timeoutMs ?? ADMISSION_READ_TIMEOUT_MS),
         }

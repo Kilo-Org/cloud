@@ -86,6 +86,25 @@ describe('privileged inventory covers every staff role reference', () => {
     ).not.toEqual(snippet(compact));
   });
 
+  test('the sidebar prefetch staff check is classified as a refusing prefilter', () => {
+    const site = internalElevationSites.find(
+      entry => entry.file === 'apps/web/src/routers/sidebar-prefetch-access.ts'
+    );
+
+    expect(site?.reads).toEqual([{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }]);
+  });
+
+  test('the shared admin filter is classified as a guard', () => {
+    const site = internalElevationSites.find(
+      entry => entry.file === 'apps/web/src/lib/admin/admin-permissions.ts'
+    );
+
+    expect(site?.reads).toContainEqual({
+      snippet: 'currentUserHasPermission(kiloUserId,user=>user.is_admin,options)',
+      use: 'guard',
+    });
+  });
+
   test('every staff role reference is classified by its reviewed snippet', () => {
     const sitesByFile = new Map<string, StaffRoleRead[]>();
     const problems: string[] = [];
@@ -113,6 +132,22 @@ describe('privileged inventory covers every staff role reference', () => {
     }
 
     expect(problems).toEqual([]);
+  });
+
+  test('blockBlacklistedDomains classifies its non-admin guard as target metadata', () => {
+    const relativeFile = 'apps/web/src/lib/abuse/block-blacklisted-domains.ts';
+    const scanned = roleReadsIn(relativeFile);
+    if (!scanned) throw new Error(`${relativeFile}: no staff role reference found`);
+    const site = internalElevationSites.find(
+      candidate => candidate.id === 'internal.abuse.blockBlacklistedDomains'
+    );
+    if (!site) throw new Error('missing blockBlacklistedDomains inventory entry');
+    expect(site.reads).toEqual(
+      scanned.reads.map(read => ({
+        snippet: referenceSnippet(scanned.file, read),
+        use: 'target_metadata',
+      }))
+    );
   });
 
   test('every grant awaits its staff guard and every prefilter only refuses', () => {

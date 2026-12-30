@@ -14,6 +14,17 @@ export const WEBHOOK_SECRET_TTL_MS = 5 * 60 * 1000;
  */
 const SIGNATURE = /^t=(\d{1,16});([0-9a-f]{64})$/;
 
+export type ParsedWebhookSignature = { timestamp: number; digest: string };
+
+/**
+ * Parses an `x-infisical-signature` header with the canonical format, returning null when it does
+ * not match. Shared by the HTTP prefilter and the verifier so a format change cannot drift.
+ */
+export function parseWebhookSignature(signature: string | null): ParsedWebhookSignature | null {
+  const match = SIGNATURE.exec(signature ?? '');
+  return match === null ? null : { timestamp: Number(match[1]), digest: match[2] };
+}
+
 const PayloadSchema = z.object({
   event: z.string(),
   project: z.object({
@@ -60,9 +71,9 @@ export async function verifyWebhook(input: {
   projectId: string;
   environmentSlug: string;
 }): Promise<WebhookOutcome> {
-  const match = SIGNATURE.exec(input.signature ?? '');
-  if (match === null) return { status: 'rejected', reason: 'malformed' };
-  const signedAt = Number(match[1]);
+  const parsed = parseWebhookSignature(input.signature);
+  if (parsed === null) return { status: 'rejected', reason: 'malformed' };
+  const signedAt = parsed.timestamp;
   // Stale is refused before the HMAC: a replayed old delivery costs no crypto and no reload.
   if (Math.abs(input.now - signedAt) > WEBHOOK_MAX_SKEW_MS) {
     return { status: 'rejected', reason: 'stale' };
@@ -70,7 +81,7 @@ export async function verifyWebhook(input: {
   const valid = await crypto.subtle.verify(
     'HMAC',
     input.key,
-    hexBytes(match[2]),
+    hexBytes(parsed.digest),
     new TextEncoder().encode(input.body)
   );
   if (!valid) return { status: 'rejected', reason: 'bad_signature' };
@@ -148,9 +159,9 @@ export class WebhookGate {
     const now = this.options.now();
     // A malformed or stale signature header is refused without loading the secret, so
     // garbage deliveries to a cold isolate cost no manager read.
-    const header = SIGNATURE.exec(signature ?? '');
+    const header = parseWebhookSignature(signature);
     if (header === null) return { status: 'rejected', reason: 'malformed' };
-    if (Math.abs(now - Number(header[1])) > WEBHOOK_MAX_SKEW_MS) {
+    if (Math.abs(now - header.timestamp) > WEBHOOK_MAX_SKEW_MS) {
       return { status: 'rejected', reason: 'stale' };
     }
     let key = await this.currentKey(now, request.loadSecret);

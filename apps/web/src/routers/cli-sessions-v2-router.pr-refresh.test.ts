@@ -1,5 +1,5 @@
 import type { CliSessionV2, User } from '@kilocode/db/schema';
-import { github_branch_pull_requests } from '@kilocode/db/schema';
+import { cloud_agent_worktrees, github_branch_pull_requests } from '@kilocode/db/schema';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as TrpcServerModule from '@trpc/server';
 import type * as ZodModule from 'zod';
@@ -56,6 +56,7 @@ selectChain.unionAll.mockReturnValue({ orderBy: async () => [] });
 const mockLimit = selectChain.limit;
 
 const mockSelect = jest.fn();
+const mockSelectDistinctOn = jest.fn();
 const mockInsert = jest.fn();
 const mockUpdate = jest.fn();
 const mockDelete = jest.fn();
@@ -67,6 +68,7 @@ const mockUpdateWhere = jest.fn();
 
 const dbMock = {
   select: mockSelect,
+  selectDistinctOn: mockSelectDistinctOn,
   update: mockUpdate,
   insert: mockInsert,
   delete: mockDelete,
@@ -438,6 +440,28 @@ function refreshMany(sessionIds: string[]) {
   return createCaller({ user }).refreshAssociatedPullRequests({ sessionIds });
 }
 
+function expectLiveWorktreeJoinedLateralRefreshQuery() {
+  const joinCall = selectChain.leftJoin.mock.calls[0];
+  expect(joinCall?.[0]).toBe(cloud_agent_worktrees);
+  const joinQuery = new PgDialect().sqlToQuery(joinCall?.[1] as SQL);
+  expect(joinQuery.sql).toContain(
+    '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
+  );
+  expect(joinQuery.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+
+  const lateralCall = selectChain.leftJoinLateral.mock.calls[0];
+  expect(lateralCall?.[0]).toBeDefined();
+  const lateral = lateralCall?.[0] as { _: { sql: SQL } };
+  const lateralQuery = new PgDialect().sqlToQuery(lateral._.sql);
+  expect(lateralQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+  expect(lateralQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
+  expect(lateralQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
+  expect(lateralQuery.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');
+  expect(lateralQuery.sql).not.toContain("? 'summary'");
+  expect(lateralQuery.sql).not.toContain("- ARRAY['checks', 'threads']");
+  expect(lateralQuery.params).toEqual([1]);
+}
+
 function lastUpsertConfig() {
   const call = mockOnConflictDoUpdate.mock.calls.at(-1);
   if (!call) throw new Error('Expected an upsert');
@@ -450,6 +474,18 @@ function lastUpsertConfig() {
 }
 
 describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
+  it('joins the live worktree once and refreshes through a non-correlated PR query', async () => {
+    mockLimit.mockResolvedValueOnce([
+      makeCachedRow({
+        session: { pr_link_verified_at: VERIFIED_AT },
+        pr_last_synced_at: new Date().toISOString(),
+      }),
+    ]);
+
+    await refresh();
+
+    expectLiveWorktreeJoinedLateralRefreshQuery();
+  });
   it('does not expose the removed GitHub status endpoint', async () => {
     const { cliSessionsV2Router } = await import('./cli-sessions-v2-router');
     expect(cliSessionsV2Router._def.procedures).not.toHaveProperty(
@@ -1112,6 +1148,18 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
 });
 
 describe('cliSessionsV2.refreshAssociatedPullRequests', () => {
+  it('joins the live worktree once and batch-refreshes through a non-correlated PR query', async () => {
+    mockLimit.mockResolvedValueOnce([
+      makeCachedRow({
+        session: { pr_link_verified_at: VERIFIED_AT },
+        pr_last_synced_at: new Date().toISOString(),
+      }),
+    ]);
+
+    await refreshMany([SESSION_ID]);
+
+    expectLiveWorktreeJoinedLateralRefreshQuery();
+  });
   it('loads every owned session in one query and reuses one integration lookup per owner', async () => {
     const first = makeRow({
       session: { session_id: 'ses_batch_1', pr_url: `${GIT_URL}/pull/7`, pr_number: 7 },
@@ -1360,6 +1408,59 @@ describe('cliSessionsV2.refreshAssociatedPullRequests', () => {
     expect(result.results).toEqual([
       { sessionId: 'ses_huge_verified', associatedPr: null, error: null },
     ]);
+  });
+});
+
+describe('cliSessionsV2.worktreeDetails', () => {
+  function makeWorktreeQueryChain() {
+    const chain: Record<string, jest.Mock> = {};
+    for (const method of ['from', 'leftJoin', 'leftJoinLateral', 'where', 'orderBy', 'groupBy']) {
+      chain[method] = jest.fn();
+    }
+    for (const method of ['from', 'leftJoin', 'leftJoinLateral', 'where']) {
+      chain[method]!.mockReturnValue(chain);
+    }
+    chain.orderBy!.mockResolvedValue([]);
+    chain.groupBy!.mockResolvedValue([]);
+    return chain;
+  }
+
+  it('joins the live worktree once for the batch PR lookup', async () => {
+    const firstSessionsChain = makeWorktreeQueryChain();
+    const prRowsChain = makeWorktreeQueryChain();
+    const activityChain = makeWorktreeQueryChain();
+    const registryChain = makeWorktreeQueryChain();
+    mockSelectDistinctOn.mockReturnValueOnce(firstSessionsChain).mockReturnValueOnce(prRowsChain);
+    mockSelect.mockReturnValueOnce(activityChain).mockReturnValueOnce(registryChain);
+
+    await createCaller({ user }).worktreeDetails({
+      worktreeIds: ['worktree_00000000-0000-4000-8000-000000000001'],
+      organizationId: null,
+    });
+
+    const joinCall = prRowsChain.leftJoin!.mock.calls[0];
+    expect(joinCall?.[0]).toBe(cloud_agent_worktrees);
+    const joinQuery = new PgDialect().sqlToQuery(joinCall?.[1] as SQL);
+    expect(joinQuery.sql).toContain(
+      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
+    );
+    expect(joinQuery.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+
+    const lateralCall = prRowsChain.leftJoinLateral!.mock.calls[0];
+    expect(lateralCall?.[1]).toBeDefined();
+    const lateral = lateralCall?.[0] as { _: { sql: SQL } };
+    const lateralQuery = new PgDialect().sqlToQuery(lateral._.sql);
+    expect(lateralQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+    expect(lateralQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
+    expect(lateralQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
+    expect(lateralQuery.sql).not.toContain('"owned_by_organization_id"');
+    expect(lateralQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(lateralQuery.params).toEqual([1]);
+
+    const whereQuery = new PgDialect().sqlToQuery(prRowsChain.where!.mock.calls[0]?.[0] as SQL);
+    expect(whereQuery.sql).toContain('"cli_sessions_v2"."organization_id" is null');
   });
 });
 

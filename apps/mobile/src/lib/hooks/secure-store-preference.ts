@@ -71,7 +71,23 @@ export function createSecureStorePreference<T>(options: {
 }) {
   const { key, defaultValue, parse, serialize, mergeOnLoad, read } = options;
   const markerKey = pendingClearMarkerKey(key);
+  /**
+   * Whether the lock-accessible pending-clear marker may exist. Starts unknown
+   * because no read has proven it absent yet; the load clears it once a marker
+   * read observes no marker. A failed clear writes the marker, so that path
+   * marks it possible under a new epoch, fencing any earlier marker read from
+   * clearing the state after the write was attempted.
+   */
+  let pendingClearMarkerPossible = true;
+  /** Bumped whenever a clear marks the pending-clear marker possible, so an
+   *  in-flight marker read or removal cannot clear a newer possibility. */
+  let pendingClearMarkerEpoch = 0;
   let value = defaultValue;
+
+  const markPendingClearMarkerPossible = (): void => {
+    pendingClearMarkerEpoch += 1;
+    pendingClearMarkerPossible = true;
+  };
   /**
    * Whether `value` came from storage rather than the default kept when a read
    * could not complete. A caller gating an action reads this so a default does
@@ -272,10 +288,19 @@ export function createSecureStorePreference<T>(options: {
 
   /** Removes the pending-clear marker with the write it pairs with. A marker
    *  that stays behind would make the next load discard the newly written value,
-   *  so the write is only treated as landed once its removal landed. */
+   *  so the write is only treated as landed once its removal landed. Skipped
+   *  once a load has proven the marker absent and no clear has marked it
+   *  possible since. */
   const removePendingClearMarker = async (): Promise<void> => {
+    if (!pendingClearMarkerPossible) {
+      return;
+    }
+    const epoch = pendingClearMarkerEpoch;
     if (!(await deletePendingClearMarker(markerKey))) {
       throw new Error('Could not remove pending-clear marker');
+    }
+    if (pendingClearMarkerEpoch === epoch) {
+      pendingClearMarkerPossible = false;
     }
   };
 
@@ -405,6 +430,7 @@ export function createSecureStorePreference<T>(options: {
             // Capture the lock state before awaiting the marker write: an
             // unlock during that write still needs the deletion retried.
             failure.whileUnavailable = !isProtectedDataAvailable();
+            markPendingClearMarkerPossible();
             failure.markerRecorded = await writePendingClearMarker(markerKey);
           }
         },
@@ -508,6 +534,7 @@ export function createSecureStorePreference<T>(options: {
     // bytes it returns, so the read remembers the epochs it began under.
     const loadEpoch = clearEpoch;
     const loadMutationEpoch = mutationEpoch;
+    const loadMarkerEpoch = pendingClearMarkerEpoch;
     // The read starts at module evaluation, which a background push or a
     // resumed timer can reach while iOS still holds the keychain locked. A
     // locked keychain is not an absent value, so wait for unlock instead of
@@ -567,6 +594,13 @@ export function createSecureStorePreference<T>(options: {
         raw = stored.value;
       }
       const marker = await markerRead;
+      if (marker.status === 'value') {
+        if (marker.value === PENDING_CLEAR_MARKER_VALUE) {
+          pendingClearMarkerPossible = true;
+        } else if (pendingClearMarkerEpoch === loadMarkerEpoch) {
+          pendingClearMarkerPossible = false;
+        }
+      }
       if (clearEpoch !== loadEpoch) {
         // A clear() ran while this read was out. Its snapshot belongs to the
         // state that clear reset, so neither branch below may apply it, even

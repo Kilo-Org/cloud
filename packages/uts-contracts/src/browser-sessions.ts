@@ -6,6 +6,7 @@ import {
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
@@ -126,7 +127,7 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
 export const STS_SECRET_CRUD_SCOPE = STS_SECRET_CRUD.scope;
 export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
-export { SECRET_CRUD_EXECUTE_WRITE_ACTION };
+export { INTERNAL_READ_PROXY_MINT_ACTION, SECRET_CRUD_EXECUTE_WRITE_ACTION };
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */

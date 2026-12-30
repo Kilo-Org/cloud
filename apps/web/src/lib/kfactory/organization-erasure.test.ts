@@ -1,3 +1,5 @@
+import { DrizzleQueryError } from 'drizzle-orm';
+import pg from 'pg';
 import type { ExternalSideEffectOutboxRow } from '@kilocode/db/schema';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
@@ -307,7 +309,33 @@ describe('KFactory organization erasure outbox drainer', () => {
       error: 'kfactory_organization_erasure_failed',
     });
     expect(mockDelete).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('KFactory organization erasure deferred', {
+      errorName: 'Error',
+    });
+    warn.mockRestore();
+  });
+
+  it('logs sanitized SQLSTATE diagnostics without leaking raw error messages on database failures', async () => {
+    const canary = 'SYNTHETIC_CANARY_ORG_ERASURE_SECRET';
+    const cause = Object.assign(new pg.DatabaseError(`permission denied ${canary}`, 0, 'error'), {
+      code: '42501',
+    });
+    const wrapped = new DrizzleQueryError(`SELECT '${canary}'`, [canary], cause);
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockListBlobs.mockRejectedValueOnce(wrapped);
+    mockMarkRetry.mockResolvedValue({
+      outcome: 'retried',
+      row: outboxRow({ organizationId }, { attempts: 1, status: 'pending' }),
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(warn).toHaveBeenCalledWith('KFactory organization erasure deferred', {
+      errorName: 'DrizzleQueryError',
+      code: '42501',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(canary);
     warn.mockRestore();
   });
 

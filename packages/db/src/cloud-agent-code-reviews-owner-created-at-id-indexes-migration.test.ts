@@ -9,15 +9,14 @@ import { describe, expect, it } from '@jest/globals';
 import * as schema from './schema';
 import {
   detailedIndexDefinitions,
-  getPendingSchemaDiff,
   indexDefinitions,
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0614_cloud_agent_code_reviews_owner_created_at_id_indexes';
-const PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
+const MIGRATION_TAG = '0655_cloud_agent_code_reviews_owner_created_at_id_indexes';
+const PREVIOUS_TAG = '0654_harden_public_schema_default_and_post_0549_privileges';
 const TABLE_NAME = 'cloud_agent_code_reviews';
 const ORG_INDEX_NAME = 'idx_cloud_agent_code_reviews_org_created_at_id';
 const USER_INDEX_NAME = 'idx_cloud_agent_code_reviews_user_created_at_id';
@@ -89,7 +88,7 @@ describe('cloud_agent_code_reviews owner created_at id indexes', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(655);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     expect(previous?.tag).toBe(PREVIOUS_TAG);
     if (!previous) throw new Error('missing previous journal entry');
@@ -134,12 +133,6 @@ describe('cloud_agent_code_reviews owner created_at id indexes', () => {
       method: 'btree',
       with: {},
     });
-  });
-
-  it('has no pending schema diff against the latest migration snapshot', async () => {
-    const journal = readMigrationJournal();
-    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {

@@ -156,11 +156,36 @@ const pendingToolsChange = (): ToolSetIntent => {
   return { kind: 'pending', seq: toolSetSeq };
 };
 
+/** A fragment waiting to be reduced into the answer's parts. */
+type PendingFragment = {
+  readonly kind: 'delta' | 'reasoning';
+  text: string;
+  /** When the first fragment of this reasoning segment arrived. */
+  readonly at: number;
+};
+
+/**
+ * The fragments of one reading attempt that have not been reduced yet.
+ *
+ * Adjacent text or reasoning fragments merge in `pending` and become one
+ * answer part on a commit, so token-rate streams do not copy the parts array
+ * and notify every screen for each token.
+ */
+type AnswerBuffer = {
+  readonly sessionId: string;
+  parts: readonly Part[];
+  pending: PendingFragment[];
+  pendingChars: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+};
+
 /** A chat that is open: the session behind it, and what it is doing. */
 type Chat = {
   readonly handle: SessionHandle;
   readonly scope: Scope.Closeable;
   answering: Fiber.Fiber<void, unknown> | undefined;
+  /** The attempt's buffered fragments, while its answer is being read. */
+  answer: AnswerBuffer | undefined;
   /** What was typed while `answering` was running. Drained when it ends well. */
   readonly waiting: Waiting[];
   /**
@@ -422,11 +447,12 @@ async function abandonStart(
  *
  * A new chat has the Kilo MCP on unless the caller says otherwise, because the
  * server is available to any signed-in account and there is no setting yet for
- * a chat that does not exist. The servers are discovered before the session
- * opens so it can name their tools — bounded at four seconds, and a failure
- * still opens the chat on the base tools rather than holding the send on a
- * server. The names come from the caller's choice rather than from a stored
- * setting, because a session opens before there is an id to read one.
+ * a chat that does not exist. The session opens on the tools the registry
+ * already holds, so a slow or absent server never holds the chat opening or the
+ * screen's navigation. Discovery runs in the background after the chat is
+ * installed, and whatever it finds is adopted at the next question. The names
+ * come from the caller's choice rather than from a stored setting, because a
+ * session opens before there is an id to read one.
  */
 export async function startChat(
   place: ChatPlace,
@@ -436,9 +462,6 @@ export async function startChat(
   const { model, effort } = target;
   const runtime = await runtimeFor(place);
   const toolsSupported = targetSupportsTools(model, organizationIdOf(place.org));
-  if (toolsSupported) {
-    await discoverServers(place, mcpEnabled);
-  }
   const { handle, scope } = await inOwnScope(
     runtime,
     openSession({
@@ -475,6 +498,7 @@ export async function startChat(
       handle,
       scope,
       answering: undefined,
+      answer: undefined,
       waiting: [],
       tools: { kind: 'none' },
       counted: new Map(),
@@ -489,7 +513,10 @@ export async function startChat(
       status: 'idle',
       record,
     });
-    notifyChatsChanged();
+    notifyChatsChanged([handle.id]);
+    if (toolsSupported) {
+      discoverInBackground(place, handle.id);
+    }
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);
@@ -833,6 +860,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       handle,
       scope,
       answering: undefined,
+      answer: undefined,
       waiting: [],
       tools: { kind: 'none' },
       counted: new Map(),
@@ -1086,7 +1114,7 @@ async function askInTurn(
     /* A question that named the chat but failed before it started working
        leaves the chat idle, so the working transition cannot tell the list. */
     if (firstQuestionRemembered) {
-      notifyChatsChanged();
+      notifyChatsChanged([current]);
     }
   }
 }
@@ -1232,20 +1260,125 @@ async function countCall(
   }
 }
 
+/** A short, fixed trailing window: later fragments do not move its deadline. */
+const STREAM_COMMIT_MS = 16;
+/** A finite cap, so a stream that never pauses still flushes and stays bounded. */
+const MAX_PENDING_FRAGMENTS = 32;
+const MAX_PENDING_CHARS = 4096;
+
+function clearAnswerTimer(buffer: AnswerBuffer): void {
+  if (buffer.timer !== undefined) {
+    clearTimeout(buffer.timer);
+    buffer.timer = undefined;
+  }
+}
+
+function reduceAnswer(buffer: AnswerBuffer): readonly Part[] {
+  clearAnswerTimer(buffer);
+  if (buffer.pending.length === 0) {
+    return buffer.parts;
+  }
+  let parts = buffer.parts;
+  for (const fragment of buffer.pending) {
+    parts = answerParts({
+      sessionId: buffer.sessionId,
+      parts,
+      event:
+        fragment.kind === 'delta'
+          ? { kind: 'delta', text: fragment.text }
+          : { kind: 'reasoning', text: fragment.text },
+      now: fragment.at,
+    });
+  }
+  buffer.pending = [];
+  buffer.pendingChars = 0;
+  buffer.parts = parts;
+  return parts;
+}
+
+/** Publishes an attempt's answer only while it still owns a live chat. */
+function publishAnswer(chat: Chat, buffer: AnswerBuffer): void {
+  if (chats.get(buffer.sessionId) !== chat || chat.answer !== buffer || chat.closing) {
+    return;
+  }
+  change(buffer.sessionId, { answering: buffer.parts });
+}
+
+function flushAnswer(chat: Chat, buffer: AnswerBuffer): readonly Part[] {
+  const hadPending = buffer.pending.length > 0;
+  const parts = reduceAnswer(buffer);
+  if (hadPending) {
+    publishAnswer(chat, buffer);
+  }
+  return parts;
+}
+
+function queueFragment(chat: Chat, buffer: AnswerBuffer, fragment: PendingFragment): void {
+  if (fragment.text === '') {
+    return;
+  }
+  const last = buffer.pending.at(-1);
+  if (last?.kind === fragment.kind) {
+    last.text += fragment.text;
+  } else {
+    buffer.pending.push(fragment);
+  }
+  buffer.pendingChars += fragment.text.length;
+  if (buffer.pending.length >= MAX_PENDING_FRAGMENTS || buffer.pendingChars >= MAX_PENDING_CHARS) {
+    flushAnswer(chat, buffer);
+    return;
+  }
+  buffer.timer ??= setTimeout(() => {
+    buffer.timer = undefined;
+    if (chats.get(buffer.sessionId) !== chat || chat.answer !== buffer) {
+      return;
+    }
+    flushAnswer(chat, buffer);
+  }, STREAM_COMMIT_MS);
+}
+
 /** Reads one answer to the end, however it ends. */
 function reading(sessionId: string, question: Question, runtime: ChatRuntime): Effect.Effect<void> {
   const chat = chats.get(sessionId);
   if (chat === undefined) {
     return Effect.void;
   }
-  let parts = snapshotOf(sessionId).answering;
+  const previous = chat.answer;
+  if (previous !== undefined) {
+    clearAnswerTimer(previous);
+  }
+  const buffer: AnswerBuffer = {
+    sessionId,
+    parts: snapshotOf(sessionId).answering,
+    pending: [],
+    pendingChars: 0,
+    timer: undefined,
+  };
+  chat.answer = buffer;
   const answer = chat.handle.ask(partsOf(question)).pipe(
     Stream.tap(event =>
       Effect.sync(() => {
-        const next = answerParts({ sessionId, parts, event, now: Date.now() });
-        if (next !== parts) {
-          parts = next;
-          change(sessionId, { answering: parts });
+        if (event.kind === 'delta' || event.kind === 'reasoning') {
+          queueFragment(chat, buffer, {
+            kind: event.kind,
+            text: event.text,
+            at: Date.now(),
+          });
+          return;
+        }
+        if (event.kind === 'redacted') {
+          return;
+        }
+        const hadPending = buffer.pending.length > 0;
+        const next = answerParts({
+          sessionId,
+          parts: reduceAnswer(buffer),
+          event,
+          now: Date.now(),
+        });
+        if (hadPending || next !== buffer.parts) {
+          buffer.parts = next;
+          publishAnswer(chat, buffer);
         }
       })
     )
@@ -1266,6 +1399,7 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
     Effect.matchCauseEffect({
       onFailure: (cause: Cause.Cause<unknown>) =>
         Effect.promise(async () => {
+          flushAnswer(chat, buffer);
           await settle(sessionId, runtime, {
             reason: why(cause),
             key: backendFailureKey(
@@ -1276,9 +1410,18 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
         }),
       onSuccess: () =>
         Effect.promise(async () => {
+          flushAnswer(chat, buffer);
           await settle(sessionId, runtime, null);
         }),
-    })
+    }),
+    Effect.ensuring(
+      Effect.sync(() => {
+        clearAnswerTimer(buffer);
+        if (chat.answer === buffer) {
+          chat.answer = undefined;
+        }
+      })
+    )
   );
 }
 
@@ -1707,6 +1850,16 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
        throw, so a failure elsewhere never leaves the row naming a session the
        map does not hold. */
     moveChat(database, { from: sessionId, to: handle.id, at: Date.now() });
+    /* The replacement chat starts with no live answer: stop the old attempt's
+       commit window and drop what it had buffered, or its timer outlives the
+       chat it would publish for. */
+    if (chat?.answer !== undefined) {
+      const live = chat.answer;
+      clearAnswerTimer(live);
+      live.pending = [];
+      live.pendingChars = 0;
+      chat.answer = undefined;
+    }
     chats.delete(sessionId);
     chats.set(
       handle.id,
@@ -1715,13 +1868,22 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
             handle,
             scope,
             answering: undefined,
+            answer: undefined,
             waiting: [],
             tools: { kind: 'none' },
             counted: new Map(),
             closing: false,
             ...place,
           }
-        : { ...chat, handle, scope, answering: undefined, counted: new Map(), closing: false }
+        : {
+            ...chat,
+            handle,
+            scope,
+            answering: undefined,
+            answer: undefined,
+            counted: new Map(),
+            closing: false,
+          }
     );
   } catch (error) {
     /* The copy is live and nothing reaches it: its scope closes first, so the
@@ -2255,9 +2417,19 @@ async function halt(sessionId: string, chat: Chat): Promise<readonly Part[] | nu
     return null;
   }
   const runtime = await runtimeFor(chat);
+  const buffer = chat.answer;
   await runtime.runPromise(Fiber.interrupt(chat.answering));
   chat.answering = undefined;
-  const arrived = snapshotOf(sessionId).answering;
+  /* Fragments still inside the commit window arrived before the Stop: reduce
+     and keep them with the words already on screen. */
+  const arrived =
+    buffer === undefined ? snapshotOf(sessionId).answering : flushAnswer(chat, buffer);
+  if (buffer !== undefined) {
+    clearAnswerTimer(buffer);
+    if (chat.answer === buffer) {
+      chat.answer = undefined;
+    }
+  }
   change(sessionId, { status: 'idle', answering: [] });
   /* An answer interrupted while its tools ran leaves an on-device generation
      waiting for results nothing will supply. It is released here, the one place

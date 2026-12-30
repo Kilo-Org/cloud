@@ -1242,7 +1242,8 @@ async function renewalRecovery(
     live = await methods.store(async store =>
       store.readRenewalSession === undefined ? undefined : await store.readRenewalSession(tokenHash)
     );
-  } catch {
+  } catch (error) {
+    classifyFailure(error, 'signin_renewal_session');
     // Unverifiable: no form, and no way back into the loop this renewal came from.
     return { recovery: null, suppressBack: true };
   }
@@ -1275,7 +1276,8 @@ export async function deviceRecoveryOfRequest(
     const renewal = readDeviceRenewal(flow.returnTo);
     if (renewal?.kind !== 'bound') return null;
     binding = renewal.binding;
-  } catch {
+  } catch (error) {
+    classifyFailure(error, 'signin_renewal_flow_read');
     return null;
   }
   if (binding === null) return null;

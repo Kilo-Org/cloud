@@ -13,6 +13,7 @@ import {
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import {
+  SECRET_CRUD_AUDIT_ACTION_META,
   secretCrudEvent,
   type SecretCrudAuditAction,
   type SecretCrudAuditRecord,
@@ -155,27 +156,6 @@ const ACTIVE_STATUSES = `(${SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.map(status => 
 
 const AUDIT_IDEMPOTENCY_KEY_MAX_LENGTH = 128;
 const AUDIT_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
-
-const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
-  dev_read: true,
-  dev_export: true,
-  dev_write: true,
-  dev_delete: true,
-  dev_write_attempted: true,
-  dev_write_failed: true,
-  dev_delete_attempted: true,
-  dev_delete_failed: true,
-  dev_list: true,
-  metadata_listed: true,
-  requests_listed: true,
-  denied: true,
-};
-
-const DEV_READ_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
-  dev_list: true,
-  dev_read: true,
-  dev_export: true,
-};
 
 function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
   if (cursor === undefined) return null;
@@ -436,8 +416,12 @@ export class SecretCrudDO extends DurableObject<Env> {
       if (reportRefusal) return { reason: 'not_configured' };
       throw new Error('sts do capability refused');
     }
+    const meta = Object.hasOwn(SECRET_CRUD_AUDIT_ACTION_META, record.action)
+      ? SECRET_CRUD_AUDIT_ACTION_META[record.action]
+      : undefined;
     if (
-      !Object.hasOwn(WORKER_AUDIT_ACTIONS, record.action) ||
+      meta === undefined ||
+      meta.workerGate === null ||
       record.actorKind === 'system' ||
       (record.action === 'denied' && record.outcome === 'success')
     ) {
@@ -464,13 +448,14 @@ export class SecretCrudDO extends DurableObject<Env> {
       return;
     }
     if (record.outcome === 'success') {
-      const reason = Object.hasOwn(DEV_READ_AUDIT_ACTIONS, record.action)
-        ? this.#devCrudDisabled()
-          ? 'not_configured'
-          : null
-        : record.action.startsWith('dev_') && this.#devCrudDisabled()
-          ? 'not_configured'
-          : this.#staffRefusal(record.actorSub);
+      const reason =
+        meta.workerGate === 'dev_read'
+          ? this.#devCrudDisabled()
+            ? 'not_configured'
+            : null
+          : meta.workerGate === 'dev_staff' && this.#devCrudDisabled()
+            ? 'not_configured'
+            : this.#staffRefusal(record.actorSub);
       if (reason !== null) {
         // Old Workers ignore the return value; they must not release data on an audit refusal.
         if (reportRefusal) return { reason };

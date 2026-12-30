@@ -304,4 +304,46 @@ describe('beforeSendScrubbedEvent', () => {
       expect(beforeSendScrubbedEvent(event)).toBeNull();
     });
   });
+
+  describe('Play Integrity diagnostic', () => {
+    it('projects allowlisted fields, strips scope data, and drops malformed tag shapes', () => {
+      const projected = beforeSendScrubbedEvent({
+        event_id: 'event-3',
+        level: 'error',
+        message: 'Play Integrity failure',
+        tags: {
+          'play_integrity.step': 'prepareProvider',
+          'play_integrity.error_domain': 'expo_app_integrity',
+          'play_integrity.error_code': 'ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND',
+          'app.auth_state': 'signed_out',
+        },
+        user: { id: 'user-1', email: 'person@example.com' },
+        request: { url: 'https://uts.kiloapps.io/token', data: { attestation: 'integrity-token' } },
+        breadcrumbs: [{ category: 'http', message: 'POST /signin/native/challenge' }],
+        contexts: { device: { model: 'Pixel 7a' } },
+        extra: { challenge: 'challenge-value' },
+      });
+
+      expect(projected).toEqual({
+        event_id: 'event-3',
+        level: 'error',
+        message: 'Play Integrity failure',
+        tags: {
+          'play_integrity.step': 'prepareProvider',
+          'play_integrity.error_domain': 'expo_app_integrity',
+          'play_integrity.error_code': 'ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND',
+        },
+      });
+      expect(
+        beforeSendScrubbedEvent({
+          message: 'Play Integrity failure',
+          tags: {
+            'play_integrity.step': 'prepareProvider',
+            'play_integrity.error_domain': 'expo_app_integrity',
+            'play_integrity.error_code': 'UNRECOGNIZED_CODE',
+          },
+        })
+      ).toBeNull();
+    });
+  });
 });

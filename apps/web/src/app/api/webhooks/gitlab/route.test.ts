@@ -12,6 +12,7 @@ const mockIsPlatformIntegrationOwnerActive = jest.fn();
 const mockLogExceptInTest = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
+const mockRedactSensitiveHeaders = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
@@ -43,6 +44,10 @@ jest.mock('@/lib/integrations/db/webhook-events', () => ({
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   verifyGitLabWebhookToken: (token: string, expected?: string) =>
     mockVerifyGitLabWebhookToken(token, expected),
+}));
+
+jest.mock('@kilocode/worker-utils/redact-headers', () => ({
+  redactSensitiveHeaders: (headers: Record<string, string>) => mockRedactSensitiveHeaders(headers),
 }));
 
 import { NextRequest } from 'next/server';
@@ -105,10 +110,11 @@ function gitlabRequest(
   token: string | null,
   body: unknown = mergeRequestPayload(),
   query = '',
-  eventUuid: string | null = 'event-uuid-1'
+  eventUuid: string | null = 'event-uuid-1',
+  eventType: string | null = 'Merge Request Hook'
 ): NextRequest {
   const headers = new Headers({ 'content-type': 'application/json' });
-  headers.set('x-gitlab-event', 'Merge Request Hook');
+  if (eventType !== null) headers.set('x-gitlab-event', eventType);
   if (eventUuid !== null) headers.set('x-gitlab-event-uuid', eventUuid);
   if (token !== null) headers.set('x-gitlab-token', token);
   return new NextRequest(`https://app.example.com/api/webhooks/gitlab${query}`, {
@@ -121,6 +127,7 @@ function gitlabRequest(
 describe('GitLab webhook route', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRedactSensitiveHeaders.mockImplementation((headers: Record<string, string>) => headers);
     mockVerifyGitLabWebhookToken.mockReturnValue(true);
     mockIsPlatformIntegrationOwnerActive.mockResolvedValue(true);
     mockLogWebhookEvent.mockResolvedValue({ event: STORED_WEBHOOK_EVENT, isDuplicate: false });
@@ -145,6 +152,37 @@ describe('GitLab webhook route', () => {
       handlers_triggered: ['code_review'],
       errors: null,
     });
+  });
+
+  it('captures processed-marking failures with structured context while preserving the ok response', async () => {
+    const row = integration();
+    const updateError = new Error('database unavailable');
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
+    mockUpdateWebhookEvent.mockRejectedValueOnce(updateError);
+
+    const response = await POST(gitlabRequest(WEBHOOK_SECRET));
+
+    expect(response.status).toBe(202);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('Error updating webhook event:', updateError);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(updateError, {
+      tags: { source: 'gitlab_webhook_event_update' },
+      extra: {
+        event_id: STORED_WEBHOOK_EVENT.id,
+        event_created_at: STORED_WEBHOOK_EVENT.createdAt,
+        event_type: 'Merge Request Hook',
+        event_action: 'open',
+        integration_id: row.id,
+      },
+    });
+    const captureOptions = mockCaptureException.mock.calls[0][1] as {
+      tags: Record<string, unknown>;
+      extra: Record<string, unknown>;
+    };
+    expect(captureOptions.tags).toEqual({ source: 'gitlab_webhook_event_update' });
+    expect(JSON.stringify(captureOptions)).not.toContain(WEBHOOK_SECRET);
+    expect(JSON.stringify(captureOptions)).not.toContain('Add widget endpoint');
+    expect(mockReleaseWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('refuses an oversized delivery without storing or handling it', async () => {
@@ -176,8 +214,15 @@ describe('GitLab webhook route', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Invalid JSON payload' });
-    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
-    expect(mockLogExceptInTest).toHaveBeenCalledWith('Error parsing GitLab webhook JSON body');
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('GitLab webhook received:', {
+      eventType: 'Merge Request Hook',
+      integrationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+    expect(
+      mockLogExceptInTest.mock.calls.filter(
+        ([message]) => message === 'Error parsing GitLab webhook JSON body'
+      )
+    ).toHaveLength(1);
     expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(canary);
 
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
@@ -600,5 +645,111 @@ describe('GitLab webhook route', () => {
     expect(response.status).toBe(401);
     expect(mockHandleMergeRequest).not.toHaveBeenCalled();
     expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing event header before owner lookup, body parsing, UUID generation, or header redaction', async () => {
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+    const randomUUIDSpy = jest.spyOn(globalThis.crypto, 'randomUUID');
+    const headers = new Headers({ 'content-type': 'application/json' });
+    headers.set('x-gitlab-token', WEBHOOK_SECRET);
+    const request = new NextRequest('https://app.example.com/api/webhooks/gitlab', {
+      method: 'POST',
+      headers,
+      body: '{"secret":"CANARY_PII_MARKER_7f3a9c",',
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Missing X-Gitlab-Event header' });
+    expect(mockIsPlatformIntegrationOwnerActive).not.toHaveBeenCalled();
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockRedactSensitiveHeaders).not.toHaveBeenCalled();
+    expect(randomUUIDSpy).not.toHaveBeenCalled();
+    randomUUIDSpy.mockRestore();
+  });
+
+  it('acknowledges unhandled events without owner lookup, body parsing, UUID generation, or header redaction', async () => {
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+    const randomUUIDSpy = jest.spyOn(globalThis.crypto, 'randomUUID');
+
+    for (const eventType of ['Push Hook', 'Note Hook', 'Pipeline Hook', 'Unknown Hook']) {
+      const headers = new Headers({ 'content-type': 'application/json' });
+      headers.set('x-gitlab-event', eventType);
+      headers.set('x-gitlab-token', WEBHOOK_SECRET);
+      const request = new NextRequest('https://app.example.com/api/webhooks/gitlab', {
+        method: 'POST',
+        headers,
+        body: '{"secret":"CANARY_PII_MARKER_7f3a9c",',
+      });
+
+      const response = await POST(request);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ message: 'Event received' });
+    }
+
+    expect(mockIsPlatformIntegrationOwnerActive).not.toHaveBeenCalled();
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockRedactSensitiveHeaders).not.toHaveBeenCalled();
+    expect(randomUUIDSpy).not.toHaveBeenCalled();
+    randomUUIDSpy.mockRestore();
+  });
+
+  it('acknowledges an unhandled event with an oversized body without buffering or rejecting it', async () => {
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+
+    const response = await POST(
+      gitlabRequest(WEBHOOK_SECRET, { pad: 'x'.repeat(4 * 1024 * 1024) }, '', null, 'Push Hook')
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Event received' });
+    expect(mockIsPlatformIntegrationOwnerActive).not.toHaveBeenCalled();
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockRedactSensitiveHeaders).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges a suspended integration before inspecting the event header', async () => {
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(
+      integration({ integration_status: 'suspended' })
+    );
+    const randomUUIDSpy = jest.spyOn(globalThis.crypto, 'randomUUID');
+
+    const response = await POST(
+      gitlabRequest(WEBHOOK_SECRET, mergeRequestPayload(), '', null, null)
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Integration suspended' });
+    expect(mockIsPlatformIntegrationOwnerActive).not.toHaveBeenCalled();
+    expect(mockRedactSensitiveHeaders).not.toHaveBeenCalled();
+    expect(randomUUIDSpy).not.toHaveBeenCalled();
+    randomUUIDSpy.mockRestore();
+  });
+
+  it('skips delivery signatures and header redaction for closed and merged merge requests', async () => {
+    const row = integration();
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
+    const randomUUIDSpy = jest.spyOn(globalThis.crypto, 'randomUUID');
+
+    for (const action of ['close', 'merge']) {
+      const payload = mergeRequestPayload();
+      payload.object_attributes.action = action;
+      const response = await POST(gitlabRequest(WEBHOOK_SECRET, payload, '', null));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ message: 'Event received' });
+    }
+
+    expect(mockIsPlatformIntegrationOwnerActive).toHaveBeenCalledTimes(2);
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockHandleMergeRequest).not.toHaveBeenCalled();
+    expect(mockRedactSensitiveHeaders).not.toHaveBeenCalled();
+    expect(randomUUIDSpy).not.toHaveBeenCalled();
+    randomUUIDSpy.mockRestore();
   });
 });

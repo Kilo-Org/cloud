@@ -251,6 +251,20 @@ describe('local Factory workload', () => {
     expect(await response.json()).toEqual({ status: 'identity_rejected' });
   });
 
+  it.each([
+    ['tab separator', `Bearer\to11y.${KEY}`],
+    ['non-b64token character', `Bearer o11y.${KEY}!`],
+    ['empty token', 'Bearer '],
+    ['uppercase workload name', `Bearer O11Y.${KEY}`],
+  ])('rejects malformed local credential (%s)', async (_label, authorization) => {
+    const response = await call(STS_TOKEN_HTTP_PATH, {
+      headers: { authorization },
+      body: JSON.stringify({ tokens: [STS_UTS_WORKFLOW_TOKEN_MINT] }),
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
+  });
+
   it('will not accept the Factory proof under another workload name', async () => {
     const response = await call(STS_TOKEN_HTTP_PATH, {
       headers: { authorization: `Bearer o11y.${FACTORY_KEY}` },

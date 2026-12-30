@@ -1126,6 +1126,7 @@ export const byokRouter = createTRPCRouter({
    * serve it. The ChatGPT connection is not a listed key and keeps its own step.
    */
   reorder: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(ReorderBYOKKeysInputSchema)
     .output(z.array(BYOKApiKeyResponseSchema))
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
@@ -1600,6 +1601,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   setCatalogMode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(SetBYOKKeyCatalogModeInputSchema)
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {

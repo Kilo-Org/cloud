@@ -11,6 +11,7 @@ import type {
   BenchmarkConfig,
   ClientCustomRouterEntry,
   CustomRouterBenchmarkContext,
+  CustomRouterStatusRequest,
   CustomRoutingTable,
   GatewayCustomRouterEntry,
 } from '@kilocode/auto-routing-contracts';
@@ -433,6 +434,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect((await lookupCustomRouterStatuses(db, CONFIG, context, pinnedSource)).entries).toEqual([
       {
         key: `gateway:${alias}`,
+        aliasTarget: 'vendor/gw',
         variants: [
           {
             variant: null,
@@ -481,6 +483,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect((await lookupCustomRouterStatuses(db, CONFIG, context, pinnedSource)).entries).toEqual([
       {
         key: `gateway:${alias}`,
+        aliasTarget: 'vendor/gw',
         variants: [
           {
             variant: null,
@@ -493,6 +496,26 @@ describe('custom router tables and statuses (real SQLite)', () => {
         ],
       },
     ]);
+  });
+
+  it('reports an explicit null alias target when the catalog cannot resolve an alias', async () => {
+    const alias = '~vendor/unresolved';
+    const missingSource = {
+      ...source,
+      fetchImpl: (async () => Response.json({ data: [] })) as typeof fetch,
+    };
+    const context: CustomRouterStatusRequest = {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      baseRouter: 'efficient',
+      entries: [{ kind: 'gateway', model: alias }],
+      clientEvalEntryKeys: [],
+    };
+    const status = await lookupCustomRouterStatuses(db, CONFIG, context, missingSource);
+    expect(status.entries[0]).toMatchObject({
+      key: `gateway:${alias}`,
+      aliasTarget: null,
+    });
   });
 
   it('keeps the deployed concrete candidate for an un-pinned legacy alias, and not the alias id', async () => {
@@ -1589,6 +1612,57 @@ describe('embedded paused benchmark status (real SQLite)', () => {
     });
     const withoutId = await lookupCustomRouterStatuses(db, CONFIG, clientOnly, source);
     expect(withoutId).not.toHaveProperty('pausedBenchmark');
+    expect(withoutId).not.toHaveProperty('activeBenchmark');
+  });
+
+  it('reports a preparing or active request before its pairs are enrolled', async () => {
+    insertRequest({
+      id: 'request-preparing',
+      routerId: ROUTER_A,
+      status: 'preparing',
+      createdAt: '2026-10-10T00:00:00.000Z',
+    });
+    insertRequest({
+      id: 'request-active',
+      routerId: ROUTER_B,
+      status: 'active',
+      createdAt: '2026-10-10T00:00:00.000Z',
+    });
+
+    const preparing = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...clientOnly, routerId: ROUTER_A },
+      source
+    );
+    expect(preparing.activeBenchmark).toEqual({ status: 'preparing' });
+    expect(preparing.pausedBenchmark).toBeNull();
+    // The existing row stays missing until launch enrolls it, but the live
+    // request summary still lets the card keep polling.
+    expect(preparing.entries[0]?.variants[0]).toMatchObject({ status: 'missing' });
+
+    const active = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...clientOnly, routerId: ROUTER_B },
+      source
+    );
+    expect(active.activeBenchmark).toEqual({ status: 'active' });
+
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const batch = await lookupCustomRouterStatusesBatch(
+      db,
+      [
+        { ...clientOnly, routerId: ROUTER_A },
+        { ...clientOnly, routerId: ROUTER_B },
+      ],
+      configs,
+      source
+    );
+    expect(batch).toMatchObject([
+      { ok: true, activeBenchmark: { status: 'preparing' } },
+      { ok: true, activeBenchmark: { status: 'active' } },
+    ]);
   });
 
   it('reports an owner pause without a reason and ignores superseded paused requests', async () => {

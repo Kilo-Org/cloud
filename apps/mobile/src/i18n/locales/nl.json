@@ -370,7 +370,9 @@
       "linkAnother": "Nog een provider koppelen",
       "linkAnotherSubtitle": "Opent de pagina met gekoppelde accounts op kilo.ai",
       "emptyTitle": "Geen aanmeldmethoden",
-      "emptyDescription": "Koppel een provider om je ermee aan te melden."
+      "emptyDescription": "Koppel een provider om je ermee aan te melden.",
+      "manageConnectedApps": "Gekoppelde apps beheren",
+      "manageConnectedAppsSubtitle": "Bekijk apps van derden die aan je account zijn gekoppeld"
     },
     "providerKeys": {
       "title": "Providersleutels",
@@ -451,7 +453,23 @@
         "loadFailed": "Deze instelling kon niet worden geladen.",
         "personalDescriptionEnabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), worden afgehandeld via Kilo's eigen providers en in rekening gebracht op je Kilo-tegoed.",
         "personalDescriptionDisabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Je Kilo-tegoed wordt er nooit voor gebruikt."
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo-catalogusmodel-ID's gebruiken",
+        "enableTitle": "Kilo-catalogusmodel-ID's gebruiken voor de sleutel van {{provider}}?",
+        "enableMessage": "De sleutel levert dan Kilo-catalogusmodellen zoals moonshotai/kimi-k2.6, en model-ID's die beginnen met {{prefix}} werken niet meer met deze sleutel. Modellen zonder catalogus-ID zijn niet langer beschikbaar via deze sleutel.",
+        "enableConfirm": "Catalogusmodel-ID's gebruiken",
+        "disableTitle": "Provider-model-ID's gebruiken voor de sleutel van {{provider}}?",
+        "disableMessage": "De sleutel levert geen Kilo-catalogusmodellen meer, maar model-ID's die beginnen met {{prefix}}.",
+        "disableOrgMessage": "De sleutel levert geen Kilo-catalogusmodellen meer, maar model-ID's die beginnen met {{prefix}}. Organisatie- en providerbeperkingen voor modellen gelden niet langer voor aanvragen via deze sleutel.",
+        "disableConfirm": "Provider-model-ID's gebruiken",
+        "enabled": "Sleutel levert nu Kilo-catalogusmodel-ID's",
+        "disabled": "Sleutel levert nu provider-model-ID's"
+      },
+      "priority": "Prioriteit {{position}}",
+      "moveUp": "{{provider}} omhoog verplaatsen",
+      "moveDown": "{{provider}} omlaag verplaatsen",
+      "reordered": "{{provider}} verplaatst naar prioriteit {{position}} van {{total}}."
     },
     "dataExport": {
       "title": "Je gegevens",
@@ -1071,6 +1089,83 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "excludedBranches": {
+      "title": "Overgeslagen basisvertakkingen",
+      "hint": "Code Reviewer beoordeelt pull requests van deze vertakkingen in geen enkele repository automatisch. Namen zijn exact en hoofdlettergevoelig.",
+      "fieldLabel": "Vertakkingsnaam",
+      "placeholder": "branchnaam",
+      "listLabel": "Overgeslagen vertakkingen",
+      "add": "Toevoegen",
+      "remove": "{{branch}} verwijderen",
+      "emptyTitle": "Geen overgeslagen vertakkingen",
+      "invalid": "Gebruik een vertakkingsnaam van 1-255 tekens zonder witruimtetekens of besturingstekens.",
+      "limit": "Je kunt maximaal {{max}} vertakkingen overslaan in alle repositories.",
+      "count_one": "{{displayCount}} vertakking",
+      "count_other": "{{displayCount}} vertakkingen"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-verbinding",
+      "attentionTitle": "Bitbucket-toegang heeft aandacht nodig",
+      "attentionOverviewDescription": "Deze Bitbucket-verbinding heeft aandacht nodig voordat repositories beschikbaar zijn.",
+      "reconnectDescription": "De Bitbucket OAuth-verbinding kan de huidige referentie niet gebruiken. Ontkoppel Bitbucket van Kilo en koppel het opnieuw met OAuth.",
+      "readOnlyTitle": "Alleen-lezen-integratie voor de organisatie",
+      "readOnlyWorkspaceSelection": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet een werkruimte kiezen voordat toegang tot repositories beschikbaar is.",
+      "readOnlyReconnect": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet Bitbucket ontkoppelen en het opnieuw met OAuth koppelen.",
+      "waitingOtherUserTitle": "Werkruimtekeuze wacht op een andere gebruiker",
+      "waitingOtherUserDescription": "Alleen de gebruiker die Bitbucket heeft gekoppeld, kan de werkruimte kiezen. Vraag die gebruiker om de werkruimte te selecteren voordat toegang tot repositories beschikbaar is.",
+      "noWorkspacesTitle": "Geen Bitbucket-werkruimten beschikbaar",
+      "noWorkspacesDescription": "Ontkoppel Bitbucket en koppel OAuth opnieuw met een account dat toegang heeft tot de werkruimte.",
+      "chooseWorkspaceTitle": "Werkruimte kiezen",
+      "chooseWorkspaceDescription": "Selecteer de Bitbucket-werkruimte die deze Kilo-organisatie moet gebruiken.",
+      "workspaceGroupLabel": "Bitbucket-werkruimte",
+      "selectWorkspace": "Werkruimte selecteren",
+      "selectFailed": "De Bitbucket-werkruimte kon niet worden geselecteerd. Probeer het opnieuw.",
+      "manageConnection": "Verbinding beheren",
+      "disconnectTitle": "Bitbucket ontkoppelen?",
+      "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
+      "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Beheerde webhook kon niet automatisch worden verwijderd; verwijder deze in GitLab of synchroniseer webhooks opnieuw.",
+      "followUp": "Corrigeer de toegang of projectinstellingen in GitLab, selecteer ze opnieuw en sla op.",
+      "toast_other": "Code Reviewer ingeschakeld; {{count}} repositories zijn uitgeschakeld. Bekijk de details hieronder.",
+      "title_other": "{{count}} repositories zijn uitgeschakeld tijdens het inschakelen van Code Reviewer",
+      "description_one": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repository kon niet worden ingesteld en is uit je selectie verwijderd:",
+      "description_other": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repositories konden niet worden ingesteld en zijn uit je selectie verwijderd:",
+      "toast_one": "Code Reviewer is ingeschakeld; {{count}} repository is uitgeschakeld. Bekijk de details hieronder.",
+      "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer"
+    },
+    "compute": {
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de toegewijde compute voor reviews.",
+      "kiloDefaultDescription": "Toegewijde compute voor reviews",
+      "rowTitle": "Toewijzing",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "De opgeslagen compute-toewijzing is niet beschikbaar. Kies Kilo-standaard of een andere optie.",
+      "loadFailed": "Kan de compute-opties niet laden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies Kilo-standaard of een BYOC-toewijzing.",
+        "unsupportedProvider": "Deze compute-provider is niet beschikbaar voor code reviews. Kies Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+        "disabled": "Het kiezen van compute is niet ingeschakeld voor deze organisatie.",
+        "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "De geselecteerde compute is niet beschikbaar",
+      "fallbackDefaultReason": "De geselecteerde compute-toewijzing is niet beschikbaar.",
+      "fallbackRunsOnDefault": "Code reviews draaien op de Kilo-standaardcompute.",
+      "byocTitle": "Code reviews gebruiken je cloud-compute",
+      "byocDescription": "Elke code review draait op {{compute}}. Je cloudprovider factureert die compute aan je account; Kilo-tegoed dekt alleen modelgebruik.",
+      "errorTitle": "Prijzen voor Cloud Agents zijn niet beschikbaar",
+      "errorDescription": "Code reviews gebruiken Cloud Agents. We konden de compute-facturering voor dit account niet verifiëren.",
+      "policyTitle": "Compute voor code reviews",
+      "policyIncluded": "Inbegrepen",
+      "policyRollout": "Geen kosten (uitrol)",
+      "policyUnavailable": "Niet beschikbaar voor code reviews",
+      "paidTitle": "Code reviews gebruiken betaalde Cloud Agents",
+      "paidDescription": "Elke code review gebruikt Cloud Agent-compute, een betaalde resource.",
+      "paidUsage": "Computeverbruik: {{rate}}. Computekosten worden afgeschreven van je Kilo-tegoed, apart van modelgebruik.",
+      "priceUnavailable": "Prijs niet beschikbaar"
     }
   },
   "securityAgent": {
@@ -1832,7 +1927,11 @@
       "manualOverrides": "Handmatige overschrijvingen",
       "openSettingsToReview": "Open Instellingen om te bekijken",
       "profileSelection": "Profiel selectie",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modellen beschikbaar",
+      "eligibilityLimitedDescription": "Je saldo is {{balance}}. Cloud Agent heeft minimaal {{minimum}} nodig om alle modellen te gebruiken; gratis en BYOK-modellen blijven beschikbaar.",
+      "limitedAccessModelBlocked": "Het geselecteerde model vereist tegoed. Kies een gratis of BYOK-model om te starten.",
+      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten."
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",
@@ -1920,7 +2019,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",
       "updatedFileCount": "{{displayCount}} bestanden zijn bijgewerkt.",
-      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt."
+      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tool {{label}}, {{status}}",
@@ -2067,7 +2168,13 @@
         "header": "Kop",
         "question": "Vraag",
         "options": "Opties"
-      }
+      },
+      "fileDiagnostics": "Bestandsdiagnose",
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorvertoning wordt weergegeven. Volledige uitvoer laden…",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorvertoning wordt weergegeven.",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorvertoning wordt weergegeven.",
+      "fullOutputFailed": "De volledige uitvoer kon niet worden geladen. Voorvertoning wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -2534,6 +2641,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch voortgezet",
+      "interrupted": "Het vorige antwoord is onderbroken.",
+      "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
+      "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
     }
   },
   "bootstrap": {
@@ -2750,7 +2863,51 @@
     "productsUnavailablePlay": "Google Play-producten niet beschikbaar",
     "purchaseDifferentAccountPlay": "Deze Google Play-aankoop is niet gekoppeld aan je Kilo-account. Meld je aan bij het Google-account dat voor de aankoop is gebruikt en probeer het opnieuw.",
     "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken.",
-    "shareReferral": "Referral delen"
+    "shareReferral": "Referral delen",
+    "referrals": {
+      "appliedBonusValue": "Toegepaste bonuswaarde",
+      "appliedRewards": "Toegepaste beloningen",
+      "eligibilityActiveDescription": "Je kunt nu delen. Verdiende beloningen blijven in afwachting tot de volgende in aanmerking komende persoonlijke maandelijkse Kilo Pass-basisuitgifte, waarna de oudste beloning in afwachting automatisch wordt toegepast.",
+      "eligibilityActiveTitle": "Klaar voor je volgende in aanmerking komende maandelijkse uitgifte.",
+      "eligibilityInactiveDescription": "Je kunt blijven delen. Verdiende beloningen blijven in afwachting tot een in aanmerking komende persoonlijke maandelijkse Kilo Pass-basisuitgifte wordt aangemaakt, waarna de oudste beloning in afwachting automatisch wordt toegepast.",
+      "eligibilityInactiveTitle": "Beloningen blijven in afwachting tot je maandelijkse pass wordt geactiveerd.",
+      "eligibilityLabel": "Geschiktheid",
+      "eligibilityNoPassDescription": "Elke beloning wordt automatisch toegepast op je volgende in aanmerking komende maandelijkse tegoedbonus wanneer je een actieve maandelijkse Kilo Pass hebt.",
+      "eligibilityNoPassTitle": "Elke Kilo-gebruiker kan doorverwijzen — een beloning vereist een actieve Kilo Pass.",
+      "eligibilityPausedDescription": "Opgezegde of gepauzeerde abonnementen houden verdiende beloningen in afwachting tot de maandelijkse pass wordt hervat of verlengd met een in aanmerking komende basisuitgifte, waarna de oudste beloning in afwachting automatisch wordt toegepast.",
+      "eligibilityPausedTitle": "Beloningen wachten op je volgende in aanmerking komende maandelijkse uitgifte.",
+      "eligibilityYearlyDescription": "Je kunt blijven delen en verdienen. Beloningen in afwachting worden alleen automatisch toegepast op een toekomstige in aanmerking komende maandelijkse Kilo Pass-uitgifte.",
+      "eligibilityYearlyTitle": "Jaarabonnementen kunnen nog geen verwijzingsbeloningen toepassen.",
+      "errorTitle": "Kan verwijzingsbeloningen niet laden",
+      "historyLabel": "Beloningsgeschiedenis",
+      "loadingLabel": "Kilo Pass-verwijzingsbeloningen laden",
+      "noRewardsDescription": "Deel je Kilo Pass-verwijzingslink om een toekomstige maandelijkse bonus te verdienen die in afwachting blijft tot deze automatisch wordt toegepast.",
+      "noRewardsTitle": "Nog geen verwijzingsbeloningen",
+      "pendingBonusValue": "Bonuswaarde in afwachting",
+      "pendingRewards": "Beloningen in afwachting",
+      "referrerCapReachedDescription": "{{granted}} van {{limit}} verwijzingsbeloningen voor de verwijzer toegekend. Je kunt blijven delen — geschikte doorverwezenen kunnen hun beloning nog steeds verdienen, maar je verdient geen extra verwijzingsbeloning voor de verwijzer.",
+      "referrerCapReachedTitle": "Maximum aan verwijzingsbeloningen bereikt",
+      "referrerRewardsGranted": "Toegekende verwijzingsbeloningen voor verwijzer",
+      "referrerRewardsGrantedValue": "{{granted}} van {{limit}}",
+      "rewardApplied": "Toegepast op {{date}}",
+      "rewardEarned": "Verdiend op {{date}}",
+      "rewardExpires": "Verloopt op {{date}}",
+      "rewardReviewRequired": "Er is een beoordeling door support nodig voordat deze beloning wordt gewijzigd.",
+      "roleReferee": "Verwijzing die je hebt gebruikt",
+      "roleReferrer": "Verwijzing die je hebt gedeeld",
+      "rowTitle": "Verwijzingsbeloningen",
+      "statusApplied": "Toegepast",
+      "statusCanceled": "Beloning geannuleerd",
+      "statusExpired": "Verlopen beloning",
+      "statusPending": "Wacht op uitgifte",
+      "statusReviewRequired": "Beoordeling nodig",
+      "statusReversed": "Teruggedraaid",
+      "summaryLabel": "Beloningsoverzicht",
+      "tierUnknown": "Kilo Pass-abonnement",
+      "title": "Kilo Pass-verwijzingen",
+      "totalBonusValue": "Totale bonuswaarde",
+      "totalRewards": "Totale beloningen"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4965,7 +5122,8 @@
     "metadataFailureProvider": "providerfout",
     "metadataFailureTool": "toolfout",
     "metadataStopped": "Laatste beurt gestopt",
-    "metadataFailureOther": "onbekende fout"
+    "metadataFailureOther": "onbekende fout",
+    "capped": "De meest recente briefings worden weergegeven."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dit zoekresultaat kon niet worden geopend"
@@ -5054,7 +5212,28 @@
     },
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
-    "unattributed": "Niet toegewezen"
+    "unattributed": "Niet toegewezen",
+    "activeUsers": "Actieve gebruikers",
+    "activeBots": "Actieve bots",
+    "activeBotsCount_one": "+ {{displayCount}} actieve bot",
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "description": "Bekijk welke organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "featuresAdopted": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen functieadoptiegegevens",
+      "emptyDescription": "Adoptiedetails verschijnen zodra de organisatie een Enterprisefunctie configureert of gebruikt.",
+      "notEnabled": "Niet ingeschakeld",
+      "notUsed": "Niet gebruikt",
+      "sourceControlTitle": "Broncodebeheer",
+      "sourceControlDescription": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows in Kilo te brengen.",
+      "codeReviewerDescription": "Voer AI-ondersteunde reviews uit op pull requests of merge requests.",
+      "securityAgentDescription": "Bewaak repositories op beveiligingsbevindingen en herstelmogelijkheden.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
+      "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    }
   },
   "integrations": {
     "title": "Integraties",
@@ -5110,6 +5289,7 @@
     "triggers": {
       "title": "Triggers en webhooks",
       "subtitle": "Automatiseer Cloud Agent-uitvoeringen via een webhookaanroep of een planning.",
+      "capped": "De meest recente triggers worden weergegeven.",
       "new": "Nieuwe trigger",
       "create": "Trigger aanmaken",
       "emptyTitle": "Nog geen triggers",
@@ -5187,7 +5367,18 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond.",
+      "sandboxHelp": "Automatisch gebruikt je Cloud Agent-repository en de standaardinstellingen van je organisatie. Sandboxkeuze kan de compute-kosten beïnvloeden.",
+      "sandboxLoading": "Sandboxopties laden...",
+      "sandboxLoadFailed": "Sandboxopties konden niet worden geladen. Probeer het opnieuw om de sandbox te wijzigen, of kies Automatisch.",
+      "sandboxUnavailableSaved": "De opgeslagen sandbox wordt niet meer aangeboden. Deze blijft behouden tenzij je een andere sandbox of Automatisch kiest.",
+      "sandboxUnavailableSelected": "De geselecteerde sandbox is niet beschikbaar. Kies een andere sandbox of Automatisch.",
+      "sandboxRetry": "Sandboxopties opnieuw proberen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (verouderd)",
+      "sandboxUnavailableSuffix": "(niet beschikbaar)"
     }
   },
   "sessionShare": {
@@ -5316,7 +5507,28 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "enableNewModels": "Nieuwe modellen standaard inschakelen",
+    "enableNewModelsNote": "Leden kunnen nieuwe modellen gebruiken zodra een ingeschakelde aanbieder ze aanbiedt.",
+    "disableNewModelsNote": "Nieuwe modellen blijven uitgeschakeld totdat een beheerder ze inschakelt op het tabblad Modellen. Elk nieuw model wordt in het auditlog vermeld.",
+    "newModelsAutoTierRefusal": "Vervang elk Organisatie Auto-niveau dat als route of terugvaloptie wordt gebruikt voordat je nieuwe modellen standaard uitschakelt.",
+    "providersFilteredEmpty": "Geen aanbieders komen overeen met deze filters.",
+    "providerFiltersTitle": "Aanbiederfilters",
+    "providerFiltersOpen": "Filters",
+    "providerFilterNoTraining": "Geen training",
+    "providerFilterZdr": "Geen gegevensretentie (ZDR)",
+    "providerFilterReported": "Gemeld",
+    "providerFilterNotGuaranteed": "Niet gegarandeerd",
+    "providerFilterLocation": "Hoofdkantoor",
+    "providerFilterLocationEmpty": "Er is geen informatie over het hoofdkantoor beschikbaar.",
+    "providerFilterChipNoTraining": "Geen training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Locatie: {{value}}",
+    "providerFilterRemove": "{{filter}} verwijderen",
+    "providerMetadataError": "Aanbiederdetails konden niet worden geladen.",
+    "providerMetadataErrorDescription": "Probeer het opnieuw om beleidsbadges en hoofdkantoorfilters te zien.",
+    "providerBadgeSafetyOnly": "Alleen veiligheid",
+    "providerBadgeByokRequired": "BYOK vereist"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",
@@ -5349,7 +5561,14 @@
     "billingDateRenewsAt": "Wordt verlengd op",
     "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
     "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
-    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen.",
+    "cancelDialogTitle": "{{plan}} annuleren?",
+    "cancelDialogMessage": "Je abonnement op {{plan}} blijft actief tot en met {{date}}. Daarna stopt de facturering, verwijdert Kilo de geïnstalleerde {{provider}}-sleutel als je die niet hebt vervangen, en trekt de referentie in die voor dit abonnement is uitgegeven.",
+    "cancelAtPeriodEnd": "Annuleren aan het einde van de periode",
+    "keepSubscription": "Abonnement behouden",
+    "cancelled": "Abonnement op Codingplan wordt aan het einde van de periode geannuleerd",
+    "detailEmptyTitle": "Abonnement niet gevonden",
+    "detailEmptyDescription": "Dit Codingplan-abonnement is niet meer beschikbaar."
   },
   "ssh": {
     "title": "SSH",

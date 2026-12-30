@@ -1,5 +1,6 @@
 import { FolderOpen } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { type ReactNode } from 'react';
 
 import { type ResultRowsModel } from '../tool-list-model';
 import { renderResultRowsToolCardBody } from './result-rows-tool-card-body';
@@ -13,8 +14,9 @@ import { ToolCardRow } from './tool-card-row';
 export function ListToolCardBody({
   part,
   resultModel,
-}: Readonly<{ part: ToolPart; resultModel?: ResultRowsModel }>) {
-  return renderResultRowsToolCardBody({ part, kind: 'list', resultModel });
+  header,
+}: Readonly<{ part: ToolPart; resultModel?: ResultRowsModel; header?: ReactNode }>) {
+  return renderResultRowsToolCardBody({ part, kind: 'list', resultModel, header });
 }
 
 export function ListToolCard({ part }: Readonly<{ part: ToolPart }>) {

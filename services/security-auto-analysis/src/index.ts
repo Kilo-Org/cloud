@@ -42,6 +42,7 @@ import {
   type RemediationCancellationResponse,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { consumeManualAnalysisBatch } from './manual-analysis.js';
+import { parseTraceContext, toQueueTraceCarrier } from './trace.js';
 import {
   consumeApplyAutoRemediationBatch,
   consumeRemediationAttemptBatch,
@@ -242,6 +243,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
         { status: 400 }
       );
     }
+    const trace = parseTraceContext(request.headers);
     const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
     const owner: SecurityAgentCommandOwner = parsedPayload.data.owner.organizationId
       ? { type: 'org', id: parsedPayload.data.owner.organizationId }
@@ -255,7 +257,14 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     });
     try {
       await env.MANUAL_ANALYSIS_QUEUE.sendBatch([
-        { body: { ...parsedPayload.data, commandId: command.id }, contentType: 'json' },
+        {
+          body: {
+            ...parsedPayload.data,
+            commandId: command.id,
+            ...toQueueTraceCarrier(trace),
+          },
+          contentType: 'json',
+        },
       ]);
     } catch (error) {
       await markSecurityAgentCommandQueueAdmissionFailed(db, command.id, 'Queue admission failed');

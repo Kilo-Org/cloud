@@ -594,6 +594,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     const body = await response.json();
     expect(body.signed_url).toBe(mockSignedUrl);
     expect(body.session_id).toBe(session.session_id);

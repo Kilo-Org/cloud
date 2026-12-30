@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -200,6 +200,11 @@ const initialEditorState: EditorState = {
   validationError: null,
 };
 
+const EMPTY_DRAFT_PROVIDERS: { toCreate: string[]; byokOnly: string[] } = {
+  toCreate: [],
+  byokOnly: [],
+};
+
 export function CustomLlmsContent() {
   const { data, isLoading } = useCustomLlms();
   const { data: providerSlugs } = useProviderSlugs();
@@ -211,9 +216,12 @@ export function CustomLlmsContent() {
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
 
-  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = checkDraftProviders(
-    editor.definitionJson,
-    providerSlugs
+  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = useMemo(
+    () =>
+      editor.open
+        ? checkDraftProviders(editor.definitionJson, providerSlugs)
+        : EMPTY_DRAFT_PROVIDERS,
+    [editor.open, editor.definitionJson, providerSlugs]
   );
 
   const openCreate = useCallback(() => {

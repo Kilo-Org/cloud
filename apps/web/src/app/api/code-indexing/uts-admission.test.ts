@@ -29,12 +29,6 @@ jest.mock('next/headers', () => ({
   cookies: jest.fn(),
 }));
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual<Record<string, unknown>>('next-auth'),
-  getServerSession: async () => null,
-}));
-
 // The verifier is real (Ed25519, key set, signed revocation feed); only its transport is local.
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -96,6 +90,21 @@ jest.mock('@/lib/code-indexing/storage', () => {
         calls.batches.push(batch);
         for (const chunk of batch) uploaded.set(chunk.filePath, chunk.fileHash);
       },
+      createUploadSession: () => ({
+        deleteByFilePath: async () => {},
+        prepareBatch: async (batch: { filePath: string; fileHash: string }[]) => ({
+          batch,
+          chunkCount: batch.length,
+        }),
+        upsertPrepared: async (prepared: {
+          batch: { filePath: string; fileHash: string }[];
+          chunkCount: number;
+        }) => {
+          calls.batches.push(prepared.batch);
+          for (const chunk of prepared.batch) uploaded.set(chunk.filePath, chunk.fileHash);
+          return prepared.chunkCount;
+        },
+      }),
     }),
   };
 });

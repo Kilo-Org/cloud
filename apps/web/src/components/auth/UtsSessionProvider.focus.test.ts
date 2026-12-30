@@ -20,8 +20,6 @@
  */
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import React, { act, createElement, useState } from 'react';
-import { SessionContext, type SessionContextValue } from 'next-auth/react';
-import type { Session } from 'next-auth';
 import {
   QueryClient,
   QueryClientProvider,
@@ -35,7 +33,7 @@ import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
-const SESSION_PATH = '/api/auth/uts/session';
+const SESSION_PATH = '/api/auth/uts/session/viewer';
 
 function viewerAnswer(email = 'person@example.com'): Response {
   return Response.json({ id: 'u1', google_user_name: 'Person', google_user_email: email });
@@ -51,6 +49,19 @@ function signedInAnswer(expires = '2026-12-27T00:00:00.000Z'): Response {
     }),
     { status: 200 }
   );
+}
+
+function signedInWithViewerAnswer(
+  email = 'person@example.com',
+  expires = '2026-12-27T00:00:00.000Z'
+): Response {
+  return Response.json({
+    status: 'signed_in',
+    family: 'uts',
+    expires,
+    isNewUser: false,
+    user: { id: 'u1', google_user_name: 'Person', google_user_email: email },
+  });
 }
 
 function unavailableAnswer(): Response {
@@ -211,7 +222,6 @@ describe('UtsSessionProvider revalidation', () => {
   }
 
   async function render(
-    legacy?: SessionContextValue,
     extra?: React.ReactNode,
     seed?: { id: string; google_user_name: string; google_user_email: string }
   ) {
@@ -230,72 +240,64 @@ describe('UtsSessionProvider revalidation', () => {
     const content = extra
       ? createElement(React.Fragment, null, createElement(SessionProbe), extra)
       : createElement(SessionProbe);
-    const child = createElement(
-      UtsSessionProvider,
-      { discoverLegacy: legacy !== undefined },
-      content
-    );
+    const child = createElement(UtsSessionProvider, null, content);
     await act(async () => {
-      root?.render(
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          legacy === undefined
-            ? child
-            : createElement(SessionContext.Provider, { value: legacy }, child)
-        )
-      );
+      root?.render(createElement(QueryClientProvider, { client: queryClient }, child));
     });
   }
 
   async function mount(extra?: React.ReactNode) {
-    await render(undefined, extra);
+    await render(extra);
     await settle(() => probe().status === 'authenticated', 'the first session answer');
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
   }
 
-  test('an ordinary flag-off session keeps NextAuth and makes no second status request', async () => {
+  test('a signed-in answer with a bundled user resolves both viewers in one request', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
-    answerInOrder(unavailableAnswer);
-    await render({ status: 'unauthenticated', data: null, update: async () => null });
-    expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
-    expect(requested).toEqual([]);
+    requested = [];
+    const userRequests: string[] = [];
+    mockFetch = jest.spyOn(globalThis, 'fetch');
+    mockFetch.mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/user') {
+        userRequests.push(url);
+        return viewerAnswer();
+      }
+      requested.push(url);
+      return signedInWithViewerAnswer();
+    });
+    await render(createElement(UserProbe));
+    await settle(() => probe().status === 'authenticated', 'the signed-in answer');
+    await settle(() => probe().text === 'person@example.com', 'the bundled viewer');
+    await settle(() => userProbe().text === 'person@example.com', 'the bare user');
+
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
+    expect(requested).toEqual([SESSION_PATH]);
+    expect(userRequests).toEqual([]);
   });
 
-  test('an outcome-only scoped marker never authorizes the viewer, even on a 503', async () => {
+  test('a signed-in answer without a user falls back to the account request', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
-    // TanStack loads before linkedom installs window, so its default server check disables timers.
-    environmentManager.setIsServer(() => false);
-    answerInOrder(unavailableAnswer, signedInAnswer);
-    const viewer = jest.fn(() => viewerAnswer());
-    readViewer = viewer;
-    await render({
-      status: 'authenticated',
-      data: { browserAuthority: 'scoped' } as unknown as Session,
-      update: async () => null,
-    });
-    await settle(
-      () => dom?.document.querySelector('[role="status"]') !== null,
-      'the scoped unavailable answer'
-    );
-    expect(probe()).toEqual({ status: 'loading', text: 'no identity' });
-    expect(dom.container.querySelector('[data-testid="probe"]')?.getAttribute('data-mode')).toBe(
-      'uts'
-    );
-    expect(viewer).not.toHaveBeenCalled();
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer);
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerAnswer();
+    };
+    await render(createElement(UserProbe));
+    await settle(() => probe().status === 'authenticated', 'the signed-in answer');
+    await settle(() => probe().text === 'person@example.com', 'the viewer answer');
+    await settle(() => userProbe().text === 'person@example.com', 'the bare user');
+
     expect(requested).toEqual([SESSION_PATH]);
-    expect(mockFetch?.mock.calls[0]).toEqual([
-      SESSION_PATH,
-      { cache: 'no-store', signal: expect.any(AbortSignal) },
-    ]);
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(5100);
-    });
-    await settle(() => probe().text === 'person@example.com', 'the verified scoped viewer');
-    expect(viewer).toHaveBeenCalledTimes(1);
-    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    expect(viewerReads).toBe(1);
   });
 
   test('a seeded page stays visible until the signed-in viewer read answers', async () => {
@@ -304,7 +306,7 @@ describe('UtsSessionProvider revalidation', () => {
     const viewerRead = Promise.withResolvers<Response>();
     answerInOrder(signedInAnswer);
     readViewer = () => viewerRead.promise;
-    await render(undefined, createElement(UserProbe), {
+    await render(createElement(UserProbe), {
       id: 'seed-id',
       google_user_name: 'Seed',
       google_user_email: 'seed@example.com',
@@ -819,7 +821,7 @@ describe('UtsSessionProvider revalidation', () => {
       viewerReads += 1;
       return viewerAnswer();
     };
-    await render(undefined, createElement(UserProbe));
+    await render(createElement(UserProbe));
     await settle(() => probe().status === 'authenticated', 'the first session answer');
     await settle(() => userProbe().text === 'person@example.com', 'the shared viewer answer');
 
@@ -842,81 +844,6 @@ describe('UtsSessionProvider revalidation', () => {
     expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
     expect(userProbe()).toMatchObject({ state: 'null', loading: 'false', text: 'no user' });
     expect(viewerReads).toBe(1);
-  });
-
-  test('legacy NextAuth peer sign-out cancels the bare user query without scheduling a refetch', async () => {
-    jest.useFakeTimers({ now: START });
-    dom = installDom();
-    const firstRead = Promise.withResolvers<Response>();
-    let viewerReads = 0;
-    answerInOrder();
-    readViewer = () => {
-      viewerReads += 1;
-      return firstRead.promise;
-    };
-    await render(
-      {
-        status: 'authenticated',
-        data: {
-          expires: '2026-12-27T00:00:00.000Z',
-          kiloUserId: 'u1',
-          isNewUser: false,
-          isAdmin: false,
-          user: { id: 'u1', name: 'Person', email: 'person@example.com' },
-        },
-        update: async () => null,
-      },
-      createElement(UserProbe)
-    );
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(1);
-    });
-    expect(viewerReads).toBe(1);
-
-    await act(async () => {
-      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
-    });
-    await act(async () => {
-      firstRead.resolve(viewerAnswer());
-      await jest.advanceTimersByTimeAsync(25);
-    });
-
-    expect(viewerReads).toBe(1);
-    expect(client?.getQueryData(['user'])).toBeNull();
-    expect(userProbe()).toMatchObject({ state: 'null', loading: 'false', text: 'no user' });
-  });
-
-  test('legacy NextAuth peer sign-out clears an already-resolved bare user consumer immediately', async () => {
-    jest.useFakeTimers({ now: START });
-    dom = installDom();
-    answerInOrder();
-    readViewer = () => viewerAnswer();
-    await render(
-      {
-        status: 'authenticated',
-        data: {
-          expires: '2026-12-27T00:00:00.000Z',
-          kiloUserId: 'u1',
-          isNewUser: false,
-          isAdmin: false,
-          user: { id: 'u1', name: 'Person', email: 'person@example.com' },
-        },
-        update: async () => null,
-      },
-      createElement(UserProbe)
-    );
-    await settle(() => userProbe().text === 'person@example.com', 'the resolved legacy user');
-    expect(userProbe()).toMatchObject({ state: 'user', loading: 'false' });
-
-    await act(async () => {
-      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
-    });
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(1);
-    });
-
-    expect(userProbe()).toMatchObject({ state: 'null', loading: 'false', text: 'no user' });
-    expect(client?.getQueryData(['user'])).toBeNull();
   });
 
   test('a late viewer response cannot publish after a newer status check', async () => {

@@ -334,6 +334,26 @@ describe('BitbucketCodeReviewService.deleteWorkspaceWebhooks', () => {
     ]);
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(unrelatedUuid);
   });
+
+  it('passes the disconnect cleanup allowance only for webhook deletion', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => jsonResponse({ pagelen: 50, values: [] }));
+    const { codeReviewService } = service(fetchMock);
+
+    await codeReviewService.deleteWorkspaceWebhooks({ ...workspaceTarget, callbackUrl });
+    await codeReviewService.listWorkspaceWebhooks(workspaceTarget);
+
+    const calls = (
+      codeReviewService as unknown as {
+        authorizationService: { getAuthorization: ReturnType<typeof vi.fn> };
+      }
+    ).authorizationService.getAuthorization;
+    expect(calls.mock.calls).toEqual([
+      [{ userId: 'manager-user', orgId: organizationId, allowDisconnectingWebhookCleanup: true }],
+      [{ userId: 'manager-user', orgId: organizationId }],
+    ]);
+  });
 });
 
 describe('BitbucketCodeReviewService.getPullRequest', () => {

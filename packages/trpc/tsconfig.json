@@ -25,12 +25,13 @@
       "@kilocode/cloud-agent-profile": ["../cloud-agent-profile/src/index.ts"],
       "@kilocode/cloud-agent-profile/*": ["../cloud-agent-profile/src/*"],
       "@kilocode/encryption": ["../encryption/src/index.ts"],
-      "@kilocode/uts-contracts": ["../uts-contracts/src/index.ts"]
+      "@kilocode/uts-contracts": ["../uts-contracts/src/index.ts"],
+      "drizzle-orm": ["./node_modules/drizzle-orm"],
+      "drizzle-orm/*": ["./node_modules/drizzle-orm/*"],
+      "@anthropic-ai/sdk": ["../web-shared/node_modules/@anthropic-ai/sdk"],
+      "@anthropic-ai/sdk/*": ["../web-shared/node_modules/@anthropic-ai/sdk/*"],
+      "pg": ["../db/node_modules/@types/pg"]
     }
   },
-  "include": [
-    "src/**/*",
-    "../web-shared/src/types/next-auth.d.ts",
-    "../web-shared/src/types/next-page.d.ts"
-  ]
+  "include": ["src/**/*", "../web-shared/src/types/next-page.d.ts"]
 }

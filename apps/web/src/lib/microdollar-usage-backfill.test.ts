@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import timers from 'node:timers/promises';
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { eq, sql } from 'drizzle-orm';
 import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
@@ -28,7 +29,7 @@ import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-
 import { RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
-jest.mock('@/lib/usage-backfill-ingest', () => ({ ingestSafety: jest.fn() }));
+jest.mock('@/lib/usage-backfill-ingest');
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
   grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
 }));
@@ -590,6 +591,59 @@ describe('backfillUsageBatch', () => {
     };
   }
 
+  test('starts both probes together and waits for ingest recovery state even if replication fails', async () => {
+    const telemetry = createBackfillTelemetry();
+    const failure = new Error('replication failed');
+    const ingestStarted = Promise.withResolvers<void>();
+    const ingest = Promise.withResolvers<Awaited<ReturnType<typeof ingestSafety>>>();
+    jest.mocked(ingestSafety).mockImplementationOnce(() => {
+      ingestStarted.resolve();
+      return ingest.promise;
+    });
+    jest.mocked(collectReplicationHealth).mockRejectedValueOnce(failure);
+    const run = runUsageBackfill(db, telemetry);
+    const settled = jest.fn();
+    void run.then(settled, settled);
+    await ingestStarted.promise;
+    await timers.setImmediate();
+    expect(collectReplicationHealth).toHaveBeenCalledTimes(1);
+    expect(settled).not.toHaveBeenCalled();
+    ingest.resolve({ stop: null, expiresAt: Date.now() + 90_000 });
+    await expect(run).rejects.toBe(failure);
+    expect(telemetry.context.phase).toBe('replication');
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([{ scanned: 0 }]);
+  });
+
+  test('does not extend a replica pass while waiting for slower ingest evidence', async () => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const telemetry = createBackfillTelemetry();
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    jest
+      .mocked(ingestSafety)
+      .mockImplementationOnce(async () => {
+        await timers.setImmediate();
+        clock.mockReturnValue(now + 7_000);
+        return { stop: null, expiresAt: now + 90_000 };
+      })
+      .mockResolvedValueOnce({ stop: 'queue_backlog_critical', expiresAt: now + 90_000 });
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async () => {
+      clock.mockReturnValue(now + 20_000);
+      return { status: 'copied', scanned: 500, inserted: 500, metadata_fallbacks: 0 };
+    });
+    try {
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'queue_backlog_critical',
+        batches: 1,
+      });
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   test('fails closed on missing health and retries at the saved pace', async () => {
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
     await db.insert(microdollar_usage).values(usage());
@@ -645,6 +699,65 @@ describe('backfillUsageBatch', () => {
     await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
     expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
   });
+
+  test.each([
+    { probeMs: 2_500, expiresAt: 90_000, batches: 101, status: 'budget' },
+    { probeMs: 2_500, expiresAt: 90_000, batches: 6, status: 'budget', intervalMs: 10_000 },
+    { probeMs: 500, expiresAt: 90_000, batches: 113, status: 'budget' },
+    { probeMs: 4_000, expiresAt: 90_000, batches: 92, status: 'budget' },
+    // The second pass ends exactly at the start of the final 20s window.
+    { probeMs: 9_000, expiresAt: 90_000, batches: 80, status: 'budget', checks: 2 },
+    // The final replica probe starts alongside the ingest probe that reports stale evidence.
+    { probeMs: 2_500, expiresAt: 48_000, batches: 81, status: 'unsafe', checks: 4 },
+    { probeMs: 2_500, expiresAt: 51_000, batches: 87, status: 'budget' },
+  ])(
+    'fits $batches paced batches through $probeMs ms probes with evidence expiring at $expiresAt ms',
+    async ({ probeMs, expiresAt, batches, status, checks = 3, intervalMs = 500 }) => {
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = ${intervalMs}`);
+      let now = 0;
+      const starts: number[] = [];
+      let checkedAt = -Infinity;
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const sleep = jest.spyOn(timers, 'setTimeout').mockImplementation(async (ms = 0) => {
+        now += ms;
+      });
+      const transaction = jest.spyOn(db, 'transaction').mockImplementation(async () => {
+        expect(now - checkedAt).toBeLessThan(20_000);
+        starts.push(now);
+        now += 275;
+        return { status: 'copied', scanned: 500, inserted: 500, metadata_fallbacks: 0 };
+      });
+      jest.mocked(ingestSafety).mockImplementation(async (_, deadline) => {
+        if (now + 8_000 > deadline) return { stop: 'budget' };
+        if (now >= expiresAt) return { stop: 'ingest_stale', expiresAt };
+        return { stop: null, expiresAt };
+      });
+      jest
+        .mocked(collectReplicationHealth)
+        .mockReset()
+        .mockImplementation(async () => {
+          now += probeMs;
+          checkedAt = now;
+          return healthyReplicas();
+        });
+      try {
+        const result = await runUsageBackfill(db, { ...createBackfillTelemetry(), log: jest.fn() });
+        expect(result).toMatchObject({ status, batches });
+        if (status === 'unsafe') expect(result).toMatchObject({ stop: 'ingest_stale' });
+        expect(collectReplicationHealth).toHaveBeenCalledTimes(checks);
+        const limit = Math.min(RUN_BUDGET_MS, expiresAt);
+        expect(starts.at(-1)).toBeGreaterThanOrEqual(limit - intervalMs);
+        expect(starts.at(-1)).toBeLessThan(limit);
+        expect(starts.every((start, i) => i === 0 || start - starts[i - 1] >= intervalMs)).toBe(
+          true
+        );
+      } finally {
+        transaction.mockRestore();
+        sleep.mockRestore();
+        clock.mockRestore();
+      }
+    }
+  );
 
   test('logs replication, vacuum and batch progress on the first healthy tick', async () => {
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
@@ -711,7 +824,7 @@ describe('backfillUsageBatch', () => {
     expect(events).toHaveBeenCalledWith('start', {
       batchRows: 500,
       minStartIntervalMs: 1000,
-      maxBatches: 50,
+      maxBatches: 58,
     });
   });
 
@@ -852,6 +965,30 @@ describe('backfillUsageBatch', () => {
     } finally {
       transactionSpy.mockRestore();
       nowSpy.mockRestore();
+    }
+    expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { scanned: 0, inserted: 0 },
+    ]);
+  });
+
+  test('exits with budget without probes or copying when the passed budget is zero', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    jest.mocked(collectReplicationHealth).mockClear();
+    jest.mocked(ingestSafety).mockClear();
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      expect(await runUsageBackfill(db, undefined, 0)).toMatchObject({
+        status: 'budget',
+        batches: 0,
+        scanned: 0,
+        inserted: 0,
+      });
+      expect(transactionSpy).not.toHaveBeenCalled();
+      expect(collectReplicationHealth).not.toHaveBeenCalled();
+      expect(ingestSafety).not.toHaveBeenCalled();
+    } finally {
+      transactionSpy.mockRestore();
     }
     expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
     expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([

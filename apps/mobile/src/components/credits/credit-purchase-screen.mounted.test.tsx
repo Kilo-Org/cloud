@@ -58,16 +58,15 @@ const owner = vi.hoisted(() => ({
 
 const balance = vi.hoisted(() => ({
   balance: 1234,
-  state: 'ok' as 'ok' | 'pending' | 'error',
-  fetchCount: 0,
 }));
 const creditBlocks = vi.hoisted(() => ({
   entries: [] as { balance_mUsd: number; expiry_date: string | null }[],
   state: 'ok' as 'ok' | 'pending' | 'error',
+  fetchCount: 0,
 }));
 
 /**
- * What one of the card's two reads answers in the current state. A function
+ * What the card's summary read answers in the current state. A function
  * declaration, not a `vi.hoisted` const: the query factories hoist above the
  * module body, and a function declaration is initialized with it.
  */
@@ -196,19 +195,16 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     user: {
-      getContextBalance: {
+      getCreditSummary: {
         queryOptions: () => ({
-          queryKey: ['user', 'getContextBalance', {}],
+          queryKey: ['user', 'getCreditSummary', {}],
           queryFn: () => {
-            balance.fetchCount += 1;
-            return answerRead(balance.state, { balance: balance.balance, isDepleted: false });
+            creditBlocks.fetchCount += 1;
+            return answerRead(creditBlocks.state, {
+              totalBalance_mUsd: balance.balance * 1_000_000,
+              expiringCreditGroups: creditBlocks.entries,
+            });
           },
-        }),
-      },
-      getCreditBlocks: {
-        queryOptions: () => ({
-          queryKey: ['user', 'getCreditBlocks', {}],
-          queryFn: () => answerRead(creditBlocks.state, { creditBlocks: creditBlocks.entries }),
         }),
       },
     },
@@ -381,10 +377,9 @@ describe('CreditPurchaseScreen', () => {
     owner.errorMessageKey = null;
     owner.completedPurchaseCount = 0;
     balance.balance = 1234;
-    balance.state = 'ok';
-    balance.fetchCount = 0;
     creditBlocks.entries = [];
     creditBlocks.state = 'ok';
+    creditBlocks.fetchCount = 0;
     hideBalancePref.hideBalance = false;
     hideBalancePref.hasLoaded = true;
     identity.userId = 'user-1';
@@ -1501,7 +1496,6 @@ describe('CreditPurchaseScreen', () => {
         state: 'nothing expires',
         expected: 'No expiring credits.',
         prepare: () => {
-          balance.state = 'ok';
           creditBlocks.state = 'ok';
         },
       },
@@ -1509,7 +1503,6 @@ describe('CreditPurchaseScreen', () => {
         state: 'expiring balance',
         expected: 'in credits expires',
         prepare: () => {
-          balance.state = 'ok';
           creditBlocks.state = 'ok';
           creditBlocks.entries = [
             { balance_mUsd: 10_000_000, expiry_date: '2027-10-15T00:00:00Z' },
@@ -1517,19 +1510,10 @@ describe('CreditPurchaseScreen', () => {
         },
       },
       {
-        state: 'credit blocks failed',
+        state: 'credit read failed',
         expected: 'Credit expiry unavailable.',
         prepare: () => {
-          balance.state = 'ok';
           creditBlocks.state = 'error';
-        },
-      },
-      {
-        state: 'balance failed',
-        expected: 'Failed to load balance. Tap to retry.',
-        prepare: () => {
-          balance.state = 'error';
-          creditBlocks.state = 'ok';
         },
       },
     ];
@@ -1538,7 +1522,6 @@ describe('CreditPurchaseScreen', () => {
       [];
     /* eslint-disable no-await-in-loop -- each scenario mutates the shared read state */
     for (const scenario of cases) {
-      balance.state = 'pending';
       creditBlocks.state = 'pending';
       creditBlocks.entries = [];
       scenario.prepare();
@@ -1584,6 +1567,8 @@ describe('CreditPurchaseScreen', () => {
     // lines than it does at the default scale. The floor must count those
     // lines, not just scale the two lines' height, or the caption outgrows it
     // and the packs below move.
+    creditBlocks.state = 'ok';
+    creditBlocks.entries = [];
     dimensions.fontScale = 1.5;
     const raised = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => allText(raised.renderer).includes('No expiring credits.'));
@@ -1617,8 +1602,7 @@ describe('CreditPurchaseScreen', () => {
     // The failed read's retry carries the whole touch target on its own box
     // instead of a `hitSlop`, and its negative vertical margins cancel the
     // half that overflows the amount's line, so the card's height stays put.
-    balance.state = 'error';
-    creditBlocks.state = 'ok';
+    creditBlocks.state = 'error';
     creditBlocks.entries = [];
     const failed = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => allText(failed.renderer).includes('Failed to load balance. Tap to retry.'));
@@ -1762,7 +1746,7 @@ describe('CreditPurchaseScreen', () => {
     const { renderer, queryClient, unmount } = await renderWithProviders(
       createElement(CreditPurchaseScreen)
     );
-    await waitFor(() => packRows(renderer).length === 4 && balance.fetchCount === 1);
+    await waitFor(() => packRows(renderer).length === 4 && creditBlocks.fetchCount === 1);
     const update = () => {
       renderer.update(
         createElement(
@@ -1789,15 +1773,15 @@ describe('CreditPurchaseScreen', () => {
       });
       // The completion invalidation is the only post-purchase balance fetch;
       // the screen effect itself must not issue a duplicate refetch.
-      expect(balance.fetchCount).toBe(count);
+      expect(creditBlocks.fetchCount).toBe(count);
 
       // eslint-disable-next-line no-await-in-loop -- invalidate and wait for each purchase's refresh before the next
       await act(async () => {
-        await queryClient.invalidateQueries({ queryKey: ['user', 'getContextBalance', {}] });
+        await queryClient.invalidateQueries({ queryKey: ['user', 'getCreditSummary', {}] });
       });
       // eslint-disable-next-line no-await-in-loop -- wait for each purchase's balance refresh before the next
       await waitFor(
-        () => balance.fetchCount === count + 1 && allText(renderer).includes(expectedAmount)
+        () => creditBlocks.fetchCount === count + 1 && allText(renderer).includes(expectedAmount)
       );
     }
 
@@ -1809,12 +1793,12 @@ describe('CreditPurchaseScreen', () => {
   });
 
   it('retries a failed balance read when the retry target is pressed', async () => {
-    balance.state = 'error';
+    creditBlocks.state = 'error';
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => allText(renderer).includes('Failed to load balance. Tap to retry.'));
-    expect(balance.fetchCount).toBe(1);
+    expect(creditBlocks.fetchCount).toBe(1);
 
-    balance.state = 'ok';
+    creditBlocks.state = 'ok';
     balance.balance = 4321;
     const retry = renderer.root.findAll(
       node =>
@@ -1831,7 +1815,7 @@ describe('CreditPurchaseScreen', () => {
       (retry.props as { onPress: () => void }).onPress();
     });
     await waitFor(() => allText(renderer).includes('$4,321.00'));
-    expect(balance.fetchCount).toBe(2);
+    expect(creditBlocks.fetchCount).toBe(2);
     unmount();
   });
 

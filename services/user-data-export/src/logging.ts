@@ -1,3 +1,5 @@
+import { SessionTranscriptFetchError } from './errors';
+
 type LogLevel = 'info' | 'warn' | 'error';
 
 export type ExportFields = Record<string, boolean | number | string | null | undefined>;
@@ -5,10 +7,25 @@ export type ExportFields = Record<string, boolean | number | string | null | und
 /**
  * Summarize an error for structured logs without exposing raw messages, stacks, or values.
  */
-export function safeError(error: unknown): { errorName: string; errorCode?: string | number } {
+export type SafeErrorFields = {
+  errorName: string;
+  errorCode?: string | number;
+  reason?: string;
+  statusCode?: number;
+};
+
+export function safeError(error: unknown): SafeErrorFields {
   if (!(error instanceof Error)) return { errorName: 'NonErrorThrow' };
   const code = (error as Error & { code?: unknown }).code;
   const errorName = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name) ? error.name : 'Error';
+  if (error instanceof SessionTranscriptFetchError) {
+    return {
+      errorName,
+      errorCode: error.code,
+      reason: error.reason,
+      ...(error.statusCode === undefined ? {} : { statusCode: error.statusCode }),
+    };
+  }
   const errorCode =
     typeof code === 'number'
       ? code

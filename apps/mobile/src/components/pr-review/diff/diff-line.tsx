@@ -160,6 +160,7 @@ function DiffLineImpl({ line, language, onTap, isSelected }: Readonly<DiffLinePr
     lineHeight: metrics.lineHeight,
   };
   const gutterTextBase: TextStyle = {
+    ...LTR_TEXT_DIRECTION,
     fontFamily: 'JetBrainsMono_500Medium',
     fontSize: metrics.labelFontSize,
     lineHeight: metrics.lineHeight,

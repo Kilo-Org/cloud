@@ -43,6 +43,7 @@ import {
 import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
 import { parseOidcScopeClaim } from '../../src/oidc-exchange/scopes';
 import { paramsOf } from '../../src/oauth/params';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwt,
@@ -825,9 +826,33 @@ describe('External OIDC JWT algorithms and issuer spelling', () => {
     const { token, jwks } = await signedWith(alg);
     expect((await verifyExternalOidcJwtDetailed(token, jwks, { issuer, audience })).ok).toBe(true);
     expect(legacyEvents(log)).toEqual([
-      { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg, issuer },
+      { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg },
     ]);
   });
+
+  it.each([
+    'https://tenant-a.example.com/oidc?tenant=alpha',
+    'https://tenant-b.example.com/nested/issuer?tenant=beta',
+  ])(
+    'logs identical bounded legacy events across distinct tenant issuer %s',
+    async configuredIssuer => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { token, jwks } = await signedWith('ES256', configuredIssuer);
+      const outcome = await verifyExternalOidcJwtDetailed(token, jwks, {
+        issuer: configuredIssuer,
+        audience,
+      });
+      expect(outcome.ok).toBe(true);
+      const events = legacyEvents(log);
+      expect(events).toEqual([
+        { event: 'uts.oidc.legacy_alg_used', direction: 'inbound', alg: 'ES256' },
+      ]);
+      expect(events).not.toContainEqual(expect.objectContaining({ issuer: configuredIssuer }));
+      expect(log.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        configuredIssuer
+      );
+    }
+  );
 
   it.each(['ML-DSA-87', 'ES384', 'RS384'])('accepts a %s token without the event', async alg => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -2942,6 +2967,96 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       status: 400,
       error: 'invalid_grant',
     });
+  });
+
+  it('logs a traced rejection of the service-account status check with bounded attribution', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const secretMessage = 'database password=super-secret-value';
+    let signs = 0;
+    const overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {
+      isServiceAccountActive: async () => {
+        throw new Error(secretMessage);
+      },
+      signInferenceToken: async () => {
+        signs += 1;
+        return { status: 'signed', token: 'minted-jwt' };
+      },
+    };
+    const context = parseTraceContext(new Headers({ traceparent }));
+    const result = await runWithTraceContext(context, () => auditedMint(audited, {}, overrides));
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    });
+    expect(signs).toBe(0);
+    expect(audited.audits).toEqual([]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const raw = String(errors.mock.calls[0]?.[0]);
+    expect(JSON.parse(raw)).toEqual({
+      event: 'uts.oauth.failed',
+      endpoint: 'workload_service_account_status',
+      error: 'Error',
+      traceId,
+    });
+    expect(raw).not.toContain(secretMessage);
+    expect(raw).not.toContain('super-secret-value');
+    expect(raw).not.toContain(traceparent);
+    expect(raw).not.toContain('repo:acme/app:main');
+  });
+
+  it('logs a non-Error rejection of the service-account status check without leaking its value', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const secret = 'raw-secret-token-value';
+    let signs = 0;
+    const overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {
+      isServiceAccountActive: async () => {
+        throw secret;
+      },
+      signInferenceToken: async () => {
+        signs += 1;
+        return { status: 'signed', token: 'minted-jwt' };
+      },
+    };
+    const result = await auditedMint(audited, {}, overrides);
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    });
+    expect(signs).toBe(0);
+    expect(audited.audits).toEqual([]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const raw = String(errors.mock.calls[0]?.[0]);
+    expect(JSON.parse(raw)).toEqual({
+      event: 'uts.oauth.failed',
+      endpoint: 'workload_service_account_status',
+      error: 'unknown',
+    });
+    expect(raw).not.toContain(secret);
+  });
+
+  it('emits no error log when the service-account status check resolves unavailable', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {
+      isServiceAccountActive: async () => 'unavailable',
+    };
+    const result = await auditedMint(audited, {}, overrides);
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    });
+    expect(audited.audits).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it.each([

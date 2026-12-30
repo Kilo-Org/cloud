@@ -8,6 +8,7 @@ import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spe
 import type { Env } from '../types.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
+import { logger } from '../logger.js';
 import {
   admitWorkspaceCompute,
   assertWorkspaceEntitled,
@@ -588,5 +589,118 @@ describe('entitled providers for the options catalog', () => {
     await expect(entitledProviders(withBilling('shadow', false), principal)).resolves.toEqual([
       { provider: 'aws-ec2', persistence: 'durable' },
     ]);
+  });
+});
+
+describe('BYOC entitlement lookup diagnostics', () => {
+  const diagnosticFields = [
+    'diagnosticEvent',
+    'errorName',
+    'logTag',
+    'provider',
+    'reason',
+    'retryable',
+  ];
+  const optionsEnv = {
+    ...env,
+    BYOC_AWS_IDS: '*',
+    CONTAINER_USAGE_METER: {
+      getBillingPolicy: vi.fn(async () => ({ policy: 'charged', admitted: true })),
+    },
+  } as unknown as Env;
+
+  function captureDiagnostics() {
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    return { warn, withFields };
+  }
+
+  function lookupDiagnostics(withFields: ReturnType<typeof captureDiagnostics>['withFields']) {
+    return withFields.mock.calls
+      .map(([fields]) => fields as Record<string, unknown>)
+      .filter(fields => fields.diagnosticEvent === 'cloud_agent_byoc_entitlement_lookup_failed');
+  }
+
+  it.each([true, false])(
+    'emits one bounded diagnostic for a retryable=%s options-catalog lookup failure',
+    async retryable => {
+      const principal = { userId: `user-byoc-diag-options-${retryable}`, orgId: null };
+      vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+        new ByocAwsProviderError('byoc_aws_not_ready', { retryable })
+      );
+      const { warn, withFields } = captureDiagnostics();
+      try {
+        await expect(entitledProviders(optionsEnv, principal)).resolves.toEqual([
+          { provider: 'kilo-managed', persistence: 'durable' },
+        ]);
+        const diagnostics = lookupDiagnostics(withFields);
+        expect(diagnostics).toHaveLength(1);
+        expect(diagnostics[0]).toEqual({
+          diagnosticEvent: 'cloud_agent_byoc_entitlement_lookup_failed',
+          errorName: 'ByocAwsProviderError',
+          logTag: 'sandbox_control',
+          provider: 'aws-ec2',
+          reason: 'byoc_aws_not_ready',
+          retryable,
+        });
+        expect(Object.keys(diagnostics[0] ?? {}).every(key => diagnosticFields.includes(key))).toBe(
+          true
+        );
+        for (const value of Object.values(diagnostics[0] ?? {})) {
+          if (typeof value === 'string') expect(value.length).toBeLessThanOrEqual(128);
+        }
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        withFields.mockRestore();
+      }
+    }
+  );
+
+  it('emits one bounded diagnostic for a non-retryable explicit placement lookup failure', async () => {
+    const principal = { userId: 'user-byoc-diag-placement', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+    const { withFields } = captureDiagnostics();
+    try {
+      await expect(
+        resolvePlacement(optionsEnv, principal, { provider: 'aws-ec2' })
+      ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+      const diagnostics = lookupDiagnostics(withFields);
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toEqual({
+        diagnosticEvent: 'cloud_agent_byoc_entitlement_lookup_failed',
+        errorName: 'ByocAwsProviderError',
+        logTag: 'sandbox_control',
+        provider: 'aws-ec2',
+        reason: 'byoc_aws_not_ready',
+        retryable: false,
+      });
+      expect(Object.keys(diagnostics[0] ?? {}).every(key => diagnosticFields.includes(key))).toBe(
+        true
+      );
+      for (const value of Object.values(diagnostics[0] ?? {})) {
+        if (typeof value === 'string') expect(value.length).toBeLessThanOrEqual(128);
+      }
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('does not log an absent BYOC connection as a lookup failure', async () => {
+    const principal = { userId: 'user-byoc-diag-missing', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_credential_missing')
+    );
+    const { warn, withFields } = captureDiagnostics();
+    try {
+      await expect(entitledProviders(optionsEnv, principal)).resolves.toEqual([
+        { provider: 'kilo-managed', persistence: 'durable' },
+      ]);
+      expect(lookupDiagnostics(withFields)).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
   });
 });

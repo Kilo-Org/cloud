@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { signedInUser } from '../uts/session';
 
 const sessionId = 'ses_model_recovery';
 const workspaceId = 'workspace_00000000-0000-4000-8000-000000000001';
@@ -16,15 +17,14 @@ const failure = (message: string, code: 'BAD_REQUEST' | 'INTERNAL_SERVER_ERROR')
 });
 
 async function mountChat(page: Page, { removeAtSend }: { removeAtSend: boolean }) {
-  const sessionResponse = await page.request.get('/api/auth/session');
-  const auth = await sessionResponse.json();
-  if (typeof auth.user?.id !== 'string') throw new Error('Local test user is not signed in');
+  const user = await signedInUser(page.request);
   await page.context().addCookies([
     {
       name: 'cloud-agent-models',
-      url: new URL(sessionResponse.url()).origin,
+      domain: 'localhost',
+      path: '/',
       value: encodeURIComponent(
-        JSON.stringify({ u: auth.user.id, m: [{ i: saved.id, n: saved.name, v: [] }] })
+        JSON.stringify({ u: user.id, m: [{ i: saved.id, n: saved.name, v: [] }] })
       ),
     },
   ]);

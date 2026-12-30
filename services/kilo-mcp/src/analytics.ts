@@ -396,10 +396,11 @@ const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
 /**
  * Classify a tool failure into an allowlisted error class. Message content is
- * inspected, never emitted; the returned class is what reaches analytics (a
- * plain Error contributes only its `name`).
+ * inspected, never emitted; the returned class is what reaches analytics.
+ * Non-JSON-RPC Errors map to `internal_error` regardless of their `name`, so
+ * arbitrary Error subclass names never become telemetry labels.
  */
-export function classifyToolError(error: unknown): string {
+export function classifyToolError(error: unknown): ToolErrorClass {
   if (error instanceof JsonRpcFailure) {
     if (error.code === INVALID_PARAMS && error.message.startsWith('Unknown path')) {
       return 'unknown_path';
@@ -427,7 +428,7 @@ export function classifyToolError(error: unknown): string {
     return 'invalid_params';
   }
   if (error instanceof Error) {
-    return error.name;
+    return 'internal_error';
   }
   return 'unknown';
 }

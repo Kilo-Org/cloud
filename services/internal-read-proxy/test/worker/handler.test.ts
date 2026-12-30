@@ -4,8 +4,11 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH,
   hashInternalReadProxyMintParams,
   internalReadProxyMintBindingTarget,
+  type MintRequest,
+  type MintResult,
 } from '@kilocode/sts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
@@ -17,6 +20,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import {
   createProxyVerifier,
+  fetchWebEligibility,
   verifyQueryAuthority,
   type AuthDeps,
   type WebEligibilityResult,
@@ -3074,5 +3078,195 @@ describe('STS issuer configuration', () => {
       STS_ISSUER: 'https://sts.kilo-sts.dev',
     });
     expect(config.stsIssuer).toBe('https://sts.kilo-sts.dev');
+  });
+});
+
+describe('W3C trace context propagation', () => {
+  const traceparentA = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+  const traceparentB = `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`;
+  const baseHeaders = {
+    authorization: 'Bearer eligibility-token',
+    'content-type': 'application/json',
+  };
+
+  function readCapturedBody(init: RequestInit | undefined): unknown {
+    const body = init?.body;
+    if (typeof body !== 'string') {
+      throw new Error('expected string request body');
+    }
+    return JSON.parse(body);
+  }
+
+  function withEligibilityEnv(): Env {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+  }
+
+  function makeAuthDeps(
+    subject: string,
+    checkWebEligibility: AuthDeps['checkWebEligibility']
+  ): AuthDeps {
+    return withMintBinding(fakeAuthDeps({ checkWebEligibility }, subject), { service: 'db' });
+  }
+
+  async function sendMint(
+    testEnv: Env,
+    subject: string,
+    inboundHeaders: Record<string, string>,
+    authDeps: AuthDeps
+  ): Promise<Response> {
+    const ctx = createExecutionContext();
+    const res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+          ...inboundHeaders,
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: `Trace ${subject}`,
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      ctx,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  }
+
+  it('forwards inbound trace context on the outbound eligibility POST and drops malformed values', async () => {
+    const testEnv = withEligibilityEnv();
+    const config = readConfig(testEnv);
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    const eligibility = () =>
+      vi.fn<AuthDeps['checkWebEligibility']>(async (subject, waitUntil, signal) =>
+        fetchWebEligibility(testEnv, config, subject, waitUntil, webFetch, signal)
+      );
+
+    const both = await sendMint(
+      testEnv,
+      'admin-trace-both',
+      { traceparent: traceparentA, tracestate: 'vendor=value' },
+      makeAuthDeps('admin-trace-both', eligibility())
+    );
+    expect(both.status).toBe(201);
+    const [url, bothInit] = webFetch.mock.calls[0] ?? [];
+    if (typeof url !== 'string') {
+      throw new Error('expected string request target');
+    }
+    expect(url).toContain(WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH);
+    expect(bothInit?.method).toBe('POST');
+    expect(bothInit?.headers).toEqual({
+      traceparent: traceparentA,
+      tracestate: 'vendor=value',
+      ...baseHeaders,
+    });
+    expect(readCapturedBody(bothInit)).toEqual({ subject: 'admin-trace-both' });
+
+    const malformedParent = await sendMint(
+      testEnv,
+      'admin-trace-bad-parent',
+      { traceparent: 'not-valid', tracestate: 'vendor=value' },
+      makeAuthDeps('admin-trace-bad-parent', eligibility())
+    );
+    expect(malformedParent.status).toBe(201);
+    expect(webFetch.mock.calls[1]?.[1]?.headers).toEqual(baseHeaders);
+
+    const malformedState = await sendMint(
+      testEnv,
+      'admin-trace-bad-state',
+      { traceparent: traceparentA, tracestate: 'bad\u00e9value' },
+      makeAuthDeps('admin-trace-bad-state', eligibility())
+    );
+    expect(malformedState.status).toBe(201);
+    expect(webFetch.mock.calls[2]?.[1]?.headers).toEqual({
+      traceparent: traceparentA,
+      ...baseHeaders,
+    });
+  });
+
+  it('isolates ambient trace context between concurrent requests', async () => {
+    const testEnv = withEligibilityEnv();
+    const config = readConfig(testEnv);
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    const firstEntered = Promise.withResolvers<void>();
+    const releaseBoth = Promise.withResolvers<void>();
+    let calls = 0;
+    const eligibility = () =>
+      vi.fn<AuthDeps['checkWebEligibility']>(async (subject, waitUntil, signal) => {
+        const index = calls;
+        calls += 1;
+        if (index === 0) {
+          firstEntered.resolve();
+          await releaseBoth.promise;
+        } else {
+          await firstEntered.promise;
+          releaseBoth.resolve();
+        }
+        return await fetchWebEligibility(testEnv, config, subject, waitUntil, webFetch, signal);
+      });
+
+    const [first, second] = await Promise.all([
+      sendMint(
+        testEnv,
+        'admin-trace-a',
+        { traceparent: traceparentA, tracestate: 'vendor=a' },
+        makeAuthDeps('admin-trace-a', eligibility())
+      ),
+      sendMint(
+        testEnv,
+        'admin-trace-b',
+        { traceparent: traceparentB, tracestate: 'vendor=b' },
+        makeAuthDeps('admin-trace-b', eligibility())
+      ),
+    ]);
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(webFetch).toHaveBeenCalledTimes(2);
+    const headersBySubject = new Map(
+      webFetch.mock.calls.map(([, init]) => [
+        (readCapturedBody(init) as { subject: string }).subject,
+        init?.headers,
+      ])
+    );
+    expect(headersBySubject.get('admin-trace-a')).toEqual({
+      traceparent: traceparentA,
+      tracestate: 'vendor=a',
+      ...baseHeaders,
+    });
+    expect(headersBySubject.get('admin-trace-b')).toEqual({
+      traceparent: traceparentB,
+      tracestate: 'vendor=b',
+      ...baseHeaders,
+    });
   });
 });

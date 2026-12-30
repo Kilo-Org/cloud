@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import {
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CLIENT_ID,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
@@ -212,7 +213,7 @@ function stepUpForMint(
   if (input.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE && input.readProxyMint !== undefined) {
     return {
       decisionBinding: {
-        action: 'read_proxy_mint',
+        action: INTERNAL_READ_PROXY_MINT_ACTION,
         service: input.readProxyMint.service,
         ttl_days: input.readProxyMint.ttl_days,
         params_hash: input.readProxyMint.params_hash,

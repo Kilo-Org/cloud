@@ -1,7 +1,9 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { resolveGitHubPersonalCommitSigningAllowlist } from '@kilocode/worker-utils/personal-commit-signing';
+import {
+  GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT,
+  buildPersonalCommitSigningMembershipQuery,
+  resolveGitHubPersonalCommitSigningAllowlist,
+} from '@kilocode/worker-utils/personal-commit-signing';
 
 /** The Worker values the personal commit-signing rollout allowlist reads. */
 export type GitHubPersonalCommitSigningAllowlistEnv = {
@@ -10,11 +12,9 @@ export type GitHubPersonalCommitSigningAllowlistEnv = {
   GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
 };
 
-/** Axiom event for a rollout check that could not read organization membership. */
-export const GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT =
-  'github_personal_commit_signing_allowlist_unavailable';
-
-function logAllowlistUnavailable(reason: 'database_not_configured' | 'membership_lookup_failed') {
+export function logPersonalCommitSigningAllowlistUnavailable(
+  reason: 'database_not_configured' | 'membership_lookup_failed'
+) {
   // The event carries no user or organization id: it is countable, and the
   // refusal it explains is already visible from the caller's own fixed reason.
   console.warn(
@@ -23,25 +23,6 @@ function logAllowlistUnavailable(reason: 'database_not_configured' | 'membership
       reason,
     })
   );
-}
-
-export function buildPersonalCommitSigningMembershipQuery(
-  db: Pick<WorkerDb, 'select'>,
-  kiloUserId: string,
-  organizationIds: readonly string[]
-) {
-  return db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, kiloUserId),
-        inArray(organization_memberships.organization_id, [...organizationIds]),
-        isNull(organizations.deleted_at)
-      )
-    )
-    .limit(1);
 }
 
 /**
@@ -73,7 +54,7 @@ export async function isPersonalCommitSigningEnabledForUser(
       ? getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 })
       : undefined);
   if (!database) {
-    logAllowlistUnavailable('database_not_configured');
+    logPersonalCommitSigningAllowlistUnavailable('database_not_configured');
     return false;
   }
 
@@ -85,7 +66,7 @@ export async function isPersonalCommitSigningEnabledForUser(
     );
     return membership !== undefined;
   } catch {
-    logAllowlistUnavailable('membership_lookup_failed');
+    logPersonalCommitSigningAllowlistUnavailable('membership_lookup_failed');
     return false;
   }
 }

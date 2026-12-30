@@ -1,10 +1,29 @@
-import { encryptWithSymmetricKey } from '@kilocode/encryption';
-import { describe, expect, it, vi } from 'vitest';
+import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
+import type * as EncryptionModule from '@kilocode/encryption';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BitbucketSessionCapabilityCodec,
   BitbucketSessionCapabilityError,
+  clearBitbucketSessionCapabilityCache,
+  createBitbucketSessionCapabilityCache,
+  invalidateBitbucketSessionCapability,
   isBitbucketSessionCapability,
 } from './bitbucket-session-capability.js';
+
+vi.mock('@kilocode/encryption', async importOriginal => {
+  const actual = await importOriginal<typeof EncryptionModule>();
+  return {
+    ...actual,
+    decryptWithSymmetricKey: vi.fn(actual.decryptWithSymmetricKey),
+  };
+});
+
+const decryptMock = vi.mocked(decryptWithSymmetricKey);
+
+beforeEach(() => {
+  clearBitbucketSessionCapabilityCache();
+  decryptMock.mockClear();
+});
 
 const encryptionKey = Buffer.alloc(32, 7).toString('base64');
 const anotherEncryptionKey = Buffer.alloc(32, 8).toString('base64');
@@ -125,4 +144,185 @@ describe('BitbucketSessionCapabilityCodec', () => {
       vi.useRealTimers();
     }
   );
+});
+
+describe('validated Bitbucket capability cache', () => {
+  const start = new Date('2026-05-31T12:00:00.000Z');
+  const fourHours = 4 * 60 * 60 * 1000;
+
+  function freezeClock(time = start) {
+    vi.useFakeTimers();
+    vi.setSystemTime(time);
+  }
+
+  it('reuses validated claims across codec instances and skips decryption work', () => {
+    freezeClock();
+    const capability = new BitbucketSessionCapabilityCodec(encryptionKey).issue(subject);
+    decryptMock.mockClear();
+
+    const first = new BitbucketSessionCapabilityCodec(encryptionKey).decode(capability);
+    const second = new BitbucketSessionCapabilityCodec(encryptionKey).decode(capability);
+    const third = new BitbucketSessionCapabilityCodec(encryptionKey).decode(capability);
+
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('enforces claim expiry on every cache hit and evicts expired entries', () => {
+    freezeClock();
+    const cache = createBitbucketSessionCapabilityCache({ ttlMs: 24 * 60 * 60 * 1000 });
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey, cache);
+    const capability = codec.issue(subject);
+    decryptMock.mockClear();
+
+    expect(codec.decode(capability)).toMatchObject({ ...subject });
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+    expect(cache.size).toBe(1);
+
+    vi.setSystemTime(new Date(start.getTime() + fourHours));
+    expect(() => codec.decode(capability)).toThrowError(
+      expect.objectContaining({ reason: 'expired_capability' })
+    );
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+    expect(cache.size).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('re-decodes after the insertion-based cache TTL elapses', () => {
+    freezeClock();
+    const cache = createBitbucketSessionCapabilityCache({ ttlMs: 1000 });
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey, cache);
+    const capability = codec.issue(subject);
+    decryptMock.mockClear();
+
+    codec.decode(capability);
+    vi.setSystemTime(new Date(start.getTime() + 600));
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date(start.getTime() + 1000));
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('evicts the least recently used entry beyond maxEntries', () => {
+    freezeClock();
+    const cache = createBitbucketSessionCapabilityCache({
+      maxEntries: 2,
+      ttlMs: 24 * 60 * 60 * 1000,
+    });
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey, cache);
+    const firstCapability = codec.issue(subject);
+    const secondCapability = codec.issue(subject);
+    const thirdCapability = codec.issue(subject);
+    decryptMock.mockClear();
+
+    codec.decode(firstCapability);
+    codec.decode(secondCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    codec.decode(firstCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    codec.decode(thirdCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+    expect(cache.size).toBe(2);
+
+    codec.decode(firstCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+
+    codec.decode(secondCapability);
+    expect(decryptMock).toHaveBeenCalledTimes(4);
+    vi.useRealTimers();
+  });
+
+  it('never returns a cached capability decoded under a different encryption key', () => {
+    freezeClock();
+    const capability = new BitbucketSessionCapabilityCodec(encryptionKey).issue(subject);
+    decryptMock.mockClear();
+
+    new BitbucketSessionCapabilityCodec(encryptionKey).decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+
+    expect(() =>
+      new BitbucketSessionCapabilityCodec(anotherEncryptionKey).decode(capability)
+    ).toThrowError(expect.objectContaining({ reason: 'invalid_capability' }));
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    new BitbucketSessionCapabilityCodec(encryptionKey).decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('supports explicit per-capability invalidation and full clearing', () => {
+    freezeClock();
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey);
+    const capability = codec.issue(subject);
+    decryptMock.mockClear();
+
+    codec.decode(capability);
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(1);
+
+    invalidateBitbucketSessionCapability(capability);
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    clearBitbucketSessionCapabilityCache();
+    codec.decode(capability);
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it('deeply freezes cached claims including nested review scope', () => {
+    freezeClock();
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey);
+    const decoded = codec.decode(codec.issue({ ...subject, reviewScope: { pullRequestId: 42 } }));
+
+    expect(Object.isFrozen(decoded)).toBe(true);
+    expect(Object.isFrozen(decoded.reviewScope)).toBe(true);
+    expect(() => {
+      (decoded as { workspaceSlug: string }).workspaceSlug = 'mutated';
+    }).toThrow(TypeError);
+    expect(() => {
+      (decoded.reviewScope as { pullRequestId: number }).pullRequestId = 7;
+    }).toThrow(TypeError);
+    vi.useRealTimers();
+  });
+
+  it('does not cache invalid or expired capabilities', () => {
+    freezeClock();
+    const issuedAt = Date.now();
+    const serializedClaims = JSON.stringify({
+      purpose: 'another_use',
+      version: 1,
+      ...subject,
+      issuedAt,
+      expiresAt: issuedAt + 60_000,
+    });
+    const capability = `kbb1.${encryptWithSymmetricKey(serializedClaims, encryptionKey)}`;
+    const cache = createBitbucketSessionCapabilityCache({ ttlMs: 24 * 60 * 60 * 1000 });
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey, cache);
+    decryptMock.mockClear();
+
+    expect(() => codec.decode(capability)).toThrow(
+      new BitbucketSessionCapabilityError('invalid_capability')
+    );
+    expect(() => codec.decode(capability)).toThrow(
+      new BitbucketSessionCapabilityError('invalid_capability')
+    );
+    expect(decryptMock).toHaveBeenCalledTimes(2);
+
+    const validCapability = codec.issue(subject);
+    expect(codec.decode(validCapability)).toMatchObject({ ...subject });
+    vi.setSystemTime(new Date(start.getTime() + fourHours));
+    expect(() => codec.decode(validCapability)).toThrow(
+      new BitbucketSessionCapabilityError('expired_capability')
+    );
+    expect(decryptMock).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
 });

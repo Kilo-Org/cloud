@@ -24,9 +24,12 @@ import {
   BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
   BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS,
   type BouncerUsageEventOutboxDatabase,
+  enqueueBouncerUsageEvent,
+  enqueueBouncerUsageEvents,
   markBouncerUsageEventRetry,
   reclaimStaleBouncerUsageEvents,
 } from './bouncer-usage-event-outbox';
+import { bouncer_usage_event_outbox } from './schema';
 
 describe('markBouncerUsageEventRetry', () => {
   it('wires the exported attempt cap and backoff constants into the retry update', async () => {
@@ -69,6 +72,59 @@ describe('markBouncerUsageEventRetry', () => {
       BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS,
       BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
       BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+    ]);
+  });
+});
+
+describe('enqueueBouncerUsageEvents', () => {
+  function recordingDatabase() {
+    const inserts: Array<{
+      values: Array<Record<string, unknown>>;
+      conflictTarget: unknown;
+    }> = [];
+    const db = {
+      insert: () => ({
+        values: (values: Array<Record<string, unknown>>) => ({
+          onConflictDoNothing: (config: { target?: unknown }) => {
+            inserts.push({ values, conflictTarget: config.target });
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+    } as unknown as BouncerUsageEventOutboxDatabase;
+    return { db, inserts };
+  }
+
+  it('issues no query for an empty input', async () => {
+    const { db, inserts } = recordingDatabase();
+    await enqueueBouncerUsageEvents(db, []);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('inserts every event in one multi-row idempotent statement', async () => {
+    const { db, inserts } = recordingDatabase();
+    await enqueueBouncerUsageEvents(db, [
+      { requestId: 'request-1', userId: 'user-1', payload: { cost: 1 } },
+      { requestId: 'request-2', userId: 'user-2', payload: { cost: 2 } },
+    ]);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.values).toEqual([
+      { request_id: 'request-1', user_id: 'user-1', payload: { cost: 1 } },
+      { request_id: 'request-2', user_id: 'user-2', payload: { cost: 2 } },
+    ]);
+    expect(inserts[0]?.conflictTarget).toBe(bouncer_usage_event_outbox.request_id);
+  });
+
+  it('keeps the single-event function as a one-row delegate', async () => {
+    const { db, inserts } = recordingDatabase();
+    await enqueueBouncerUsageEvent(db, {
+      requestId: 'request-3',
+      userId: 'user-3',
+      payload: { cost: 3 },
+    });
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.values).toEqual([
+      { request_id: 'request-3', user_id: 'user-3', payload: { cost: 3 } },
     ]);
   });
 });

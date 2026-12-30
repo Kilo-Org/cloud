@@ -135,10 +135,54 @@ export const STS_GITHUB_APP_RELAY = {
   ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 
+/** The full public URL STS calls on `services/github-app-relay` for a relay public origin. */
+export function stsGithubAppRelayUrl(publicOrigin: string): string {
+  return `${new URL(publicOrigin).origin}${STS_GITHUB_APP_RELAY.prefix}`;
+}
+
+/** https://docs.github.com/en/rest */
+export const GITHUB_API_BASE = 'https://api.github.com';
+
+/** GitHub's API version header; the installation-token endpoints are stable under it. */
+export const GITHUB_API_VERSION = '2022-11-28';
+
+/** Upstream GitHub installation reply shape, including the App ID the relay pins. */
+export const GithubInstallationReplySchema = z.object({
+  id: z.number().int().positive(),
+  app_id: z.number().int().positive(),
+  app_slug: z.string().min(1),
+  account: z.object({ login: z.string().min(1) }),
+});
+export type GithubInstallationReply = z.infer<typeof GithubInstallationReplySchema>;
+
+/**
+ * Relay-to-STS installation reply shape: the relay omits `app_id`, while a present
+ * `app_id` must still be a positive integer.
+ */
+export const GithubRelayedInstallationReplySchema = GithubInstallationReplySchema.partial({
+  app_id: true,
+});
+export type GithubRelayedInstallationReply = z.infer<typeof GithubRelayedInstallationReplySchema>;
+
+/** GitHub repository owners and names are bounded by GitHub's API limits. */
+export const GITHUB_REPOSITORY_OWNER_MAX_LENGTH = 39;
+export const GITHUB_REPOSITORY_NAME_MAX_LENGTH = 100;
+export const GITHUB_APP_TOKEN_MAX_REPOSITORIES = 32;
+export const GITHUB_APP_TOKEN_MAX_PERMISSIONS = 32;
+
+/** A bare repository name: up to 100 characters from GitHub's allowed set. */
+export const GITHUB_BARE_REPOSITORY_NAME_REGEX = new RegExp(
+  `^[A-Za-z0-9._-]{1,${GITHUB_REPOSITORY_NAME_MAX_LENGTH}}$`
+);
+
 /** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */
 export const GithubRepositoryNameSchema = z
   .string()
-  .regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/);
+  .regex(
+    new RegExp(
+      `^[A-Za-z0-9-]{1,${GITHUB_REPOSITORY_OWNER_MAX_LENGTH}}/[A-Za-z0-9._-]{1,${GITHUB_REPOSITORY_NAME_MAX_LENGTH}}$`
+    )
+  );
 
 /**
  * Every GitHub App permission STS may request on an installation token, by the name GitHub's API
@@ -203,6 +247,7 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'vulnerability_alerts',
   'workflows',
 ] as const;
+export type GithubAppPermissionName = (typeof GITHUB_APP_PERMISSION_NAMES)[number];
 
 /**
  * Organization-only permissions in `GITHUB_APP_PERMISSION_NAMES`. When a token request names only
@@ -224,7 +269,7 @@ export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
   'organization_self_hosted_runners',
   'organization_user_blocking',
   'team_discussions',
-] as const;
+] as const satisfies readonly GithubAppPermissionName[];
 
 const GITHUB_APP_ORGANIZATION_PERMISSION_SET: ReadonlySet<string> = new Set(
   GITHUB_APP_ORGANIZATION_PERMISSION_NAMES
@@ -240,6 +285,45 @@ export function isOrganizationOnlyGithubAppPermissions(
 
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
+
+const GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES = JSON.stringify({
+  repositories: [],
+  permissions: {},
+}).length;
+const GITHUB_APP_TOKEN_MAX_PERMISSION_LEVEL_BYTES = Math.max(
+  ...GITHUB_APP_PERMISSION_LEVELS.map(level => JSON.stringify(level).length)
+);
+const GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES = [...GITHUB_APP_PERMISSION_NAMES]
+  .sort((left, right) => right.length - left.length)
+  .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS);
+const GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES =
+  GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES.reduce(
+    (bytes, name) =>
+      bytes + JSON.stringify(name).length + 1 + GITHUB_APP_TOKEN_MAX_PERMISSION_LEVEL_BYTES,
+    0
+  ) +
+  (GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES.length - 1);
+
+function maxContractMintBodyBytes(maxRepositoryNameLength: number): number {
+  const repositoryBytes =
+    GITHUB_APP_TOKEN_MAX_REPOSITORIES * JSON.stringify('x'.repeat(maxRepositoryNameLength)).length +
+    (GITHUB_APP_TOKEN_MAX_REPOSITORIES - 1);
+  return (
+    GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES +
+    repositoryBytes +
+    GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES
+  );
+}
+
+/** Maximum compact JSON size of a contract mint body with bare repository names. */
+export const GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES = maxContractMintBodyBytes(
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH
+);
+
+/** Maximum compact JSON size of a contract request body with owner-qualified repository names. */
+export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = maxContractMintBodyBytes(
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH + 1 + GITHUB_REPOSITORY_NAME_MAX_LENGTH
+);
 
 const GITHUB_ACCESS_TOKEN_VALUE = /^[A-Za-z0-9._~+/-]+=*$/;
 const GITHUB_ACCESS_TOKEN_MAX_LENGTH = 2048;
@@ -488,17 +572,25 @@ export function hasSecurityReviewPermission(
  * on every installation token and rejects `metadata: write`, so the read level is the only one
  * that name may carry.
  */
-export const GithubAppPermissionMapSchema = z
+const GithubAppTokenPermissionMetadataBaseSchema = z
   .partialRecord(z.enum(GITHUB_APP_PERMISSION_NAMES), z.enum(GITHUB_APP_PERMISSION_LEVELS))
   .refine(permissions => Object.keys(permissions).length > 0, {
     message: 'at least one permission',
   })
-  .refine(permissions => Object.keys(permissions).length <= 32, {
-    message: 'at most 32 permissions',
-  })
   .refine(permissions => permissions.metadata !== 'write', {
     message: 'metadata is read-only',
   });
+
+export const GithubAppPermissionMapSchema = GithubAppTokenPermissionMetadataBaseSchema.refine(
+  permissions => Object.keys(permissions).length <= GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  { message: `at most ${GITHUB_APP_TOKEN_MAX_PERMISSIONS} permissions` }
+);
+
+/**
+ * Permission metadata persisted or returned by GitHub for an installation token. Unlike a request
+ * map, it may carry GitHub's implicit `metadata: read` in addition to the 32 requested permissions.
+ */
+export const GithubAppTokenPermissionMetadataSchema = GithubAppTokenPermissionMetadataBaseSchema;
 
 /**
  * The mint body: nothing, so the policy's whole grant is used, or a subset of it. A repository or
@@ -506,7 +598,11 @@ export const GithubAppPermissionMapSchema = z
  * from `write` to `read`.
  */
 export const GithubAppTokenRequestSchema = z.strictObject({
-  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32).optional(),
+  repositories: z
+    .array(GithubRepositoryNameSchema)
+    .min(1)
+    .max(GITHUB_APP_TOKEN_MAX_REPOSITORIES)
+    .optional(),
   permissions: GithubAppPermissionMapSchema.optional(),
 });
 

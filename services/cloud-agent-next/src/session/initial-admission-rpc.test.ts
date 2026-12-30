@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ControlPlaneSessionCreateResult } from '../control-plane/session/session-do.js';
+import { runWithTraceContext } from '../trace.js';
 import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 
 const { logFields, info, warn } = vi.hoisted(() => ({
@@ -46,6 +47,19 @@ afterEach(() => {
 });
 
 describe('initial admission replay', () => {
+  it('forwards the ambient callback trace context with the grouped input', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const { getStub, createSessionWithInitialAdmission } = setup(async () => ack);
+    await runWithTraceContext(
+      { traceparent, tracestate: 'kilo=test', traceId: '4'.repeat(32) },
+      () => createWithInitialAdmissionReplay(getStub, input)
+    );
+    expect(createSessionWithInitialAdmission).toHaveBeenCalledWith(input, undefined, undefined, {
+      traceparent,
+      tracestate: 'kilo=test',
+    });
+  });
+
   it('replays a confirmed storage internal reset once and returns the admitted result', async () => {
     const { getStub, createSessionWithInitialAdmission } = setup(
       async () => {

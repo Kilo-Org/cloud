@@ -162,7 +162,6 @@ type ModelResolutionContext = {
   request: ValidatedGatewayRequest;
   requestBodyText?: string;
   autoDecisionToken: string | null;
-  ipAddress: string;
   headers: LlmProxyRequestHeaders;
   providerHints: ReturnType<typeof redactProviderHints>;
   effectivePrivacy: ReturnType<typeof getEffectiveProviderPrivacy>;
@@ -474,13 +473,18 @@ async function resolveAutoModelId(
       loadPermittedClassifiers(),
     ]);
     routerDenials.set(router, { deniedModelIds, tableCandidateIds });
-    const result = await fetchEfficientAutoDecision({
+    const decisionParams = {
       ...decisionRequest(ctx, owner),
       ...(router === 'frontier' ? { router } : {}),
       requestedModel,
       deniedModelIds,
       ...permittedClassifiers,
-    });
+    };
+    const result = ctx.headers.traceContext
+      ? await fetchEfficientAutoDecision(decisionParams, {
+          traceContext: ctx.headers.traceContext,
+        })
+      : await fetchEfficientAutoDecision(decisionParams);
     classifierCostUsd = result?.costUsd ?? 0;
     builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
     const decision = result?.decision ?? null;
@@ -622,7 +626,7 @@ async function resolveAutoModelId(
         return candidateIds.filter((_, index) => denied.has(servedIds[index]));
       },
       decide: async (router, deniedModelIds, aliasTargets) => {
-        const outcome = await fetchCustomRouterDecision({
+        const params = {
           ...decisionRequest(ctx, {
             ...caller,
             userId: routingPrincipalKiloUserId(caller),
@@ -638,7 +642,10 @@ async function resolveAutoModelId(
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
           ...(await loadPermittedClassifiers()),
-        });
+        };
+        const outcome = ctx.headers.traceContext
+          ? await fetchCustomRouterDecision(params, { traceContext: ctx.headers.traceContext })
+          : await fetchCustomRouterDecision(params);
         if (outcome.kind === 'ok') classifierCostUsd = outcome.costUsd;
         return outcome;
       },
@@ -651,7 +658,6 @@ async function resolveAutoModelId(
       modeHeader: ctx.headers.mode,
       sessionId: gatewaySessionId(ctx.request, ctx.headers.sessionId),
       apiKind: ctx.request.kind,
-      clientIp: ctx.ipAddress,
       efficientDecision:
         isAutoEfficientId || autoModel === ORG_AUTO_MODEL.id
           ? () => decisionForRouter('efficient')
@@ -673,7 +679,6 @@ async function resolveAutoModelId(
       isSmallCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, false),
     },
     ctx.request,
-    ctx.callerPromise.then(caller => (caller.kind === 'signed-in' ? caller.user : null)),
     ctx.balanceAndSettingsPromise.then(res => res.balance)
   );
   switch (result.kind) {

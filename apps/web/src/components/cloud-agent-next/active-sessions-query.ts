@@ -10,11 +10,11 @@ type ActiveSessionsTrpc = Pick<TRPCOptionsProxy<RootRouter>, 'activeSessions'>;
 type ActiveSessionsData = inferRouterOutputs<RootRouter>['activeSessions']['list'];
 
 export function useActiveSessionsBrowserFamily() {
-  const mode = useBrowserSessionMode();
+  useBrowserSessionMode();
   const browser = useUtsBrowserStatus();
   const status = useBrowserStatus();
-  if (mode === 'unresolved' || status !== 'authenticated') return null;
-  return browser?.family ?? (mode === 'nextauth' ? 'nextauth' : null);
+  if (status !== 'authenticated') return null;
+  return browser?.family ?? null;
 }
 
 export function activeSessionsListOptions(

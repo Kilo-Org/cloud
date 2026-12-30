@@ -1,10 +1,45 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EGRESS_MODES as CANONICAL_EGRESS_MODES,
+  egressModeSchema as canonicalEgressModeSchema,
+  type EgressMode,
+} from '@kilocode/session-ingest-contracts';
+import {
+  EGRESS_MODES,
   egressAllowlistSchema,
   egressDomainSchema,
   egressModeSchema,
   egressPolicySchema,
+  isCanonicalEgressHostname,
 } from './egress-allowlist.js';
+
+describe('isCanonicalEgressHostname', () => {
+  it.each([
+    'example.com',
+    'example.1-2',
+    'example.123',
+    'example.0x1',
+    'example.0x7f',
+    'Example.com',
+    'example.com.',
+    '127.0.0.1',
+    'example..com',
+    '-example.com',
+  ])('matches canonical egressDomainSchema output for %s', value => {
+    expect(isCanonicalEgressHostname(value)).toBe(
+      egressDomainSchema.safeParse(value).data === value
+    );
+  });
+});
+
+describe('egress mode contract', () => {
+  it('re-exports the canonical modes and schema by identity', () => {
+    expect(EGRESS_MODES).toBe(CANONICAL_EGRESS_MODES);
+    expect(egressModeSchema).toBe(canonicalEgressModeSchema);
+    const modes: readonly EgressMode[] = EGRESS_MODES;
+    expect(modes).toEqual(['unrestricted', 'allowlist']);
+  });
+});
 
 describe('egressAllowlistSchema', () => {
   it('normalizes, sorts, and deduplicates exact DNS names', () => {

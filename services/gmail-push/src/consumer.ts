@@ -10,7 +10,7 @@ import {
   PlatformStatusResponseSchema,
 } from '@kilocode/worker-utils';
 import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
-import { parseQueueTraceContext, traceHeaders, type TraceContext } from './trace';
+import { parseQueueTraceContext, traceHeaders, traceLogFields, type TraceContext } from './trace';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -64,13 +64,22 @@ async function reportHistoryId(
       })
     );
     if (!res.ok) {
-      console.warn(`[gmail-push] Failed to record historyId for ${userId}: ${res.status}`);
+      console.warn(
+        `[gmail-push] Failed to record historyId for ${userId}: ${res.status}`,
+        traceLogFields(trace)
+      );
     }
   } catch (error) {
     if (error instanceof PlatformCredentialError) {
-      console.warn(`[gmail-push] Failed to report historyId for user ${userId}: ${error.reason}`);
+      console.warn(
+        `[gmail-push] Failed to report historyId for user ${userId}: ${error.reason}`,
+        traceLogFields(trace)
+      );
     } else {
-      console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+      console.warn(
+        `[gmail-push] Failed to report historyId for user ${userId}`,
+        traceLogFields(trace)
+      );
     }
   }
 }
@@ -125,9 +134,11 @@ async function retryWithBackoff(
   msg: GmailPushQueueMessage,
   currentAttempt: number
 ): Promise<void> {
+  const trace = parseQueueTraceContext(msg.trace_context);
   if (currentAttempt >= MAX_RETRIES) {
     console.error(
-      `[gmail-push] Max retries (${MAX_RETRIES}) exceeded for message ${msg.messageId}, dropping`
+      `[gmail-push] Max retries (${MAX_RETRIES}) exceeded for message ${msg.messageId}, dropping`,
+      traceLogFields(trace)
     );
     return;
   }
@@ -146,13 +157,22 @@ export async function handleQueue(
   for (const [index, result] of results.entries()) {
     if (result.status === 'fulfilled') continue;
     const message = batch.messages[index];
-    console.error('[gmail-push] Queue message processing failed, retrying message', result.reason);
+    const trace = parseQueueTraceContext(message.body.trace_context);
+    console.error(
+      '[gmail-push] Queue message processing failed, retrying message',
+      result.reason,
+      traceLogFields(trace)
+    );
     try {
       const msg = message.body;
       await retryWithBackoff(env, msg, msg.attempt ?? 0);
       message.ack();
     } catch (retryError) {
-      console.error('[gmail-push] Failed to retry queue message', retryError);
+      console.error(
+        '[gmail-push] Failed to retry queue message',
+        retryError,
+        traceLogFields(trace)
+      );
     }
   }
 }
@@ -183,7 +203,11 @@ async function processMessage(
         return;
       }
     } catch (error) {
-      console.error(`[gmail-push] Idempotency check failed for user ${userId}`, error);
+      console.error(
+        `[gmail-push] Idempotency check failed for user ${userId}`,
+        error,
+        traceLogFields(trace)
+      );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
@@ -212,7 +236,10 @@ async function processMessage(
     const statusRes = statusResult.value;
     if (!statusRes.ok) {
       discardTokenResponse();
-      console.warn(`[gmail-push] Status lookup failed for user ${userId}: ${statusRes.status}`);
+      console.warn(
+        `[gmail-push] Status lookup failed for user ${userId}: ${statusRes.status}`,
+        traceLogFields(trace)
+      );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
@@ -229,7 +256,10 @@ async function processMessage(
     const parsedStatus = PlatformStatusResponseSchema.safeParse(statusJson);
     if (!parsedStatus.success) {
       discardTokenResponse();
-      console.warn(`[gmail-push] Invalid status response for user ${userId}, retrying`);
+      console.warn(
+        `[gmail-push] Invalid status response for user ${userId}, retrying`,
+        traceLogFields(trace)
+      );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
@@ -238,7 +268,10 @@ async function processMessage(
 
     if (!status.flyAppName || !status.flyMachineId || status.status !== PLATFORM_RUNNING_STATUS) {
       discardTokenResponse();
-      console.warn(`[gmail-push] Machine not running for user ${userId}, retrying`);
+      console.warn(
+        `[gmail-push] Machine not running for user ${userId}, retrying`,
+        traceLogFields(trace)
+      );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
@@ -246,7 +279,10 @@ async function processMessage(
 
     if (!status.gmailNotificationsEnabled) {
       discardTokenResponse();
-      console.log(`[gmail-push] Notifications disabled for user ${userId}, dropping message`);
+      console.log(
+        `[gmail-push] Notifications disabled for user ${userId}, dropping message`,
+        traceLogFields(trace)
+      );
       message.ack();
       return;
     }
@@ -258,7 +294,8 @@ async function processMessage(
 
     if (!tokenRes.ok) {
       console.error(
-        `[gmail-push] Gateway token lookup failed for user ${userId}: ${tokenRes.status}`
+        `[gmail-push] Gateway token lookup failed for user ${userId}: ${tokenRes.status}`,
+        traceLogFields(trace)
       );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
@@ -269,7 +306,10 @@ async function processMessage(
     try {
       tokenJson = await tokenRes.json();
     } catch {
-      console.error(`[gmail-push] Failed to parse gateway token response for user ${userId}`);
+      console.error(
+        `[gmail-push] Failed to parse gateway token response for user ${userId}`,
+        traceLogFields(trace)
+      );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
@@ -277,7 +317,10 @@ async function processMessage(
 
     const parsedToken = PlatformGatewayTokenResponseSchema.safeParse(tokenJson);
     if (!parsedToken.success) {
-      console.warn(`[gmail-push] Invalid gateway token response for user ${userId}, retrying`);
+      console.warn(
+        `[gmail-push] Invalid gateway token response for user ${userId}, retrying`,
+        traceLogFields(trace)
+      );
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
@@ -324,7 +367,8 @@ async function processMessage(
     // follow it and don't retry.
     if (controllerRes.status >= 300 && controllerRes.status < 400) {
       console.warn(
-        `[gmail-push] Controller returned redirect ${controllerRes.status} for user ${userId}, dropping`
+        `[gmail-push] Controller returned redirect ${controllerRes.status} for user ${userId}, dropping`,
+        traceLogFields(trace)
       );
       message.ack();
       return;
@@ -335,20 +379,27 @@ async function processMessage(
     // 404 = old image not yet redeployed with the gmail-pubsub route.
     if (controllerRes.status === 400 || controllerRes.status === 422) {
       console.warn(
-        `[gmail-push] Controller returned permanent ${controllerRes.status} for user ${userId}, dropping`
+        `[gmail-push] Controller returned permanent ${controllerRes.status} for user ${userId}, dropping`,
+        traceLogFields(trace)
       );
       message.ack();
       return;
     }
 
-    console.error(`[gmail-push] Controller returned ${controllerRes.status} for user ${userId}`);
+    console.error(
+      `[gmail-push] Controller returned ${controllerRes.status} for user ${userId}`,
+      traceLogFields(trace)
+    );
     await retryWithBackoff(env, msg, attempt);
     message.ack();
   } catch (error) {
     if (error instanceof PlatformCredentialError) {
-      console.error(`[gmail-push] Error delivering to user ${userId}: ${error.reason}`);
+      console.error(
+        `[gmail-push] Error delivering to user ${userId}: ${error.reason}`,
+        traceLogFields(trace)
+      );
     } else {
-      console.error(`[gmail-push] Error delivering to user ${userId}`);
+      console.error(`[gmail-push] Error delivering to user ${userId}`, traceLogFields(trace));
     }
     // Keep the bounded backoff even for a denied or misconfigured credential: a grant or
     // deployment fix within the retry window can still deliver the queued notification.

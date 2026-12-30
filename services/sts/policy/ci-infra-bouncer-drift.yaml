@@ -1,8 +1,8 @@
-# Kilo-Org/bouncer's daily OpenTofu drift check (infra-drift.yml on main).
+# Kilo-Org/bouncer's scheduled image-pin watch (watch-image-pins.yml on main).
 # Schedule only: a manual run reads no secret. The infra-drift environment has no reviewer, so
 # scheduled runs never wait; the identity below still pins repository, main ref, environment and
-# workflow file. Provider keys live only in /ci/ci-infra-bouncer-drift, never in /shared.
-# Cloudflare uses the same read-only grant as apply. Google Cloud uses WIF.
+# workflow file. The provider keys for Kilo-Org/infra's drift job live only in
+# /ci/ci-infra-bouncer-drift, never in /shared, and are read by ci-infra-private-drift.
 workload: ci-infra-bouncer-drift
 environments: [production]
 identity:
@@ -12,50 +12,8 @@ identity:
   repositoryOwnerId: '201822503'
   environment: infra-drift
   refs: [refs/heads/main]
-  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main]
   requireRefProtected: true
   directWorkflow: true
   events: [schedule]
 secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
-localOnlySecrets:
-  - BOUNCER_INFRA_AXIOM_TOKEN
-  - BOUNCER_INFRA_INFISICAL_TOKEN
-  - BOUNCER_INFRA_STRIPE_KEY
-  - BOUNCER_INFRA_SUPABASE_TOKEN
-dynamic:
-  - grant: cloudflare-deploy
-    permissionSet: bouncer-drift-read
-    permissionGroups:
-      - accessAppsAndPoliciesRead
-      - accessIdentityProvidersRead
-      - zoneRead
-      - dnsRead
-      - zoneSettingsRead
-      - zoneWafRead
-      - dynamicUrlRedirectsRead
-    zones:
-      - kiloapps.io
-      - kiloapps.ai
-      - kiloclaw.ai
-      - kilosessions.ai
-      - kilousercontent.com
-      - kilo-sts.dev
-      - pinchbench.com
-    intendedScripts: []
-    intendedRoutes: []
-    ttlSeconds: 900
-    maxActive: 1
-    maxPerHour: 6
-  - grant: github-app-token
-    installation: kilo-infra-github
-    repositories:
-      - Kilo-Org/cloud
-      - Kilo-Org/bouncer
-      - Kilo-Org/byok_lambda
-      - Kilo-Org/kilo-workflow
-    permissions:
-      administration: read
-      actions: read
-      members: read
-    maxPerHour: 6
-    maxPerRun: 1

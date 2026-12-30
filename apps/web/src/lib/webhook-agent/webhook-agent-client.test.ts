@@ -747,6 +747,104 @@ describe('unconfigured webhook agent worker', () => {
   });
 });
 
+describe('webhook agent client trace context propagation', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it('forwards traceparent and tracestate without overriding credential headers', async () => {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'Not Found' }), { status: 404 })
+      );
+
+    await getWorkerTrigger('user-1', undefined, 'trigger', {
+      traceContext: { traceparent, tracestate: 'rojo=00f067aa0ba902b7', traceId },
+    });
+
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe('rojo=00f067aa0ba902b7');
+    expect(headers.get('x-internal-api-key')).toBe('test-secret');
+  });
+
+  it('forwards traceparent alone when tracestate is absent', async () => {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'Not Found' }), { status: 404 })
+      );
+
+    await getWorkerTrigger('user-1', undefined, 'trigger', {
+      traceContext: { traceparent, traceId },
+    });
+
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.has('tracestate')).toBe(false);
+  });
+
+  it('omits trace headers when untraced', async () => {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'Not Found' }), { status: 404 })
+      );
+
+    await getWorkerTrigger('user-1', undefined, 'trigger');
+
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.has('traceparent')).toBe(false);
+    expect(headers.has('tracestate')).toBe(false);
+  });
+
+  it('includes traceId on non-OK response logs', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'Unavailable' }), { status: 503 })
+      );
+
+    await expect(
+      getWorkerTrigger('user-1', undefined, 'trigger', {
+        traceContext: { traceparent, tracestate: 'rojo=00f067aa0ba902b7', traceId },
+      })
+    ).resolves.toEqual({ found: 'error', error: 'Unavailable', status: 503 });
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Webhook agent worker request failed',
+      expect.objectContaining({ traceId })
+    );
+  });
+
+  it('includes traceId on invalid trigger configuration logs', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: true, data: null }), { status: 200 })
+      );
+
+    await expect(
+      getWorkerTrigger('user-1', undefined, 'trigger', {
+        traceContext: { traceparent, traceId },
+      })
+    ).resolves.toEqual({
+      found: 'error',
+      error: 'Invalid trigger configuration response',
+      status: 502,
+    });
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Webhook agent worker returned an invalid trigger configuration',
+      expect.objectContaining({ traceId })
+    );
+  });
+});
+
 describe('webhook agent client credential in Vercel production', () => {
   const originalEnv = { ...process.env };
   const originalUrl = mockConfig.WEBHOOK_AGENT_URL;

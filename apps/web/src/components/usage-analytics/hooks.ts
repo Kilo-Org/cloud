@@ -2,7 +2,11 @@ import { useCallback, useMemo } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
-import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
+import type {
+  BreakdownDimension,
+  DashboardErrors,
+  DashboardOutput,
+} from '@/routers/usage-analytics-schemas';
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
 import {
@@ -184,6 +188,11 @@ export function useUsageTimeseries(
   args: CommonArgs & {
     metric: MetricKey;
     splitBy?: Dimension;
+    /**
+     * Resolve user labels on the server. The dashboard resolves labels from
+     * getDashboard and the member preload, so it opts out by default.
+     */
+    includeUserLabels?: boolean;
     enabled?: boolean;
   }
 ) {
@@ -194,6 +203,7 @@ export function useUsageTimeseries(
         ...commonFilters(args),
         metric: args.metric,
         splitBy: args.splitBy,
+        includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),
@@ -255,6 +265,11 @@ export function useUsageTable(
   args: CommonArgs & {
     groupBy: Dimension[];
     limit?: number;
+    /**
+     * Resolve user labels on the server. The dashboard resolves labels from
+     * getDashboard and the member preload, so it opts out by default.
+     */
+    includeUserLabels?: boolean;
     enabled?: boolean;
   }
 ) {
@@ -265,6 +280,7 @@ export function useUsageTable(
         ...commonFilters(args),
         groupBy: args.groupBy,
         limit: args.limit ?? 1000,
+        includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),
@@ -278,7 +294,7 @@ const MAX_EXPORT_USER_LOOKUPS = 1_000;
 
 /**
  * Loads the rows of a CSV export, up to `USAGE_TABLE_EXPORT_ROWS`, and the users
- * they name that `isKnownUser` does not already cover.
+ * they name that neither `isKnownUser` nor the inline table labels cover.
  */
 export function useLoadUsageExport(
   args: CommonArgs & {
@@ -290,7 +306,7 @@ export function useLoadUsageExport(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   return useCallback(async () => {
-    const { rows } = await queryClient.query({
+    const { rows, users: tableUsers } = await queryClient.query({
       ...trpc.usageAnalytics.getTable.queryOptions(
         { ...commonFilters(args), groupBy: args.groupBy, limit: USAGE_TABLE_EXPORT_ROWS },
         USAGE_QUERY_TRPC_OPTIONS
@@ -298,10 +314,14 @@ export function useLoadUsageExport(
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
+    const inlineUsers = tableUsers ?? [];
+    const inlineUserIds = new Set(inlineUsers.map(user => user.id));
     const userIds = [...new Set(rows.flatMap(row => row.dimensions.user || []))]
-      .filter(id => !args.isKnownUser(id))
+      .filter(id => !args.isKnownUser(id) && !inlineUserIds.has(id))
       .slice(0, MAX_EXPORT_USER_LOOKUPS);
-    if (userIds.length === 0 || args.userOrganizationIds.length === 0) return { rows, users: [] };
+    if (userIds.length === 0 || args.userOrganizationIds.length === 0) {
+      return { rows, users: inlineUsers };
+    }
     const { users } = await queryClient.query({
       ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(
         { organizationIds: args.userOrganizationIds, userIds },
@@ -310,8 +330,61 @@ export function useLoadUsageExport(
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
-    return { rows, users };
+    return { rows, users: [...inlineUsers, ...users] };
   }, [trpc, queryClient, args]);
+}
+
+function firstRetryableDashboardWidgetError(
+  errors: DashboardErrors | undefined
+): DashboardErrors[keyof DashboardErrors] {
+  if (!errors) return undefined;
+  for (const error of Object.values(errors)) {
+    if (error !== undefined && shouldRetryUsageQuery(0, { data: { code: error.code } })) {
+      return error;
+    }
+  }
+  return undefined;
+}
+
+export function hasRetryableUsageDashboardWidgetError(
+  data: Pick<DashboardOutput, 'errors'> | undefined
+): boolean {
+  return firstRetryableDashboardWidgetError(data?.errors) !== undefined;
+}
+
+const USAGE_DASHBOARD_WIDGET_RETRY_BASE_DELAY_MS = 1_000;
+const USAGE_DASHBOARD_WIDGET_RETRY_MAX_DELAY_MS = 30_000;
+
+function usageDashboardWidgetRetryDelayMs(failureCount: number): number {
+  return Math.min(
+    USAGE_DASHBOARD_WIDGET_RETRY_BASE_DELAY_MS * 2 ** failureCount,
+    USAGE_DASHBOARD_WIDGET_RETRY_MAX_DELAY_MS
+  );
+}
+
+function usageDashboardAbortError(signal: AbortSignal): unknown {
+  return (
+    signal.reason ??
+    Object.assign(new Error('Usage dashboard request aborted'), { name: 'AbortError' })
+  );
+}
+
+function waitForUsageDashboardRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(usageDashboardAbortError(signal));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(usageDashboardAbortError(signal as AbortSignal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function useUsageDashboard(
@@ -321,25 +394,80 @@ export function useUsageDashboard(
     modelLimit?: number;
     projectLimit?: number;
     userLimit?: number;
+    metric?: MetricKey;
+    splitBy?: Dimension;
+    tableGroupBy?: Dimension[];
+    tableLimit?: number;
     enabled?: boolean;
   }
 ) {
   const trpc = useTRPC();
+  const queryOptions = trpc.usageAnalytics.getDashboard.queryOptions(
+    {
+      ...commonFilters(args),
+      metric: args.metric,
+      splitBy: args.splitBy,
+      tableGroupBy: args.tableGroupBy,
+      tableLimit: args.tableLimit ?? USAGE_BREAKDOWN_LIMITS.table,
+      includeUserBreakdown: args.includeUserBreakdown,
+      featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
+      modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
+      projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
+      userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
+    },
+    USAGE_QUERY_TRPC_OPTIONS
+  );
+  const fetchDashboard = queryOptions.queryFn;
   return useQuery({
-    ...trpc.usageAnalytics.getDashboard.queryOptions(
-      {
-        ...commonFilters(args),
-        includeUserBreakdown: args.includeUserBreakdown,
-        featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
-        modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
-        projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
-        userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
-      },
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
+    ...queryOptions,
+    // Per-widget failures arrive inside a successful dashboard response, so
+    // handle transport and widget retries in one bounded budget here instead
+    // of letting React Query start a fresh budget after a transport failure.
+    queryFn: async context => {
+      if (typeof fetchDashboard !== 'function') {
+        throw new Error('Dashboard query function is unavailable');
+      }
+      const { signal } = context;
+      if (signal?.aborted) {
+        throw usageDashboardAbortError(signal);
+      }
+      let data: DashboardOutput | undefined;
+      let failureCount = 0;
+      for (;;) {
+        let current: DashboardOutput | undefined;
+        let pendingError: unknown;
+        try {
+          current = await fetchDashboard(context);
+          data = current;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          pendingError = error;
+        }
+        if (current !== undefined) {
+          const retryableError = firstRetryableDashboardWidgetError(current.errors);
+          if (!retryableError) return current;
+          pendingError = { data: { code: retryableError.code } };
+        }
+        // Initial transport failures, retry transport failures, and widget
+        // failures all share one bounded attempt budget. Non-retryable failures
+        // fail fast; only an exhausted budget falls back to the last partial
+        // dashboard.
+        if (!shouldRetryUsageQuery(0, pendingError)) throw pendingError;
+        if (!shouldRetryUsageQuery(failureCount, pendingError)) {
+          if (data === undefined) throw pendingError;
+          return data;
+        }
+        await waitForUsageDashboardRetry(usageDashboardWidgetRetryDelayMs(failureCount), signal);
+        if (signal?.aborted) {
+          throw usageDashboardAbortError(signal);
+        }
+        failureCount += 1;
+      }
+    },
     enabled: args.enabled ?? true,
-    retry: shouldRetryUsageQuery,
-    staleTime: USAGE_STALE_TIME_MS,
+    retry: false,
+    staleTime: query =>
+      hasRetryableUsageDashboardWidgetError(query.state.data) ? 0 : USAGE_STALE_TIME_MS,
   });
 }
 

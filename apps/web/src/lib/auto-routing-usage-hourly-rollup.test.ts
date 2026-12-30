@@ -44,6 +44,7 @@ import {
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   defineTestUserInsert,
@@ -810,7 +811,7 @@ test('erasure keeps routing user attribution and exact organization totals throu
     erased_cost: '101',
     anonymous_rows: 0,
   });
-  await db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
+  await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, deletedUser.id));
   const afterErase = await db.execute(totals);
   expect(afterErase.rows[0]).toEqual(before.rows[0]);
 
@@ -854,7 +855,7 @@ test('rebuilds do not wait for an in-flight erasure and keep its user attributio
     erased = resolve;
     erasureFailed = reject;
   });
-  const erasure = db.transaction(async tx => {
+  const erasure = withWebAuthorityWriter(async tx => {
     await anonymizeCloudUserData(tx, deletedUser.id);
     erased();
     await hold;
@@ -936,7 +937,7 @@ test('compatibility markers stay accurate across build, erase, retry and full re
     { matches: true, current: true },
   ]);
 
-  await db.transaction(tx => anonymizeCloudUserData(tx, erased.id));
+  await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, erased.id));
   expect(await orgTotals()).toEqual(expected);
   expect(await build()).toMatchObject({ built: [], withoutTaskCoverage: [] });
 
@@ -965,7 +966,7 @@ test('concurrent erasures of users who blocked each other complete without deadl
     .where(eq(kilocode_users.id, erased.id));
   for (const hour of [FIRST, SECOND]) await rebuildAutoRoutingUsageHour(hour, { db });
 
-  const erase = (id: string) => db.transaction(tx => anonymizeCloudUserData(tx, id));
+  const erase = (id: string) => withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, id));
   const rebuild = (hour: string) => rebuildAutoRoutingUsageHour(hour, { db });
   const results = await Promise.allSettled([
     erase(erased.id),
@@ -986,7 +987,7 @@ test('concurrent erasures of users who blocked each other complete without deadl
 
 test('an hour built after erasure keeps the erased user and passes the compatibility check', async () => {
   const { erased, orgTotals, expected } = await seedErasureOrgs();
-  await db.transaction(tx => anonymizeCloudUserData(tx, erased.id));
+  await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, erased.id));
   for (const hour of [FIRST, SECOND]) {
     await rebuildUsageHourlyHour(hour, { db });
     await rebuildAutoRoutingUsageHour(hour, { db });
@@ -1149,7 +1150,7 @@ test('counts billed Auto answers and their cost in a mixed hour', async () => {
   ]);
 
   // Rebuilding unchanged inputs, including after an erasure, keeps both measures.
-  await db.transaction(tx => anonymizeCloudUserData(tx, otherUser.id));
+  await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, otherUser.id));
   await rebuildAutoRoutingUsageHour(FIRST, { db });
   expect(await autoAnswerTotals(FIRST)).toEqual(expected);
   expect(await markers()).toEqual([{ matches: true, current: true }]);

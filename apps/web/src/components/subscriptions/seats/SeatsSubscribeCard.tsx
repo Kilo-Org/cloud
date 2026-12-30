@@ -39,43 +39,42 @@ const BILLING_CADENCE_OPTIONS = [
 export function SeatsSubscribeCard({
   organizationId,
   currentPlan,
+  initialUsedSeats,
 }: {
   organizationId: string;
   currentPlan: OrganizationPlan;
+  initialUsedSeats?: number;
 }) {
-  const [selectedPlan, setSelectedPlan] = useState<OrganizationPlan>(currentPlan);
+  const [selectedPlanOverride, setSelectedPlanOverride] = useState<OrganizationPlan | null>(null);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [seatCount, setSeatCount] = useState<number | null>(null);
   const seededFromDefaults = useRef(false);
   const hog = usePostHog();
 
-  const seatUsageQuery = useOrganizationSeatUsage(organizationId);
+  const seatUsageQuery = useOrganizationSeatUsage(organizationId, {
+    enabled: initialUsedSeats === undefined,
+  });
   const resubscribeDefaultsQuery = useResubscribeDefaults(organizationId);
   const subscriptionLink = useOrganizationSubscriptionLink();
-
-  useEffect(() => {
-    setSelectedPlan(currentPlan);
-  }, [currentPlan]);
+  const usedSeats = initialUsedSeats ?? seatUsageQuery.data?.usedSeats;
 
   useEffect(() => {
     if (seededFromDefaults.current) return;
 
-    const seatUsage = seatUsageQuery.data;
     const resubscribeDefaults = resubscribeDefaultsQuery.data;
-    if (!seatUsage || !resubscribeDefaults) return;
+    if (usedSeats === undefined || !resubscribeDefaults) return;
 
     seededFromDefaults.current = true;
     setBillingCycle(resubscribeDefaults.billingCycle);
     // Keep the seed unclamped: legacy enterprise subscriptions can have more
     // than the self-serve maximum seats, and resubscribing must not silently
     // lower their paid quantity.
-    setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
-  }, [resubscribeDefaultsQuery.data, seatUsageQuery.data]);
+    setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, usedSeats));
+  }, [resubscribeDefaultsQuery.data, usedSeats]);
 
-  const defaultSeatCount = clampOrganizationSeatCount(
-    seatUsageQuery.data?.usedSeats ?? MIN_ORGANIZATION_SEATS
-  );
+  const defaultSeatCount = clampOrganizationSeatCount(usedSeats ?? MIN_ORGANIZATION_SEATS);
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
+  const selectedPlan = selectedPlanOverride ?? currentPlan;
   const selectedPlanName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
   const annualSavingsPercent = annualDiscountPercent(selectedPlan);
   const isPending = subscriptionLink.isPending;
@@ -111,7 +110,7 @@ export function SeatsSubscribeCard({
 
   const decrementDisabled = effectiveSeatCount <= MIN_ORGANIZATION_SEATS || isPending;
   const incrementDisabled = effectiveSeatCount >= MAX_ORGANIZATION_SEATS || isPending;
-  const purchaseDisabled = isPending || seatUsageQuery.data == null;
+  const purchaseDisabled = isPending || usedSeats === undefined;
 
   return (
     <Card className="border-border/60 w-full overflow-hidden rounded-xl shadow-sm">
@@ -167,7 +166,7 @@ export function SeatsSubscribeCard({
             features={TEAMS_FEATURES}
             isSelected={selectedPlan === 'teams'}
             currentPlan={currentPlan}
-            onSelect={() => setSelectedPlan('teams')}
+            onSelect={() => setSelectedPlanOverride('teams')}
           />
 
           <PlanCard
@@ -177,7 +176,7 @@ export function SeatsSubscribeCard({
             features={ENTERPRISE_FEATURES}
             isSelected={selectedPlan === 'enterprise'}
             currentPlan={currentPlan}
-            onSelect={() => setSelectedPlan('enterprise')}
+            onSelect={() => setSelectedPlanOverride('enterprise')}
           />
         </div>
 
@@ -230,8 +229,8 @@ export function SeatsSubscribeCard({
               </div>
 
               <div className="text-muted-foreground text-xs whitespace-nowrap md:text-[11px]">
-                {seatUsageQuery.data
-                  ? `(${seatUsageQuery.data.usedSeats} currently in use)`
+                {usedSeats !== undefined
+                  ? `(${usedSeats} currently in use)`
                   : 'Checking current seat usage'}
               </div>
             </div>

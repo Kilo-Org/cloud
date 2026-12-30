@@ -3,9 +3,11 @@ import { createRequire } from 'node:module';
 import React, { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
+  PermissionPatternRow,
   PermissionPatternRulesTable as PermissionPatternRulesTableComponent,
   PermissionRuleSecondaryField,
 } from './PermissionPatternRulesTable';
+import type { PermissionScope } from './permission-policy-json';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -54,12 +56,79 @@ jest.mock('@/components/ui/select', () => {
 
 jest.mock('@/components/ui/dropdown-menu', () => {
   const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
+  const RadioGroupContext = React.createContext<(value: string) => void>(() => undefined);
+  function DropdownMenu({ children, open }: { children?: React.ReactNode; open?: boolean }) {
+    return createElement(
+      'div',
+      { 'data-dropdown-menu': '', 'data-open': open ? 'true' : 'false' },
+      children
+    );
+  }
+  function DropdownMenuRadioGroup({
+    children,
+    value,
+    onValueChange,
+  }: {
+    children?: React.ReactNode;
+    value?: string;
+    onValueChange?: (value: string) => void;
+  }) {
+    return createElement(
+      RadioGroupContext.Provider,
+      { value: next => onValueChange?.(next) },
+      createElement('div', { 'data-dropdown-radio-group': '', 'data-value': value }, children)
+    );
+  }
+  function DropdownMenuRadioItem({
+    children,
+    value,
+  }: {
+    children?: React.ReactNode;
+    value?: string;
+  }) {
+    const onValueChange = React.useContext(RadioGroupContext);
+    return createElement(
+      'button',
+      {
+        type: 'button',
+        role: 'menuitemradio',
+        'data-dropdown-radio-item': value,
+        onClick: () => onValueChange(value ?? ''),
+      },
+      children
+    );
+  }
+  function DropdownMenuContent({
+    children,
+    id,
+    'aria-labelledby': ariaLabelledBy,
+    'data-os-menu-content': osMenuContent,
+    className,
+  }: {
+    children?: React.ReactNode;
+    id?: string;
+    'aria-labelledby'?: string;
+    'data-os-menu-content'?: string;
+    className?: string;
+  }) {
+    return createElement(
+      'div',
+      {
+        id,
+        role: 'menu',
+        'aria-labelledby': ariaLabelledBy,
+        'data-os-menu-content': osMenuContent,
+        className,
+      },
+      children
+    );
+  }
   return {
-    DropdownMenu: PassThrough,
+    DropdownMenu,
     DropdownMenuTrigger: PassThrough,
-    DropdownMenuContent: PassThrough,
-    DropdownMenuRadioGroup: PassThrough,
-    DropdownMenuRadioItem: PassThrough,
+    DropdownMenuContent,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
   };
 });
 
@@ -75,7 +144,35 @@ jest.mock('@/components/ui/popover', () => {
 
 jest.mock('@/components/ui/tooltip', () => {
   const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
-  return { Tooltip: PassThrough, TooltipTrigger: PassThrough, TooltipContent: PassThrough };
+  function TooltipProvider({
+    children,
+    delayDuration,
+    disableHoverableContent,
+  }: {
+    children?: React.ReactNode;
+    delayDuration?: number;
+    disableHoverableContent?: boolean;
+  }) {
+    return createElement(
+      'div',
+      {
+        'data-tooltip-provider': '',
+        'data-delay-duration': delayDuration,
+        'data-disable-hoverable-content': disableHoverableContent ? 'true' : 'false',
+      },
+      children
+    );
+  }
+  function TooltipRoot({ children }: { children?: React.ReactNode }) {
+    return createElement('div', { 'data-tooltip-root': '' }, children);
+  }
+  return {
+    Tooltip: PassThrough,
+    TooltipRoot,
+    TooltipProvider,
+    TooltipTrigger: PassThrough,
+    TooltipContent: PassThrough,
+  };
 });
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
@@ -210,6 +307,7 @@ function installDom() {
   return {
     document,
     container: container as HTMLElement,
+    HTMLElement: window.HTMLElement,
     frames,
     layoutReads: () => layoutReads,
     resetLayoutReads: () => {
@@ -251,9 +349,18 @@ beforeAll(async () => {
 
 function mountTable(
   secondaryField?: PermissionRuleSecondaryField<TestRule>,
-  onOrderSpy?: (order: TestRule[]) => void
+  onOrderSpy?: (order: TestRule[]) => void,
+  options?: {
+    onMoveScope?: (
+      row: PermissionPatternRow<TestRule>,
+      to: PermissionScope,
+      toIndex: number
+    ) => void;
+    disabled?: boolean;
+  }
 ) {
   const dom = installDom();
+  let setDisabledExternal: ((disabled: boolean) => void) | undefined;
   const entry: Mounted = {
     cleanup: () => {
       if (entry.root) act(() => entry.root?.unmount());
@@ -265,6 +372,8 @@ function mountTable(
   function Harness() {
     const [rules, setRules] = useState<TestRule[]>(initialRules);
     const [order, setOrder] = useState<TestRule[]>(initialRules);
+    const [disabled, setDisabled] = useState(options?.disabled ?? false);
+    setDisabledExternal = setDisabled;
     const rows = rules.map((rule, index) => ({ rule, os: 'all' as const, index }));
     return createElement(PermissionPatternRulesTable<TestRule>, {
       name: 'Test',
@@ -274,14 +383,14 @@ function mountTable(
       rules: rows,
       order,
       filter: 'all',
-      disabled: false,
+      disabled,
       children: null,
       onChange: (_os, nextRules) => setRules(nextRules),
       onOrderChange: next => {
         onOrderSpy?.(next);
         setOrder(next);
       },
-      onMoveScope: () => undefined,
+      onMoveScope: options?.onMoveScope ?? (() => undefined),
     });
   }
 
@@ -292,7 +401,10 @@ function mountTable(
   const rerender = () => {
     act(() => entry.root?.render(createElement(Harness)));
   };
-  return { ...dom, rerender };
+  const setDisabled = (disabled: boolean) => {
+    act(() => setDisabledExternal?.(disabled));
+  };
+  return { ...dom, rerender, setDisabled };
 }
 
 function reactProps<Props>(element: Element): Props {
@@ -492,6 +604,7 @@ describe('PermissionPatternRulesTable', () => {
     act(() => {
       view.dispatchEvent(new Event('scroll'));
     });
+    dom.flushFrames();
     expect(overlay.style.transform).toBe('translate3d(100px, 90px, 0)');
 
     dom.rerender();
@@ -533,6 +646,7 @@ describe('PermissionPatternRulesTable', () => {
     act(() => {
       view.dispatchEvent(new Event('resize'));
     });
+    dom.flushFrames();
     expect(overlay.style.width).toBe('500px');
     expect(overlay.style.height).toBe('50px');
     expect(overlay.style.gridTemplateColumns).not.toBe(initialColumns);
@@ -544,6 +658,124 @@ describe('PermissionPatternRulesTable', () => {
     expect(rerendered.style.width).toBe('500px');
     expect(rerendered.style.height).toBe('50px');
     expect(rerendered.style.gridTemplateColumns).toContain('125px');
+  });
+
+  it('coalesces a scroll and resize burst into one layout scan and frame', () => {
+    const renderSecondary = jest.fn(({ rule }: { rule: TestRule }) =>
+      createElement('span', null, rule.pattern)
+    );
+    const secondaryField: PermissionRuleSecondaryField<TestRule> = {
+      label: 'Note',
+      placeholder: '',
+      value: () => '',
+      update: rule => rule,
+      render: renderSecondary,
+    };
+    const dom = mountTable(secondaryField);
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+    }>(handle);
+    renderSecondary.mockClear();
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    dom.resetLayoutReads();
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+      view.dispatchEvent(new Event('resize'));
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+      view.dispatchEvent(new Event('scroll'));
+      view.dispatchEvent(new Event('resize'));
+    });
+    expect(dom.frames).toHaveLength(1);
+    expect(dom.layoutReads()).toBe(0);
+    expect(dom.elementFromPointCalls()).toBe(0);
+
+    const rows = dom.container.querySelectorAll('tr[data-rule-position]');
+    const cells = rows[0]?.children.length ?? 0;
+    dom.flushFrames();
+    expect(dom.layoutReads()).toBe(2 + cells + rows.length);
+    expect(renderSecondary.mock.calls.map(([options]) => options.rule.pattern)).toEqual([
+      'second',
+      'first',
+    ]);
+  });
+
+  it('reuses the row rect measured during the row-bounds scan', () => {
+    const dom = mountTable();
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+    }>(handle);
+    const rows = dom.container.querySelectorAll('tr[data-rule-position]');
+    const cells = rows[0]?.children.length ?? 0;
+
+    dom.resetLayoutReads();
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    expect(dom.layoutReads()).toBe(2 + cells + rows.length);
+  });
+
+  it('refreshes dirty bounds once when dropping before the scheduled frame flushes', () => {
+    const orderChanges: TestRule[][] = [];
+    const dom = mountTable(undefined, order => orderChanges.push(order));
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+      onPointerUp: (event: unknown) => void;
+    }>(handle);
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    dom.setLayoutOffsetY(-40);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+    });
+    expect(dom.frames).toHaveLength(1);
+
+    const rows = dom.container.querySelectorAll('tr[data-rule-position]');
+    const cells = rows[0]?.children.length ?? 0;
+    dom.resetLayoutReads();
+    act(() => {
+      handleProps.onPointerUp({ pointerId: 1, clientX: 300, clientY: 110, currentTarget: handle });
+    });
+    expect(dom.layoutReads()).toBe(2 + cells + rows.length);
+    expect(dom.frames).toHaveLength(1);
+    expect(() => dom.flushFrames()).not.toThrow();
+    expect(orderChanges.at(-1)?.map(rule => rule.pattern)).toEqual(['second', 'third', 'first']);
   });
 
   it('refreshes a queued drag frame destination when the viewport scrolls before it flushes', () => {
@@ -678,6 +910,217 @@ describe('PermissionPatternRulesTable', () => {
         dom.container.querySelectorAll<HTMLInputElement>('input[aria-label^="Pattern"]')
       ).map(element => element.value)
     ).toEqual(['first-edited', 'second', 'third']);
+  });
+
+  it('shares one tooltip provider and mounts no per-row dropdown menu while closed', () => {
+    const dom = mountTable();
+
+    const providers = dom.container.querySelectorAll('[data-tooltip-provider]');
+    expect(providers).toHaveLength(1);
+    expect(providers[0]?.getAttribute('data-delay-duration')).toBe('250');
+    expect(providers[0]?.getAttribute('data-disable-hoverable-content')).toBe('true');
+    expect(dom.container.querySelectorAll('[data-tooltip-root]')).toHaveLength(15);
+    expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+
+    const trigger = byLabel<HTMLButtonElement>(
+      dom.container,
+      'Operating system for pattern 1 for Test: All OS'
+    );
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+    expect(trigger.id).not.toBe('');
+    trigger.getBoundingClientRect = () => makeRect(120, 34, 32, 30);
+    act(() => {
+      trigger.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const menus = dom.container.querySelectorAll('[data-dropdown-menu]');
+    expect(menus).toHaveLength(1);
+    expect(menus[0]?.getAttribute('data-open')).toBe('true');
+    const content = dom.container.querySelector<HTMLElement>('[data-os-menu-content]');
+    if (!content) throw new Error('OS menu content missing');
+    expect(trigger.getAttribute('aria-controls')).toBe(content.id);
+    expect(content.id).not.toBe('');
+    expect(content.getAttribute('aria-labelledby')).toBe(trigger.id);
+    expect(dom.container.querySelectorAll('[data-tooltip-provider]')).toHaveLength(1);
+    const anchor = dom.container.querySelector<HTMLElement>('[data-os-menu-anchor]');
+    if (!anchor) throw new Error('OS menu anchor missing');
+    expect(anchor.style.left).toBe('120px');
+    expect(anchor.style.top).toBe('34px');
+    expect(anchor.style.width).toBe('32px');
+    expect(anchor.style.height).toBe('30px');
+  });
+
+  it('opens the shared OS menu from the real button keyboard handlers', () => {
+    const dom = mountTable();
+    const trigger = byLabel<HTMLButtonElement>(
+      dom.container,
+      'Operating system for pattern 1 for Test: All OS'
+    );
+    trigger.getBoundingClientRect = () => makeRect(0, 0, 32, 30);
+    const openMenu = () => {
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(1);
+    };
+    const closeMenu = () => {
+      act(() => {
+        dom.container
+          .querySelector('[data-dropdown-radio-item="all"]')
+          ?.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+    };
+    const pressKey = (key: string) => {
+      const event = new Event('keydown', { bubbles: true });
+      Object.defineProperty(event, 'key', { value: key });
+      act(() => {
+        trigger.dispatchEvent(event);
+      });
+    };
+
+    for (const key of ['ArrowDown', 'Enter', ' ']) {
+      pressKey(key);
+      openMenu();
+      expect(trigger.getAttribute('aria-controls')).not.toBeNull();
+      closeMenu();
+    }
+
+    const originalFocus = dom.HTMLElement.prototype.focus;
+    const focused: Element[] = [];
+    dom.HTMLElement.prototype.focus = function recordFocus(this: HTMLElement) {
+      focused.push(this);
+    };
+    try {
+      pressKey('ArrowUp');
+      openMenu();
+      const items = Array.from(
+        dom.container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')
+      );
+      expect(focused.at(-1)).toBe(items.at(-1));
+    } finally {
+      dom.HTMLElement.prototype.focus = originalFocus;
+    }
+  });
+
+  it('moves scope through the shared OS menu only when changed and restores focus', () => {
+    const onMoveScope = jest.fn();
+    const dom = mountTable(undefined, undefined, { onMoveScope });
+    const trigger = byLabel<HTMLButtonElement>(
+      dom.container,
+      'Operating system for pattern 2 for Test: All OS'
+    );
+    const focus = jest.fn(() => {
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+    });
+    (trigger as unknown as Record<string, unknown>).focus = focus;
+    trigger.getBoundingClientRect = () => makeRect(40, 60, 32, 30);
+    const click = (element: Element) => {
+      act(() => {
+        element.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+    };
+
+    click(trigger);
+    click(dom.container.querySelector('[data-dropdown-radio-item="all"]')!);
+    expect(onMoveScope).not.toHaveBeenCalled();
+    expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    click(trigger);
+    click(dom.container.querySelector('[data-dropdown-radio-item="linux"]')!);
+    expect(onMoveScope).toHaveBeenCalledTimes(1);
+    const [row, destination, toIndex] = onMoveScope.mock.calls[0] as [
+      PermissionPatternRow<TestRule>,
+      PermissionScope,
+      number,
+    ];
+    expect(row.rule.pattern).toBe('second');
+    expect(row.os).toBe('all');
+    expect(row.index).toBe(1);
+    expect(destination).toBe('linux');
+    expect(toIndex).toBe(0);
+    expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes the shared OS menu on scroll, resize, and disabled transition', () => {
+    const dom = mountTable();
+    const trigger = byLabel<HTMLButtonElement>(
+      dom.container,
+      'Operating system for pattern 1 for Test: All OS'
+    );
+    trigger.getBoundingClientRect = () => makeRect(0, 0, 32, 30);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    const openMenu = () => {
+      act(() => {
+        trigger.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(1);
+    };
+    const expectClosed = () => {
+      expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(0);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    };
+
+    openMenu();
+    const menuContent = dom.container.querySelector('[data-os-menu-content]');
+    const anchor = dom.container.querySelector('[data-os-menu-anchor]');
+    if (!menuContent || !anchor) throw new Error('OS menu content missing');
+    act(() => {
+      menuContent.dispatchEvent(new Event('scroll', { bubbles: true }));
+      anchor.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(dom.container.querySelectorAll('[data-dropdown-menu]')).toHaveLength(1);
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+    });
+    expectClosed();
+
+    openMenu();
+    act(() => {
+      view.dispatchEvent(new Event('resize'));
+    });
+    expectClosed();
+
+    openMenu();
+    dom.setDisabled(true);
+    expectClosed();
+  });
+
+  it('re-renders only the affected row when opening or closing the OS menu', () => {
+    const renderSecondary = jest.fn(({ rule }: { rule: TestRule }) =>
+      createElement('span', null, rule.pattern)
+    );
+    const secondaryField: PermissionRuleSecondaryField<TestRule> = {
+      label: 'Note',
+      placeholder: '',
+      value: () => '',
+      update: rule => rule,
+      render: renderSecondary,
+    };
+    const dom = mountTable(secondaryField);
+    const trigger = byLabel<HTMLButtonElement>(
+      dom.container,
+      'Operating system for pattern 2 for Test: All OS'
+    );
+    trigger.getBoundingClientRect = () => makeRect(0, 0, 32, 30);
+    renderSecondary.mockClear();
+
+    act(() => {
+      trigger.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(renderSecondary.mock.calls.map(([options]) => options.rule.pattern)).toEqual(['second']);
+
+    renderSecondary.mockClear();
+    act(() => {
+      dom.container
+        .querySelector('[data-dropdown-radio-item="linux"]')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(renderSecondary.mock.calls.map(([options]) => options.rule.pattern)).toEqual(['second']);
   });
 
   it('keeps untouched rows operable after editing another row', () => {

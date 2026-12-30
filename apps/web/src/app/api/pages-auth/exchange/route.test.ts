@@ -1,10 +1,20 @@
 import { NextRequest } from 'next/server';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
+import { captureException } from '@sentry/nextjs';
+import {
+  buildModernKiloTokenPayload,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
-import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  profileOrganizationsFromRows,
+  readProfileOrganizationRows,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -30,12 +40,30 @@ import {
   verifyPagesMemberSearchProof,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import {
-  loadPagesAuthQuotaSignals,
+  loadHasActiveKiloPass,
   PAGES_KILO_PASS_PAGE_LIMIT,
   PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT,
 } from '@/lib/pages-auth/pages-auth-quota';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { POST } from './route';
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(),
+}));
+
+jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
+  const actual = jest.requireActual<typeof KiloTokenPolicy>(
+    '@kilocode/worker-utils/kilo-token-policy'
+  );
+  return {
+    ...actual,
+    verifyKiloTokenForPolicy: jest.fn(actual.verifyKiloTokenForPolicy),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
@@ -47,7 +75,8 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getProfileOrganizations: jest.fn(),
+  profileOrganizationsFromRows: jest.fn(),
+  readProfileOrganizationRows: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
@@ -72,18 +101,22 @@ jest.mock('@/lib/internal-api-auth', () => ({
 
 jest.mock('@/lib/pages-auth/pages-auth-quota', () => ({
   ...jest.requireActual('@/lib/pages-auth/pages-auth-quota'),
-  loadPagesAuthQuotaSignals: jest.fn(),
+  loadHasActiveKiloPass: jest.fn(),
 }));
 
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
 const mockedReadAccountMailboxProofQuarantine = jest.mocked(readAccountMailboxProofQuarantine);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
-const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
+const mockedReadProfileOrganizationRows = jest.mocked(readProfileOrganizationRows);
+const mockedProfileOrganizationsFromRows = jest.mocked(profileOrganizationsFromRows);
 const mockedResolveEffectiveOrganizationSsoPolicies = jest.mocked(
   resolveEffectiveOrganizationSsoPolicies
 );
-const mockedLoadPagesAuthQuotaSignals = jest.mocked(loadPagesAuthQuotaSignals);
+const mockedLoadHasActiveKiloPass = jest.mocked(loadHasActiveKiloPass);
+const mockedReadNextAuthSecret = jest.mocked(readNextAuthSecret);
+const mockedVerifyKiloTokenForPolicy = jest.mocked(verifyKiloTokenForPolicy);
+const mockedCaptureException = jest.mocked(captureException);
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
@@ -107,6 +140,34 @@ const ssoOrganizations = [
   { id: 'org-2', name: 'Acme', role: 'member' },
 ];
 
+function profileRow(
+  organizationId: string,
+  {
+    freeTrialEndAt = '2026-03-15T00:00:00.000Z',
+    requireSeats = true,
+    latestSeatPurchaseStatus = null,
+  }: {
+    freeTrialEndAt?: string | null;
+    requireSeats?: boolean;
+    latestSeatPurchaseStatus?: string | null;
+  } = {}
+) {
+  return {
+    organization: { id: organizationId, name: 'Kilo', parent_organization_id: null, plan: 'teams' },
+    membership: { role: 'member' },
+    billingEntitlement: {
+      created_at: '2026-03-01T00:00:00.000Z',
+      free_trial_end_at: freeTrialEndAt,
+      require_seats: requireSeats,
+      settings: {},
+    },
+    latestSeatPurchaseStatus,
+  };
+}
+
+const profileRows = [profileRow('org-1')];
+const ssoProfileRows = [profileRow('org-1'), profileRow('org-2')];
+
 function requiredSsoPolicy(
   organizationId: string,
   overrides: Partial<Extract<EffectiveOrganizationSsoPolicy, { status: 'required' }>> = {}
@@ -122,7 +183,8 @@ function requiredSsoPolicy(
 }
 
 function mockProfileOrganizationsWithSso() {
-  mockedGetProfileOrganizations.mockResolvedValue(ssoOrganizations as never);
+  mockedReadProfileOrganizationRows.mockResolvedValue(ssoProfileRows as never);
+  mockedProfileOrganizationsFromRows.mockReturnValue(ssoOrganizations as never);
   mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValue(
     new Map<string, EffectiveOrganizationSsoPolicy>([
       ['org-1', requiredSsoPolicy('org-1', { workosOrganizationId: 'workos-1' })],
@@ -248,6 +310,7 @@ beforeEach(() => {
     PAGES_DEV_UTS_AUTH: '',
   });
   jest.clearAllMocks();
+  mockedReadNextAuthSecret.mockResolvedValue(NEXTAUTH_TEST_SECRET);
   acceptSts();
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
@@ -258,7 +321,8 @@ beforeEach(() => {
     blocked_reason: null,
   } as never);
   mockedIsUserBlacklistedByDomain.mockResolvedValue(false);
-  mockedGetProfileOrganizations.mockResolvedValue(organizations as never);
+  mockedReadProfileOrganizationRows.mockResolvedValue(profileRows as never);
+  mockedProfileOrganizationsFromRows.mockReturnValue(organizations as never);
   mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValue(
     new Map<string, EffectiveOrganizationSsoPolicy>([
       ['org-1', { status: 'not_required', organizationId: 'org-1' }],
@@ -271,10 +335,7 @@ beforeEach(() => {
     quarantined: false,
     handoffReceipts: [],
   });
-  mockedLoadPagesAuthQuotaSignals.mockResolvedValue({
-    hasActiveKiloPass: false,
-    paidOrganizationIds: new Set<string>(),
-  });
+  mockedLoadHasActiveKiloPass.mockResolvedValue(false);
 });
 
 afterEach(() => {
@@ -312,7 +373,8 @@ describe('POST /api/pages-auth/exchange', () => {
       member_search_proof: expect.any(String),
     });
     expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
-    expect(mockedGetProfileOrganizations).toHaveBeenCalledWith('user-1', {
+    expect(mockedReadProfileOrganizationRows).toHaveBeenCalledTimes(1);
+    expect(mockedReadProfileOrganizationRows).toHaveBeenCalledWith('user-1', {
       excludeAccessBlocked: true,
     });
     expect(mockedGetUserAuthProviders).toHaveBeenCalledWith('user-1');
@@ -535,7 +597,8 @@ describe('POST /api/pages-auth/exchange', () => {
     });
 
     test('does not resolve policies when the account has no organizations', async () => {
-      mockedGetProfileOrganizations.mockResolvedValueOnce([] as never);
+      mockedReadProfileOrganizationRows.mockResolvedValueOnce([] as never);
+      mockedProfileOrganizationsFromRows.mockReturnValueOnce([] as never);
       mockedResolveEffectiveOrganizationSsoPolicies.mockClear();
 
       const response = await exchange({
@@ -561,7 +624,8 @@ describe('POST /api/pages-auth/exchange', () => {
 
     describe.each(exchanges)('for %s', (_kind, send) => {
       test('omits page_limit for a free user with no organizations', async () => {
-        mockedGetProfileOrganizations.mockResolvedValueOnce([] as never);
+        mockedReadProfileOrganizationRows.mockResolvedValueOnce([] as never);
+        mockedProfileOrganizationsFromRows.mockReturnValueOnce([] as never);
 
         const response = await send();
 
@@ -579,10 +643,7 @@ describe('POST /api/pages-auth/exchange', () => {
       });
 
       test('returns 500 for an active Kilo Pass user in a free organization', async () => {
-        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
-          hasActiveKiloPass: true,
-          paidOrganizationIds: new Set<string>(),
-        });
+        mockedLoadHasActiveKiloPass.mockResolvedValueOnce(true);
 
         const response = await send();
 
@@ -591,10 +652,9 @@ describe('POST /api/pages-auth/exchange', () => {
       });
 
       test('returns 1000 for a member of an admitted paid organization', async () => {
-        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
-          hasActiveKiloPass: false,
-          paidOrganizationIds: new Set<string>(['org-1']),
-        });
+        mockedReadProfileOrganizationRows.mockResolvedValueOnce([
+          profileRow('org-1', { latestSeatPurchaseStatus: 'active' }),
+        ] as never);
 
         const response = await send();
 
@@ -603,10 +663,10 @@ describe('POST /api/pages-auth/exchange', () => {
       });
 
       test('returns 1000 when a user has both Kilo Pass and an admitted paid organization', async () => {
-        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
-          hasActiveKiloPass: true,
-          paidOrganizationIds: new Set<string>(['org-1']),
-        });
+        mockedReadProfileOrganizationRows.mockResolvedValueOnce([
+          profileRow('org-1', { latestSeatPurchaseStatus: 'active' }),
+        ] as never);
+        mockedLoadHasActiveKiloPass.mockResolvedValueOnce(true);
 
         const response = await send();
 
@@ -614,8 +674,8 @@ describe('POST /api/pages-auth/exchange', () => {
         expect((await response.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
       });
 
-      test('still succeeds without page_limit when quota lookup rejects', async () => {
-        mockedLoadPagesAuthQuotaSignals.mockRejectedValueOnce(new Error('transient db error'));
+      test('omits page_limit when the Kilo Pass lookup rejects for a free user', async () => {
+        mockedLoadHasActiveKiloPass.mockRejectedValueOnce(new Error('transient db error'));
 
         const response = await send();
 
@@ -623,6 +683,18 @@ describe('POST /api/pages-auth/exchange', () => {
         const body = await response.json();
         expect(body.user.id).toBe('user-1');
         expect('page_limit' in body).toBe(false);
+      });
+
+      test('preserves the paid organization page_limit when the Kilo Pass lookup rejects', async () => {
+        mockedReadProfileOrganizationRows.mockResolvedValueOnce([
+          profileRow('org-1', { latestSeatPurchaseStatus: 'active' }),
+        ] as never);
+        mockedLoadHasActiveKiloPass.mockRejectedValueOnce(new Error('transient db error'));
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
       });
     });
 
@@ -1029,7 +1101,7 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'account_unavailable' });
     }
-    expect(mockedGetProfileOrganizations).not.toHaveBeenCalled();
+    expect(mockedReadProfileOrganizationRows).not.toHaveBeenCalled();
     expect(mockedGetUserAuthProviders).not.toHaveBeenCalled();
   });
 
@@ -1046,7 +1118,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'account_unavailable' });
-    expect(mockedGetProfileOrganizations).not.toHaveBeenCalled();
+    expect(mockedReadProfileOrganizationRows).not.toHaveBeenCalled();
     expect(mockedGetUserAuthProviders).not.toHaveBeenCalled();
   });
 
@@ -1081,7 +1153,8 @@ describe('POST /api/pages-auth/exchange', () => {
         member_search_proof: expect.any(String),
       });
       expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
-      expect(mockedGetProfileOrganizations).toHaveBeenCalledWith('user-1', {
+      expect(mockedReadProfileOrganizationRows).toHaveBeenCalledTimes(1);
+      expect(mockedReadProfileOrganizationRows).toHaveBeenCalledWith('user-1', {
         excludeAccessBlocked: true,
       });
     });
@@ -1156,6 +1229,119 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(mockedFindUserById).not.toHaveBeenCalled();
     });
 
+    test('attributes a secret-read failure while preserving the invalid_token response', async () => {
+      const token = tokenFor();
+      const error = new StsSecretReadConfigError(`synthetic secret read failed for ${token}`);
+      mockedReadNextAuthSecret.mockRejectedValueOnce(error);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const response = await exchange({ token, audience: PAGES_DEV });
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'invalid_token' });
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      const line = String(errorLog.mock.calls[0]?.[0]);
+      expect(JSON.parse(line)).toEqual({
+        event: 'pages_auth.exchange.token_verification_error',
+        route: '/api/pages-auth/exchange',
+        operation: 'read_nextauth_secret',
+        errorName: 'StsSecretReadConfigError',
+        reason: 'config',
+      });
+      expect(line).not.toContain(token);
+      expect(line).not.toContain('synthetic secret read failed');
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      const capturedError = captured as Error;
+      expect(capturedError).toBeInstanceOf(Error);
+      expect(capturedError.message).not.toContain(token);
+      expect(context).toEqual({
+        tags: {
+          route: '/api/pages-auth/exchange',
+          operation: 'read_nextauth_secret',
+          reason: 'config',
+        },
+      });
+    });
+
+    test.each([
+      ['a non-Error throw', 'non_error', 'NonError'],
+      ['a malformed error name', 'malformed_name', 'Error'],
+    ])(
+      'attributes an unexpected verifier failure from %s and redacts token and secret',
+      async (_name, kind, errorName) => {
+        const token = tokenFor();
+        const failure =
+          kind === 'non_error'
+            ? `synthetic verifier failure ${token} ${NEXTAUTH_TEST_SECRET}`
+            : Object.assign(
+                new Error(`synthetic verifier failure ${token} ${NEXTAUTH_TEST_SECRET}`),
+                { name: 'bad error name!' }
+              );
+        mockedVerifyKiloTokenForPolicy.mockRejectedValueOnce(failure);
+        const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        const response = await exchange({ token, audience: PAGES_DEV });
+
+        expect(response.status).toBe(400);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(await response.json()).toEqual({ error: 'invalid_token' });
+        expect(mockedFindUserById).not.toHaveBeenCalled();
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        const line = String(errorLog.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          event: 'pages_auth.exchange.token_verification_error',
+          route: '/api/pages-auth/exchange',
+          operation: 'verify_pages_token',
+          errorName,
+        });
+        expect(line).not.toContain(token);
+        expect(line).not.toContain(NEXTAUTH_TEST_SECRET);
+        expect(line).not.toContain('synthetic verifier failure');
+        expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+        const [captured, context] = mockedCaptureException.mock.calls[0]!;
+        const capturedError = captured as Error;
+        expect(capturedError).toBeInstanceOf(Error);
+        expect(capturedError.message).not.toContain(token);
+        expect(capturedError.message).not.toContain(NEXTAUTH_TEST_SECRET);
+        expect(context).toEqual({
+          tags: {
+            route: '/api/pages-auth/exchange',
+            operation: 'verify_pages_token',
+          },
+        });
+      }
+    );
+
+    test('keeps expected invalid-token rejections quiet', async () => {
+      const token = tokenFor();
+      const tampered = token.slice(0, -1) + (token.at(-1) === 'a' ? 'b' : 'a');
+      const issuedAt = Math.floor(NOW.getTime() / 1000);
+      const candidates = [
+        tampered,
+        tokenFor({ secret: 'z'.repeat(40) }),
+        'not-a-jwt',
+        tokenFor({ issuedAt: issuedAt - 600, lifetime: 300 }),
+        tokenFor({ issuedAt: issuedAt + 3600 }),
+        tokenFor({ audience: 'kilo-api' }),
+        tokenFor({ purpose: 'device-access' }),
+        jwt.sign({ foo: 'bar' }, NEXTAUTH_TEST_SECRET, { algorithm: 'HS256' }),
+      ];
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      for (const candidate of candidates) {
+        const response = await exchange({ token: candidate, audience: PAGES_DEV });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'invalid_token' });
+      }
+
+      expect(errorLog).not.toHaveBeenCalled();
+      expect(mockedCaptureException).not.toHaveBeenCalled();
+      expect(mockedFindUserById).not.toHaveBeenCalled();
+    });
+
     test.each(['kilo-gateway', 'kilo-api', 'ai-attribution'])(
       'refuses a token for the %s audience',
       async audience => {
@@ -1221,7 +1407,7 @@ describe('POST /api/pages-auth/exchange', () => {
         expect(response.status).toBe(403);
         expect(await response.json()).toEqual({ error: 'account_unavailable' });
       }
-      expect(mockedGetProfileOrganizations).not.toHaveBeenCalled();
+      expect(mockedReadProfileOrganizationRows).not.toHaveBeenCalled();
       expect(mockedGetUserAuthProviders).not.toHaveBeenCalled();
     });
 

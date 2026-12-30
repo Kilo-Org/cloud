@@ -25,6 +25,7 @@ import {
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
+import { currentTraceContext, traceLogFields } from '../trace';
 import { postWeb, type WebBrokerProof } from '../web-internal';
 import type {
   OrgsDirectory,
@@ -63,6 +64,7 @@ function logAuthorityFailed(
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.deniedReason === undefined ? {} : { deniedReason: failure.deniedReason }),
       ...(failure.error === undefined ? {} : { error: failure.error }),
+      ...traceLogFields(currentTraceContext()),
     })
   );
 }
@@ -257,7 +259,36 @@ async function lookupCachedSsoDomainSet(
   }
   if (!canAttemptRefresh) return null;
   lastDomainSetRefreshAttemptAt = now;
-  return fetchSsoDomainSet(binding, config, context, brokerProof, options);
+  // The domain-set cache is isolate-wide: never let one caller's short observe-mode signal or
+  // timeout abort a refresh that every other request in the isolate depends on. Register the
+  // refresh with waitUntil so it keeps warming the cache even after the caller stops waiting.
+  const refresh = fetchSsoDomainSet(binding, config, context, brokerProof);
+  context.waitUntil(refresh.catch(() => null));
+  const signal = options?.signal;
+  const timeoutMs = options?.timeoutMs;
+  if (signal === undefined && timeoutMs === undefined) return refresh;
+  if (signal?.aborted === true) return null;
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs <= 0) return null;
+  return new Promise(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => finish(null);
+    const finish = (domains: ReadonlySet<string> | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+      resolve(domains);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+      timer = setTimeout(() => finish(null), Math.max(0, timeoutMs));
+    }
+    void refresh.then(
+      domains => finish(domains),
+      () => finish(null)
+    );
+  });
 }
 
 export function stsSsoAuthority(
@@ -308,7 +339,11 @@ export function stsSsoAuthority(
     }
     if (parsed.data.outcome === 'misconfigured')
       console.warn(
-        JSON.stringify({ event: 'uts.sso_authority.misconfigured', reason: parsed.data.reason })
+        JSON.stringify({
+          event: 'uts.sso_authority.misconfigured',
+          reason: parsed.data.reason,
+          ...traceLogFields(currentTraceContext()),
+        })
       );
     return parsed.data;
   };

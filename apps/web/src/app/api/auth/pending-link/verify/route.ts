@@ -12,7 +12,6 @@ import { magic_link_tokens } from '@kilocode/db/schema';
 import {
   commitSignInCode,
   consumeSignInCode,
-  createMagicLinkToken,
   findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
@@ -21,7 +20,7 @@ import {
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
+import { accountMailboxProofStanding } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
@@ -127,13 +126,25 @@ async function verifyPendingLinkCode(
       { status: 403 }
     );
   }
-  if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+  const mailboxResult = accountMailboxProofStanding(db, user);
+  // Start the domain check alongside the mailbox gate, but settle its outcome
+  // so refusal paths can return without waiting on a check they do not need
+  // and a late rejection cannot go unhandled.
+  const domainResult = checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: user,
+  }).then(
+    value => ({ status: 'fulfilled' as const, value }),
+    reason => ({ status: 'rejected' as const, reason })
+  );
+  if (!(await mailboxResult).verified) {
     return NextResponse.json<PendingLinkErrorResponse>(
       { error: PENDING_LINK_ERROR_CODES.emailCodeNotAllowed },
       { status: 403 }
     );
   }
-  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  const settledEligibility = await domainResult;
+  if (settledEligibility.status === 'rejected') throw settledEligibility.reason;
+  const eligibility = settledEligibility.value;
   if (!eligibility.ok) {
     return NextResponse.json<PendingLinkErrorResponse>(
       { error: eligibility.errorCode },
@@ -238,14 +249,12 @@ async function verifyPendingLinkCode(
     );
   }
 
-  const magicLink = await createMagicLinkToken(user.google_user_email);
   await clearPendingLinkCookie();
   const callbackUrl =
     row.callback_path && isValidCallbackPath(row.callback_path)
       ? `/users/after-sign-in?callbackPath=${encodeURIComponent(row.callback_path)}`
       : '/users/after-sign-in';
   return NextResponse.json<PendingLinkVerifyResponse>({
-    token: magicLink.plaintext_token,
     callbackUrl,
     provider: completed.provider,
   });

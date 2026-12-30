@@ -1,5 +1,8 @@
 import * as z from 'zod';
 
+/** The internal sync route path shared by the web sender and the Worker handler. */
+export const MODEL_EVAL_INGEST_SYNC_PATH = '/internal/sync';
+
 /**
  * The internal `POST /internal/sync` request body accepted by Model Eval Ingest. An absent or
  * empty body, `{}`, and `{ promotionName }` all name no promotion (sync new promotions); a

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import {
   Search,
   Trash2,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import {
@@ -50,7 +52,13 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  TooltipContent,
+  TooltipProvider,
+  TooltipRoot,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { type AgentPermissionAction } from '@kilocode/app-shared/cloud-agent';
 import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { cn } from '@/lib/utils';
 import {
@@ -62,7 +70,11 @@ import {
 
 const secondaryIcon = 'text-muted-foreground hover:text-muted-foreground';
 const controlCell = 'border-border border-l p-0 text-center';
-export const permissionActions = ['ask', 'allow', 'deny'] as const;
+export const permissionActions = [
+  'ask',
+  'allow',
+  'deny',
+] as const satisfies readonly AgentPermissionAction[];
 const actionStyles = {
   ask: {
     label: 'Ask',
@@ -82,8 +94,11 @@ const actionStyles = {
     color:
       'hover:bg-status-destructive-surface hover:text-status-destructive data-[active=true]:bg-status-destructive-surface data-[active=true]:text-status-destructive',
   },
-} as const;
-type Action = (typeof permissionActions)[number];
+} satisfies Record<
+  AgentPermissionAction,
+  { label: string; icon: LucideIcon | null; color: string }
+>;
+type Action = AgentPermissionAction;
 export type PatternRule = { pattern: string; action: Action };
 export type PermissionPatternRow<RuleType extends PatternRule = Rule> = {
   rule: RuleType;
@@ -117,6 +132,21 @@ type DragPreviewState<RuleType extends PatternRule = Rule> = {
   destination: PermissionPatternRow<RuleType> | null;
   offsetY: number;
 };
+type OsMenuRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+type OsMenuState<RuleType extends PatternRule = Rule> = {
+  row: PermissionPatternRow<RuleType>;
+  position: number;
+  trigger: HTMLButtonElement;
+  triggerId: string;
+  menuId: string;
+  focusLast: boolean;
+  rect: OsMenuRect;
+};
 type PatternRuleRowActions<RuleType extends PatternRule> = {
   change: (row: PermissionPatternRow<RuleType>, nextRule: RuleType) => void;
   changeOs: (
@@ -130,6 +160,12 @@ type PatternRuleRowActions<RuleType extends PatternRule> = {
   dragEnd: (event: PointerEvent<HTMLButtonElement>, drop: boolean) => void;
   keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => void;
   setInputRef: (rule: RuleType, element: HTMLInputElement | null) => void;
+  openOsMenu: (
+    row: PermissionPatternRow<RuleType>,
+    position: number,
+    trigger: HTMLButtonElement,
+    focusLast: boolean
+  ) => void;
 };
 function measureDragBounds<RuleType extends PatternRule>(
   table: HTMLTableElement,
@@ -145,15 +181,17 @@ function measureDragBounds<RuleType extends PatternRule>(
       columns.push(`${cell.getBoundingClientRect().width}px`);
     }
   }
+  let tableRowBounds: DOMRect | undefined;
   const rowBounds: CachedRowBounds<RuleType>[] = Array.from(
     table.querySelectorAll<HTMLTableRowElement>('tr[data-rule-position]')
   ).map(target => {
     const rect = target.getBoundingClientRect();
+    if (target === tableRow) tableRowBounds = rect;
     const position = Number(target.getAttribute('data-rule-position'));
     return { top: rect.top, bottom: rect.bottom, row: rows[position] };
   });
   return {
-    bounds: tableRow.getBoundingClientRect(),
+    bounds: tableRowBounds ?? tableRow.getBoundingClientRect(),
     columns: columns.join(' '),
     handleLeft: handleRect.left,
     tableBounds: {
@@ -271,7 +309,7 @@ function RuleIconButton({
   ...props
 }: Omit<ButtonProps, 'size' | 'variant' | 'type' | 'title'> & { tooltip: string }) {
   return (
-    <Tooltip delayDuration={250} disableHoverableContent>
+    <TooltipRoot>
       <TooltipTrigger asChild>
         <Button
           type="button"
@@ -287,50 +325,55 @@ function RuleIconButton({
       >
         {tooltip}
       </TooltipContent>
-    </Tooltip>
+    </TooltipRoot>
   );
 }
 
 function OsCell({
   target,
   os,
-  onOsChange,
   disabled,
+  isMenuOpen,
+  triggerId,
+  menuId,
+  onOpenMenu,
 }: {
   target: string;
   os: PermissionScope;
-  onOsChange: (value: PermissionScope) => void;
   disabled: boolean;
+  isMenuOpen: boolean;
+  triggerId: string;
+  menuId: string;
+  onOpenMenu: (trigger: HTMLButtonElement, focusLast: boolean) => void;
 }) {
   return (
     <TableCell className={controlCell}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <RuleIconButton
-            aria-label={`Operating system for ${target}: ${osLabels[os]}`}
-            tooltip={`Change operating system (${osLabels[os]})`}
-            disabled={disabled}
-          >
-            <OsIcon os={os} />
-          </RuleIconButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" className="z-[70]">
-          <DropdownMenuRadioGroup
-            value={os}
-            onValueChange={value => {
-              const next = scopes.find(os => os === value);
-              if (next && next !== os) onOsChange(next);
-            }}
-          >
-            {scopes.map(os => (
-              <DropdownMenuRadioItem key={os} value={os}>
-                <OsIcon os={os} />
-                {osLabels[os]}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <RuleIconButton
+        id={triggerId}
+        aria-label={`Operating system for ${target}: ${osLabels[os]}`}
+        aria-haspopup="menu"
+        aria-expanded={isMenuOpen}
+        aria-controls={isMenuOpen ? menuId : undefined}
+        tooltip={`Change operating system (${osLabels[os]})`}
+        disabled={disabled}
+        onClick={event => {
+          if (!disabled) onOpenMenu(event.currentTarget, false);
+        }}
+        onKeyDown={event => {
+          if (disabled) return;
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            onOpenMenu(event.currentTarget, true);
+            return;
+          }
+          if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onOpenMenu(event.currentTarget, false);
+          }
+        }}
+      >
+        <OsIcon os={os} />
+      </RuleIconButton>
     </TableCell>
   );
 }
@@ -607,30 +650,32 @@ export function PermissionTable({
   bottomBorder?: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        embedded ? bottomBorder && 'border-border border-b' : 'border-border rounded-md border',
-        secondaryColumn && 'overflow-x-auto'
-      )}
-    >
-      <Table
-        aria-label={`${name} rules`}
+    <TooltipProvider delayDuration={250} disableHoverableContent>
+      <div
         className={cn(
-          'table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border',
-          secondaryColumn && 'min-w-[42rem]'
+          embedded ? bottomBorder && 'border-border border-b' : 'border-border rounded-md border',
+          secondaryColumn && 'overflow-x-auto'
         )}
       >
-        <colgroup>
-          <col />
-          {secondaryColumn && <col className="w-[38%]" />}
-          <col className="w-10 pointer-coarse:w-[45px]" />
-          <col className="w-26 pointer-coarse:w-[133px]" />
-          <col className="w-10 pointer-coarse:w-[45px]" />
-        </colgroup>
-        {header && <TableHeader>{header}</TableHeader>}
-        <TableBody>{children}</TableBody>
-      </Table>
-    </div>
+        <Table
+          aria-label={`${name} rules`}
+          className={cn(
+            'table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border',
+            secondaryColumn && 'min-w-[42rem]'
+          )}
+        >
+          <colgroup>
+            <col />
+            {secondaryColumn && <col className="w-[38%]" />}
+            <col className="w-10 pointer-coarse:w-[45px]" />
+            <col className="w-26 pointer-coarse:w-[133px]" />
+            <col className="w-10 pointer-coarse:w-[45px]" />
+          </colgroup>
+          {header && <TableHeader>{header}</TableHeader>}
+          <TableBody>{children}</TableBody>
+        </Table>
+      </div>
+    </TooltipProvider>
   );
 }
 
@@ -718,6 +763,7 @@ type PatternRuleRowProps<RuleType extends PatternRule> = {
   disabled: boolean;
   canReorder: boolean;
   isDragging: boolean;
+  isOsMenuOpen: boolean;
   actions: PatternRuleRowActions<RuleType>;
 };
 
@@ -732,10 +778,13 @@ function PatternRuleRowComponent<RuleType extends PatternRule>({
   disabled,
   canReorder,
   isDragging,
+  isOsMenuOpen,
   actions,
 }: PatternRuleRowProps<RuleType>) {
   const { rule, os, index: osIndex } = row;
   const target = `pattern ${labelIndex + 1} for ${name}`;
+  const osTriggerId = useId();
+  const osMenuId = `${osTriggerId}-menu`;
   const inputRef = useCallback(
     (element: HTMLInputElement | null) => actions.setInputRef(rule, element),
     [actions, rule]
@@ -825,7 +874,10 @@ function PatternRuleRowComponent<RuleType extends PatternRule>({
         target={target}
         os={os}
         disabled={disabled}
-        onOsChange={destination => actions.changeOs(row, position, destination)}
+        isMenuOpen={isOsMenuOpen}
+        triggerId={osTriggerId}
+        menuId={osMenuId}
+        onOpenMenu={(trigger, focusLast) => actions.openOsMenu(row, position, trigger, focusLast)}
       />
       <TableCell className={controlCell}>
         <RuleActions
@@ -868,6 +920,7 @@ function arePatternRuleRowPropsEqual<RuleType extends PatternRule>(
     previous.disabled === next.disabled &&
     previous.canReorder === next.canReorder &&
     previous.isDragging === next.isDragging &&
+    previous.isOsMenuOpen === next.isOsMenuOpen &&
     previous.actions === next.actions
   );
 }
@@ -928,13 +981,15 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   const dragPreviewRef = useRef<DragPreviewState<RuleType> | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<number | null>(null);
-  const pendingMove = useRef<{
-    offsetY: number;
-    destination: PermissionPatternRow<RuleType> | null;
-  } | null>(null);
+  const boundsDirtyRef = useRef(false);
+  const pendingMoveRef = useRef(false);
   const detachDragListeners = useRef<(() => void) | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreviewState<RuleType> | null>(null);
   const [reorderStatus, setReorderStatus] = useState('');
+  const [osMenu, setOsMenu] = useState<OsMenuState<RuleType> | null>(null);
+  const osMenuRef = useRef<OsMenuState<RuleType> | null>(null);
+  const pendingOsMenuFocusRef = useRef<HTMLButtonElement | null>(null);
+  osMenuRef.current = osMenu;
 
   const positions = useMemo(
     () => new Map(order.map((rule, index) => [ruleIdentities?.get(rule) ?? rule, index] as const)),
@@ -1089,11 +1144,6 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     active.rowBounds = measured.rowBounds;
     const offsetY = active.clientY - active.grabOffsetY - active.bounds.top;
     const destination = destinationAtPoint(active, active.clientX, active.clientY);
-    const pending = pendingMove.current;
-    if (pending) {
-      pending.offsetY = offsetY;
-      pending.destination = destination;
-    }
     if (overlayRef.current) {
       overlayRef.current.style.transform = dragTransform(active, offsetY);
       overlayRef.current.style.width = `${active.bounds.width}px`;
@@ -1115,6 +1165,44 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     }
   }, []);
 
+  const flushDragFrame = useCallback(() => {
+    const active = drag.current;
+    if (!active) return;
+    const dirty = boundsDirtyRef.current;
+    boundsDirtyRef.current = false;
+    const pending = pendingMoveRef.current;
+    pendingMoveRef.current = false;
+    if (!dirty && !pending) return;
+    if (dirty) refreshDragBounds();
+    if (!pending) return;
+    const offsetY = active.clientY - active.grabOffsetY - active.bounds.top;
+    const destination = destinationAtPoint(active, active.clientX, active.clientY);
+    if (overlayRef.current) {
+      overlayRef.current.style.transform = dragTransform(active, offsetY);
+    }
+    const previous = dragPreviewRef.current;
+    if (!previous) {
+      if (Math.abs(offsetY) < 4) return;
+      const next = { drag: active, destination, offsetY };
+      dragPreviewRef.current = next;
+      setDragPreview(next);
+      return;
+    }
+    if (previous.destination !== destination) {
+      const next = { drag: active, destination, offsetY };
+      dragPreviewRef.current = next;
+      setDragPreview(next);
+    }
+  }, [refreshDragBounds]);
+
+  const scheduleDragFrame = useCallback(() => {
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      flushDragFrame();
+    });
+  }, [flushDragFrame]);
+
   useEffect(() => {
     return () => {
       stopDragListeners();
@@ -1122,7 +1210,8 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
         cancelAnimationFrame(frameRef.current);
         frameRef.current = null;
       }
-      pendingMove.current = null;
+      boundsDirtyRef.current = false;
+      pendingMoveRef.current = false;
       drag.current = null;
       dragPreviewRef.current = null;
     };
@@ -1134,7 +1223,8 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     }
-    pendingMove.current = null;
+    boundsDirtyRef.current = false;
+    pendingMoveRef.current = false;
     drag.current = null;
     dragPreviewRef.current = null;
     setDragPreview(null);
@@ -1175,14 +1265,15 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     (event: PointerEvent<HTMLButtonElement>, drop: boolean) => {
       const active = drag.current;
       if (!active || active.pointerId !== event.pointerId) return;
+      const shouldDrop =
+        drop && !latest.current.disabled && Math.abs(event.clientY - active.startY) >= 4;
+      if (shouldDrop && boundsDirtyRef.current) refreshDragBounds();
       clearDrag();
-      if (!drop || latest.current.disabled || Math.abs(event.clientY - active.startY) < 4) {
-        return;
-      }
+      if (!shouldDrop) return;
       const destination = destinationAtPoint(active, event.clientX, event.clientY);
       if (destination) move(active.row, destination, event.currentTarget);
     },
-    [clearDrag, move]
+    [clearDrag, move, refreshDragBounds]
   );
 
   const dragStart = useCallback(
@@ -1211,7 +1302,11 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       stopDragListeners();
       const view = handle.ownerDocument.defaultView;
       if (view) {
-        const refresh = () => refreshDragBounds();
+        const refresh = () => {
+          if (!drag.current) return;
+          boundsDirtyRef.current = true;
+          scheduleDragFrame();
+        };
         view.addEventListener('scroll', refresh, true);
         view.addEventListener('resize', refresh);
         detachDragListeners.current = () => {
@@ -1220,42 +1315,20 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
         };
       }
     },
-    [refreshDragBounds, stopDragListeners]
+    [scheduleDragFrame, stopDragListeners]
   );
 
-  const dragMove = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    const active = drag.current;
-    if (active?.pointerId !== event.pointerId) return;
-    active.clientX = event.clientX;
-    active.clientY = event.clientY;
-    const offsetY = event.clientY - active.grabOffsetY - active.bounds.top;
-    const destination = destinationAtPoint(active, event.clientX, event.clientY);
-    pendingMove.current = { offsetY, destination };
-    if (frameRef.current !== null) return;
-    frameRef.current = requestAnimationFrame(() => {
-      frameRef.current = null;
-      const pending = pendingMove.current;
-      pendingMove.current = null;
-      const current = drag.current;
-      if (!current || !pending) return;
-      if (overlayRef.current) {
-        overlayRef.current.style.transform = dragTransform(current, pending.offsetY);
-      }
-      const previous = dragPreviewRef.current;
-      if (!previous) {
-        if (Math.abs(pending.offsetY) < 4) return;
-        const next = { drag: current, destination: pending.destination, offsetY: pending.offsetY };
-        dragPreviewRef.current = next;
-        setDragPreview(next);
-        return;
-      }
-      if (previous.destination !== pending.destination) {
-        const next = { drag: current, destination: pending.destination, offsetY: pending.offsetY };
-        dragPreviewRef.current = next;
-        setDragPreview(next);
-      }
-    });
-  }, []);
+  const dragMove = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      const active = drag.current;
+      if (active?.pointerId !== event.pointerId) return;
+      active.clientX = event.clientX;
+      active.clientY = event.clientY;
+      pendingMoveRef.current = true;
+      scheduleDragFrame();
+    },
+    [scheduleDragFrame]
+  );
 
   const change = useCallback((row: PermissionPatternRow<RuleType>, nextRule: RuleType) => {
     const current = latest.current;
@@ -1324,6 +1397,74 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     }
   }, []);
 
+  const openOsMenu = useCallback(
+    (
+      row: PermissionPatternRow<RuleType>,
+      position: number,
+      trigger: HTMLButtonElement,
+      focusLast: boolean
+    ) => {
+      const rect = trigger.getBoundingClientRect();
+      pendingOsMenuFocusRef.current = null;
+      const next: OsMenuState<RuleType> = {
+        row,
+        position,
+        trigger,
+        triggerId: trigger.id,
+        menuId: `${trigger.id}-menu`,
+        focusLast,
+        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      };
+      osMenuRef.current = next;
+      setOsMenu(next);
+    },
+    []
+  );
+
+  const closeOsMenu = useCallback((restoreFocus: boolean) => {
+    const current = osMenuRef.current;
+    if (!current) return;
+    osMenuRef.current = null;
+    pendingOsMenuFocusRef.current = restoreFocus ? current.trigger : null;
+    setOsMenu(null);
+  }, []);
+
+  useEffect(() => {
+    if (osMenu) return;
+    const trigger = pendingOsMenuFocusRef.current;
+    pendingOsMenuFocusRef.current = null;
+    if (trigger?.isConnected) {
+      trigger.focus({ preventScroll: true });
+    }
+  }, [osMenu]);
+
+  useEffect(() => {
+    if (!osMenu?.focusLast) return;
+    const content = osMenu.trigger.ownerDocument.getElementById(osMenu.menuId);
+    const items = content?.querySelectorAll<HTMLElement>('[role="menuitemradio"]');
+    items?.[items.length - 1]?.focus();
+  }, [osMenu]);
+
+  useEffect(() => {
+    if (!osMenu) return;
+    const view = osMenu.trigger.ownerDocument.defaultView ?? window;
+    const close = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('[data-os-menu-content], [data-os-menu-anchor]')) return;
+      closeOsMenu(false);
+    };
+    view.addEventListener('scroll', close, true);
+    view.addEventListener('resize', close);
+    return () => {
+      view.removeEventListener('scroll', close, true);
+      view.removeEventListener('resize', close);
+    };
+  }, [osMenu, closeOsMenu]);
+
+  useEffect(() => {
+    if (disabled) closeOsMenu(false);
+  }, [disabled, closeOsMenu]);
+
   const rowActions = useMemo<PatternRuleRowActions<RuleType>>(
     () => ({
       change,
@@ -1334,8 +1475,9 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       dragEnd: finishDrag,
       keyDown,
       setInputRef,
+      openOsMenu,
     }),
-    [change, changeOs, remove, dragStart, dragMove, finishDrag, keyDown, setInputRef]
+    [change, changeOs, remove, dragStart, dragMove, finishDrag, keyDown, setInputRef, openOsMenu]
   );
 
   const tableHeader = headers ? (
@@ -1380,11 +1522,64 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
               disabled={disabled}
               canReorder={!disabled && siblings.length > 1}
               isDragging={dragPreview?.drag.row.rule === row.rule}
+              isOsMenuOpen={osMenu?.position === position}
               actions={rowActions}
             />
           );
         })}
       </PermissionTable>
+      {osMenu && (
+        <DropdownMenu
+          open
+          onOpenChange={open => {
+            if (!open) closeOsMenu(true);
+          }}
+        >
+          <DropdownMenuTrigger asChild>
+            <span
+              aria-hidden="true"
+              data-os-menu-anchor=""
+              style={{
+                position: 'fixed',
+                left: osMenu.rect.left,
+                top: osMenu.rect.top,
+                width: osMenu.rect.width,
+                height: osMenu.rect.height,
+                pointerEvents: 'none',
+              }}
+            />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            id={osMenu.menuId}
+            aria-labelledby={osMenu.triggerId}
+            data-os-menu-content=""
+            align="center"
+            className="z-[70]"
+            onCloseAutoFocus={event => event.preventDefault()}
+          >
+            <DropdownMenuRadioGroup
+              value={osMenu.row.os}
+              onValueChange={value => {
+                const next = scopes.find(os => os === value);
+                if (!next || next === osMenu.row.os) {
+                  closeOsMenu(true);
+                  return;
+                }
+                const { row, position } = osMenu;
+                rowActions.changeOs(row, position, next);
+                closeOsMenu(true);
+              }}
+            >
+              {scopes.map(os => (
+                <DropdownMenuRadioItem key={os} value={os}>
+                  <OsIcon os={os} />
+                  {osLabels[os]}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       {dragPreview && (
         <RuleDragOverlay
           drag={dragPreview.drag}

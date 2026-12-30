@@ -105,6 +105,54 @@ function sanitizeProviderErrorCodeForTelemetry(error: string | null): string | n
   return SAFE_PROVIDER_ERROR_CODES.has(trimmed) ? trimmed : null;
 }
 
+const SAFE_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,99}$/;
+const GOOGLE_OAUTH_CALLBACK_FAILED_EVENT = 'google_oauth_callback_failed';
+
+function boundedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return SAFE_ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+function extractStackFrames(error: Error): string[] {
+  const originalStack = error.stack;
+  if (typeof originalStack !== 'string') return [];
+
+  // V8 stack strings start with `Name: message` (or just `Name` when the
+  // message is empty). The message may contain newlines and even lines shaped
+  // like stack frames, so strip the known header verbatim before parsing
+  // frames instead of matching frame-like lines anywhere in the stack.
+  const headers: string[] = [];
+  if (error.name) {
+    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
+    if (!error.message) headers.push(`${error.name}: `);
+  }
+  if (error.message) headers.push(error.message);
+
+  const header = headers.find(candidate => originalStack.startsWith(candidate));
+  if (!header) return [];
+
+  const remainder = originalStack.slice(header.length);
+  if (!remainder.startsWith('\n')) return [];
+
+  return remainder
+    .split('\n')
+    .slice(1)
+    .filter(line => /^\s+at\s/.test(line));
+}
+
+function buildSanitizedCallbackError(error: unknown, errorName: string): Error {
+  const sanitizedError = new Error('Google OAuth callback failed');
+  sanitizedError.name = errorName;
+
+  if (error instanceof Error && typeof error.stack === 'string') {
+    const frameLines = extractStackFrames(error);
+    const header = `${errorName}: ${sanitizedError.message}`;
+    sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
+  }
+
+  return sanitizedError;
+}
+
 function oauthSentryContext(searchParams: URLSearchParams): {
   hasCode: boolean;
   hasState: boolean;
@@ -308,12 +356,18 @@ export async function GET(request: NextRequest) {
         : '/claw/settings?success=google_connected';
 
     return NextResponse.redirect(new URL(successPath, APP_URL));
-  } catch {
-    console.error('Error handling Google OAuth callback');
+  } catch (error) {
+    const errorName = boundedErrorName(error);
+    console.error(
+      JSON.stringify({
+        event: GOOGLE_OAUTH_CALLBACK_FAILED_EVENT,
+        errorName,
+      })
+    );
 
     const state = request.nextUrl.searchParams.get('state');
 
-    captureException(new Error('Google OAuth callback failed'), {
+    captureException(buildSanitizedCallbackError(error, errorName), {
       tags: {
         endpoint: 'google/callback',
         source: 'google_oauth',

@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import {
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
@@ -177,6 +178,49 @@ describe('callStsSecretCrud blind-write binding', () => {
       secretCrudWrite,
     });
     expect(mockMintAccountToken.mock.calls[1]?.[0].target).not.toHaveProperty('secretCrudWrite');
+  });
+});
+
+describe('callStsSecretCrud timeouts', () => {
+  beforeEach(() => {
+    mockMintAccountToken.mockReset().mockResolvedValue({ kind: 'issued', token: 'staff-token' });
+    mockWorkloadToken.mockReset().mockResolvedValue('workload-token');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function mockFetchAndTimeout() {
+    const controller = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    let capturedInit: RequestInit | undefined;
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      capturedInit = init;
+      return Response.json({ status: 'ok' });
+    });
+    return { controller, timeout, fetch, init: () => capturedInit };
+  }
+
+  test('uses the default contract timeout and forwards its signal to fetch', async () => {
+    const { controller, timeout, init } = mockFetchAndTimeout();
+
+    await callStsSecretCrud(STS_SECRET_CRUD_APPROVE_PATH, {}, { ctx: operator });
+
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout).toHaveBeenCalledWith(SECRET_CRUD_ROUTE_TIMEOUT_MS.default);
+    expect(init()).toEqual(expect.objectContaining({ signal: controller.signal }));
+  });
+
+  test('uses an explicit timeout override and forwards its signal to fetch', async () => {
+    const { controller, timeout, init } = mockFetchAndTimeout();
+    const timeoutMs = 1234;
+
+    await callStsSecretCrud(STS_SECRET_CRUD_APPROVE_PATH, {}, { ctx: operator, timeoutMs });
+
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout).toHaveBeenCalledWith(timeoutMs);
+    expect(init()).toEqual(expect.objectContaining({ signal: controller.signal }));
   });
 });
 

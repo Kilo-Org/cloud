@@ -1,13 +1,28 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
+import grantPresets from '../../src/policy/grant-presets.json';
 import {
   loadPolicies,
   loadPolicyDocuments,
@@ -23,7 +38,11 @@ import {
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
-import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
+import {
+  checkLiteralWriteTarget,
+  checkProductionWriteTarget,
+  checkZeroPolicyRefs,
+} from '../../src/secret-crud/gates';
 import {
   findVercelIdentifiers,
   vercelIdentityProblems,
@@ -79,7 +98,7 @@ secrets:
   - KWF_MCP_KEYS
   - KWF_SLACK_BOT_TOKEN
 scopes:
-  - uts:token-exchange
+  - uts:grants.live.read
 `;
 
 const CLOUD_WORKFLOW_PREFIX = 'Kilo-Org/cloud/.github/workflows/';
@@ -111,6 +130,41 @@ function policyWorkflowFiles(): string[] {
 const derivedPlan = (target: string) =>
   `workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: ${target}\n`;
 
+function createCompilerWorkspace(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sts-compile-policies-')));
+  const serviceDir = join(root, 'services/sts');
+  const policySrcDir = join(serviceDir, 'src/policy');
+  const scriptsDir = join(serviceDir, 'scripts');
+  const contractsDir = join(root, 'packages/sts-contracts/src');
+  mkdirSync(policySrcDir, { recursive: true });
+  mkdirSync(scriptsDir, { recursive: true });
+  mkdirSync(contractsDir, { recursive: true });
+  cpSync(join(serviceRoot, 'policy'), join(serviceDir, 'policy'), { recursive: true });
+  copyFileSync(
+    join(serviceRoot, 'scripts/compile-policies.mjs'),
+    join(scriptsDir, 'compile-policies.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/resolve-cloudflare-catalog.mjs'),
+    join(policySrcDir, 'resolve-cloudflare-catalog.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/cloudflare-catalog.json'),
+    join(policySrcDir, 'cloudflare-catalog.json')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/grant-presets.json'),
+    join(policySrcDir, 'grant-presets.json')
+  );
+  symlinkSync(join(serviceRoot, 'node_modules'), join(serviceDir, 'node_modules'), 'dir');
+  return root;
+}
+
+function runPolicyCompiler(root: string) {
+  const script = join(root, 'services/sts/scripts/compile-policies.mjs');
+  return spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+}
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -127,6 +181,314 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('reads the private drift keys without taking ownership of the bouncer folder', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    expect(bundleFolder(reader).path).toBe(path);
+    expect(bundleFolder(owner).path).toBe(path);
+    expect(owner.secrets).toEqual(['KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(owner.localOnlySecrets ?? []).toEqual([]);
+    expect(reader.localOnlySecrets).toEqual([
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]);
+    const entries = reader.secrets.map(name => ({
+      name,
+      path,
+      value: 'drift',
+      id: `${path}/${name}`,
+      version: 1,
+    }));
+    const shared = {
+      entries: entries.map(entry => ({ ...entry, path: '/shared', value: 'shared' })),
+      refused: [],
+    };
+    const resolve = (rows: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        bundleFolder(reader).path,
+        reader.secrets,
+        { entries: rows, refused: [] },
+        shared,
+        reader.aliases,
+        reader.localOnlySecrets
+      );
+    expect(resolve([]).missing).toEqual(reader.localOnlySecrets);
+    const { secrets, missing } = resolve(entries);
+    expect(missing).toEqual([]);
+    for (const name of reader.localOnlySecrets ?? []) {
+      expect(secrets[name]).toMatchObject({ source: 'own', value: 'drift' });
+      expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
+      expect(checkProductionWriteTarget([reader, owner], path, name).ok).toBe(true);
+      expect(checkZeroPolicyRefs([reader], path, name).ok).toBe(false);
+      expect(checkZeroPolicyRefs([reader, owner], path, name).ok).toBe(false);
+    }
+  });
+
+  it('keeps the bouncer provider keys rotatable through Secret CRUD after the owner stopped declaring them', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    for (const name of [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]) {
+      expect(reader.localOnlySecrets).toContain(name);
+      expect(owner.secrets).not.toContain(name);
+      expect(checkProductionWriteTarget([reader, owner], path, name)).toEqual({ ok: true });
+      expect(
+        checkProductionWriteTarget(policyIndex.forEnvironment('production'), path, name)
+      ).toEqual({ ok: true });
+      expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
+    }
+  });
+
+  it('refuses a literal overwrite of an overlap-reader local-only alias in the mapped folder', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    const key = 'BOUNCER_INFRA_AXIOM_TOKEN';
+    // The reader legitimately rotates the plain local-only key: no alias, no refusal.
+    expect(checkLiteralWriteTarget([reader, owner], path, key)).toEqual({ ok: true });
+    // Once the reader serves the name from an approved alias reference, a plain literal
+    // would silently change what the workload receives, so it must refuse even though the
+    // canonical owner declares neither the local-only key nor the alias.
+    const aliasedReader = {
+      ...reader,
+      aliases: { [key]: 'SHARED_AXIOM_KEY' },
+    };
+    expect(checkLiteralWriteTarget([aliasedReader, owner], path, key)).toEqual({
+      ok: false,
+      reason: 'invalid_reference_value',
+    });
+    expect(checkLiteralWriteTarget([owner], path, key)).toEqual({ ok: true });
+  });
+
+  it('refuses a write to an owner folder for keys declared only by a policy in another folder', () => {
+    const ownerPath = '/workloads/owner-app';
+    const otherPath = '/workloads/other-app';
+    const policies = loadPolicies({
+      'owner-app.yaml': `workload: owner-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+      'other-app.yaml': `workload: other-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets:
+  - FOREIGN_KEY
+  - FOREIGN_ALIAS
+environmentGrants:
+  production:
+    aliases:
+      FOREIGN_ALIAS: NEXTAUTH_SECRET
+`,
+    });
+    const owner = policies.get('production', 'owner-app');
+    const unrelated = policies.get('production', 'other-app');
+    if (owner === null || unrelated === null) {
+      throw new Error('missing synthetic production policies');
+    }
+    expect(bundleFolder(owner).path).toBe(ownerPath);
+    expect(bundleFolder(unrelated).path).toBe(otherPath);
+    for (const key of ['FOREIGN_KEY', 'FOREIGN_ALIAS']) {
+      expect(checkProductionWriteTarget([owner, unrelated], ownerPath, key)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([owner, unrelated], otherPath, key)).toEqual({ ok: true });
+    }
+  });
+
+  describe('grant presets', () => {
+    const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-private-drift.yaml'];
+
+    it.each(BOUNCER_FILES)(
+      '%s references the shared bouncer-infra-read preset without preset-owned fields',
+      file => {
+        const source = shippedPolicySources()[file];
+        if (source === undefined) throw new Error(`missing ${file}`);
+        const document = parseYaml(source) as {
+          dynamic: Array<Record<string, unknown>>;
+        };
+        const presets = grantPresets as Record<string, Record<string, Record<string, unknown>>>;
+        const presetGrants = presets['bouncer-infra-read'];
+        if (presetGrants === undefined) throw new Error('missing bouncer-infra-read preset');
+        expect(document.dynamic).toHaveLength(2);
+        for (const entry of document.dynamic) {
+          expect(entry.preset).toBe('bouncer-infra-read');
+          const kind = entry.grant;
+          if (typeof kind !== 'string') throw new Error(`${file}: missing grant kind`);
+          const fields = presetGrants[kind];
+          if (fields === undefined) throw new Error(`${file}: preset missing ${kind}`);
+          for (const field of Object.keys(fields)) {
+            expect(Object.hasOwn(entry, field), `${file}: ${kind} duplicates ${field}`).toBe(false);
+          }
+        }
+        expect(document.dynamic.map(entry => entry.permissionSet)).toEqual([
+          'bouncer-infra-read',
+          undefined,
+        ]);
+      }
+    );
+
+    it('expands presets in declaration order to match the compiled policy output', () => {
+      const parsed = parsePolicySources(shippedPolicySources());
+      const compiled = compiledPolicies as Record<string, unknown>;
+      for (const file of BOUNCER_FILES) {
+        expect(JSON.stringify(parsed[file])).toBe(JSON.stringify(compiled[file]));
+      }
+    });
+
+    it('expands preset fields as fresh clones', () => {
+      const source = shippedPolicySources()['ci-infra-bouncer-apply.yaml'];
+      if (source === undefined) throw new Error('missing ci-infra-bouncer-apply.yaml');
+      const first = parsePolicySources({ 'plan.yaml': source })['plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const second = parsePolicySources({ 'plan.yaml': source })['plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      expect(first.dynamic[0]?.permissionGroups).not.toBe(second.dynamic[0]?.permissionGroups);
+      expect(first.dynamic[1]?.repositories).not.toBe(second.dynamic[1]?.repositories);
+    });
+
+    it.each([
+      [
+        'non-string preset name',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: 7\n',
+        /preset must be a non-empty string/,
+      ],
+      [
+        'empty preset name',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: ""\n',
+        /preset must be a non-empty string/,
+      ],
+      [
+        'missing grant kind',
+        'workload: plan\ndynamic:\n  - preset: bouncer-infra-read\n',
+        /requires a grant kind/,
+      ],
+      [
+        'unknown preset',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: missing-preset\n',
+        /unknown grant preset missing-preset/,
+      ],
+      [
+        'grant kind not defined by the preset',
+        'workload: plan\ndynamic:\n  - grant: db-migration-lease\n    preset: bouncer-infra-read\n',
+        /does not define db-migration-lease/,
+      ],
+      [
+        'preset-owned field override',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: bouncer-infra-read\n    maxActive: 1\n',
+        /cannot be combined with maxActive/,
+      ],
+    ])('rejects a %s', (_, source, error) => {
+      expect(() => parsePolicySources({ 'plan.yaml': source })).toThrow(error);
+    });
+  });
+
+  it('runs the compiled policies script and resolves derived script tags into the generated outputs', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const result = runPolicyCompiler(root);
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const compiled = JSON.parse(readFileSync(compiledPath, 'utf8'));
+      expect(compiled).toEqual(compiledPolicies);
+      const plan = compiled['ci-deploy-bouncer-plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const deploy = compiled['ci-deploy-bouncer.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const grant = plan.dynamic[0];
+      if (grant === undefined) throw new Error('missing bouncer plan grant');
+      expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
+      expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
+      const workerSecretsRelative = 'packages/sts-contracts/src/worker-secrets.generated.ts';
+      expect(readFileSync(join(root, workerSecretsRelative), 'utf8')).toEqual(
+        readFileSync(join(repoRoot, workerSecretsRelative), 'utf8')
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without overwriting compiled output when scriptTagsFrom has an invalid owner', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const sentinel = '{"sentinel": true}\n';
+      writeFileSync(compiledPath, sentinel);
+      writeFileSync(
+        join(root, 'services/sts/policy/invalid-derived.yaml'),
+        'workload: invalid-derived\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: missing-owner\n'
+      );
+      const result = runPolicyCompiler(root);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'invalid-derived.yaml: scriptTagsFrom references missing owner workload missing-owner'
+      );
+      expect(readFileSync(compiledPath, 'utf8')).toBe(sentinel);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves reserved script tags only for their owning dedicated deploy workload', () => {
+    const sources = shippedPolicySources();
+    const documents = parsePolicySources(sources);
+    for (const workload of [
+      'ci-deploy-sts',
+      'ci-deploy-uts',
+      'ci-deploy-uts-feed',
+      'ci-deploy-audit-relay',
+      'ci-deploy-internal-read-proxy',
+      'ci-deploy-cloud-agent-next',
+    ]) {
+      const source = sources[`${workload}.yaml`];
+      if (source === undefined) throw new Error(`missing ${workload}.yaml`);
+      expect(source).toContain('scriptTags: reserved');
+      const document = documents[`${workload}.yaml`] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const resolved = document.dynamic[0]?.scriptTags as Record<string, string> | undefined;
+      const reserved = Object.entries(CLOUDFLARE_DEPLOY_PINS.reservedScriptTags).find(
+        ([, entry]) => entry.ownerWorkload === workload
+      );
+      if (reserved === undefined) throw new Error(`missing reserved tag for ${workload}`);
+      expect(resolved).toEqual({ [reserved[1].script]: reserved[0] });
+    }
+    const sts = documents['ci-deploy-sts.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    expect(sts.dynamic[0]?.scriptTags).toEqual({
+      sts: '1c85818c62ee49379f27b2592db9330a',
+    });
+    const rogueSource = sources['ci-deploy-sts.yaml']!.replace(
+      'workload: ci-deploy-sts',
+      'workload: rogue'
+    );
+    const rogue = parsePolicySources({ 'rogue.yaml': rogueSource });
+    expect(
+      (rogue['rogue.yaml'] as { dynamic: Array<Record<string, unknown>> }).dynamic[0]?.scriptTags
+    ).toBe('reserved');
+    expect(() => loadPolicies({ 'rogue.yaml': rogueSource })).toThrow();
   });
 
   it('derives the bouncer plan script tags from the deploy policy in place', () => {
@@ -200,6 +562,22 @@ describe('policy files', () => {
       },
     ],
     [
+      'array owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+      },
+    ],
+    [
+      'string owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n',
+      },
+    ],
+    [
       'combined scriptTags',
       {
         'plan.yaml': `${derivedPlan('owner')}    scriptTags:\n      bouncer: a\n`,
@@ -218,6 +596,29 @@ describe('policy files', () => {
     ],
   ])('rejects invalid scriptTagsFrom: %s', (_, sources) => {
     expect(() => parsePolicySources(sources)).toThrow();
+  });
+
+  it.each([
+    [
+      'array',
+      'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+    ],
+    ['string', 'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n'],
+  ])('rejects non-object owner scriptTags (%s) with a scriptTags error', (_, owner) => {
+    expect(() =>
+      parsePolicySources({ 'plan.yaml': derivedPlan('owner'), 'owner.yaml': owner })
+    ).toThrow(/has no valid scriptTags/);
+  });
+
+  it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {
+    const sources = {
+      'owner.yaml': `workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n`,
+      'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+      'plan.yaml': derivedPlan('middle'),
+    };
+    expect(() => parsePolicySources(sources)).toThrow(
+      /scriptTagsFrom cannot chain through derived workload middle/
+    );
   });
 
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
@@ -560,7 +961,7 @@ describe('policy files', () => {
     }
   });
 
-  it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
+  it('keeps the publisher cloud checks token separate from the three PR grants', () => {
     const policies = loadPolicies(shippedPolicySources());
     const policy = policies.get('production', 'kwf-publisher');
     if (policy === null) throw new Error('kwf-publisher: missing production policy');
@@ -578,8 +979,8 @@ describe('policy files', () => {
       'Kilo-Org/cloud': true,
       'Kilo-Org/bouncer': true,
     };
-    expect(githubAppTokenGrants(policy)).toEqual(
-      ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+    expect(githubAppTokenGrants(policy)).toEqual([
+      ...['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
         grant: 'github-app-token',
         installation: 'kwf-publisher',
         repositories: [repository],
@@ -587,8 +988,15 @@ describe('policy files', () => {
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
         maxPerHour: 240,
-      }))
-    );
+      })),
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-publisher',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { checks: 'write' },
+        maxPerHour: 240,
+      },
+    ]);
   });
 
   it.each([
@@ -643,7 +1051,7 @@ describe('policy files', () => {
           environments: ['production'],
           identity: `gcp-oidc|${KWF_EMAIL}|${KWF_SUBJECT}`,
           audiences: ['uts'],
-          scopes: ['uts:token-exchange'],
+          scopes: ['uts:grants.live.read'],
           secrets: KWF_SECRETS,
         },
       ]);
@@ -970,6 +1378,40 @@ describe('lazy policy index', () => {
     expect(await mintPolicyIdentityDigest(unprotected)).not.toBe(
       await mintPolicyIdentityDigest(protectedPolicy)
     );
+  });
+
+  it('pins runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+    const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
+      .all()
+      .find(policy => policy.identity.kind === 'github-oidc');
+    if (base === undefined || base.identity.kind !== 'github-oidc') {
+      throw new Error('missing github-oidc fixture policy');
+    }
+    const withRunners = (
+      runnerEnvironments: Array<'github-hosted' | 'self-hosted'> | undefined
+    ) => ({
+      ...base,
+      identity: { ...base.identity, runnerEnvironments },
+    });
+    const absent = withRunners(undefined);
+    const githubHosted = withRunners(['github-hosted']);
+    const selfHosted = withRunners(['self-hosted']);
+    const both = withRunners(['github-hosted', 'self-hosted']);
+
+    const stable = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(policyIdentityDigest)
+    );
+    expect(new Set(stable)).toEqual(new Set([stable[0]]));
+
+    const minted = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(mintPolicyIdentityDigest)
+    );
+    expect(new Set(minted).size).toBe(4);
+
+    const reversedInput: Array<'github-hosted' | 'self-hosted'> = ['self-hosted', 'github-hosted'];
+    const reversedPolicy = withRunners(reversedInput);
+    expect(await mintPolicyIdentityDigest(reversedPolicy)).toBe(minted[3]);
+    expect(reversedInput).toEqual(['self-hosted', 'github-hosted']);
   });
 
   it('matches the eager index for every workload, environment and issuer', async () => {

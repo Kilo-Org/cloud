@@ -1,3 +1,4 @@
+// @jest-needs-db
 import Stripe from 'stripe';
 import { randomUUID } from 'crypto';
 
@@ -12,6 +13,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
       retrieve: jest.fn(),
       list: jest.fn(),
       pay: jest.fn(),
+    },
+    subscriptionSchedules: {
+      retrieve: jest.fn(),
     },
   };
   return { client, getStripeClient: async () => client };
@@ -41,6 +45,7 @@ const mockSubscriptionsRetrieve = client.subscriptions.retrieve as jest.Mock;
 const mockSubscriptionsUpdate = client.subscriptions.update as jest.Mock;
 const mockInvoicesList = client.invoices.list as jest.Mock;
 const mockInvoicesPay = client.invoices.pay as jest.Mock;
+const mockSubscriptionSchedulesRetrieve = client.subscriptionSchedules.retrieve as jest.Mock;
 const mockHandleOrganizationKiloPassInvoicePaid =
   handleOrganizationKiloPassInvoicePaid as jest.Mock;
 const mockHandleSubscriptionEvent = jest.requireMock<{
@@ -64,6 +69,46 @@ describe('handleUpdateSeatCount with 3DS', () => {
 
   afterEach(() => {
     KNOWN_SEAT_PRICE_IDS.delete('price_test_seat');
+  });
+
+  it('uses a prefetched subscription without re-fetching it or its attached schedule', async () => {
+    const prefetchedSubscription = {
+      id: mockSubscriptionId,
+      status: 'active',
+      schedule: { id: 'sub_sched_test', status: 'active', metadata: {} },
+      items: {
+        data: [{ id: mockItemId, quantity: 5, price: { id: 'price_test_seat' } }],
+      },
+      latest_invoice: 'inv_test_789',
+    };
+
+    mockSubscriptionsUpdate.mockResolvedValue({
+      ...prefetchedSubscription,
+      items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
+      latest_invoice: {
+        id: 'inv_test_789',
+        status: 'paid',
+        amount_paid: 1000,
+        parent: { subscription_details: { subscription: mockSubscriptionId } },
+        lines: { data: [] },
+      },
+    });
+
+    const result = await handleUpdateSeatCount(
+      mockSubscriptionId,
+      10,
+      5,
+      {},
+      undefined,
+      prefetchedSubscription as Stripe.Subscription
+    );
+
+    expect(result).toEqual({
+      success: true,
+      message: 'Subscription updated to 10 seats successfully.',
+    });
+    expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+    expect(mockSubscriptionSchedulesRetrieve).not.toHaveBeenCalled();
   });
 
   it('returns success when seat update completes without 3DS', async () => {

@@ -1,11 +1,13 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fixtureRuntime } from '../test/runtime-installer/fixtures.js';
 import {
   localDirectoryArtifactStore,
+  main,
   publishRuntimeRelease,
   scanTar,
   sha256,
@@ -117,6 +119,53 @@ describe('runtime packaging and publication', () => {
   });
 });
 
+it('rejects a mismatched RUNTIME_SOURCE_SHA before publishing', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-publish-mismatch-'));
+  try {
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Error('git failed: ' + result.stderr);
+      return result.stdout.trim();
+    };
+    git('init', '-q');
+    const runtimeFile = path.join(root, 'services/cloud-agent-next/wrapper/src/probe.ts');
+    await fs.mkdir(path.dirname(runtimeFile), { recursive: true });
+    await fs.writeFile(runtimeFile, 'export const value = 1;\n');
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'runtime v1'
+    );
+    const olderRuntime = git('rev-parse', 'HEAD');
+    await fs.writeFile(runtimeFile, 'export const value = 2;\n');
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'runtime v2'
+    );
+    const source = git('rev-parse', 'HEAD');
+    vi.stubEnv('RUNTIME_SOURCE_SHA', olderRuntime);
+    await expect(main(['--source-sha', source, '--bucket', 'runtime-test'], root)).rejects.toThrow(
+      'Runtime inputs differ'
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('reads byte-counted PAX records after non-ASCII metadata', () => {
   function record(key: string, value: string) {
     const tail = ` ${key}=${value}\n`;
@@ -150,4 +199,25 @@ it('rejects tar field overflow instead of truncating names or numbers', () => {
   expect(() =>
     writeTarEntries([{ path: 'file', mode: Number.MAX_SAFE_INTEGER, bytes: Buffer.from('x') }])
   ).toThrow('numeric');
+});
+
+describe('local runtime bundle publication flags', () => {
+  it.each([
+    [['--local', '--bundle', '/tmp/out'], '--bundle requires an explicit --sandbox-revision'],
+    [
+      ['--out', '/tmp/out', '--bundle', '/tmp/bundle', '--sandbox-revision', 'rev'],
+      '--bundle is supported only with --local',
+    ],
+    [['--local', '--sandbox-revision', 'rev'], '--sandbox-revision requires --bundle'],
+    [
+      ['--out', '/tmp/out', '--state-root', '/tmp/state'],
+      '--state-root is supported only with --local',
+    ],
+    [
+      ['--local', '--bundle', '/tmp/bundle', '--sandbox-revision', '../client'],
+      'sandbox revision must be a safe identifier',
+    ],
+  ])('rejects invalid options before building: %j', async (args, message) => {
+    await expect(main(args)).rejects.toThrow(message);
+  });
 });

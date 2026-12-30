@@ -28,7 +28,7 @@ export const RATE_LIMIT_BLOCK_REQUESTS = rateLimitPolicyTable.blockRequests;
 export const RATE_LIMIT_MESSAGE = 'Too many requests; retry later';
 export const RATE_LIMIT_RETRY_AFTER = RETRY_AFTER.rate_limited;
 
-type LimiterFailureKind =
+export type LimiterFailureKind =
   | 'timeout'
   | 'error'
   | 'malformed_outcome'
@@ -37,7 +37,7 @@ type LimiterFailureKind =
 
 const LIMITER_TIMEOUT = new Error('Rate limiter timed out');
 
-function limiterFailure(kind: LimiterFailureKind): void {
+export function limiterFailure(kind: LimiterFailureKind): void {
   console.warn({ event: 'session_sync_rate_limiter_failure', kind });
 }
 

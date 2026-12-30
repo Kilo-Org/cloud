@@ -74,6 +74,8 @@ function columnsFor(scope: RequestLogsScope) {
 
 const FILTER_DEBOUNCE_MS = 300;
 
+const REQUEST_LOGS_STALE_TIME_MS = 60_000;
+
 const AUTO_MODEL_OPTIONS = [
   {
     value: AUTO_ROUTER_MODEL_IDS.efficient,
@@ -188,11 +190,21 @@ function ModelPrefixFilter({
   onChange: (modelPrefix: string) => void;
 }) {
   const [value, setValue] = useState(modelPrefix);
+  const committedModelPrefixRef = useRef(modelPrefix);
   const debouncedValue = useDebouncedValue(value.trim(), FILTER_DEBOUNCE_MS);
 
   useEffect(() => {
-    if (debouncedValue !== modelPrefix) onChange(debouncedValue);
-  }, [debouncedValue, modelPrefix, onChange]);
+    if (debouncedValue !== value.trim()) return;
+    if (debouncedValue === committedModelPrefixRef.current) return;
+    committedModelPrefixRef.current = debouncedValue;
+    onChange(debouncedValue);
+  }, [debouncedValue, value, onChange]);
+
+  useEffect(() => {
+    if (modelPrefix === committedModelPrefixRef.current) return;
+    committedModelPrefixRef.current = modelPrefix;
+    setValue(modelPrefix);
+  }, [modelPrefix]);
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -285,10 +297,12 @@ function RequestsTab({
       userId: filters.userId ?? undefined,
       ...listFilters,
     }),
+    staleTime: REQUEST_LOGS_STALE_TIME_MS,
     enabled: enabled && scope.kind === 'organization',
   });
   const personalLogsQuery = useQuery({
     ...trpc.requestLogs.list.queryOptions(listFilters),
+    staleTime: REQUEST_LOGS_STALE_TIME_MS,
     enabled: enabled && scope.kind === 'personal',
   });
   const logsQuery = scope.kind === 'organization' ? organizationLogsQuery : personalLogsQuery;
@@ -475,6 +489,22 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
   const enkryptEnabled = scope.kind === 'organization' && scope.enkryptEnabled;
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'enkrypt' && enkryptEnabled ? 'enkrypt' : 'requests';
+  const initialVisitedTabs = (key: string) => ({
+    scopeKey: key,
+    requests: activeTab === 'requests',
+    enkrypt: activeTab === 'enkrypt',
+  });
+  const [visitedTabsState, setVisitedTabsState] = useState(() => initialVisitedTabs(scopeKey));
+  const visitedTabs =
+    visitedTabsState.scopeKey === scopeKey ? visitedTabsState : initialVisitedTabs(scopeKey);
+  useEffect(() => {
+    setVisitedTabsState(current => {
+      const base = current.scopeKey === scopeKey ? current : initialVisitedTabs(scopeKey);
+      return base[activeTab] ? base : { ...base, [activeTab]: true };
+    });
+  }, [activeTab, scopeKey]);
+  const showRequestsTab = activeTab === 'requests' || visitedTabs.requests;
+  const showEnkryptTab = enkryptEnabled && (activeTab === 'enkrypt' || visitedTabs.enkrypt);
   const filters: RequestFilters = {
     startTime: parseStartParam(searchParams.get('start')),
     userId: searchParams.get('user') || null,
@@ -526,10 +556,25 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
             <TabsTrigger value="requests">Requests</TabsTrigger>
             {enkryptEnabled && <TabsTrigger value="enkrypt">Enkrypt</TabsTrigger>}
           </TabsList>
-          <TabsContent value="requests">{requestsTab}</TabsContent>
-          {enkryptEnabled && (
-            <TabsContent value="enkrypt">
+          {showRequestsTab && (
+            <TabsContent
+              value="requests"
+              forceMount
+              hidden={activeTab !== 'requests'}
+              data-state={activeTab === 'requests' ? 'active' : 'inactive'}
+            >
+              {requestsTab}
+            </TabsContent>
+          )}
+          {showEnkryptTab && (
+            <TabsContent
+              value="enkrypt"
+              forceMount
+              hidden={activeTab !== 'enkrypt'}
+              data-state={activeTab === 'enkrypt' ? 'active' : 'inactive'}
+            >
               <EnkryptUsageTab
+                key={scopeKey}
                 organizationId={scope.organizationId}
                 filters={parseEnkryptFilters(searchParams)}
                 onFiltersChange={replaceParams}

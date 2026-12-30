@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- one form: the wrapper that owns the durable draft, the loading shape it gates a create on, and the body that seeds from it */
+import { useQueryClient } from '@tanstack/react-query';
 import { type Href, useNavigation, useRouter } from 'expo-router';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,7 @@ import { SearchField } from '@/components/ui/search-field';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useFormFieldScroll } from '@/lib/hooks/use-form-field-scroll';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import {
   type OrgGroup,
   useOrgGroupMemberSearch,
@@ -41,11 +43,15 @@ import { usePopOnce } from '@/lib/navigation/pop-once';
 import { armLeaveSettle } from '@/lib/navigation/leave-settle';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { dedupeById } from '@/lib/query/dedupe-by-id';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { orgGroupFormDraftKey } from '@/lib/persist/drafts';
 import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft';
 
 const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups' as const;
 const GROUP_FORM_PATH = '/(app)/(tabs)/(3_profile)/organization/group-form' as const;
+
+/** The member picker's paged search prefix. */
+const ORG_GROUP_MEMBER_SEARCH_QUERY_KEY = [['organizations', 'groups', 'searchMembers']] as const;
 
 /**
  * The route name the Groups list registers in the profile tab's Stack. Expo
@@ -206,10 +212,18 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const guard = useMetadataLeaveGuard({ enabled: true, saving: busy, onDiscard: draft.clear });
   const handleDirtyChange = guard.handleDirtyChange;
   const { confirm, dialog } = useConfirmDialog();
+  const queryClient = useQueryClient();
   const memberSearch = useOrgGroupMemberSearch({
     organizationId,
     query: searchQuery,
     enabled: group !== undefined,
+  });
+  // The profile layout excludes the paged member search from its prefix refresh
+  // so a foreground regain does not refetch every retained page; reconcile page
+  // one here instead, keeping the layout's recovery scope.
+  useRouteForegroundRefresh([ORG_GROUP_MEMBER_SEARCH_QUERY_KEY], {
+    recoveryScope: false,
+    onRefresh: () => reconcileFirstPage(queryClient, ORG_GROUP_MEMBER_SEARCH_QUERY_KEY),
   });
 
   const syncDirty = useCallback(

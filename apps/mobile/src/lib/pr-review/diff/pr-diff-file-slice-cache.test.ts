@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearDiffFileSliceCache,
@@ -172,6 +172,77 @@ describe('diff file slice cache', () => {
     clearDiffFileSliceCache();
     expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 0, items: 0 });
   });
+
+  it('reuses collapsed slices across view-mode and source changes', () => {
+    const file = makeFile('a.ts');
+    const now = 1_000_000;
+    const buildCount = { count: 0 };
+    const first = getOrBuildDiffFileSlice({
+      file,
+      expanded: false,
+      viewMode: 'unified',
+      source: { kind: 'session' },
+      now,
+      build: () => {
+        buildCount.count += 1;
+        return [headerItem(file)];
+      },
+    });
+    const second = getOrBuildDiffFileSlice({
+      file,
+      expanded: false,
+      viewMode: 'side-by-side',
+      source: {
+        kind: 'pr',
+        owner: 'owner',
+        repo: 'repo',
+        number: 2,
+        headSha: 'def',
+        expandedContext: { 'a.ts': {} },
+      },
+      now: now + 1,
+      build: () => {
+        buildCount.count += 1;
+        return [headerItem(file)];
+      },
+    });
+    expect(second).toBe(first);
+    expect(buildCount.count).toBe(1);
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+  });
+
+  it('serves repeated hits without rebuilding or retaining extra entries', () => {
+    const file = makeFile('a.ts');
+    const now = 1_000_000;
+    const buildCount = { count: 0 };
+    const first = cachedSlice({ file, now, buildCount });
+    for (let index = 0; index < 1_000; index += 1) {
+      expect(cachedSlice({ file, now: now + index, buildCount })).toBe(first);
+    }
+    expect(buildCount.count).toBe(1);
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+  });
+
+  it('refreshes recency on cache hits without mutating the cache Map', () => {
+    const file = makeFile('a.ts');
+    const now = 1_000_000;
+    const buildCount = { count: 0 };
+    const first = cachedSlice({ file, now, buildCount });
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    const deleteSpy = vi.spyOn(Map.prototype, 'delete');
+    let second: readonly ListItem[] | undefined = undefined;
+    let mapWrites = -1;
+    try {
+      second = cachedSlice({ file, now, buildCount });
+      mapWrites = setSpy.mock.calls.length + deleteSpy.mock.calls.length;
+    } finally {
+      setSpy.mockRestore();
+      deleteSpy.mockRestore();
+    }
+    expect(second).toBe(first);
+    expect(buildCount.count).toBe(1);
+    expect(mapWrites).toBe(0);
+  });
 });
 
 const singleHunkPatch = [
@@ -261,6 +332,12 @@ describe('buildItems slice cache invalidation', () => {
     expect(itemFor(nextHead, i => i.kind === 'file-header' && i.file === a)).not.toBe(firstHeader);
     const otherOwner = buildItems(buildArgs({ files: [a], expanded, owner: 'other' }));
     expect(itemFor(otherOwner, i => i.kind === 'file-header' && i.file === a)).not.toBe(
+      firstHeader
+    );
+    const otherRepo = buildItems(buildArgs({ files: [a], expanded, repo: 'other' }));
+    expect(itemFor(otherRepo, i => i.kind === 'file-header' && i.file === a)).not.toBe(firstHeader);
+    const otherNumber = buildItems(buildArgs({ files: [a], expanded, number: 2 }));
+    expect(itemFor(otherNumber, i => i.kind === 'file-header' && i.file === a)).not.toBe(
       firstHeader
     );
     const replaced = patchFile('a.ts');

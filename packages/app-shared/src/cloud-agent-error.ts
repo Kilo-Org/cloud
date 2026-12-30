@@ -155,6 +155,12 @@ export const RETRYABLE_WRAPPER_MESSAGES = [
 ] as const;
 
 /**
+ * The Worker's client error code for a retryable outage of Kilo's own AWS setup path.
+ * Web retry classification and the Worker setup routes share this code.
+ */
+export const AWS_SETUP_UNAVAILABLE_CODE = 'byoc_aws_setup_unavailable';
+
+/**
  * The Worker's client error code for a management call whose target is the
  * invoking workspace session. A workspace manages its direct children only, so
  * the Worker refuses its own session by design. The code separates that

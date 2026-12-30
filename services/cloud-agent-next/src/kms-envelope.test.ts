@@ -127,6 +127,23 @@ describe('openStoredEnvelope', () => {
     expect(readKey).not.toHaveBeenCalled();
   });
 
+  it('refuses a legacy production byoc-credentials snapshot even if the KMS binding is missing', async () => {
+    const readKey = vi.fn(() => rsa.privateKey);
+    const env = {
+      ENVIRONMENT: 'production',
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    };
+    await expect(
+      openStoredEnvelope(
+        encryptWithPublicKey('legacy-snapshot-value', rsa.publicKey),
+        cloudAgentEnvelopeKeys(env, 'byoc-credentials')
+      )
+    ).rejects.toBeInstanceOf(EncryptionFormatError);
+    expect(readKey).not.toHaveBeenCalled();
+  });
+
   it('refuses a KMS envelope carried under another row AAD', async () => {
     const kms = fakeKmsBinding();
     const envelope = await kms.seal('cloud-agent-env', 'kms-value', aad);

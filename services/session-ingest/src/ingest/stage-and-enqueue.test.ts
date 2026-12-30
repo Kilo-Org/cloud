@@ -63,6 +63,39 @@ describe('toRpcBody', () => {
 });
 
 describe('stageAndEnqueue', () => {
+  it('carries a validated trace carrier onto the queued message', async () => {
+    const stageR2Object = vi.fn(async () => true);
+    const send = vi.fn(async (_message: unknown) => undefined);
+    const env = { ...makeEnv(), INGEST_QUEUE: { send } } as unknown as Env;
+    vi.mocked(getSessionIngestDO).mockReturnValue({ stageR2Object } as never);
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    const accepted = await stageAndEnqueue(
+      env,
+      { ...params, trace_context: { traceparent, tracestate: 'kilo=test' } },
+      encoder.encode('{"data":[]}')
+    );
+
+    expect(accepted).toBe(true);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trace_context: { traceparent, tracestate: 'kilo=test' },
+      })
+    );
+  });
+
+  it('keeps the untraced wire shape unchanged', async () => {
+    const stageR2Object = vi.fn(async () => true);
+    const send = vi.fn(async (_message: unknown) => undefined);
+    const env = { ...makeEnv(), INGEST_QUEUE: { send } } as unknown as Env;
+    vi.mocked(getSessionIngestDO).mockReturnValue({ stageR2Object } as never);
+
+    const accepted = await stageAndEnqueue(env, params, encoder.encode('{"data":[]}'));
+
+    expect(accepted).toBe(true);
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty('trace_context');
+  });
+
   it('transfers a measured streamed body to the DO by value and enqueues the key', async () => {
     const stageR2Object = vi.fn(async (_params: { key: string }, _body: Uint8Array) => true);
     vi.mocked(getSessionIngestDO).mockReturnValue({ stageR2Object } as never);

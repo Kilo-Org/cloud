@@ -8,6 +8,7 @@ import {
   microdollar_usage_metadata,
 } from '@kilocode/db/schema';
 import { admitOperation, type LedgerDatabase } from '@kilocode/db/operation-ledger';
+import { workGrantRuntimeKeys } from '@kilocode/db/unattended-work-grants';
 import {
   publishWorkGrantRetirements,
   reconcileWorkGrants,
@@ -33,6 +34,7 @@ import {
   getTableColumns,
   type SQL,
 } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type {
   CodeReviewThreadResolutionBinding,
@@ -925,6 +927,89 @@ export async function getLatestCodeReviewAttempt(
     captureException(error, {
       tags: { operation: 'getLatestCodeReviewAttempt' },
       extra: { codeReviewId },
+    });
+    throw error;
+  }
+}
+
+const callbackProofAttempt = alias(cloud_agent_code_review_attempts, 'proof_attempt');
+const callbackLatestAttempt = alias(cloud_agent_code_review_attempts, 'latest_attempt');
+
+export type CodeReviewCallbackContext = {
+  review: CloudAgentCodeReview;
+  proofAttempt: CloudAgentCodeReviewAttempt;
+  latestAttempt: CloudAgentCodeReviewAttempt;
+};
+
+/**
+ * Single-query read for STS code-review callback authorization. Anchors on the
+ * proof attempt (so a missing or foreign attempt returns null without touching
+ * the review), joins the review without its heavy JSONB columns, and left-joins
+ * only a strictly newer attempt so a non-stale callback reuses the proof row.
+ */
+export async function getCodeReviewCallbackContext(
+  reviewId: string,
+  attemptId: string
+): Promise<CodeReviewCallbackContext | null> {
+  try {
+    // Match `getCodeReviewById`: heavy JSONB columns stay off the wire and are
+    // returned as null instead of being fetched and deserialized.
+    const {
+      council_result: _councilResult,
+      repository_review_instructions_imports: _repositoryReviewInstructionsImports,
+      ...reviewColumns
+    } = getTableColumns(cloud_agent_code_reviews);
+
+    const [row] = await db
+      .select({
+        review: reviewColumns,
+        proofAttempt: getTableColumns(callbackProofAttempt),
+        latestAttempt: getTableColumns(callbackLatestAttempt),
+      })
+      .from(callbackProofAttempt)
+      .innerJoin(
+        cloud_agent_code_reviews,
+        eq(cloud_agent_code_reviews.id, callbackProofAttempt.code_review_id)
+      )
+      .leftJoin(
+        callbackLatestAttempt,
+        and(
+          eq(callbackLatestAttempt.code_review_id, callbackProofAttempt.code_review_id),
+          sql`${callbackLatestAttempt.attempt_number} = (
+            SELECT candidate.attempt_number
+            FROM cloud_agent_code_review_attempts AS candidate
+            WHERE candidate.code_review_id = ${callbackProofAttempt.code_review_id}
+              AND candidate.attempt_number > ${callbackProofAttempt.attempt_number}
+            ORDER BY candidate.attempt_number DESC
+            LIMIT 1
+          )`
+        )
+      )
+      .where(
+        and(
+          eq(callbackProofAttempt.code_review_id, reviewId),
+          eq(callbackProofAttempt.id, attemptId)
+        )
+      )
+      .limit(1);
+
+    if (!row) return null;
+
+    const review: CloudAgentCodeReview = {
+      ...row.review,
+      council_result: null,
+      repository_review_instructions_imports: null,
+    };
+    const proofAttempt = row.proofAttempt as CloudAgentCodeReviewAttempt;
+    const latestAttempt = row.latestAttempt?.id
+      ? (row.latestAttempt as CloudAgentCodeReviewAttempt)
+      : proofAttempt;
+
+    return { review, proofAttempt, latestAttempt };
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'getCodeReviewCallbackContext' },
+      extra: { reviewId, attemptId },
     });
     throw error;
   }
@@ -3835,7 +3920,7 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
           )
         )
         .returning({ id: agent_configs.id, state: agent_configs.runtime_state });
-      const retirements = config?.state?.uts_work_grants
+      const retirements = config?.state?.[workGrantRuntimeKeys.active]
         ? await reconcileWorkGrants(tx, config.id, 'review-installation:', [])
         : [];
       const cancelled = await cancelActiveCodeReviewsForIntegrationWithDatabase(

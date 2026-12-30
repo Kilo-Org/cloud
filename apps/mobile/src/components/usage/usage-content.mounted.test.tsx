@@ -23,6 +23,8 @@ const usage = vi.hoisted(() => {
     inputTokens: number;
     outputTokens: number;
     costPerRequest: number;
+    distinctUsers: number;
+    distinctBots: number;
   };
   const summary: Summary = {
     costMicrodollars: 5_000_000,
@@ -31,6 +33,8 @@ const usage = vi.hoisted(() => {
     inputTokens: 2000,
     outputTokens: 400,
     costPerRequest: 2500,
+    distinctUsers: 7,
+    distinctBots: 0,
   };
   return {
     summary: summary as Summary | undefined,
@@ -109,6 +113,8 @@ afterEach(() => {
     inputTokens: 2000,
     outputTokens: 400,
     costPerRequest: 2500,
+    distinctUsers: 7,
+    distinctBots: 0,
   };
   usage.models = [];
   usage.features = [];
@@ -207,6 +213,158 @@ describe('Usage totals grid accessibility', () => {
     const text = renderer.root.findAllByType('Text').map(node => node.props.children);
     expect(text).not.toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
     unmount();
+  });
+});
+
+const SUMMARY_BASE = {
+  costMicrodollars: 5_000_000,
+  requestCount: 12,
+  totalTokens: 2400,
+  inputTokens: 2000,
+  outputTokens: 400,
+  costPerRequest: 2500,
+};
+
+function accessibleTileLabels(
+  renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer']
+) {
+  return renderer.root
+    .findAll(node => Object.is(node.type, 'View') && node.props.accessible === true)
+    .map(node => node.props.accessibilityLabel);
+}
+
+describe('UsageContent summary grid', () => {
+  it('keeps four tiles for personal and org-self scopes', async () => {
+    usage.summary = { ...SUMMARY_BASE, distinctUsers: 8, distinctBots: 2 };
+    for (const scope of [
+      { kind: 'personal' as const },
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: false },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- each scope mounts once to check the four-tile gate
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope })
+      );
+      const labels = accessibleTileLabels(renderer);
+      expect(labels).toHaveLength(4);
+      expect(labels.join('|')).not.toContain('Active users');
+      unmount();
+    }
+  });
+
+  it('adds an accessible Active users tile for single org-wide and all-organizations scopes', async () => {
+    usage.summary = { ...SUMMARY_BASE, distinctUsers: 7, distinctBots: 0 };
+    for (const scope of [
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: true },
+      { kind: 'all-organizations' as const, organizationIds: ['org-1', 'org-child-1'] },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- each scope mounts once to check the five-tile gate
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope })
+      );
+      const tiles = renderer.root
+        .findAllByType('View')
+        .filter(node => node.props.accessible === true);
+      expect(tiles.map(tile => tile.props.accessibilityLabel)).toEqual([
+        'Cost, \u2066$5\u2069',
+        'Requests, 12',
+        `Tokens, compact:2400, ${DETAIL}`,
+        'Avg cost / req, \u2066$0.0025\u2069',
+        'Active users, 7',
+      ]);
+      const activeTile = tiles[4];
+      expect(activeTile).toBeDefined();
+      if (!activeTile) {
+        throw new Error('expected the active tile');
+      }
+      expect(activeTile.findAllByType('Text')).toHaveLength(2);
+      for (const line of activeTile.findAllByType('Text')) {
+        expect(line.props.accessible).toBe(false);
+        expect(line.props.importantForAccessibility).toBe('no');
+      }
+      // The detail row keeps its two-line floor even when the org has no bots.
+      const floors = activeTile
+        .findAllByType('View')
+        .filter(node => node.props.className === 'min-h-8');
+      expect(floors).toHaveLength(1);
+      unmount();
+    }
+  });
+
+  it('names mixed humans and bots separately and counts only bots as Active bots', async () => {
+    const cases = [
+      { distinctUsers: 16, distinctBots: 2, label: 'Active users, 14, + 2 bots' },
+      { distinctUsers: 5, distinctBots: 1, label: 'Active users, 4, + 1 bot' },
+      { distinctUsers: 2, distinctBots: 2, label: 'Active bots, 2' },
+    ];
+    for (const testCase of cases) {
+      usage.summary = {
+        ...SUMMARY_BASE,
+        distinctUsers: testCase.distinctUsers,
+        distinctBots: testCase.distinctBots,
+      };
+      // eslint-disable-next-line no-await-in-loop -- each case mounts once to check one active-user copy form
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, {
+          scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+        })
+      );
+      const labels = accessibleTileLabels(renderer);
+      expect(labels).toHaveLength(5);
+      expect(labels[4]).toBe(testCase.label);
+      unmount();
+    }
+  });
+
+  it('renders matching four-card and five-card loading skeletons', async () => {
+    usage.summary = undefined;
+    const isCardTile = (node: { props: { className?: unknown } }) =>
+      typeof node.props.className === 'string' &&
+      node.props.className.includes('rounded-xl bg-secondary');
+
+    const personal = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    expect(personal.renderer.root.findAll(isCardTile)).toHaveLength(5);
+    expect(personal.renderer.root.findAllByType('Skeleton')).toHaveLength(10);
+    personal.unmount();
+
+    const orgWide = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      })
+    );
+    const orgCards = orgWide.renderer.root.findAll(isCardTile);
+    expect(orgCards).toHaveLength(6);
+    expect(orgWide.renderer.root.findAllByType('Skeleton')).toHaveLength(13);
+
+    // Every summary placeholder bar takes the loaded line box (h-8 figure, h-4
+    // caption), and the active-users card reserves its detail floor just like
+    // the loaded tile does.
+    const summaryCards = orgCards.filter(
+      card =>
+        !card.findAllByType('Skeleton').some(node => String(node.props.className).includes('h-32'))
+    );
+    expect(summaryCards).toHaveLength(5);
+    const barClasses = summaryCards.flatMap(card =>
+      card.findAllByType('Skeleton').map(node => String(node.props.className))
+    );
+    expect(barClasses).toHaveLength(12);
+    for (const className of barClasses) {
+      expect(className).toMatch(/\bh-(8|4)\b/);
+    }
+    for (const card of summaryCards) {
+      const bars = card.findAllByType('Skeleton').map(node => String(node.props.className));
+      expect(bars[0]).toContain('h-8');
+      expect(bars[1]).toContain('h-4');
+      for (const bar of bars.slice(2)) {
+        expect(bar).toContain('h-4');
+      }
+    }
+    const detailFloors = summaryCards.map(
+      card => card.findAllByType('View').filter(node => node.props.className === 'min-h-8').length
+    );
+    expect(detailFloors).toEqual([0, 0, 1, 0, 1]);
+    orgWide.unmount();
   });
 });
 

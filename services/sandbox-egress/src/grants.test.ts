@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import {
+  compileEgressPolicy,
+  connectionInvalidated,
+  intercepted,
+  permitted,
+  secretHost,
+  type EgressPolicy,
+} from './egress-lease.js';
 import { createGrantRegistry } from './grants.js';
 
 const grant = (overrides: Partial<AwsStackProxyGrant> = {}): AwsStackProxyGrant => ({
@@ -189,6 +197,162 @@ describe('stack proxy grants by source address', () => {
   });
 });
 
+describe('compiled egress policy host sets', () => {
+  const policy: EgressPolicy = {
+    sandboxId: 'sbx_test',
+    allocationId: '11111111-1111-4111-8111-111111111111',
+    allocationRef: 'allocation-1',
+    allowlist: ['example.com'],
+    audit: true,
+    interceptedHosts: ['github.com'],
+    networkSecretHosts: ['secret.example.com'],
+  };
+  function throwingList(values: string[]) {
+    const list = [...values];
+    Object.defineProperty(list, 'includes', {
+      value: () => {
+        throw new Error('linear host scan');
+      },
+    });
+    return list;
+  }
+
+  it('compiles registry grants into Sets and looks up without Array.includes', async () => {
+    const { grants } = registry();
+    grants.replace(
+      [
+        grant({
+          allowlist: throwingList(['example.com']),
+          interceptedHosts: throwingList(['github.com']),
+          networkSecretHosts: throwingList(['secret.example.com']),
+        }),
+      ],
+      30_000
+    );
+    const live = grants.lookup('10.0.1.20');
+    expect(live).toBeDefined();
+    if (!live) return;
+    expect(permitted(live, 'example.com')).toBe(true);
+    expect(permitted(live, 'example.net')).toBe(false);
+    expect(intercepted(live, 'github.com')).toBe(true);
+    expect(intercepted(live, 'example.com')).toBe(false);
+    expect(secretHost(live, 'secret.example.com')).toBe(true);
+    expect(secretHost(live, 'example.com')).toBe(false);
+    grants.close();
+  });
+
+  it('falls back to exact array lookups for uncompiled plain policies', () => {
+    const plain = { ...policy };
+    expect(permitted(plain, 'example.com')).toBe(true);
+    expect(permitted(plain, 'example.net')).toBe(false);
+    expect(intercepted(plain, 'github.com')).toBe(true);
+    expect(secretHost(plain, 'secret.example.com')).toBe(true);
+    expect(secretHost({}, 'secret.example.com')).toBe(false);
+  });
+
+  it('fails closed on non-canonical or malformed hostnames', () => {
+    const compiled = compileEgressPolicy({ ...policy });
+    const plain = { ...policy };
+    for (const invalid of [
+      '',
+      'Example.com',
+      'example.com.',
+      'https://example.com',
+      'example.com/path',
+      '*.example.com',
+      '127.0.0.1',
+      'example.123',
+      'example..com',
+      '-example.com',
+      'example-.com',
+    ]) {
+      expect(permitted(compiled, invalid)).toBe(false);
+      expect(permitted(plain, invalid)).toBe(false);
+      expect(intercepted(compiled, invalid)).toBe(false);
+      expect(intercepted(plain, invalid)).toBe(false);
+      expect(secretHost(compiled, invalid)).toBe(false);
+      expect(secretHost(plain, invalid)).toBe(false);
+    }
+    expect(permitted(compiled, 'a'.repeat(64) + '.com')).toBe(false);
+  });
+
+  it('keeps compiled sets non-enumerable and drops them on spread overrides', () => {
+    const compiled = compileEgressPolicy({ ...policy });
+    const symbols = Object.getOwnPropertySymbols(compiled);
+    expect(symbols).toHaveLength(1);
+    expect(Object.getOwnPropertyDescriptor(compiled, symbols[0])?.enumerable).toBe(false);
+    expect(Object.keys(compiled)).toEqual(Object.keys(policy));
+    expect(JSON.parse(JSON.stringify(compiled))).toEqual(policy);
+
+    const overridden = { ...compiled, allowlist: ['example.net'], interceptedHosts: [] };
+    expect(Object.getOwnPropertySymbols(overridden)).toHaveLength(0);
+    expect(permitted(overridden, 'example.com')).toBe(false);
+    expect(permitted(overridden, 'example.net')).toBe(true);
+    expect(intercepted(overridden, 'github.com')).toBe(false);
+  });
+
+  it('discards compiled sets when a grant is replaced', async () => {
+    const { grants } = registry();
+    grants.replace([grant({ allowlist: ['example.com'] })], 30_000);
+    const first = grants.lookup('10.0.1.20');
+    expect(first && permitted(first, 'example.com')).toBe(true);
+    grants.put(grant({ allowlist: ['example.net'] }));
+    const second = grants.lookup('10.0.1.20');
+    expect(second && permitted(second, 'example.com')).toBe(false);
+    expect(second && permitted(second, 'example.net')).toBe(true);
+    if (second) {
+      const copied = { ...second, allowlist: ['example.com'] };
+      expect(Object.getOwnPropertySymbols(copied)).toHaveLength(0);
+      expect(permitted(copied, 'example.com')).toBe(true);
+    }
+    grants.close();
+  });
+
+  it('checks scalar policy fields before host-set lookups on invalidation', () => {
+    const guarded: EgressPolicy = {
+      ...policy,
+      allowlist: throwingList(['example.com']),
+      interceptedHosts: throwingList(['github.com']),
+      networkSecretHosts: throwingList(['secret.example.com']),
+    };
+    expect(
+      connectionInvalidated(guarded, { ...guarded, allocationRef: 'allocation-2' }, 'example.com')
+    ).toBe(true);
+    expect(connectionInvalidated(guarded, { ...guarded, audit: false }, 'example.com')).toBe(true);
+    expect(
+      connectionInvalidated(guarded, { ...guarded, allowlist: undefined }, 'example.com')
+    ).toBe(true);
+    const normal = { ...policy };
+    expect(connectionInvalidated(normal, normal, 'example.com')).toBe(false);
+  });
+
+  it('preserves invalidation semantics for allowlist, interception, and secret changes', () => {
+    const compiled = compileEgressPolicy({ ...policy });
+    expect(connectionInvalidated(compiled, compiled, 'example.com')).toBe(false);
+    expect(
+      connectionInvalidated(
+        compiled,
+        compileEgressPolicy({ ...policy, allowlist: ['example.net'] }),
+        'example.com'
+      )
+    ).toBe(true);
+    expect(
+      connectionInvalidated(
+        compiled,
+        compileEgressPolicy({ ...policy, interceptedHosts: [] }),
+        'github.com'
+      )
+    ).toBe(true);
+    expect(
+      connectionInvalidated(
+        compiled,
+        compileEgressPolicy({ ...policy, networkSecretHosts: [] }),
+        'secret.example.com'
+      )
+    ).toBe(true);
+  });
+});
+
 describe('stack proxy grant freshness anchored to send time', () => {
   it('deducts snapshot transit delay from freshness so grants expire at sentAt + freshForMs', async () => {
     vi.useFakeTimers();
@@ -270,6 +434,29 @@ describe('stack proxy grant freshness anchored to send time', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(onExpired).toHaveBeenCalledOnce();
     grants.close();
+  });
+
+  it.each(['example.0x1', 'example.0x7f'])('rejects hex final label %s in admission', hostname => {
+    expect(permitted({ allowlist: undefined }, hostname)).toBe(false);
+    expect(permitted({ allowlist: [hostname] }, hostname)).toBe(false);
+    expect(permitted(compileEgressPolicy({ allowlist: [hostname] }), hostname)).toBe(false);
+    expect(intercepted({ interceptedHosts: [hostname] }, hostname)).toBe(false);
+    expect(intercepted(compileEgressPolicy({ interceptedHosts: [hostname] }), hostname)).toBe(
+      false
+    );
+    expect(secretHost({ networkSecretHosts: [hostname] }, hostname)).toBe(false);
+    expect(secretHost(compileEgressPolicy({ networkSecretHosts: [hostname] }), hostname)).toBe(
+      false
+    );
+  });
+
+  it('accepts hyphenated numeric final label in admission when listed', () => {
+    const hostname = 'example.1-2';
+    expect(permitted(compileEgressPolicy({ allowlist: [hostname] }), hostname)).toBe(true);
+    expect(intercepted(compileEgressPolicy({ interceptedHosts: [hostname] }), hostname)).toBe(true);
+    expect(secretHost(compileEgressPolicy({ networkSecretHosts: [hostname] }), hostname)).toBe(
+      true
+    );
   });
 
   it('clamps a send timestamp ahead of local now after a backward clock step', async () => {

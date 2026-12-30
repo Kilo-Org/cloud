@@ -104,16 +104,17 @@ vi.mock('@/lib/ssh/files/transfers', () => ({
 }));
 vi.mock('@/lib/ssh/files/use-file-actions', async () => {
   const React = await import('react');
-  const { subscribeTransfers, transfersSnapshot } = await import('@/lib/ssh/files/transfers-state');
+  const { sessionTransfersSnapshot, subscribeSessionTransfers } =
+    await import('@/lib/ssh/files/transfers-state');
   return {
     useFileActions: () => state.actions,
     useSessionTransfers: (sessionId: string) => {
-      const all = React.useSyncExternalStore(
-        subscribeTransfers,
-        transfersSnapshot,
-        transfersSnapshot
+      const subscribe = React.useCallback(
+        (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
+        [sessionId]
       );
-      return all.filter(transfer => transfer.sessionId === sessionId);
+      const getSnapshot = React.useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
+      return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     },
   };
 });
@@ -223,6 +224,43 @@ it('isolates transfer progress updates from the files screen and file list', () 
   expect(state.bodyRenders).toBe(bodyRenders);
   expect(state.scrollToEnd.mock.calls.length).toBe(scrollCalls);
   expect(state.trayRenders).toBeGreaterThan(trayRenders);
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('does not notify a session tray when another session progresses', () => {
+  const holder: { mounted?: ReactTestRenderer } = {};
+  act(() => {
+    holder.mounted = TestRenderer.create(<SshFilesScreen sessionId="other" />);
+  });
+  const mounted = holder.mounted;
+  if (!mounted) {
+    throw new Error('files screen did not mount');
+  }
+  const trayRenders = state.trayRenders;
+
+  act(() => {
+    transfers.set('other-session-progress', {
+      transfer: {
+        id: 'other-session-progress',
+        sessionId: 'session',
+        kind: 'download',
+        name: 'archive.tar.gz',
+        remotePath: '/home/user/archive.tar.gz',
+        bytes: 40,
+        total: 100,
+        status: 'active',
+        code: null,
+      },
+      target: { sftpId: 'channel', localUri: 'file:///cache/archive.tar.gz' },
+      controller: null,
+    });
+    publishTransfers();
+  });
+
+  expect(state.trayRenders).toBe(trayRenders);
 
   act(() => {
     mounted.unmount();

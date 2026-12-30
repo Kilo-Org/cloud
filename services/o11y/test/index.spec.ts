@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import Worker from '../src/index';
 import { ADMIN_ROUTES, O11Y_STS_AUDIENCE } from '../src/admin-middleware';
 import { stsServiceToken } from '@kilocode/sts-contracts/testing';
+import { API_METRICS_MAX_BATCH_RECORDS } from '@kilocode/app-shared/observability';
 import { stsBundle } from './sts-bundle-fixture';
 import { STS_ENV, o11yBearer, stsOnlyFetch } from './sts-request-auth';
 
@@ -13,8 +14,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function makeWriteDataPointSpy() {
@@ -208,7 +209,7 @@ describe('o11y worker', () => {
       '0',
       '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       '',
-      'org_456',
+      'organization',
       'kilo-auto/frontier',
       'build',
       '1',
@@ -249,6 +250,163 @@ describe('o11y worker', () => {
         total_tokens: 30,
       },
     ]);
+  });
+
+  it('accepts a bounded batch and coalesces Pipeline sends while preserving every point and record', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const bodies = [
+      makeValidApiMetricsBody({ kiloUserId: 'batch-user-1', statusCode: 200 }),
+      makeValidApiMetricsBody({ kiloUserId: 'batch-user-2', statusCode: 404 }),
+      makeValidApiMetricsBody({
+        kiloUserId: 'batch-user-3',
+        statusCode: 502,
+        streamOutcome: 'upstream_error',
+      }),
+    ];
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(bodies),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(204);
+    expect(aeSpy.writeDataPoint).toHaveBeenCalledTimes(3);
+    const aePoints = aeSpy.writeDataPoint.mock.calls.map(([point]) => [
+      point.blobs?.[2],
+      point.blobs?.[3],
+      point.doubles?.[2],
+    ]);
+    expect(aePoints).toEqual([
+      ['ai-gateway', '0', 200],
+      ['ai-gateway', '1', 404],
+      ['ai-gateway', '1', 502],
+    ]);
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    const records = pipelineSpy.send.mock.calls[0][0];
+    expect(records).toHaveLength(3);
+    expect(records.map(record => record.kilo_user_id)).toEqual([
+      'batch-user-1',
+      'batch-user-2',
+      'batch-user-3',
+    ]);
+    expect(records.map(record => record.status_code)).toEqual([200, 404, 502]);
+    expect(records.map(record => record.is_error)).toEqual([false, true, true]);
+    expect(aeSpy.writeDataPoint.mock.calls.map(([point]) => point.blobs?.[13])).toEqual(
+      records.map(record => record.tools_available)
+    );
+  });
+
+  it('attributes every record in a batch to the verified workload', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const bearer = await stsServiceToken({
+      workload: 'web',
+      audience: O11Y_STS_AUDIENCE,
+      scope: ADMIN_ROUTES.apiMetricsWrite.scope,
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${bearer}`,
+      },
+      body: JSON.stringify([
+        makeValidApiMetricsBody({ clientName: 'spoofed', kiloUserId: 'batch-1' }),
+        makeValidApiMetricsBody({ clientName: 'spoofed', kiloUserId: 'batch-2' }),
+      ]),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(204);
+    expect(aeSpy.writeDataPoint.mock.calls.map(([point]) => point.blobs?.[2])).toEqual([
+      'web',
+      'web',
+    ]);
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    expect(pipelineSpy.send.mock.calls[0][0].map(record => record.client_name)).toEqual([
+      'web',
+      'web',
+    ]);
+  });
+
+  it('rejects an entire batch when any member is invalid without writing', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify([
+        makeValidApiMetricsBody(),
+        makeValidApiMetricsBody({ statusCode: 600 }),
+      ]),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'Invalid request body' });
+    expect(aeSpy.writeDataPoint).not.toHaveBeenCalled();
+    expect(pipelineSpy.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an empty array', []],
+    [
+      'more records than the batch limit',
+      Array.from({ length: API_METRICS_MAX_BATCH_RECORDS + 1 }, () => makeValidApiMetricsBody()),
+    ],
+  ])('rejects %s without writing', async (_label, body) => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'Invalid request body' });
+    expect(aeSpy.writeDataPoint).not.toHaveBeenCalled();
+    expect(pipelineSpy.send).not.toHaveBeenCalled();
   });
 
   it('attributes api metrics to the verified web STS workload', async () => {
@@ -483,7 +641,7 @@ describe('o11y worker', () => {
       '0',
       '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       'upstream_error',
-      'org_456',
+      'organization',
       'kilo-auto/frontier',
       'build',
       '1',

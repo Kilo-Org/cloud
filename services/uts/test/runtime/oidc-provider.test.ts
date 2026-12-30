@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
@@ -526,10 +527,12 @@ describe('OIDC authorization code flow', () => {
               event: 'uts.oidc.legacy_alg_used',
               tokenKind: 'id_token',
               alg: 'ES384',
-              clientId: CLIENT_ID,
+              clientHost: 'client.example.com',
+              clientRef: `sha256:${createHash('sha256').update(CLIENT_ID).digest('base64url')}`,
             }),
           ],
         ]);
+        expect(String(legacyLines()[0]?.[0])).not.toContain(CLIENT_ID);
         logs.mockClear();
         await oidcSignIn({ omitCombinedSigning });
         expect(legacyLines()).toEqual([]);
@@ -1079,7 +1082,10 @@ describe('OIDC authorization code flow', () => {
       expect(retry.headers.get('Location'), retryLabel).toBeNull();
       expect(retry.headers.get('Referrer-Policy'), retryLabel).toBe('no-referrer');
       expect(retry.headers.get('Vary'), retryLabel).toBe('Accept, Sec-Fetch-Mode');
-      expect(await retry.json(), retryLabel).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(await retry.json(), retryLabel).toMatchObject({
+        error: 'temporarily_unavailable',
+        error_description: 'the authorization service is temporarily unavailable',
+      });
 
       const fatal = await call(
         new Request(
@@ -1097,6 +1103,30 @@ describe('OIDC authorization code flow', () => {
       expect(fatal.headers.get('Vary'), fatalLabel).toBe('Accept, Sec-Fetch-Mode');
       expect(await fatal.json(), fatalLabel).toMatchObject({ error: 'server_error' });
     }
+  });
+
+  it('forwards an explicit prompt=none temporarily_unavailable description to third-party clients', async () => {
+    const description = 'sign-in is temporarily unavailable while keys rotate';
+    const response = await call(
+      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: REDIRECT })),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({
+          status: 'refused',
+          error: 'temporarily_unavailable',
+          description,
+        }),
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(response.headers.get('Location')).toBeNull();
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
+    expect(await response.json()).toMatchObject({
+      error: 'temporarily_unavailable',
+      error_description: description,
+    });
   });
 
   it('refuses a sign-in older than max_age and approves a recent one', async () => {

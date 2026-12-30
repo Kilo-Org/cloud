@@ -3,8 +3,9 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import * as fs from 'node:fs/promises';
+import { SCRIPT_APPLY_FLAG, isScriptDryRun } from '@/scripts/lib/dry-run';
 
-const isDryRun = !process.argv.includes('--apply');
+const isDryRun = isScriptDryRun();
 
 type ProcessingStats = {
   processed: number;
@@ -27,7 +28,9 @@ async function run() {
   const filePathArg = process.argv.find(arg => arg.startsWith('--file='));
   if (!filePathArg) {
     console.error('Error: Please specify a file path using --file=<path>');
-    console.error('Usage: node script.js --file=/path/to/userids.txt [--run-actually]');
+    console.error(
+      `Usage: pnpm --filter web script src/scripts/d2025-10-07-backfill-github-welcome.ts --file=/path/to/userids.txt [${SCRIPT_APPLY_FLAG}]`
+    );
     process.exit(1);
   }
 
@@ -124,7 +127,7 @@ async function run() {
 
   if (isDryRun) {
     console.log('\n🔍 This was a DRY RUN. No actual changes were made.');
-    console.log('To apply changes, run with --run-actually flag');
+    console.log(`To apply changes, run with ${SCRIPT_APPLY_FLAG} flag`);
   }
 }
 

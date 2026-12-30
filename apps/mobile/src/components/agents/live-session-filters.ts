@@ -1,10 +1,9 @@
-import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
-
 import {
   knownPlatformBucket,
   normalisePlatformSelection,
   PLATFORM_FILTERS,
   type ProjectFilterOption,
+  projectOptionDisplayName,
   projectOptionKey,
 } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
@@ -64,7 +63,7 @@ export function buildLiveFilterOptions(sessions: readonly LiveFilterSession[]): 
       if (!projects.has(key)) {
         projects.set(key, {
           gitUrl: session.gitUrl,
-          displayName: formatGitUrlProject(session.gitUrl),
+          displayName: projectOptionDisplayName(session.gitUrl),
         });
       }
     }
@@ -203,7 +202,7 @@ function searchHaystackFor(
     sessionDisplayTitle(session.title),
     session.id,
     session.gitUrl,
-    session.gitUrl ? formatGitUrlProject(session.gitUrl) : undefined,
+    session.gitUrl ? projectOptionDisplayName(session.gitUrl) : undefined,
     session.gitBranch,
     sessionBranchLabel(session.gitBranch),
     session.associatedPr?.title,

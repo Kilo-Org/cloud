@@ -5,7 +5,11 @@ import {
   sessionLivePlanSchema,
 } from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
-import { isCredentialKeyName, splitCredentialKeyTokens } from './credential-keys';
+import {
+  isCredentialKeyName,
+  PROVIDER_TOKEN_PATTERN_SOURCES,
+  splitCredentialKeyTokens,
+} from './credential-keys';
 
 export const BRIEFING_MAX_SESSIONS = 32;
 export const BRIEFING_MAX_SOURCES = 256;
@@ -133,6 +137,27 @@ export const briefingReportSchema = z.object({
   summary: briefingSummarySchema,
   expiresAt: z.string().datetime(),
 });
+/**
+ * The narrow projection returned by `agentBriefing.list`: enough to render
+ * list rows, the home card, and period labels, without the nested session and
+ * source evidence fetched by `agentBriefing.get`.
+ */
+export const briefingListItemSchema = briefingReportSchema.pick({
+  id: true,
+  createdAt: true,
+  capturedAt: true,
+  timezone: true,
+  context: true,
+  localDate: true,
+  nightStartAt: true,
+  cutoffAt: true,
+  morningEndAt: true,
+  publishedAt: true,
+  dismissedAt: true,
+  scorecard: true,
+  summary: true,
+  expiresAt: true,
+});
 export const briefingEstimateSchema = z.object({
   model: z.string(),
   estimatedCostMicrodollars: microdollarsSchema,
@@ -228,6 +253,7 @@ export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;
 export type BriefingCoverage = z.infer<typeof briefingCoverageSchema>;
 export type BriefingReport = z.infer<typeof briefingReportSchema>;
+export type BriefingListItem = z.infer<typeof briefingListItemSchema>;
 export type BriefingEstimate = z.infer<typeof briefingEstimateSchema>;
 export type BriefingPreferences = z.infer<typeof briefingPreferencesSchema>;
 export type BriefingContextPreferences = z.infer<typeof briefingContextPreferencesSchema>;
@@ -254,7 +280,10 @@ export const briefingActiveFactsSchema = z.object({
 export function briefingFactsHaveActivity(facts: unknown): boolean {
   return briefingActiveFactsSchema.safeParse(facts).success;
 }
-export function isBriefingVisible(report: BriefingReport, now = Date.now()): boolean {
+export function isBriefingVisible(
+  report: Pick<BriefingListItem, 'publishedAt' | 'dismissedAt' | 'expiresAt' | 'scorecard'>,
+  now = Date.now()
+): boolean {
   return (
     report.publishedAt !== null &&
     report.dismissedAt === null &&
@@ -318,14 +347,12 @@ const CREDENTIAL_FLAG_SOURCE =
 // characters or more, or 32 or more when it mixes letters with digits, so file paths,
 // words, and short identifiers in evidence survive.
 const CREDENTIAL_VALUE_SHAPES: ReadonlyArray<readonly [RegExp, string]> = [
-  [
-    /\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA)[A-Z0-9]{16}\b/g,
-    '[redacted credential]',
-  ],
-  [/\bAIza[0-9A-Za-z_-]{35}\b/g, '[redacted credential]'],
+  [new RegExp(PROVIDER_TOKEN_PATTERN_SOURCES.awsAccessKeyId, 'g'), '[redacted credential]'],
+  [new RegExp(PROVIDER_TOKEN_PATTERN_SOURCES.googleApiKey, 'g'), '[redacted credential]'],
+  ...Object.entries(PROVIDER_TOKEN_PATTERN_SOURCES)
+    .filter(([name]) => name !== 'awsAccessKeyId' && name !== 'googleApiKey')
+    .map(([, source]): readonly [RegExp, string] => [new RegExp(source, 'g'), '[redacted token]']),
   [/\b(?:sk-|ghp_|github_pat_|glpat-|xox[baprs]-)[A-Za-z0-9_-]+/g, '[redacted token]'],
-  [/\bnpm_[A-Za-z0-9]{36}\b/g, '[redacted token]'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted token]'],
   [/\b[A-Za-z0-9_-]{48,}\b/g, '[redacted value]'],
   [/\b(?=[A-Za-z0-9_]*[0-9])(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{32,}\b/g, '[redacted value]'],
 ];

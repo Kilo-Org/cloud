@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AUDIT_ALWAYS_FITS_BYTES } from '@kilocode/sts-contracts';
+import { sqliteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import {
   AUDIT_MAX_SYNC_EVENT_BYTES,
@@ -7,6 +8,7 @@ import {
   advanceAuditWatermark,
   assertSyncAuditEventFits,
   auditEvent,
+  auditEventColumns,
   auditPrune,
   auditWatermark,
   insertAuditEvent,
@@ -17,6 +19,7 @@ import {
   recordAuditPrune,
   selectAuditEventRelayRows,
   selectLatestAuditSeq,
+  sqliteTableSpec,
   type AuditStorage,
 } from './audit-outbox.js';
 
@@ -106,6 +109,17 @@ describe('audit outbox canonical tables', () => {
     expect(auditEvent).toBeDefined();
     expect(auditWatermark).toBeDefined();
     expect(auditPrune).toBeDefined();
+  });
+
+  it('exposes fresh canonical audit_event column builders from auditEventColumns()', () => {
+    const first = auditEventColumns();
+    const second = auditEventColumns();
+    expect(first).not.toBe(second);
+    expect(first.seq).not.toBe(second.seq);
+    expect(first.event).not.toBe(second.event);
+    expect(first.createdAt).not.toBe(second.createdAt);
+    expect(sqliteTableSpec(sqliteTable('audit_event', first))).toEqual(AUDIT_TABLE_SPECS[0]);
+    expect(sqliteTableSpec(sqliteTable('audit_event', second))).toEqual(AUDIT_TABLE_SPECS[0]);
   });
 
   it('derives the synchronous append bound from the relay sure-to-fit bound', () => {

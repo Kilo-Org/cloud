@@ -8,6 +8,7 @@ import {
   type BenchmarkBotTokenEnv,
 } from './benchmark-token';
 import { BenchmarkModelCatalogSchema, catalogModelIsBenchmarkEligible } from './platform-models';
+import { currentTraceContext, withTraceRequestInit } from './trace';
 
 // The organization catalog verifies the `kilo-api` audience, so it gets only a `kilo-api`
 // token, never the gateway token the CLI container holds.
@@ -31,14 +32,20 @@ export async function fetchExecutableBenchmarkModelCatalog(
       ctx
     ));
   const path = `/api/organizations/${encodeURIComponent(benchmarkOrgId)}/models`;
-  const response = await fetchImpl(new URL(path, env.KILO_CLI_API_URL), {
-    headers: {
-      authorization: `Bearer ${token}`,
-      'X-KiloCode-OrganizationId': benchmarkOrgId,
-    },
-    signal: AbortSignal.timeout(10_000),
-    redirect: 'manual',
-  });
+  const response = await fetchImpl(
+    new URL(path, env.KILO_CLI_API_URL),
+    withTraceRequestInit(
+      {
+        headers: {
+          authorization: `Bearer ${token}`,
+          'X-KiloCode-OrganizationId': benchmarkOrgId,
+        },
+        signal: AbortSignal.timeout(10_000),
+        redirect: 'manual',
+      },
+      currentTraceContext()
+    )
+  );
   if (!response.ok) {
     if (response.status === 401) invalidateBenchmarkBotTokenCache();
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);

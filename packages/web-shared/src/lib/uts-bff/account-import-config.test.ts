@@ -20,18 +20,9 @@ it('enables copying in registered production and local environments, but not unr
   ).toBe(false);
 });
 
-it('selects only the configured live drain scope and fails closed otherwise', () => {
-  const enabled = production;
-  expect(utsAccountImportDrain(enabled)).toBeNull();
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
-    mode: 'all',
-  });
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'canary' })).toBeNull();
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'true' })).toBeNull();
+it('selects the live drain scope in production and fails closed outside a serving deployment', () => {
+  expect(utsAccountImportDrain(production)).toEqual({ mode: 'all' });
   expect(
-    utsAccountImportDrain({ ...enabled, VERCEL_ENV: 'preview', UTS_ACCOUNT_IMPORT_DRAIN: 'all' })
+    utsAccountImportDrain({ ...production, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' })
   ).toBeNull();
-  expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
-    mode: 'all',
-  });
 });

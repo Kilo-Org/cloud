@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import { logger } from '../logger.js';
+import {
+  CONTROL_DIAGNOSTIC_STRING_CHARSET,
+  CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH,
+} from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
@@ -73,6 +78,22 @@ function controlStub(overrides: { changes?: unknown; file?: unknown } = {}): {
         overrides.file as Awaited<ReturnType<ChangesControl['getSavedWorktreeFile']>>
     ),
   };
+}
+
+function captureDiagnostics() {
+  const lines: Array<{ level: string; fields: Record<string, unknown> }> = [];
+  vi.spyOn(logger, 'withFields').mockImplementation(((fields: Record<string, unknown>) => ({
+    info: () => lines.push({ level: 'info', fields }),
+    warn: () => lines.push({ level: 'warn', fields }),
+    error: () => lines.push({ level: 'error', fields }),
+  })) as unknown as typeof logger.withFields);
+  return lines;
+}
+
+function unavailableDiagnostics(lines: Array<{ fields: Record<string, unknown> }>) {
+  return lines.filter(
+    line => line.fields.diagnosticEvent === 'cloud_agent_sandbox_v1_changes_unavailable'
+  );
 }
 
 async function failure(promise: Promise<unknown>): Promise<V1Failure> {
@@ -443,6 +464,141 @@ describe('the legacy session capture fallback', () => {
       code: 'changes_unavailable',
       options: { retryable: true, retryAfterSeconds: 2 },
     });
+  });
+});
+
+describe('changes_unavailable diagnostics', () => {
+  function assertBoundedCause(fields: Record<string, unknown>, expected: string) {
+    expect(fields.cause).toBe(expected);
+    expect(String(fields.cause)).toMatch(CONTROL_DIAGNOSTIC_STRING_CHARSET);
+    expect(String(fields.cause).length).toBeLessThanOrEqual(CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
+  }
+
+  it('attributes a Sandbox DO capture failure with bounded structured fields', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub();
+    control.getSavedWorktreeChanges.mockRejectedValue(
+      new Error(`DO unavailable\n${'x'.repeat(200)}`)
+    );
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_capture',
+      storage: 'sandbox_control',
+      worktreeId,
+      errorName: 'Error',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, `DO_unavailable_${'x'.repeat(113)}`);
+  });
+
+  it('attributes a Sandbox DO file read failure with the file operation', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub();
+    control.getSavedWorktreeFile.mockRejectedValue(new TypeError('DO file read failed'));
+
+    await expect(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_file',
+      storage: 'sandbox_control',
+      worktreeId,
+      errorName: 'TypeError',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, 'DO_file_read_failed');
+  });
+
+  it('logs the retained legacy Session DO error when it turns capture into unavailable', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub();
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(async () => {
+        throw new Error('Session DO unavailable\nwith details');
+      }),
+    });
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_capture',
+      storage: 'session',
+      worktreeId,
+      errorName: 'Error',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, 'Session_DO_unavailable_with_details');
+  });
+
+  it('attributes a legacy Session DO file read failure to the session storage', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot, states: [] })),
+      getWorktreeFile: vi.fn(async () => {
+        throw new RangeError('Session file unavailable');
+      }),
+    });
+
+    await expect(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_file',
+      storage: 'session',
+      worktreeId,
+      errorName: 'RangeError',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, 'Session_file_unavailable');
   });
 });
 

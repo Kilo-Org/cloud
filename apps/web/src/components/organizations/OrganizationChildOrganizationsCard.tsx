@@ -7,7 +7,7 @@ import { Building2, ChevronRight, Loader2, Plus } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { CardLinkFooter } from '@/components/ui/card.client';
-import { useCreateChildOrganization, useOrganizationChildren } from '@/app/api/organizations/hooks';
+import { useCreateChildOrganization } from '@/app/api/organizations/hooks';
 import {
   Dialog,
   DialogContent,
@@ -106,18 +106,6 @@ export function CreateSubOrganizationButton({
         </DialogContent>
       </Dialog>
     </>
-  );
-}
-
-export function OrganizationChildOrganizationsCard({ organizationId }: Props) {
-  const { data: children = [], isLoading } = useOrganizationChildren(organizationId);
-
-  return (
-    <OrganizationChildOrganizationsCardView
-      organizationId={organizationId}
-      childOrganizations={children}
-      isLoading={isLoading}
-    />
   );
 }
 

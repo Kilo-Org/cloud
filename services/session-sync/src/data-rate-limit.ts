@@ -1,6 +1,8 @@
 import { overloaded } from './overload';
 import { fail, ok, type Result } from './protocol';
 import {
+  limiterFailure,
+  type LimiterFailureKind,
   RATE_LIMIT_BLOCK_REQUESTS,
   RATE_LIMIT_MESSAGE,
   RATE_LIMIT_PERIOD_MS,
@@ -42,7 +44,10 @@ export class DataRateLimit {
         this.tokens--;
         return ok(null);
       }
-      if (now >= deadline) return overloaded();
+      if (now >= deadline) {
+        limiterFailure('timeout');
+        return overloaded();
+      }
       const outcome = await this.purchase(limiter, userID, deadline);
       if (outcome === 'failed') return overloaded();
       if (outcome === 'denied') return this.denied(Date.now());
@@ -65,39 +70,59 @@ export class DataRateLimit {
       if (this.inFlight.get(userID) === promise) this.inFlight.delete(userID);
       resolve(outcome);
     };
-    function fail() {
+    const complete = (outcome: PurchaseOutcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      settle('failed');
-    }
+      settle(outcome);
+    };
+    const rejectOutcome = (kind: LimiterFailureKind) => {
+      if (settled) return;
+      limiterFailure(kind);
+      complete('failed');
+    };
     const remaining = Math.max(0, Math.min(this.purchaseTimeoutMs, deadline - Date.now()));
-    const timer = setTimeout(fail, remaining);
+    const timer = setTimeout(() => rejectOutcome('timeout'), remaining);
     try {
       const call = limiter.limit({ key: userID });
-      Promise.resolve(call).then(value => {
-        if (settled) return;
-        try {
-          settled = true;
-          clearTimeout(timer);
-          if (!value.success) {
-            settle('denied');
-            return;
+      Promise.resolve(call).then(
+        value => {
+          if (settled) return;
+          try {
+            if (value === null || typeof value !== 'object') {
+              rejectOutcome('malformed_outcome');
+              return;
+            }
+            let success: unknown;
+            try {
+              success = (value as { success?: unknown }).success;
+            } catch {
+              rejectOutcome('outcome_read_error');
+              return;
+            }
+            if (typeof success !== 'boolean') {
+              rejectOutcome('invalid_success');
+              return;
+            }
+            if (!success) {
+              complete('denied');
+              return;
+            }
+            // Never carry credits purchased in the preceding window across its boundary.
+            if (Date.now() >= chargedWindowEnd) {
+              complete('retry');
+              return;
+            }
+            this.credits.set(userID, RATE_LIMIT_BLOCK_REQUESTS);
+            complete('granted');
+          } catch {
+            rejectOutcome('error');
           }
-          // Never carry credits purchased in the preceding window across its boundary.
-          if (Date.now() >= chargedWindowEnd) {
-            settle('retry');
-            return;
-          }
-          this.credits.set(userID, RATE_LIMIT_BLOCK_REQUESTS);
-          settle('granted');
-        } catch {
-          settled = false;
-          fail();
-        }
-      }, fail);
+        },
+        () => rejectOutcome('error')
+      );
     } catch {
-      fail();
+      rejectOutcome('error');
     }
     return promise;
   }

@@ -21,6 +21,8 @@ export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
 export const KILO_API_AUDIENCE = 'kilo-api';
 /** Audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
+/** The AI gateway inference scope, the gateway audience's inference permission. */
+export const KILO_GATEWAY_INFERENCE_SCOPE = `${KILO_GATEWAY_AUDIENCE}:inference`;
 /** Audience of the Cloud Agent Next service and its UTS resource server. */
 export const CLOUD_AGENT_NEXT_AUDIENCE = 'cloud-agent-next';
 /** Audience and STS workload identity of the production Pages deployment. */
@@ -570,6 +572,8 @@ export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'staff.manage'
 ).scope;
+/** Signed `decision_binding.action` of an `internal-read-proxy:staff.manage` mint token. */
+export const INTERNAL_READ_PROXY_MINT_ACTION = 'read_proxy_mint' as const;
 
 export const STS_SECRET_CRUD = stsScope('sts', 'secret-crud');
 export const STS_SECRET_CRUD_APPROVE = stsScope('sts', 'secret-crud.approve');

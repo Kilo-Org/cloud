@@ -8,6 +8,7 @@ import {
 import {
   ModelEvalSyncRequestSchema,
   ModelEvalSyncResultSchema,
+  MODEL_EVAL_INGEST_SYNC_PATH,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
 } from '@kilocode/sts-contracts';
 import {
@@ -59,7 +60,7 @@ async function handleFetch(
     if (metadata !== null) return metadata;
   }
 
-  if (request.method !== 'POST' || url.pathname !== '/internal/sync') {
+  if (request.method !== 'POST' || url.pathname !== MODEL_EVAL_INGEST_SYNC_PATH) {
     return Response.json({ error: 'Not found' }, { status: 404 });
   }
 

@@ -338,6 +338,7 @@ import {
   BrowserSecretCrudWriteTargetSchema,
   DeviceGrantSchema,
   DeviceListSchema,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD_SCOPE,
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
@@ -3522,6 +3523,7 @@ describe('client vs server UTS access-token claim schemas', () => {
   });
 
   it('accepts a read_proxy_mint decision binding only on the internal-read-proxy staff scope', () => {
+    expect(INTERNAL_READ_PROXY_MINT_ACTION).toBe('read_proxy_mint');
     const staffManage = {
       ...baseClaims,
       aud: 'internal-read-proxy',
@@ -3529,7 +3531,7 @@ describe('client vs server UTS access-token claim schemas', () => {
       scope: 'internal-read-proxy:staff.manage',
     };
     const binding = {
-      action: 'read_proxy_mint',
+      action: INTERNAL_READ_PROXY_MINT_ACTION,
       service: 'db',
       ttl_days: 7,
       params_hash: 'a'.repeat(64),

@@ -679,3 +679,59 @@ the whole proof.
 - A local Docker run with limited memory cannot fit the full Next.js container; use the
   documented host-side viewer fixture (`playwright.kfactory-m0-smoke-local.config.ts`) only when
   that limit is hit, and report the limitation explicitly instead of claiming a container pass.
+
+## Local M0 E2E validation
+
+`pnpm --filter web kfactory:m0-local` provisions an isolated loopback-only environment with:
+
+- one disposable `pgvector/pgvector:pg18` container holding separate `cloud` and `factory`
+  databases (fresh Cloud migrations, fresh Factory migrations, restricted `factory_app` runtime
+  role grants parsed from the SQL block above),
+- one local Vercel Blob-compatible substitute container with file persistence, store-id
+  validation and controlled put/get/delete fault injection,
+- one Next.js development container sharing the PostgreSQL network namespace so Factory
+  connections use loopback without TLS fallbacks, and
+- synthetic identities, dedicated Personal profiles, real device-authorization credentials and
+  Superadmin tRPC grant/revoke management exercised against the live HTTP API.
+
+The entry point refuses to start with non-loopback `KFACTORY_M0_LOCAL_API_URL` /
+`KFACTORY_M0_BASE_URL` or `KFACTORY_M0_LOCAL_BLOB_URL` / `KFACTORY_M0_BLOB_URL`, and refuses a
+Vercel production environment. Verify the guard without provisioning:
+
+```bash
+pnpm --filter web kfactory:m0-local -- --guard-check
+KFACTORY_M0_BASE_URL=https://app.kilo.ai pnpm --filter web kfactory:m0-local -- --guard-check
+```
+
+Run the complete local matrix, real local-agent scenarios and failure injection:
+
+```bash
+pnpm --filter web kfactory:m0-local
+```
+
+By default the script exports `HEAD` into a disposable build directory and builds
+`kfactory-local:<sha>` with `apps/web/tests/kfactory-m0-smoke/local/Dockerfile`. Set
+`KFACTORY_M0_LOCAL_IMAGE` to reuse a prebuilt image. Iteration flags: `--skip-api`,
+`--skip-local`, `--skip-agents`, `--skip-failure`, `--keep-environment`,
+`--evidence-dir <dir>`, `--image <tag>`. `KFACTORY_M0_AGENT_SCOPES=personal` or
+`KFACTORY_M0_AGENT_SCOPES=personal,x` limits real agent scenarios during development; unknown
+scope tokens are rejected. Real Kilo CLI sessions run on the host (the CLI binary and authenticated profile are
+host-only) against the containerized application through the local recording proxy; each session
+gets a fresh workspace containing only `docs/kfactory-skills/kfactory-planning/SKILL.md`, an
+isolated XDG home with only copied CLI auth/config files, and a new device-session credential.
+
+Screenshots from genuine running terminal output can be captured by starting the command in
+XQuartz `xterm` with a matching title:
+
+```bash
+xterm -fa Menlo -fs 12 -geometry 165x48 -bg '#0f172a' -fg '#e5e7eb' \
+  -T "KFactory M0 Local E2E" -e bash -c \
+  'cd apps/web && KFACTORY_M0_SCREENSHOT_TITLE="KFactory M0 Local E2E" \
+   KFACTORY_M0_CHECKPOINT_PAUSE_MS=400 pnpm run kfactory:m0-local; exec sleep 600'
+```
+
+The script writes `report/evidence.md`, `report/evidence.json`, `local-evidence.json`,
+`local-run.log` and optional `screenshots/*.png` under the evidence directory, then removes its
+containers, PostgreSQL volume, disposable run directory and agent-created temporary files and
+records `local.cleanup.verification`. No Production endpoint, credential, database, Blob store,
+user, grant or record is contacted.

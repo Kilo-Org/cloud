@@ -11,7 +11,7 @@ import {
   Star,
   Wrench,
 } from '@/components/ui/icons';
-import { createContext, type ReactNode, useContext, useMemo } from 'react';
+import { createContext, memo, type ReactNode, useContext, useMemo } from 'react';
 import { Keyboard, Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -428,7 +428,7 @@ export function ModelSelector({
   );
 }
 
-export function ModelPickerOptionRow({
+export const ModelPickerOptionRow = memo(function ModelPickerOptionRow({
   option,
   selected,
   selectedVariant,
@@ -675,4 +675,4 @@ export function ModelPickerOptionRow({
       ) : null}
     </View>
   );
-}
+});

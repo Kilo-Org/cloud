@@ -8,6 +8,7 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
+const mockQueryOptions: Array<{ key: string; enabled: unknown }> = [];
 
 type TestControls = {
   window: {
@@ -33,14 +34,22 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options?: { queryKey?: unknown[] }) => ({
-    data: mockQueryData[String(options?.queryKey?.[0])],
-    isLoading: false,
-    error: null,
-  }),
+  useQuery: (options?: { queryKey?: unknown[]; enabled?: boolean }) => {
+    mockQueryOptions.push({ key: String(options?.queryKey?.[0]), enabled: options?.enabled });
+    return {
+      data: options?.enabled === false ? undefined : mockQueryData[String(options?.queryKey?.[0])],
+      isLoading: false,
+      error: null,
+    };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => {
-  const queryOptions = (key: string) => ({ queryOptions: () => ({ queryKey: [key] }) });
+  const queryOptions = (key: string) => ({
+    queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+      queryKey: [key],
+      ...options,
+    }),
+  });
   return {
     useTRPC: () => ({
       organizations: {
@@ -98,7 +107,11 @@ jest.mock('@/components/code-reviews/CodeReviewActionRequiredAlert', () => ({
   CodeReviewActionRequiredAlert: () => null,
 }));
 jest.mock('@/components/code-reviews/CodeReviewJobsCard', () => ({
-  CodeReviewJobsCard: () => createElement('div', { 'data-testid': 'jobs-panel' }),
+  CodeReviewJobsCard: ({ councilUiEnabled }: { councilUiEnabled?: boolean }) =>
+    createElement('div', {
+      'data-testid': 'jobs-panel',
+      'data-council-ui-enabled': String(Boolean(councilUiEnabled)),
+    }),
 }));
 jest.mock('@/components/code-reviews/ReviewMemoryPanel', () => ({
   ReviewMemoryPanel: () => createElement('div', { 'data-testid': 'memory-panel' }),
@@ -106,6 +119,17 @@ jest.mock('@/components/code-reviews/ReviewMemoryPanel', () => ({
 jest.mock('@/components/code-reviews/analytics/CodeReviewAnalyticsPanel', () => ({
   CodeReviewAnalyticsPanel: ({ platform }: { platform: string }) =>
     createElement('div', { 'data-testid': 'analytics-panel', 'data-platform': platform }),
+}));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
+jest.mock('@trpc/tanstack-react-query', () => ({
+  createTRPCOptionsProxy: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
+  createTRPCContext: jest.fn(),
+}));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: jest.fn(),
 }));
 jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
   OrganizationByPageLayout: () => null,
@@ -229,6 +253,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     cleanup?.();
     cleanup = undefined;
     mockPush.mockReset();
+    mockQueryOptions.length = 0;
     for (const key of Object.keys(mockQueryData)) {
       delete mockQueryData[key];
     }
@@ -287,13 +312,22 @@ describe('ReviewAgentPageClient URL tab state', () => {
     });
     const { render } = element.props as {
       render: (context: { organization: { id: string; name: string }; role: string }) => {
-        props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>>;
+        props: { children?: React.ReactNode };
       };
     };
-    return render({
+    const rendered = render({
       organization: { id: 'org-1', name: 'Acme' },
       role,
-    }).props;
+    });
+    const child = React.Children.toArray(rendered.props.children)[0];
+    if (
+      !React.isValidElement<Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>>>(
+        child
+      )
+    ) {
+      throw new Error('missing review agent page content');
+    }
+    return child.props;
   }
 
   it('renders the Analytics tab when deep-linked with ?tab=analytics', async () => {
@@ -454,6 +488,52 @@ describe('ReviewAgentPageClient URL tab state', () => {
     }
   );
 
+  it.each([
+    {
+      label: 'connected and ready',
+      readiness: { connected: true, ready: true, missingRequiredScopes: [] },
+      showsConfig: true,
+      showsConnectionRequired: false,
+      showsPermissionsRequired: false,
+    },
+    {
+      label: 'connected without required permissions',
+      readiness: {
+        connected: true,
+        ready: false,
+        missingRequiredScopes: ['repository:write'],
+      },
+      showsConfig: true,
+      showsConnectionRequired: false,
+      showsPermissionsRequired: true,
+    },
+    {
+      label: 'disconnected',
+      readiness: { connected: false, ready: false, missingRequiredScopes: [] },
+      showsConfig: false,
+      showsConnectionRequired: true,
+      showsPermissionsRequired: false,
+    },
+  ])(
+    'renders initial Bitbucket selection when $label',
+    async ({ readiness, showsConfig, showsConnectionRequired, showsPermissionsRequired }) => {
+      mockQueryData.getBitbucketReadiness = readiness;
+
+      renderClient({ initialPlatform: 'bitbucket', initialTab: 'config' });
+
+      const bitbucketTab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+        element => element.textContent?.trim().startsWith('Bitbucket')
+      );
+      expect(bitbucketTab?.getAttribute('aria-selected')).toBe('true');
+      expect(container.querySelector('[data-testid="bitbucket-config"]') !== null).toBe(
+        showsConfig
+      );
+      const text = container.textContent ?? '';
+      expect(text.includes('Bitbucket connection required')).toBe(showsConnectionRequired);
+      expect(text.includes('Code Reviewer permissions required')).toBe(showsPermissionsRequired);
+    }
+  );
+
   it('preserves platform and returnTo when switching GitLab tabs', async () => {
     renderClient({
       initialPlatform: 'gitlab',
@@ -515,6 +595,40 @@ describe('ReviewAgentPageClient URL tab state', () => {
 
     expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
     expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('passes the local-development council UI gate to the jobs panel', () => {
+    renderClient({
+      initialPlatform: 'github',
+      initialTab: 'jobs',
+      localCodeReviewDevelopmentEnabled: true,
+    });
+
+    const jobsPanel = container.querySelector('[data-testid="jobs-panel"]');
+    expect(jobsPanel).not.toBeNull();
+    expect(jobsPanel?.getAttribute('data-council-ui-enabled')).toBe('true');
+  });
+
+  it('loads every platform status so the inactive tab badges render on first paint', () => {
+    mockQueryData.getGitHubStatus = { connected: true };
+    mockQueryData.getGitLabStatus = { connected: true };
+    mockQueryData.getBitbucketReadiness = {
+      connected: true,
+      ready: false,
+      missingRequiredScopes: ['repository:write'],
+    };
+
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    for (const key of ['getGitHubStatus', 'getGitLabStatus', 'getBitbucketReadiness']) {
+      const queries = mockQueryOptions.filter(query => query.key === key);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.some(query => query.enabled === false)).toBe(false);
+    }
+    const text = container.textContent ?? '';
+    expect(text).toContain('GitHubConnected');
+    expect(text).toContain('GitLabConnected');
+    expect(text).toContain('BitbucketPermissions');
   });
 
   it('keeps state changes working when history.pushState throws or is unavailable', async () => {

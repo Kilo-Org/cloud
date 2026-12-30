@@ -1,5 +1,5 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryObserver } from '@tanstack/react-query';
 import { act, type ComponentProps } from 'react';
 import { type ProviderPrScope, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -21,6 +21,7 @@ type GitLabStatusAnswer = {
   integration: Pick<NonNullable<GitLabStatus['integration']>, 'instanceUrl'> | null;
 };
 type BitbucketReadinessAnswer = Pick<BitbucketReadiness, 'connected'>;
+type RetainedPage = { items: { id: string }[] };
 
 const mocks = vi.hoisted(() => ({
   authorization: vi.fn<() => Promise<{ connected: boolean; revoked: boolean }>>(),
@@ -165,6 +166,71 @@ describe('PrReviewReconnectNotice', () => {
 
     expect(mocks.toastError).toHaveBeenCalledWith('Connection check failed');
     expect(mocks.review).not.toHaveBeenCalled();
+  });
+
+  it('reconciles only page one of a retained infinite list while refetching details', async () => {
+    const pageParams: number[] = [];
+    const infiniteObserver = new InfiniteQueryObserver(client, {
+      queryKey: ['githubPrReview', 'listInbox', { input: {} }],
+      queryFn: ({ pageParam }: { pageParam: number }): Promise<RetainedPage> => {
+        pageParams.push(pageParam);
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: RetainedPage, _pages: RetainedPage[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    const unsubscribeInfinite = infiniteObserver.subscribe(vi.fn<() => void>());
+
+    await infiniteObserver.refetch();
+    await infiniteObserver.fetchNextPage();
+    await infiniteObserver.fetchNextPage();
+    expect(infiniteObserver.getCurrentResult().data?.pages).toHaveLength(3);
+
+    pageParams.length = 0;
+    await mountNotice();
+    await checkConnection();
+
+    expect(pageParams).toEqual([0]);
+    expect(infiniteObserver.getCurrentResult().data?.pages).toHaveLength(1);
+    expect(mocks.review).toHaveBeenCalledOnce();
+    unsubscribeInfinite();
+  });
+
+  it('keeps retained rows when the page-one refresh fails and settles the check', async () => {
+    const pageParams: number[] = [];
+    let failPageOne = false;
+    const infiniteObserver = new InfiniteQueryObserver(client, {
+      queryKey: ['githubPrReview', 'listInbox', { input: {} }],
+      queryFn: ({ pageParam }: { pageParam: number }): Promise<RetainedPage> => {
+        pageParams.push(pageParam);
+        if (failPageOne) {
+          return Promise.reject(new Error('Page refresh failed'));
+        }
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: RetainedPage, _pages: RetainedPage[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    const unsubscribeInfinite = infiniteObserver.subscribe(vi.fn<() => void>());
+
+    await infiniteObserver.refetch();
+    await infiniteObserver.fetchNextPage();
+    await infiniteObserver.fetchNextPage();
+    expect(infiniteObserver.getCurrentResult().data?.pages).toHaveLength(3);
+
+    pageParams.length = 0;
+    failPageOne = true;
+    const onConnectionRestored = vi.fn<() => void>();
+    await mountNotice({ onConnectionRestored });
+    await checkConnection();
+
+    expect(pageParams).toEqual([0]);
+    expect(infiniteObserver.getCurrentResult().data?.pages).toHaveLength(3);
+    expect(onConnectionRestored).toHaveBeenCalledOnce();
+    expect(mocks.review).toHaveBeenCalledOnce();
+    unsubscribeInfinite();
   });
 
   it('shows progress until the connection check finishes', async () => {

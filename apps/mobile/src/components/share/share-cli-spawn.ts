@@ -11,13 +11,27 @@ export type ShareCliSpawnRow =
   RouterOutputs['activeSessions']['listInstances']['instances'][number];
 
 /**
+ * Whether the share gate may query `activeSessions.listInstances`.
+ *
+ * True only once the org context has finished loading as personal
+ * (`orgLoaded && organizationId == null`) and the gate shows its New-session
+ * row. Before org load, `organizationId` defaults to `null` with
+ * `isLoaded: false` — that must not collapse into "personal".
+ */
+export function shouldFetchShareCliInstances(input: {
+  organizationId: string | null | undefined;
+  orgLoaded: boolean;
+  gateShowsNewSession: boolean;
+}): boolean {
+  return input.orgLoaded && input.organizationId == null && input.gateShowsNewSession;
+}
+
+/**
  * Rows to offer as "new session on a connected CLI" in the share gate.
  *
- * Empty unless the org context has finished loading as personal
- * (`orgLoaded && organizationId == null`), the gate shows its New-session
- * row, and there is at least one connected instance. Before org load,
- * `organizationId` defaults to `null` with `isLoaded: false` — that must
- * not collapse into "personal".
+ * Empty unless the gate may fetch connected CLI instances (see
+ * `shouldFetchShareCliInstances`) and there is at least one connected
+ * instance.
  */
 export function selectShareCliSpawnRows({
   instances,
@@ -30,7 +44,13 @@ export function selectShareCliSpawnRows({
   orgLoaded: boolean;
   gateShowsNewSession: boolean;
 }): readonly ShareCliSpawnRow[] {
-  if (!orgLoaded || organizationId != null || !gateShowsNewSession) {
+  if (
+    !shouldFetchShareCliInstances({
+      organizationId,
+      orgLoaded,
+      gateShowsNewSession,
+    })
+  ) {
     return [];
   }
   if (instances.length === 0) {

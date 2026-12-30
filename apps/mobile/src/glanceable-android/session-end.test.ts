@@ -233,6 +233,7 @@ describe('a finished card in its window', () => {
 
     expect(isSessionFollowed('session-1')).toBe(false);
     expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).not.toHaveBeenCalled();
     // Kept in the store, so the next prune or teardown can still cancel it.
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith(['session-1']);
     expect(mocks.dismissSessionCard).not.toHaveBeenCalled();

@@ -345,7 +345,14 @@ export function syncFollowedSessionCards(
         previous: stored.content ?? undefined,
       });
       if (isLiveKind(content.statusKind)) {
-        if (!drawsSameContent(stored.content, content)) {
+        if (drawsSameContent(stored.content, content)) {
+          // Advance the freshness stamp without reposting or emitting.
+          followed.set(sessionId, {
+            content,
+            approvalKey: content.approvalKey,
+            ctx: stored.ctx,
+          });
+        } else {
           render(content, stored.ctx);
         }
       } else {

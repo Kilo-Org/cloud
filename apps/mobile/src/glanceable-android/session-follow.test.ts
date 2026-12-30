@@ -175,6 +175,7 @@ describe('syncFollowedSessionCards', () => {
     mocks.postSessionCard.mockClear();
     syncFollowedSessionCards([], NOW + 60_000);
     expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.retryAndroidSessionTokens).toHaveBeenCalledTimes(2);
     expect(isSessionFollowed('session-1')).toBe(true);
   });
 
@@ -188,6 +189,33 @@ describe('syncFollowedSessionCards', () => {
     expect(lastCard()).toMatchObject({
       text: expect.stringContaining('Needs input'),
       chronometer: false,
+    });
+  });
+
+  it('advances the freshness stamp even when a tray sync draws the same content', async () => {
+    followSession(RUNNING, CTX, NOW);
+    mocks.postSessionCard.mockClear();
+
+    syncFollowedSessionCards([RUNNING], NOW + 60_000);
+
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')?.updatedAt).toBe(
+      new Date(NOW + 60_000).toISOString()
+    );
+
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'needsInput',
+      statusSince: '2026-10-12T09:55:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: false,
+      approvalKey: null,
+      updatedAt: new Date(NOW + 30_000).toISOString(),
+    });
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      statusKind: 'running',
+      updatedAt: new Date(NOW + 60_000).toISOString(),
     });
   });
 
@@ -423,6 +451,7 @@ describe('restoreFollowedSessionCards', () => {
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
     expect(isSessionFollowed('session-1')).toBe(false);
     expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).not.toHaveBeenCalled();
   });
 
   it('cancels a stored card that carries no account', () => {
@@ -435,6 +464,7 @@ describe('restoreFollowedSessionCards', () => {
 
     expect(mocks.dismissSessionCard).toHaveBeenCalledWith('session-1');
     expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).not.toHaveBeenCalled();
   });
 
   it('notifies subscribers on every real change, and the revision moves with them', () => {

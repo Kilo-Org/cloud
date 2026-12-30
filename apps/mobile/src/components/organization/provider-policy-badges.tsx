@@ -35,7 +35,7 @@ export function ProviderPolicyBadges({
   metadata,
   loading = false,
 }: Readonly<{ metadata?: ProviderPolicySummary; loading?: boolean }>) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   if (metadata === undefined) {
     if (!loading) {
       return null;
@@ -53,7 +53,9 @@ export function ProviderPolicyBadges({
   }
   const badges = providerPolicyBadges(metadata);
   const headquarters =
-    metadata.headquarters === undefined ? undefined : countryDisplayName(metadata.headquarters);
+    metadata.headquarters === undefined
+      ? undefined
+      : countryDisplayName(metadata.headquarters, i18n.language);
   if (badges.length === 0 && headquarters === undefined) {
     return null;
   }

@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/kiloclaw-billing/src",
     "test": "vitest run"
   },
@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"

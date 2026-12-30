@@ -1,3 +1,4 @@
+// @jest-needs-db
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/drizzle'),
   isUSRegion: jest.fn(() => true),

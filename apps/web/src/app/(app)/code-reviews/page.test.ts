@@ -58,6 +58,7 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   },
 }));
 const mockCaptureException = jest.fn();
+const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockSmartAppBannerItunes = jest.fn((path: string) => `banner:${path}`);
 const mockIsLocalCodeReviewDevelopmentEnabled = jest.fn(() => false);
 let mockIsInAutomatedTest = false;
@@ -84,6 +85,7 @@ function hydratedQueryData(node: React.ReactNode, key: string[]): unknown {
 }
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -118,6 +120,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     jest.clearAllMocks();
     mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
     mockIsInAutomatedTest = false;
+    mockHeaders.mockResolvedValue(new Headers());
     mockGetServerComponentUserOrRedirect.mockResolvedValue({
       auth: mockResolvedAuth,
       user: { id: 'user-1', google_user_name: 'Test User' },
@@ -128,7 +131,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
   });
 
-  it('prefetches status, config, and models with the full signed-organization context and skips repositories', async () => {
+  it('prefetches the active provider status, config, and models with the full signed-organization context and skips repositories', async () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
@@ -155,6 +158,18 @@ describe('PersonalReviewAgentPage prefetch', () => {
       audience: 'shared_services',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+    expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
+  });
+
+  it('prefetches only the GitLab status when the GitLab platform is requested', async () => {
+    const PersonalReviewAgentPage = await loadPage();
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ platform: 'gitlab' }),
+    });
+
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
     expect(hydratedQueryData(page, ['gitlabStatus'])).toEqual({ connected: false });
     expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
     expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
@@ -174,9 +189,35 @@ describe('PersonalReviewAgentPage prefetch', () => {
     expect(client?.props).toMatchObject({
       userId: 'user-1',
       userName: 'Test User',
-      initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+  });
+
+  it('skips the prefetch on RSC navigations that re-render the page', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
+    const PersonalReviewAgentPage = await loadPage();
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ success: 'saved' }),
+    });
+
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(mockSelectorListQueryOptions).not.toHaveBeenCalled();
+    expect(mockListGitHubRepositoriesQueryOptions).not.toHaveBeenCalled();
+    expect(mockListGitLabRepositoriesQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['models'])).toBeUndefined();
+    const client = collectElements(page).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(client?.props).toMatchObject({
+      userId: 'user-1',
+      userName: 'Test User',
+      successMessage: 'saved',
+    });
   });
 
   it('disables the local Code Reviewer bypass in automated fake-login sessions', async () => {

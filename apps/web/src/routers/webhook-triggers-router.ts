@@ -880,6 +880,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     }),
 
   capabilities: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         organizationId: z.string().uuid().optional(),

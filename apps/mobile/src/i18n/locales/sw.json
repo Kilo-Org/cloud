@@ -1687,6 +1687,30 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook iliyosimamiwa haikuweza kuondolewa kiotomatiki; iondoe kwenye GitLab au usawazishe webhook tena.",
+      "followUp": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha zichague tena na uhifadhi.",
+      "toast_other": "Mkaguzi wa msimbo amewashwa; hazina {{count}} zilizimwa. Pitia maelezo hapa chini.",
+      "title_other": "Hazina {{count}} zilizimwa wakati wa kuwezesha Mkaguzi wa Msimbo",
+      "description_one": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina iliyo hapa chini haikuweza kusanidiwa na iliondolewa kwenye uteuzi wako:",
+      "description_other": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
+      "toast_one": "Mkaguzi wa msimbo amewashwa; hazina {{count}} imezimwa. Kagua maelezo hapa chini.",
+      "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
+      "rowTitle": "Ugawaji",
+      "rowLabel": "Kompyuta: {{value}}",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
+      "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
+      "reason": {
+        "kiloHosted": "Ukubwa wa kontena unaohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+        "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
+        "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
+      }
     }
   },
   "securityAgent": {
@@ -5327,7 +5351,15 @@
       },
       "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
       "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
-      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe.",
+      "sandboxHelp": "Kiotomatiki hutumia chaguo-msingi za hazina na shirika za Cloud Agent yako. Uteuzi wa sandbox unaweza kuathiri gharama za Compute.",
+      "sandboxLoading": "Inapakia chaguo za sandbox...",
+      "sandboxLoadFailed": "Chaguo za sandbox hazikuweza kupakiwa. Jaribu tena ili kubadilisha sandbox, au chagua Kiotomatiki.",
+      "sandboxUnavailableSaved": "Sandbox iliyohifadhiwa haitolewi tena. Inaendelea kuhifadhiwa isipokuwa uchague sandbox nyingine au Kiotomatiki.",
+      "sandboxUnavailableSelected": "Sandbox iliyochaguliwa haipatikani. Chagua sandbox nyingine au Kiotomatiki.",
+      "sandboxRetry": "Jaribu tena chaguo za sandbox",
+      "sandboxDedicatedLegacy": "Kiwango Maalum (cha zamani)",
+      "sandboxUnavailableSuffix": "(haipatikani)"
     }
   },
   "sessionShare": {
@@ -5457,6 +5489,10 @@
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
     "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "enableNewModels": "Washa modeli mpya kwa chaguo-msingi",
+    "enableNewModelsNote": "Wanachama wanaweza kutumia modeli mpya mara tu mtoa huduma aliyewashwa anapozitoa.",
+    "disableNewModelsNote": "Modeli mpya hubaki zimezimwa hadi msimamizi azishe kwenye kichupo cha Modeli. Kila modeli mpya huorodheshwa katika kumbukumbu za ukaguzi.",
+    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi.",
     "providersFilteredEmpty": "Hakuna watoa huduma wanaolingana na vichujio hivi.",
     "providerFiltersTitle": "Vichujio vya watoa huduma",
     "providerFiltersOpen": "Vichujio",
@@ -5506,7 +5542,14 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "cancelDialogTitle": "Ghairi {{plan}}?",
+    "cancelDialogMessage": "Usajili wako wa {{plan}} unabaki hai hadi {{date}}. Wakati huo, malipo yanasimama, Kilo hufuta ufunguo wa {{provider}} uliosakinishwa ikiwa hujauibadilisha, na kubatilisha kitambulisho kilichotolewa kwa usajili huu.",
+    "cancelAtPeriodEnd": "Ghairi mwishoni mwa kipindi",
+    "keepSubscription": "Endeleza usajili",
+    "cancelled": "Usajili wa Mpango wa Uandishi wa Programu utaghairiwa mwishoni mwa kipindi",
+    "detailEmptyTitle": "Usajili haukupatikana",
+    "detailEmptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
   },
   "ssh": {
     "title": "SSH",

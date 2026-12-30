@@ -1687,6 +1687,30 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hindi maalis nang awtomatiko ang pinamamahalaang webhook; tanggalin ito sa GitLab o i-sync muli ang mga webhook.",
+      "followUp": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ang mga ito at i-save.",
+      "toast_other": "Naka-enable ang Tagasuri ng code; {{count}} repository ang na-off. Tingnan ang mga detalye sa ibaba.",
+      "title_other": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code",
+      "description_one": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang repository sa ibaba at inalis ito mula sa iyong seleksyon:",
+      "description_other": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong seleksyon:",
+      "toast_one": "Naka-enable ang Tagasuri ng code; na-off ang {{count}} repository. Suriin ang mga detalye sa ibaba.",
+      "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
+    },
+    "compute": {
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang dedikadong compute para sa pagsusuri.",
+      "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Hindi magagamit ang naka-save na alokasyon ng compute. Pumili ng Kilo default o iba pang opsyon.",
+      "loadFailed": "Hindi ma-load ang mga opsyon sa compute.",
+      "reason": {
+        "kiloHosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o isang BYOC allocation.",
+        "unsupportedProvider": "Hindi available ang compute provider na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o isang sinusuportahang BYOC allocation.",
+        "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      }
     }
   },
   "securityAgent": {
@@ -5327,7 +5351,15 @@
       },
       "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
       "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
-      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo.",
+      "sandboxHelp": "Gumagamit ang Automatic ng mga default ng repository at organisasyon ng iyong Cloud Agent. Maaaring makaapekto ang pagpili ng sandbox sa mga singil sa Compute.",
+      "sandboxLoading": "Naglo-load ng mga opsyon sa sandbox...",
+      "sandboxLoadFailed": "Hindi ma-load ang mga opsyon sa sandbox. Subukan ulit para baguhin ang sandbox, o piliin ang Automatic.",
+      "sandboxUnavailableSaved": "Hindi na inaalok ang na-save na sandbox. Mananatili ito maliban kung pipili ka ng ibang sandbox o Automatic.",
+      "sandboxUnavailableSelected": "Hindi available ang napiling sandbox. Pumili ng ibang sandbox o Automatic.",
+      "sandboxRetry": "Subukan ulit ang mga opsyon sa sandbox",
+      "sandboxDedicatedLegacy": "Dedikadong Standard (legacy)",
+      "sandboxUnavailableSuffix": "(hindi available)"
     }
   },
   "sessionShare": {
@@ -5457,6 +5489,10 @@
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
     "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "enableNewModels": "I-on ang mga bagong modelo bilang default",
+    "enableNewModelsNote": "Magagamit ng mga miyembro ang mga bagong modelo sa sandaling mag-alok ang isang naka-on na provider ng mga ito.",
+    "disableNewModelsNote": "Mananatiling naka-disable ang mga bagong modelo hangga't hindi ini-enable ng isang admin ang mga ito sa tab ng Mga modelo. Nakalista ang bawat bagong modelo sa audit log.",
+    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default.",
     "providersFilteredEmpty": "Walang provider na tumutugma sa mga filter na ito.",
     "providerFiltersTitle": "Mga filter ng provider",
     "providerFiltersOpen": "Mga filter",
@@ -5506,7 +5542,14 @@
     "billingDateRenewsAt": "Mag-renew sa",
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
-    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan.",
+    "cancelDialogTitle": "Kanselahin ang {{plan}}?",
+    "cancelDialogMessage": "Mananatiling aktibo ang iyong subscription sa {{plan}} hanggang {{date}}. Sa puntong iyon, hihinto ang pagsingil, tatanggalin ng Kilo ang naka-install na {{provider}} key kung hindi mo pa ito napapalitan, at babawiin ang credential na inisyu para sa subscription na ito.",
+    "cancelAtPeriodEnd": "Kanselahin sa katapusan ng periodo",
+    "keepSubscription": "Panatilihin ang subscription",
+    "cancelled": "Makakansela ang subscription sa Coding Plan sa katapusan ng periodo",
+    "detailEmptyTitle": "Hindi natagpuan ang subscription",
+    "detailEmptyDescription": "Hindi na available ang subscription sa Coding Plan na ito."
   },
   "ssh": {
     "title": "SSH",

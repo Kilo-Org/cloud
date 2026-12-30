@@ -477,11 +477,16 @@ describe('ProviderAllowList provider metadata', () => {
     expect(visibleTexts(root)).toContain('No training: Reported');
     expect(visibleTexts(root)).toContain('Location: United States');
 
+    const allowButton = buttonWithText(root, i18n.t('organizationModelAccess.allowAllShown'));
+    const denyButton = buttonWithText(root, i18n.t('organizationModelAccess.denyAllShown'));
+    expect(allowButton.parent).toBe(denyButton.parent);
+    const clearButton = byTestID(root, 'provider-clear-filters');
+    expect(clearButton.parent?.props.accessibilityLabel).toBe(
+      i18n.t('usage.filters.activeFilters')
+    );
+
     act(() => {
-      (
-        buttonWithText(root, i18n.t('organizationModelAccess.allowAllShown')).props
-          .onPress as () => void
-      )();
+      (allowButton.props.onPress as () => void)();
     });
     expect(onChange).toHaveBeenCalledExactlyOnceWith({
       ...DRAFT,
@@ -555,6 +560,8 @@ describe('ProviderAllowList provider metadata', () => {
 
     expect(emptyLabel(root)).toBe('No providers match these filters.');
     expect(visibleTexts(root)).not.toContain(i18n.t('organizationModelAccess.providersEmpty'));
+    // The empty state's primary CTA is the only Clear filters action while it shows.
+    expect(root.findAll(node => node.props.testID === 'provider-clear-filters')).toHaveLength(0);
     const empty = root.findByType('EmptyState' as never);
     const action = empty.props.action as {
       props: { label: string; onPress: () => void };
@@ -591,7 +598,7 @@ describe('ProviderAllowList provider metadata', () => {
       initialFilterSheetVisible: true,
     });
 
-    expect(root.findAll(node => Object.is(node.type, 'RowSkeleton'))).toHaveLength(3);
+    expect(root.findAll(node => Object.is(node.type, 'RowSkeleton'))).toHaveLength(2);
     expect(root.findAll(node => Object.is(node.type, 'ChoiceRow'))).toHaveLength(0);
   });
 

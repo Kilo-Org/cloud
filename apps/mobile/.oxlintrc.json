@@ -36,6 +36,10 @@
       "specifier": "../../tools/oxlint/hermes-compat/index.ts"
     },
     {
+      "name": "test-hygiene",
+      "specifier": "../../tools/oxlint/test-hygiene/index.ts"
+    },
+    {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
@@ -98,6 +102,11 @@
   },
   "ignorePatterns": ["dist/*", "node_modules/**"],
   "rules": {
+    "eslint/no-div-regex": "off",
+    "typescript/no-unsafe-enum-assignment": "off",
+    "unicorn/prefer-string-raw": "off",
+    "unicorn/prefer-string-replace-all": "off",
+    "unicorn/prefer-type-error": "off",
     "new-cap": [
       "error",
       {
@@ -624,47 +633,12 @@
       }
     },
     {
-      // The auto-open suite pins launch eligibility, consent holds, and the
-      // once-only attempt lifecycle together over one shared mounted harness.
-      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
-      "rules": {
-        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
       // The streaming fence walk holds the incremental chunk buffer, the bounded
       // walk cache, and its secondary lookup indexes together; the compact
       // representation trades lines for quadratic clone avoidance.
-      "files": [
-        "src/components/agents/code-block-fence-walk.ts",
-        "src/components/agents/code-block-lazy-highlight.test.ts"
-      ],
+      "files": ["src/components/agents/code-block-fence-walk.ts"],
       "rules": {
         "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The shared-session viewer suite pins the header, failure faces, and
-      // paginated transcript boundary together over one test setup.
-      "files": ["src/components/shared-session/shared-session-screen.mounted.test.tsx"],
-      "rules": {
-        "max-lines": ["error", { "max": 480, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The admission and access-token overlap keeps its deferred-gate suite beside
-      // the wire tests for the same actions.
-      "files": ["src/lib/auth/passkey-management.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The PR route parser suite covers every provider route shape and the
-      // shared recovery-platform predicate together.
-      "files": ["src/lib/pr-review/provider-pr-ref.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -727,43 +701,11 @@
       }
     },
     {
-      // The regression suite walks every account, sign-out, and burst
-      // interleaving of the same hook.
-      "files": ["src/lib/hooks/use-model-preferences.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The persistence suite pins load and save ownership across key switches
-      // and stale Apply callbacks alongside the save-chain cases.
-      "files": ["src/lib/hooks/use-persisted-agent-session-filters.mounted.test.tsx"],
-      "rules": {
-        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
       // The catalog owns the listing contract and the shared parsed-tree helpers
       // kept beside the detail and size computations that consume them.
       "files": ["src/lib/chat/hf-catalog.ts"],
       "rules": {
         "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The catalog list and detail cache suites share repository tree fixtures
-      // across progressive loading, cache reuse, and error/abort scenarios.
-      "files": ["src/lib/chat/hf-catalog.test.ts", "src/lib/chat/hf-smallest-batch.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 550, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // The arming hook suite pins native watch reconciliation, reload restore,
-      // cancellation, and re-arming over one shared native harness.
-      "files": ["src/lib/ssh/session/use-idle-notify-arming.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -785,12 +727,8 @@
     },
     {
       // Terminal resize dedupe and coalescing live beside the connection's socket
-      // and teardown lifecycle, and the suite pins those mutation-count
-      // invariants in one place rather than splitting the lifecycle.
-      "files": [
-        "src/lib/ssh/cloud-agent/terminal-connection.ts",
-        "src/lib/ssh/cloud-agent/terminal-connection.test.ts"
-      ],
+      // and teardown lifecycle.
+      "files": ["src/lib/ssh/cloud-agent/terminal-connection.ts"],
       "rules": {
         "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }]
       }
@@ -820,11 +758,8 @@
     },
     {
       // The file actions hook owns its lazy share-download subscription beside
-      // every other SFTP action, and its mounted suite shares one browser harness.
-      "files": [
-        "src/lib/ssh/files/use-file-actions.ts",
-        "src/lib/ssh/files/use-file-actions.mounted.test.tsx"
-      ],
+      // every other SFTP action.
+      "files": ["src/lib/ssh/files/use-file-actions.ts"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
@@ -834,14 +769,6 @@
       // module so the preview and the import share the same validation and
       // ordering rules.
       "files": ["src/lib/ssh/config-import.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      // One mounted suite pins the list states and the focus refresh together
-      // over the shared renderer harness.
-      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
@@ -1045,6 +972,21 @@
       ],
       "rules": {
         "mobile-mutation-network-mode/require-network-mode": "error"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "max-lines": "off",
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

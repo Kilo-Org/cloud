@@ -172,8 +172,10 @@ beforeEach(async () => {
   clearDenialBuffers();
   resetMintRateBuckets();
   stubOfflineNetwork();
-  for (const shard of SHARDS) await resetTokenSignerObject(getTokenSignerStub(env, config, shard));
-  await resetDenialObject(getDenialStub(env, config));
+  await Promise.all([
+    ...SHARDS.map(shard => resetTokenSignerObject(getTokenSignerStub(env, config, shard))),
+    resetDenialObject(getDenialStub(env, config)),
+  ]);
 });
 
 afterEach(() => {

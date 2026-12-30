@@ -3,6 +3,8 @@ import { normalizeModelId } from '@kilocode/app-shared/organizations/model-acces
 import { normalizeInferenceProviderId } from '@kilocode/app-shared/organizations/model-access-providers';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { regionDisplayName } from '@/lib/intl-cache';
+
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
 /** One provider as the gateway's `models.byProvider` procedure answers it. */
@@ -68,7 +70,7 @@ export function providerPolicyBadgeLabelKey(badge: ProviderPolicyBadge): string 
   return PROVIDER_POLICY_BADGE_LABEL_KEYS[badge];
 }
 
-/** Static ISO 3166-1 alpha-2 country names. Hermes has no `Intl.DisplayNames`. */
+/** Static English ISO 3166-1 alpha-2 country names for runtimes without `Intl.DisplayNames`. */
 const COUNTRY_NAMES = {
   AD: 'Andorra',
   AE: 'United Arab Emirates',
@@ -328,12 +330,17 @@ export function normalizeCountryCode(value: string): string {
   return Object.hasOwn(COUNTRY_NAMES, upper) ? upper : trimmed;
 }
 
-/** A country code's display name, falling back to the code itself. */
-export function countryDisplayName(code: string): string {
+/** A country code's display name in the app language, falling back to English then the code. */
+export function countryDisplayName(code: string, locale = 'en'): string {
   const normalized = code.trim().toLocaleUpperCase('en-US');
-  return Object.hasOwn(COUNTRY_NAMES, normalized)
-    ? COUNTRY_NAMES[normalized as keyof typeof COUNTRY_NAMES]
-    : code;
+  if (!Object.hasOwn(COUNTRY_NAMES, normalized)) {
+    return code;
+  }
+  const localized = regionDisplayName(locale, normalized);
+  if (localized !== undefined && localized !== normalized) {
+    return localized;
+  }
+  return COUNTRY_NAMES[normalized as keyof typeof COUNTRY_NAMES];
 }
 
 function normalizeHeadquarters(value: string | undefined): string | undefined {
@@ -439,7 +446,8 @@ export function matchesProviderFilters(
 
 /** The distinct provider headquarters options, sorted by display name. */
 export function availableHeadquartersOptions(
-  rows: Iterable<Pick<ProviderPolicySummary, 'headquarters'> | undefined>
+  rows: Iterable<Pick<ProviderPolicySummary, 'headquarters'> | undefined>,
+  locale = 'en'
 ): string[] {
   const codes = new Set<string>();
   for (const row of rows) {
@@ -451,7 +459,9 @@ export function availableHeadquartersOptions(
       }
     }
   }
-  return [...codes].sort((a, b) => countryDisplayName(a).localeCompare(countryDisplayName(b)));
+  return [...codes].sort((a, b) =>
+    countryDisplayName(a, locale).localeCompare(countryDisplayName(b, locale), locale)
+  );
 }
 
 export function hasActiveProviderFilters(

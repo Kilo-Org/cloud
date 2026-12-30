@@ -15,9 +15,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 let mockWorkerUrl = 'wss://worker.example.test';
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/dotenvx'),
   getEnvVariable: (name: string) =>
     name === 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL' ? mockWorkerUrl : '',
 }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('next/headers', () => ({
   headers: jest.fn(async () => new Headers({ cookie: 'synthetic-cookie' })),
 }));

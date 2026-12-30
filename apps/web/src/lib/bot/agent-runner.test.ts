@@ -1,3 +1,4 @@
+// @jest-needs-db
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Message, Thread } from 'chat';
 import { z } from 'zod';

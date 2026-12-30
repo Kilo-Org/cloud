@@ -1687,6 +1687,30 @@
       "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Tsy azo nesorina ho azy ny webhook tantanana; fafao ao amin'ny GitLab izy na avereno ampifanarahina ny webhook.",
+      "followUp": "Amboary ny alalana hidirana na ny fikirana tetikasa ao amin'ny GitLab, dia safidio indray izy ireo ary tehirizo.",
+      "toast_other": "Voahetsika ny Mpandinika kaody; tsy voahetsika ny tahirin-kaody {{count}}. Jereo ny antsipiriany etsy ambany.",
+      "title_other": "{{count}} tahirin-kaody no nofoanana raha nampandeha ny Mpandinika kaody",
+      "description_one": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ny tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy:",
+      "description_other": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ireo tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy ireo:",
+      "toast_one": "Nampiasaina ny Mpandinika kaody; novonoina ny tahirin-kaody {{count}}. Jereo etsy ambany ny antsipiriany.",
+      "title_one": "Novonoina ny tahirin-kaody {{count}} teo am-pampiasana ny Mpandinika kaody"
+    },
+    "compute": {
+      "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny fitaovana kajy natokana ho an'ny fanamarinana.",
+      "kiloDefaultDescription": "Fitaovana kajy natokana ho an'ny fanamarinana",
+      "rowTitle": "Fizarana fikajiana",
+      "rowLabel": "Fitaovana kajy: {{value}}",
+      "savedUnavailable": "Tsy misy ny fizarana fikajiana voatahiry. Safidio ny Kilo default na safidy hafa.",
+      "loadFailed": "Tsy nety nampidirina ny safidy fitaovana kajy.",
+      "reason": {
+        "kiloHosted": "Tsy misy ny haben'ny kaontenera ampiantran'ny Kilo ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC.",
+        "unsupportedProvider": "Tsy misy ity mpamatsy fitaovana kajy ity ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC tohanana.",
+        "disabled": "Tsy mavitrika ho an'ity fikambanana ity ny safidin'ny fitaovana kajy.",
+        "notOffered": "Tsy atolotra intsony ity fizarana fitaovana kajy ity."
+      }
     }
   },
   "securityAgent": {
@@ -5327,7 +5351,15 @@
       },
       "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
       "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
-      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny."
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny.",
+      "sandboxHelp": "Ny Avy ho azy dia mampiasa ny repository Cloud Agent anao sy ny safidy mahazatra amin'ny fikambanana. Mety hisy fiantraikany amin'ny saran'ny Compute ny safidy sandbox.",
+      "sandboxLoading": "Eo am-pampidirana ny safidy sandbox...",
+      "sandboxLoadFailed": "Tsy nety nampidirina ny safidy sandbox. Andramo indray mba hanova ny sandbox, na fidio ny Avy ho azy.",
+      "sandboxUnavailableSaved": "Tsy atolotra intsony ny sandbox voatahiry. Tehirizina izy raha tsy misafidy sandbox hafa na Avy ho azy ianao.",
+      "sandboxUnavailableSelected": "Tsy misy ny sandbox voafidy. Misafidiana sandbox hafa na Avy ho azy.",
+      "sandboxRetry": "Andramo indray ny safidy sandbox",
+      "sandboxDedicatedLegacy": "Standard natokana (legacy)",
+      "sandboxUnavailableSuffix": "(tsy misy)"
     }
   },
   "sessionShare": {
@@ -5457,6 +5489,10 @@
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
     "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "enableNewModels": "Avelao ho velona amin'ny fototra ny modely vaovao",
+    "enableNewModelsNote": "Afaka mampiasa ny modely vaovao ny mpikambana raha vantany vao manolotra azy ireo ny mpamatsy iray avela.",
+    "disableNewModelsNote": "Mijanona voavono ny modely vaovao mandra-pampandehanan'ny mpitantana azy ireo ao amin'ny takelaka Modely. Ny modely vaovao tsirairay dia voatanisa ao amin'ny diary fanaraha-maso.",
+    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra.",
     "providersFilteredEmpty": "Tsy misy mpamatsy mifanaraka amin'ireo sivana ireo.",
     "providerFiltersTitle": "Sivana mpamatsy",
     "providerFiltersOpen": "Sivana",
@@ -5506,7 +5542,14 @@
     "billingDateRenewsAt": "Havaozina amin'ny",
     "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
     "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
-    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao.",
+    "cancelDialogTitle": "Hanafoana ny {{plan}}?",
+    "cancelDialogMessage": "Mbola mavitrika ny famandrihana {{plan}} anao hatramin'ny {{date}}. Amin'izay fotoana izay dia mijanona ny fandefasana faktiora, mamafa i Kilo ny fanalahidin'ny {{provider}} napetraka raha tsy nosoloinao izy, ary manafoana ny fahazoan-dalana navoaka ho an'ity famandrihana ity.",
+    "cancelAtPeriodEnd": "Foano amin'ny fiafaran'ny fe-potoana",
+    "keepSubscription": "Tehirizo ny famandrihana",
+    "cancelled": "Hofoanana amin'ny fiafaran'ny fe-potoana ny famandrihana Drafitra Fandaharana",
+    "detailEmptyTitle": "Tsy hita ny famandrihana",
+    "detailEmptyDescription": "Tsy misy intsony ity famandrihana Drafitra Fandaharana ity."
   },
   "ssh": {
     "title": "SSH",

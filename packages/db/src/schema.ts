@@ -604,6 +604,15 @@ export const credit_transactions = pgTable(
       .on(table.kilo_user_id, table.credit_category)
       .where(sql`${table.credit_category} IS NOT NULL`)
       .concurrently(),
+    index('IDX_credit_transactions_user_paid_positive_created_id')
+      .on(table.kilo_user_id, table.created_at.desc(), table.id.desc())
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_category_stats_cover')
+      .on(table.credit_category, table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .concurrently(),
   ]
 );
 
@@ -807,6 +816,10 @@ export const kilocode_users = pgTable(
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_next_credit_expiration_at_id')
+      .on(table.next_credit_expiration_at, table.id)
+      .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_blocked_at').on(table.blocked_at),
     index('IDX_kilocode_users_blocked_by_kilo_user_id').on(table.blocked_by_kilo_user_id),
     index('IDX_kilocode_users_blocked_reason')
@@ -864,6 +877,12 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_active_non_admin_email_domain_email')
+      .on(table.email_domain, table.google_user_email)
+      .concurrently()
+      .where(
+        sql`${table.blocked_at} IS NULL AND (${table.blocked_reason} IS NULL OR ${table.blocked_reason} = '') AND ${table.is_admin} = false`
+      ),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)
@@ -4581,6 +4600,10 @@ export const organizations = pgTable(
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
       .concurrently(),
+    index('IDX_organizations_next_credit_expiration_at_id')
+      .on(table.next_credit_expiration_at, table.id)
+      .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
+      .concurrently(),
     uniqueIndex('UQ_organizations_live_sales_demo_per_owner')
       .on(table.created_by_kilo_user_id)
       .where(
@@ -5375,6 +5398,16 @@ export const organization_mcp_connect_events = pgTable(
     index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
       .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
       .concurrently(),
+    index('IDX_org_mcp_connect_events_org_identity_dec_client_user_created')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id,
+        table.created_at
+      )
+      .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',
       sql`${table.decision} IN ('allowed', 'denied')`
@@ -5658,6 +5691,10 @@ export const organization_service_accounts = pgTable(
     index('IDX_organization_service_accounts_org_active')
       .on(table.organization_id)
       .where(sql`${table.deleted_at} IS NULL`),
+    index('IDX_organization_service_accounts_org_active_name_user')
+      .on(table.organization_id, table.name, table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'active' AND ${table.deleted_at} IS NULL`),
     check(
       'CHK_organization_service_accounts_status',
       sql`${table.status} IN ('active', 'suspended')`
@@ -8384,6 +8421,12 @@ export const cloud_agent_code_review_attempts = pgTable(
     index('idx_cloud_agent_code_review_attempts_status').on(table.status),
     index('idx_cloud_agent_code_review_attempts_retry_reason').on(table.retry_reason),
     index('idx_cloud_agent_code_review_attempts_created_at').on(table.created_at).concurrently(),
+    index('idx_cloud_agent_code_review_attempts_analytics_completed')
+      .on(table.completed_at, table.code_review_id, table.attempt_number, table.id)
+      .where(
+        sql`${table.status} = 'completed' AND ${table.analytics_enabled_at_dispatch} IS TRUE AND ${table.completed_at} IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'cloud_agent_code_review_attempts_attempt_number_check',
       sql`${table.attempt_number} >= 1`
@@ -8987,6 +9030,15 @@ export const cli_sessions_v2 = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports organization session lists ordered by `updated_at DESC`
+    // (`cliSessionsV2.list` with `organizationId` and `includeChildren: false`),
+    // which filter by owner and tenant over top-level sessions. The partial
+    // predicate keeps cross-tenant and child-session rows out of the B-tree.
+    // Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_top_level_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.parent_session_id} IS NULL`)
+      .concurrently(),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
     // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
@@ -15202,6 +15254,12 @@ export const external_side_effect_outbox = pgTable(
       .concurrently(),
     index('IDX_external_side_effect_outbox_failed_purge')
       .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Per-minute erasure re-arm updates target one operation's failed rows;
+    // this partial index avoids scanning failed rows from every operation.
+    index('IDX_external_side_effect_outbox_failed_operation')
+      .on(table.operation)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
   ]

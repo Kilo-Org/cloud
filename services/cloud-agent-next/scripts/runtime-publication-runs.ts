@@ -58,36 +58,58 @@ async function readWorkflowRuns(
   return response.json();
 }
 
+export type PublicationRunSet = {
+  sourceRuns: PublicationRun[];
+  runtimeRuns: PublicationRun[];
+};
+
 /**
- * Main publication runs titled for the SHA. A re-run keeps its original list position, so pages are
- * read until the list ends, or until an active non-skipped attempt makes later runs irrelevant.
+ * Completed publication runs titled for either the deployed source SHA or its resolved runtime
+ * source SHA, matched in one paginated pass. Active runs are discovered separately by status
+ * filters; stop immediately once the source SHA matched (or an unexpected active run appears).
  * Dispatches on other refs fail admission and never publish.
  */
 export async function readPublicationRuns(
   sourceSha: string,
+  runtimeSourceSha: string,
   repository: string,
   token: string,
   request: typeof fetch = fetch,
   signal?: AbortSignal
-): Promise<PublicationRun[]> {
-  const title = publicationRunTitle(sourceSha);
-  const matches: PublicationRun[] = [];
+): Promise<PublicationRunSet> {
+  const sourceTitle = publicationRunTitle(sourceSha);
+  const sameSha = runtimeSourceSha === sourceSha;
+  const runtimeTitle = sameSha ? undefined : publicationRunTitle(runtimeSourceSha);
+  const sourceRuns: PublicationRun[] = [];
+  const runtimeRuns: PublicationRun[] = [];
+  let sourceMatched = false;
   for (let page = 1; page <= MAX_PUBLICATION_RUN_PAGES; page++) {
     const { workflow_runs: runs } = publicationRunsSchema.parse(
       await readWorkflowRuns(
         repository,
         token,
         PUBLICATION_WORKFLOW,
-        `branch=main&per_page=${RUNS_PAGE_SIZE}&page=${page}`,
+        `branch=main&status=completed&per_page=${RUNS_PAGE_SIZE}&page=${page}`,
         request,
         signal
       )
     );
-    matches.push(...runs.filter(run => run.display_title === title && run.head_branch === 'main'));
+    for (const run of runs) {
+      if (run.head_branch !== 'main') continue;
+      if (run.display_title === sourceTitle) {
+        sourceRuns.push(run);
+        sourceMatched = true;
+      }
+      if (runtimeTitle !== undefined && run.display_title === runtimeTitle) {
+        runtimeRuns.push(run);
+      }
+    }
+    const matched = sameSha ? sourceRuns : [...sourceRuns, ...runtimeRuns];
+    if (matched.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
+    if (sourceMatched) break;
     if (runs.length < RUNS_PAGE_SIZE) break;
-    if (matches.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
   }
-  return matches;
+  return { sourceRuns, runtimeRuns: sameSha ? sourceRuns : runtimeRuns };
 }
 
 /** Main push CI runs for the SHA; only their success starts an automatic publication. */
@@ -141,26 +163,61 @@ export function publicationFailure(
     .filter(run => run.conclusion === 'success')
     .map(run => Date.parse(run.updated_at));
   if (ciSuccesses.length === 0) {
-    if (waitedMs < NO_RUN_GRACE_MS) return null;
+    // Completed failed CI means no automatic publication can start for this SHA.
+    if (ciRuns.length === 0 && waitedMs < NO_RUN_GRACE_MS) return null;
     return `No successful main CI run exists for ${sourceSha}; runtime publication starts only after one succeeds.`;
   }
   if (now - Math.max(...ciSuccesses) < NO_RUN_GRACE_MS) return null;
   return `No runtime publication run for ${sourceSha} started within ${NO_RUN_GRACE_MS / 60_000} minutes of its CI succeeding. ${retry}`;
 }
 
-/** Read run state for the SHA. CI is read only while no publication attempt exists. */
+/**
+ * Read run state for the deployed source SHA and its resolved runtime source SHA. An active
+ * publication for either SHA keeps waiting; a completed publication run for the source SHA only
+ * fails the wait once neither SHA has an active run (the caller rechecks the durable R2 handoff
+ * before treating that failure as terminal). CI is read only while the source SHA has no
+ * publication attempt.
+ */
 export async function probePublication(
   sourceSha: string,
+  runtimeSourceSha: string,
   repository: string,
   token: string,
   waitedMs: number,
   request: typeof fetch = fetch,
   signal?: AbortSignal
 ): Promise<string | null> {
-  const runs = await readPublicationRuns(sourceSha, repository, token, request, signal);
-  const ciRuns =
-    publicationAttempts(runs).length > 0
-      ? []
-      : await readCiRuns(sourceSha, repository, token, request, signal);
-  return publicationFailure(sourceSha, runs, ciRuns, waitedMs);
+  const titles = new Set([publicationRunTitle(sourceSha), publicationRunTitle(runtimeSourceSha)]);
+  for (const status of ['requested', 'waiting', 'pending', 'queued', 'in_progress']) {
+    for (let page = 1; page <= MAX_PUBLICATION_RUN_PAGES; page++) {
+      const pageQuery = page === 1 ? '' : `&page=${page}`;
+      const { workflow_runs: runs } = publicationRunsSchema.parse(
+        await readWorkflowRuns(
+          repository,
+          token,
+          PUBLICATION_WORKFLOW,
+          `branch=main&status=${status}&per_page=${RUNS_PAGE_SIZE}${pageQuery}`,
+          request,
+          signal
+        )
+      );
+      if (runs.some(run => run.head_branch === 'main' && titles.has(run.display_title)))
+        return null;
+      if (runs.length < RUNS_PAGE_SIZE) break;
+    }
+  }
+  const { sourceRuns, runtimeRuns } = await readPublicationRuns(
+    sourceSha,
+    runtimeSourceSha,
+    repository,
+    token,
+    request,
+    signal
+  );
+  const sourceAttempts = publicationAttempts(sourceRuns);
+  if (sourceAttempts.some(run => run.status !== 'completed')) return null;
+  if (publicationAttempts(runtimeRuns).some(run => run.status !== 'completed')) return null;
+  if (sourceAttempts.length > 0) return publicationFailure(sourceSha, sourceRuns, [], waitedMs);
+  const ciRuns = await readCiRuns(sourceSha, repository, token, request, signal);
+  return publicationFailure(sourceSha, sourceRuns, ciRuns, waitedMs);
 }

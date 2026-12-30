@@ -1687,6 +1687,30 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Non se puido eliminar automaticamente o webhook xestionado; elimínao en GitLab ou volve sincronizar os webhooks.",
+      "followUp": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónaos de novo e garda.",
+      "toast_other": "Revisor de código activado; {{count}} repositorios foron desactivados. Revisa os detalles a continuación.",
+      "title_other": "{{count}} repositorios desactiváronse ao activar o Revisor de código",
+      "description_one": "O Revisor de código está activado para os teus outros repositorios seleccionados. O repositorio de abaixo non se puido configurar e eliminouse da túa selección:",
+      "description_other": "O Revisor de código está activado para os teus outros repositorios seleccionados. Os repositorios de abaixo non se puideron configurar e elimináronse da túa selección:",
+      "toast_one": "Revisor de código activado; {{count}} repositorio quedou desactivado. Revisa os detalles a continuación.",
+      "title_one": "{{count}} repositorio quedou desactivado ao activar o Revisor de código"
+    },
+    "compute": {
+      "description": "Escolle a máquina na que se executa cada revisión de código. O valor predeterminado de Kilo usa a computación dedicada para as revisións.",
+      "kiloDefaultDescription": "Computación dedicada para revisións",
+      "rowTitle": "Asignación",
+      "rowLabel": "Computación: {{value}}",
+      "savedUnavailable": "A asignación de cómputo gardada non está dispoñible. Escolle a predeterminada de Kilo ou outra opción.",
+      "loadFailed": "Non se puideron cargar as opcións de computación.",
+      "reason": {
+        "kiloHosted": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC.",
+        "unsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC compatible.",
+        "disabled": "A selección de computación non está activada para esta organización.",
+        "notOffered": "Esta asignación de computación xa non se ofrece."
+      }
     }
   },
   "securityAgent": {
@@ -5327,7 +5351,15 @@
       },
       "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
       "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
-      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual."
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual.",
+      "sandboxHelp": "Automático usa os valores predeterminados do teu repositorio de Cloud Agent e da túa organización. A selección de sandbox pode afectar os cargos de Compute.",
+      "sandboxLoading": "Cargando opcións de sandbox...",
+      "sandboxLoadFailed": "Non se puideron cargar as opcións de sandbox. Volve tentalo para cambiar a sandbox ou escolle Automático.",
+      "sandboxUnavailableSaved": "A sandbox gardada xa non se ofrece. Mantense a menos que escollas outra sandbox ou Automático.",
+      "sandboxUnavailableSelected": "A sandbox seleccionada non está dispoñible. Escolle outra sandbox ou Automático.",
+      "sandboxRetry": "Tentar de novo as opcións de sandbox",
+      "sandboxDedicatedLegacy": "Estándar dedicado (legado)",
+      "sandboxUnavailableSuffix": "(non dispoñible)"
     }
   },
   "sessionShare": {
@@ -5457,6 +5489,10 @@
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
     "openAutoRouting": "Abrir encamiñamento automático",
+    "enableNewModels": "Activar os modelos novos por defecto",
+    "enableNewModelsNote": "Os membros poden usar os modelos novos en canto un provedor activado os ofreza.",
+    "disableNewModelsNote": "Os modelos novos permanecen desactivados ata que un administrador os active na pestana Modelos. Cada modelo novo aparece no rexistro de auditoría.",
+    "newModelsAutoTierRefusal": "Substitúe calquera nivel Auto da organización usado como ruta ou alternativa antes de desactivar os modelos novos por defecto.",
     "providersFilteredEmpty": "Ningún provedor coincide con estes filtros.",
     "providerFiltersTitle": "Filtros de provedores",
     "providerFiltersOpen": "Filtros",
@@ -5506,7 +5542,14 @@
     "billingDateRenewsAt": "Renóvase o",
     "attentionPastDue": "Cómpre recuperar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acceso permanece activo ata {{date}}.",
-    "staleRefresh": "Non se puideron actualizar os teus plans de programación."
+    "staleRefresh": "Non se puideron actualizar os teus plans de programación.",
+    "cancelDialogTitle": "Cancelar {{plan}}?",
+    "cancelDialogMessage": "A túa subscrición a {{plan}} segue activa ata {{date}}. Nese momento, détese a facturación, Kilo elimina a chave de {{provider}} instalada se non a substituíches e revoga a credencial emitida para esta subscrición.",
+    "cancelAtPeriodEnd": "Cancelar ao final do período",
+    "keepSubscription": "Manter subscrición",
+    "cancelled": "A subscrición ao plan de programación cancelarase ao final do período",
+    "detailEmptyTitle": "Subscrición non atopada",
+    "detailEmptyDescription": "Esta subscrición ao plan de programación xa non está dispoñible."
   },
   "ssh": {
     "title": "SSH",

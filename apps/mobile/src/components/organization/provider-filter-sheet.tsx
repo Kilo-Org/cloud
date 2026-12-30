@@ -26,7 +26,7 @@ import {
 import { cn } from '@/lib/utils';
 
 const POLICY_FILTER_OPTIONS: readonly ProviderPolicyFilter[] = ['all', 'yes', 'no'];
-const LOCATION_SKELETON_ROWS = [0, 1, 2] as const;
+const LOCATION_SKELETON_ROWS = [0, 1] as const;
 
 type ProviderFilterSheetProps = Readonly<{
   visible: boolean;
@@ -57,11 +57,13 @@ export function ProviderFilterSheet({
   onRetryMetadata,
   metadataIsFetching = false,
 }: Readonly<ProviderFilterSheetProps>) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const locationOptions = useMemo(
     () =>
-      metadata.status === 'ready' ? availableHeadquartersOptions(metadata.bySlug.values()) : [],
-    [metadata]
+      metadata.status === 'ready'
+        ? availableHeadquartersOptions(metadata.bySlug.values(), i18n.language)
+        : [],
+    [i18n.language, metadata]
   );
 
   const locationBody: ReactNode = (() => {
@@ -97,7 +99,7 @@ export function ProviderFilterSheet({
       );
     }
     return (
-      <ScrollView className="max-h-96" nestedScrollEnabled>
+      <ScrollView className="max-h-80" nestedScrollEnabled>
         <RowGroup>
           {locationOptions.map(code => {
             const normalizedCode = normalizeCountryCode(code);
@@ -107,7 +109,7 @@ export function ProviderFilterSheet({
             return (
               <ChoiceRow
                 key={code}
-                label={countryDisplayName(code)}
+                label={countryDisplayName(code, i18n.language)}
                 selected={selected}
                 multi
                 testID={`provider-filter-location-${code}`}

@@ -1158,6 +1158,11 @@ vars:
     production: 1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com
     targets:
       - worker:uts
+  SIGNIN_GOOGLE_NATIVE_CLIENT_IDS:
+    description: Comma-separated native mobile Google OAuth client IDs accepted as ID token audiences on `/signin/native/token`.
+    production: 1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleusercontent.com,1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4.apps.googleusercontent.com
+    targets:
+      - worker:uts
   SIGNIN_LINKEDIN_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_LINKEDIN_CLIENT_ID`.
     production: 78089xi7ptev4z

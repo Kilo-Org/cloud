@@ -12,6 +12,8 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
+  UTS_MOBILE_BROWSER_ADMISSION_PARAM,
+  UTS_MOBILE_BROWSER_ADMISSION_VALUE,
   type UtsAuthorizationDetails,
   WorkosConnectionIdSchema,
   acrOfAmr,
@@ -131,6 +133,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'authorization_details',
   'id_token_hint',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  UTS_MOBILE_BROWSER_ADMISSION_PARAM,
 ]);
 
 /** OIDC Core 3.1.2.1 `nonce`: the bound the code's stored value keeps. */
@@ -390,6 +393,11 @@ export type PendingAuthorization = {
    * never approves them from an earlier consent, and the code carries them to the grant.
    */
   authorizationDetails?: UtsAuthorizationDetails;
+  /**
+   * True when `kilo-mobile` requested Turnstile-verified interactive browser admission instead of
+   * device attestation at `/token`.
+   */
+  mobileBrowserAdmission?: true;
 };
 
 /**
@@ -420,7 +428,7 @@ type ApprovalSubject = {
 /** A third-party approval names the consent it was given under (design 5.9). */
 export type AuthorizationApproval = ApprovalSubject &
   (
-    | { clientKind: 'first_party' }
+    | { clientKind: 'first_party'; mobileBrowserVerified?: true }
     | { clientKind: 'third_party'; consentId: string; serviceAccountId?: string | null }
   );
 
@@ -430,6 +438,7 @@ export type HandoffResult =
   | {
       status: 'refused';
       error: 'access_denied' | 'temporarily_unavailable' | 'server_error' | PromptNoneError;
+      description?: string;
     }
   /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
   | { status: 'interaction'; response: Response };
@@ -1286,20 +1295,22 @@ async function authorize(
       | PromptNoneError
       | 'temporarily_unavailable'
       | 'server_error'
-      | 'unmet_authentication_requirements'
+      | 'unmet_authentication_requirements',
+    description?: string
   ): Response => {
-    const description =
-      error === 'temporarily_unavailable'
+    const resolved =
+      description ??
+      (error === 'temporarily_unavailable'
         ? 'the authorization service is temporarily unavailable'
         : error === 'server_error'
           ? 'the authorization could not be completed'
           : error === 'unmet_authentication_requirements'
             ? 'the sign-in does not reach the requested authentication level'
-            : 'the authorization needs the user';
+            : 'the authorization needs the user');
     if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
-      return fail(error, description);
+      return fail(error, resolved);
     }
-    return refuse(error, description);
+    return refuse(error, resolved);
   };
 
   // OIDC Core 3.1.2.1 `id_token_hint`: the ID Token this request issues must name the hinted user
@@ -1384,6 +1395,21 @@ async function authorize(
         }
       : undefined;
   const mobileClient = client.kind === 'first_party' && client.clientId === KILO_MOBILE_CLIENT_ID;
+  const mobileAdmissionParam = params.one(UTS_MOBILE_BROWSER_ADMISSION_PARAM);
+  let mobileBrowserAdmission = false;
+  if (mobileAdmissionParam.status !== 'absent') {
+    if (
+      !mobileClient ||
+      mobileAdmissionParam.status !== 'present' ||
+      mobileAdmissionParam.value !== UTS_MOBILE_BROWSER_ADMISSION_VALUE
+    ) {
+      return refuse(
+        'invalid_request',
+        `${UTS_MOBILE_BROWSER_ADMISSION_PARAM} is invalid or not allowed for this client`
+      );
+    }
+    mobileBrowserAdmission = true;
+  }
   if (client.kind === 'confidential_web' || mobileClient) {
     // Both clients share the SSO hint; the mobile app also names a provider to start at once.
     // The SSO hint wins when both arrive, so one request never starts two different sign-ins.
@@ -1427,6 +1453,7 @@ async function authorize(
     ...(oidc === undefined ? {} : { oidc }),
     ...(stepUp === undefined ? {} : { stepUp }),
     ...(authorizationDetails === undefined ? {} : { authorizationDetails }),
+    ...(mobileBrowserAdmission ? { mobileBrowserAdmission: true } : {}),
   });
   if (decision.status === 'interaction') {
     return oidcReauthCookieToSet === null
@@ -1443,11 +1470,11 @@ async function authorize(
       oidc?.promptNone &&
       (decision.error === 'temporarily_unavailable' || decision.error === 'server_error')
     ) {
-      return promptNoneFail(decision.error);
+      return promptNoneFail(decision.error, decision.description);
     }
     return cliOrgPermissionPolicy && decision.error === 'access_denied'
       ? cannotAuthorize()
-      : refuse(decision.error, 'the authorization could not be completed');
+      : refuse(decision.error, decision.description ?? 'the authorization could not be completed');
   }
   const { approval } = decision;
   if (
@@ -1504,6 +1531,14 @@ async function authorize(
   if (accountOnlyRefusal(scopes, approval.orgId, deps.scopes) !== null) {
     return fail('invalid_scope', 'an account-only scope cannot be bound to an organization');
   }
+  const mobileBrowserVerified =
+    approval.clientKind === 'first_party' && approval.mobileBrowserVerified === true;
+  if (mobileBrowserAdmission && !mobileBrowserVerified) {
+    return fail('access_denied', 'browser verification is required');
+  }
+  if (mobileBrowserVerified && !mobileBrowserAdmission) {
+    return fail('server_error', 'the authorization could not be completed');
+  }
 
   let codeClient: IssueCodeInput['client'];
   if (client.kind === 'first_party' && approval.clientKind === 'first_party' && dpopJkt !== null) {
@@ -1551,6 +1586,7 @@ async function authorize(
           approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,
         nonce: oidc?.nonce ?? null,
         authorizationDetails: authorizationDetails ?? null,
+        ...(mobileBrowserVerified ? { mobileBrowserVerified: true } : {}),
       })
     );
   } catch (error) {

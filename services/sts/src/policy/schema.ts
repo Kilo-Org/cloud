@@ -696,18 +696,7 @@ export const INFRA_PLAN_POLICIES = [
     maxActive: 1,
     maxPerHour: 6,
   },
-  {
-    workload: 'ci-infra-cloud-legacy-drift',
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
-    environment: 'production',
-    events: ['schedule'],
-    secrets: [],
-    localOnlySecrets: [],
-    ttlSeconds: 900,
-    maxActive: 1,
-    maxPerHour: 6,
-  },
+
   {
     workload: 'ci-infra-cloud-drift',
     ...INFRA_DRIFT_IDENTITY,
@@ -733,15 +722,6 @@ export const INFRA_PLAN_POLICIES = [
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
-  },
-  {
-    workload: INFRA_DRIFT_OVERLAP.owner,
-    ...PRIVATE_DRIFT_GRANTS,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
-    events: ['schedule'],
   },
 ] as const;
 
@@ -831,6 +811,56 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
+ * The scheduled image-pin watch of Kilo-Org/bouncer (`watch-image-pins.yml` on main in the
+ * `infra-drift` GitHub environment). The policy owns `/ci/ci-infra-bouncer-drift`; its provider
+ * keys are read by `ci-infra-private-drift` during the overlap, so the watch itself may hold only
+ * the Slack webhook and must match this pin exactly.
+ */
+export const BOUNCER_DRIFT_WATCH = {
+  workload: INFRA_DRIFT_OVERLAP.owner,
+  repository: 'Kilo-Org/bouncer',
+  repositoryId: '1395255492',
+  repositoryOwnerId: '201822503',
+  environment: 'infra-drift',
+  refs: [GITHUB_PRODUCTION_REF],
+  jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main'],
+  events: ['schedule'],
+  environments: ['production'],
+  secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+} as const;
+
+export function isPinnedBouncerDriftPolicy(policy: Policy): boolean {
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') return false;
+  return (
+    policy.workload === BOUNCER_DRIFT_WATCH.workload &&
+    identity.repository === BOUNCER_DRIFT_WATCH.repository &&
+    identity.repositoryId === BOUNCER_DRIFT_WATCH.repositoryId &&
+    identity.repositoryOwnerId === BOUNCER_DRIFT_WATCH.repositoryOwnerId &&
+    identity.environment === BOUNCER_DRIFT_WATCH.environment &&
+    sameList(identity.refs, BOUNCER_DRIFT_WATCH.refs) &&
+    identity.requireRefProtected === true &&
+    identity.directWorkflow === true &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.legacySubject === undefined &&
+    identity.repoContextRef === undefined &&
+    identity.runnerEnvironments === undefined &&
+    sameList(identity.jobWorkflowRefs, BOUNCER_DRIFT_WATCH.jobWorkflowRefs) &&
+    sameList(identity.events, BOUNCER_DRIFT_WATCH.events) &&
+    sameList(policy.environments, BOUNCER_DRIFT_WATCH.environments) &&
+    sameList(policy.secrets, BOUNCER_DRIFT_WATCH.secrets) &&
+    (policy.localOnlySecrets ?? []).length === 0 &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
+    policy.dynamic.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    policy.sharedFolder === undefined
   );
 }
 
@@ -2931,6 +2961,11 @@ function appliedPolicyProblems(
   ) {
     problems.push(
       `workload ${policy.workload}: an infra plan policy must match its pinned repository, GitHub environment, main-only refs, direct protected workflow, pinned events and secrets, read-only permission groups, and no extra grants`
+    );
+  }
+  if (policy.workload === INFRA_DRIFT_OVERLAP.owner && !isPinnedBouncerDriftPolicy(policy)) {
+    problems.push(
+      `workload ${policy.workload}: the bouncer drift watch must match its pinned repository, GitHub environment, main-only ref, direct protected workflow, schedule event, Slack webhook secret, production environment, and no extra grants`
     );
   }
   if (policy.identity.kind === 'github-oidc') {

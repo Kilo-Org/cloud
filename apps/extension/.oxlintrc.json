@@ -42,6 +42,9 @@
     "typescript/prefer-readonly-parameter-types": "off",
     "typescript/strict-void-return": "off",
     "unicorn/no-null": "off",
+    "unicorn/prefer-string-raw": "off",
+    "unicorn/prefer-string-replace-all": "off",
+    "unicorn/prefer-type-error": "off",
     "vitest/no-importing-vitest-globals": "off",
     "vitest/prefer-to-be-falsy": "off",
     "vitest/prefer-to-be-truthy": "off",
@@ -107,6 +110,10 @@
     {
       "name": "zod-utils",
       "specifier": "../../tools/oxlint/zod-utils.mjs"
+    },
+    {
+      "name": "test-hygiene",
+      "specifier": "../../tools/oxlint/test-hygiene/index.ts"
     }
   ],
   "overrides": [
@@ -153,6 +160,13 @@
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
         "zod-utils/no-inline-zod-schema": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx"],
+      "rules": {
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "types": "wrangler types --include-runtime=false --env-interface CloudflareEnv worker-configuration.d.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/usage-ingest/src services/usage-ingest/scripts",
     "test": "node --test scripts/*.test.mjs && vitest run",
     "queues:prepare:production": "node scripts/provision-queues.mjs production",
@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "wrangler": "catalog:",
     "@types/node": "catalog:",

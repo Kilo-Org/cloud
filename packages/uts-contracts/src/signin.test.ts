@@ -91,6 +91,8 @@ describe('the admin return-path and re-auth contract', () => {
       '/admin?next=/\r/evil.test',
       '/admin?next=/\x00/evil.test',
       '/admin?next=/\x7f/evil.test',
+      '/admin/secrets\u00e9',
+      '/admin/secrets\x80',
       '/admin@evil.test',
       String.raw`/admin\evil`,
       'https://app.kilo.ai/admin/secrets',

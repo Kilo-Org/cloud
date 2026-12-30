@@ -250,4 +250,47 @@ ALTER TABLE "uts"."t" ADD COLUMN "y" integer;`,
     expect(lockAttempts).toHaveLength(2);
     expect(applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
   });
+
+  it('parses ON ONLY targets with or without a separating space and qualifies by table schema', async () => {
+    for (const sql of [
+      'CREATE INDEX CONCURRENTLY "idx" ON ONLY "uts"."t" ("c");',
+      'CREATE INDEX CONCURRENTLY "idx" ON ONLY"uts"."t" ("c");',
+    ]) {
+      const only: Migration = { name: 'drizzle/0098_only.sql', sql, checksum: 'only' };
+      const { client, queries } = fakeClient({ valid: { '"uts"."idx"': false } });
+
+      await applyMigrations(client, [only]);
+
+      const validityLookups = queries.filter(query =>
+        query.text.includes('FROM pg_catalog.pg_index')
+      );
+      expect(validityLookups.map(query => query.values)).toEqual([['"uts"."idx"']]);
+      const drop = queries.findIndex(
+        query => query.text === 'DROP INDEX CONCURRENTLY IF EXISTS "uts"."idx"'
+      );
+      const create = queries.findIndex(query => query.text === only.sql);
+      expect(drop).toBeGreaterThan(-1);
+      expect(create).toBeGreaterThan(drop);
+    }
+  });
+
+  it('rejects table identifiers that continue past the concurrent index target', async () => {
+    for (const statement of [
+      'CREATE INDEX CONCURRENTLY "idx" ON "uts"."t"extra ("c");',
+      'CREATE INDEX CONCURRENTLY "idx" ON ONLY "uts"."t"extra ("c");',
+      'CREATE INDEX CONCURRENTLY "idx" ON ONLY "db"."uts"."t" ("c");',
+    ]) {
+      const invalid: Migration = {
+        name: 'drizzle/0098_target.sql',
+        sql: statement,
+        checksum: 'target',
+      };
+      const { client, queries } = fakeClient();
+
+      await expect(applyMigrations(client, [invalid])).rejects.toThrow(
+        'Invalid CREATE INDEX CONCURRENTLY statement'
+      );
+      expect(queries.some(query => query.text.startsWith('CREATE INDEX CONCURRENTLY'))).toBe(false);
+    }
+  });
 });

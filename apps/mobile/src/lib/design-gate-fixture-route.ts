@@ -5,7 +5,9 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
+const PROVIDERS_GATEWAYS_FIXTURE = /(?:^|\/)dev\/providers-gateways-fixture\/([^/?#]+)\/?$/;
 const BITBUCKET_OAUTH_FIXTURE = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEWER_COMPUTE_FIXTURE = /(?:^|\/)dev\/code-reviewer-compute-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/;
 const RUNTIME_CONTINUATION_FIXTURE = /(?:^|\/)dev\/runtime-continuation-fixture\/([^/?#]+)\/?$/;
@@ -38,9 +40,17 @@ export function designGateFixtureRoute(path: string): string | null {
   if (codeReviewerAutoResolve) {
     return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolve[1]}`;
   }
+  const providersGateways = PROVIDERS_GATEWAYS_FIXTURE.exec(path);
+  if (providersGateways) {
+    return `/(auth)/providers-gateways-fixture?state=${providersGateways[1]}`;
+  }
   const bitbucketOAuth = BITBUCKET_OAUTH_FIXTURE.exec(path);
   if (bitbucketOAuth) {
     return `/(auth)/bitbucket-oauth-fixture?state=${bitbucketOAuth[1]}`;
+  }
+  const codeReviewerCompute = CODE_REVIEWER_COMPUTE_FIXTURE.exec(path);
+  if (codeReviewerCompute) {
+    return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerCompute[1]}`;
   }
   const codeReviewerExcludedBranches = CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE.exec(path);
   if (codeReviewerExcludedBranches) {

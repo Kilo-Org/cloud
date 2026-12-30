@@ -217,6 +217,10 @@ describe('provider filter state helpers', () => {
     expect(countryDisplayName('ZZ')).toBe('ZZ');
   });
 
+  it('localizes known country names in the requested language', () => {
+    expect(countryDisplayName('US', 'de')).toBe('Vereinigte Staaten');
+  });
+
   it('lists distinct headquarters options sorted by display name', () => {
     const options = availableHeadquartersOptions([
       { headquarters: 'US' },

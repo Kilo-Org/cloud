@@ -127,6 +127,14 @@ fix. State both effects in the change's verification.
 
 - The canonical third-party OAuth 2.1 guide lives in `Kilo-Org/kilocode` at `packages/kilo-docs/pages/gateway/oauth.md` (published at `https://kilo.ai/docs/gateway/oauth`, advertised via RFC 8414 `service_documentation` and RFC 9728 `resource_documentation`). Update it when changing external OAuth flows, discovery metadata, CIMD validation, third-party scopes, token/refresh contracts, CORS, `WWW-Authenticate`, `X-KiloCode-OrganizationId`, or `/api/v1/profile`.
 
+## Test Hygiene
+
+Keep test suites lean and high-signal so CI stays fast and maintainable:
+
+- Prefer deleting or consolidating redundant tests, or enforcing invariants through TypeScript types, Oxlint rules, or PostgreSQL constraints, over adding new test files.
+- Do not add per-migration copy-pasted index-migration tests for `packages/db` migrations (`packages/db/src/concurrent-index-migrations.test.ts` covers every concurrent migration there), literal locale copy-pinning tests (`tools/i18n/check-catalogs.mjs` and `check-plurals.mjs` enforce catalog invariants), dependency version-pin tests (`pnpm install --frozen-lockfile` and `catalog:` enforce pinned versions), or pure `readFileSync` source-grep tests (add an Oxlint rule instead).
+- Assert consumer-visible behavior at real boundaries. Never write empty tests, tautological assertions, or mock call-argument echoes.
+
 ## Kilobot Review Remarks
 
 When addressing a Kilobot review remark:

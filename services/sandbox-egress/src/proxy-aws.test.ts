@@ -1,7 +1,12 @@
 import type { AwsFetch } from '@kilocode/worker-utils/aws-client';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import { describe, expect, it, vi } from 'vitest';
-import { createProxyAws, SecretReadError, type InstanceRole } from './proxy-aws.js';
+import {
+  createProxyAws,
+  createProxyControlAws,
+  SecretReadError,
+  type InstanceRole,
+} from './proxy-aws.js';
 
 const identity = {
   accountId: '123456789012',
@@ -66,6 +71,28 @@ async function requestName(request: Request): Promise<string> {
   const body = JSON.parse(await request.text()) as { Name: string };
   return body.Name;
 }
+
+type ParameterReader = (name: string, signal?: AbortSignal) => Promise<string | undefined>;
+
+const parameterReaders: Array<{
+  name: string;
+  create: (fetch: AwsFetch) => ParameterReader;
+}> = [
+  {
+    name: 'createProxyAws',
+    create: fetch => {
+      const aws = createProxyAws({ role: testRole(), identity, bucket, fetch });
+      return name => aws.readParameter(name);
+    },
+  },
+  {
+    name: 'createProxyControlAws',
+    create: fetch => {
+      const aws = createProxyControlAws({ role: testRole(), identity, fetch });
+      return (name, signal) => aws.readParameter(name, signal);
+    },
+  },
+];
 
 describe('createProxyAws readSecret', () => {
   it('shares one SSM read across concurrent cold cache misses and serves warm hits from cache', async () => {
@@ -315,5 +342,69 @@ describe('createProxyAws readSecret', () => {
     await expect(Promise.all([...shared, overflowFirst, overflowSecond])).resolves.toHaveLength(
       258
     );
+  });
+});
+
+describe.each(parameterReaders)('$name readParameter', ({ create }) => {
+  it('sends a GetParameter request and returns the value', async () => {
+    let request: Request | undefined;
+    const fetch: AwsFetch = async input => {
+      request = input;
+      return parameterResponse('parameter-value');
+    };
+    const readParameter = create(fetch);
+
+    await expect(readParameter(parameter)).resolves.toBe('parameter-value');
+    expect(request?.url).toBe(`https://ssm.${identity.region}.amazonaws.com/`);
+    expect(request?.method).toBe('POST');
+    expect(request?.headers.get('content-type')).toBe('application/x-amz-json-1.1');
+    expect(request?.headers.get('x-amz-target')).toBe('AmazonSSM.GetParameter');
+    await expect(request?.json()).resolves.toEqual({ Name: parameter, WithDecryption: true });
+  });
+
+  it('returns undefined only for ParameterNotFound and rethrows other errors', async () => {
+    const responses = [errorResponse('ParameterNotFound'), errorResponse('ThrottlingException')];
+    const readParameter = create(async () => responses.shift() ?? errorResponse('Unexpected'));
+
+    await expect(readParameter(parameter)).resolves.toBeUndefined();
+    await expect(readParameter(parameter)).rejects.toMatchObject({
+      name: 'AwsRequestError',
+      code: 'ThrottlingException',
+    });
+  });
+
+  it('rejects responses that do not contain a parameter value', async () => {
+    const readParameter = create(
+      async () =>
+        new Response(JSON.stringify({ Parameter: { Value: 42 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/x-amz-json-1.1' },
+        })
+    );
+
+    await expect(readParameter(parameter)).rejects.toThrow();
+  });
+});
+
+describe('createProxyControlAws readParameter', () => {
+  it('forwards the AbortSignal to the request', async () => {
+    let requestSignal: AbortSignal | undefined;
+    const started = deferred();
+    const release = deferred();
+    const fetch: AwsFetch = async request => {
+      requestSignal = request.signal;
+      started.resolve();
+      await release.promise;
+      return parameterResponse('value');
+    };
+    const control = createProxyControlAws({ role: testRole(), identity, fetch });
+    const controller = new AbortController();
+
+    const read = control.readParameter(parameter, controller.signal);
+    await started.promise;
+    controller.abort();
+    expect(requestSignal?.aborted).toBe(true);
+    release.resolve();
+    await expect(read).resolves.toBe('value');
   });
 });

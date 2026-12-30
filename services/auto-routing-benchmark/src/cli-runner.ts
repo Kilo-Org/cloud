@@ -652,7 +652,7 @@ export async function debugRunCli(
     const detail = (await response.text().catch(() => '')).slice(0, 500);
     throw new Error(`container /run failed: HTTP ${response.status} ${detail}`);
   }
-  const body = (await response.json()) as ContainerRunResponse;
+  const body = await response.json<ContainerRunResponse>();
   const stdoutLines = (body.stdoutLines ?? []).slice(0, 80).map(l => l.slice(0, 600));
   return {
     exitCode: body.exitCode,

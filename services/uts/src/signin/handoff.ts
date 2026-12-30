@@ -18,6 +18,7 @@ import {
   oidcSignInMs,
 } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { readBoundedText } from '../request-body';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
@@ -25,6 +26,7 @@ import { sha256 } from '../token/credentials';
 import type { OrgAuthority } from '../sso-authority/ports';
 import type { SignInDeps } from './deps';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
+import { TURNSTILE_MOBILE_AUTHORIZE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
 import { beginConnectionFlow, cookieHeaderBinder, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
@@ -44,6 +46,9 @@ import { sessionCookieValue } from './session';
 import { bindSignupJa4Cookie } from './signup/ja4';
 import { switchAccountFor } from './switch-account';
 import type { BrowserSession } from './store';
+
+export const CLI_ORG_INVALID_SSO_DESCRIPTION =
+  'organization SSO is misconfigured; ask an organization admin to verify the organization has one active SSO connection and a verified domain';
 
 /** The browser session the request's cookie names, or null. */
 export async function requestSession(
@@ -292,7 +297,12 @@ async function cliOrgHandoffWork(
             })
           );
     if (preflight.kind === 'not_member') return refused;
-    if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
+    if (preflight.kind === 'invalid_sso')
+      return {
+        status: 'refused',
+        error: 'server_error',
+        description: CLI_ORG_INVALID_SSO_DESCRIPTION,
+      };
     if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
     const requested = `${url.pathname}${url.search}`;
     if (preflight.kind === 'anonymous' || needsStepUp(pending, preflight.session)) {
@@ -732,28 +742,48 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const rawConfirmUrl = new URL(request.url);
     const formAction = `${rawConfirmUrl.pathname}${rawConfirmUrl.search}`;
     const switchAccount = await switchAccountFor(request);
-    const review = (): HandoffResult =>
-      promptNone
-        ? // RFC 8252 section 8.6: a native redirect completes only from the confirm page's POST.
-          { status: 'refused', error: 'interaction_required' }
-        : {
-            status: 'interaction',
-            response: confirmAppPage({
-              appName: pending.client.name,
-              redirectUri: pending.redirectUri,
-              scopes: pending.scopes,
-              selected,
-              confirmation,
-              organizationId: approval.orgId ?? undefined,
-              signedInAs: session.primaryEmail ?? null,
-              ...(switchAccount === undefined ? {} : { switchAccount }),
-              allowDenial: true,
-              formAction,
-            }),
-          };
+    const mobileBrowserAdmission = pending.mobileBrowserAdmission === true;
+    const mail = deps.methods.settings.mail;
+    const turnstileSiteKey = mail.status === 'on' ? mail.turnstile.siteKey : null;
+    const turnstileCheck = deps.methods.turnstile ?? null;
+    const turnstile =
+      mobileBrowserAdmission && turnstileSiteKey !== null
+        ? { siteKey: turnstileSiteKey, action: TURNSTILE_MOBILE_AUTHORIZE_ACTION }
+        : undefined;
+    const review = (options?: { notice?: string; status?: number }): HandoffResult => {
+      if (promptNone) {
+        // RFC 8252 section 8.6: a native redirect completes only from the confirm page's POST.
+        return { status: 'refused', error: 'interaction_required' };
+      }
+      if (mobileBrowserAdmission && (turnstile === undefined || turnstileCheck === null)) {
+        return {
+          status: 'interaction',
+          response: unavailablePage(true, formAction),
+        };
+      }
+      return {
+        status: 'interaction',
+        response: confirmAppPage({
+          appName: pending.client.name,
+          redirectUri: pending.redirectUri,
+          scopes: pending.scopes,
+          selected,
+          confirmation,
+          organizationId: approval.orgId ?? undefined,
+          signedInAs: session.primaryEmail ?? null,
+          ...(switchAccount === undefined ? {} : { switchAccount }),
+          allowDenial: true,
+          formAction,
+          ...(turnstile === undefined ? {} : { turnstile }),
+          ...(options?.notice === undefined ? {} : { notice: options.notice }),
+          ...(options?.status === undefined ? {} : { status: options.status }),
+        }),
+      };
+    };
     if (!isSameOriginPost(request)) return review();
-    const body = await readBoundedText(request.body, 256);
-    const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+    const body = await readBoundedText(request.body, mobileBrowserAdmission ? 4096 : 256);
+    const form = body === null ? new URLSearchParams() : new URLSearchParams(body);
+    const values = form.getAll('confirmation');
     if (values.length !== 1 || values[0] !== confirmation) {
       if (selected !== undefined) return { status: 'denied' };
       // The form came from another tab that has since signed into a different account, so it
@@ -761,10 +791,49 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // session, and nothing is issued for it until its own confirm page is submitted.
       return review();
     }
-    const decisions = body === null ? [] : new URLSearchParams(body).getAll('decision');
+    const decisions = form.getAll('decision');
     if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
     if (decisions.length !== 0) return { status: 'denied' };
-    return { status: 'approved', approval };
+    if (!mobileBrowserAdmission) return { status: 'approved', approval };
+    if (turnstile === undefined || turnstileCheck === null) {
+      return { status: 'interaction', response: unavailablePage(true, formAction) };
+    }
+    const network = requestNetwork(request);
+    const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'mobile_browser_confirm');
+    if (retryAfter !== null) {
+      const response = messagePage(
+        'Continue to the app',
+        'Too many attempts. Try again in a moment.',
+        429,
+        formAction
+      );
+      response.headers.set('Retry-After', String(retryAfter));
+      return { status: 'interaction', response };
+    }
+    deps.releaseStore?.();
+    const checked = await turnstileCheck(
+      form.get(TURNSTILE_RESPONSE_FIELD),
+      network.clientIp,
+      TURNSTILE_MOBILE_AUTHORIZE_ACTION,
+      await clientGeoContext(request, { hashKey: deps.methods.clientGeoHashKey })
+    );
+    if (checked === 'refused') {
+      return review({
+        notice: 'The check that you are a person did not pass. Try again.',
+        status: 400,
+      });
+    }
+    if (checked === 'retryable') {
+      return { status: 'interaction', response: unavailablePage(true, formAction) };
+    }
+    if (checked === 'misconfigured') {
+      return {
+        status: 'refused',
+        error: 'server_error',
+        description: 'the authorization could not be completed',
+      };
+    }
+    return { status: 'approved', approval: { ...approval, mobileBrowserVerified: true } };
   };
   // Only a GET may reuse the request's connection across the session read and the optional
   // JA4 cookie bind; a POST reads its body and keeps dedicated connections.

@@ -815,14 +815,12 @@ describe('routing-table downstream compiler compatibility', () => {
   it('typechecks cleanly under strict downstream compiler flags', () => {
     const packageRoot = fileURLToPath(new URL('..', import.meta.url));
     const filePath = fileURLToPath(new URL('./routing-table.ts', import.meta.url));
-    const tsgoBin = path.resolve(
-      path.dirname(
-        createRequire(import.meta.url).resolve('@typescript/native-preview/package.json')
-      ),
-      'bin/tsgo'
+    const tsrsBin = path.resolve(
+      path.dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
+      'bin/tsrs'
     );
     const result = spawnSync(
-      tsgoBin,
+      tsrsBin,
       [
         '--ignoreConfig',
         '--noEmit',

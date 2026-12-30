@@ -1,3 +1,4 @@
+// @jest-needs-db
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from './default-prompt-template-bitbucket.json';

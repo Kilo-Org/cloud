@@ -1120,6 +1120,27 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook yang dikelola tidak dapat dihapus secara otomatis; hapus di GitLab atau sinkronkan ulang webhook.",
+      "followUp": "Perbaiki akses atau pengaturan proyek di GitLab, lalu pilih kembali dan simpan.",
+      "toast_other": "Peninjau Kode diaktifkan; {{count}} repositori dinonaktifkan. Tinjau detail di bawah ini.",
+      "title_other": "{{count}} repositori dinonaktifkan saat mengaktifkan Code Reviewer",
+      "description_other": "Code Reviewer diaktifkan untuk repositori lain yang kamu pilih. Repositori di bawah ini tidak dapat disiapkan dan telah dihapus dari pilihanmu:"
+    },
+    "compute": {
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "kiloDefaultDescription": "Komputasi tinjauan khusus",
+      "rowTitle": "Alokasi",
+      "rowLabel": "Komputasi: {{value}}",
+      "savedUnavailable": "Alokasi komputasi yang disimpan tidak tersedia. Pilih default Kilo atau opsi lain.",
+      "loadFailed": "Tidak dapat memuat opsi komputasi.",
+      "reason": {
+        "kiloHosted": "Ukuran kontainer yang dihosting Kilo tidak tersedia untuk tinjauan kode. Pilih Default Kilo atau alokasi BYOC.",
+        "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk tinjauan kode. Pilih Default Kilo atau alokasi BYOC yang didukung.",
+        "disabled": "Pemilihan komputasi tidak diaktifkan untuk organisasi ini.",
+        "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan."
+      }
     }
   },
   "securityAgent": {
@@ -5241,7 +5262,15 @@
       },
       "skipIfRunning": "Lewati jika eksekusi sebelumnya masih berlangsung",
       "skipIfRunningDescriptionWebhook": "Permintaan webhook dikonfirmasi dan dilewati saat eksekusi sedang berlangsung.",
-      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai."
+      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai.",
+      "sandboxHelp": "Otomatis menggunakan default repositori dan organisasi Cloud Agent Anda. Pemilihan sandbox dapat memengaruhi biaya compute.",
+      "sandboxLoading": "Memuat opsi sandbox...",
+      "sandboxLoadFailed": "Opsi sandbox tidak dapat dimuat. Coba lagi untuk mengubah sandbox, atau pilih Otomatis.",
+      "sandboxUnavailableSaved": "Sandbox yang disimpan tidak lagi ditawarkan. Sandbox ini dipertahankan kecuali Anda memilih sandbox lain atau Otomatis.",
+      "sandboxUnavailableSelected": "Sandbox yang dipilih tidak tersedia. Pilih sandbox lain atau Otomatis.",
+      "sandboxRetry": "Coba lagi opsi sandbox",
+      "sandboxDedicatedLegacy": "Dedicated Standard (lama)",
+      "sandboxUnavailableSuffix": "(tidak tersedia)"
     }
   },
   "sessionShare": {
@@ -5371,6 +5400,10 @@
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
     "openAutoRouting": "Buka Perutean otomatis",
+    "enableNewModels": "Aktifkan model baru secara bawaan",
+    "enableNewModelsNote": "Anggota dapat menggunakan model baru begitu penyedia yang diaktifkan menawarkannya.",
+    "disableNewModelsNote": "Model baru tetap dinonaktifkan hingga admin mengaktifkannya di tab Model. Setiap model baru dicatat dalam log audit.",
+    "newModelsAutoTierRefusal": "Ganti tingkat Organization Auto yang digunakan sebagai rute atau cadangan sebelum menonaktifkan model baru secara bawaan.",
     "providersFilteredEmpty": "Tidak ada penyedia yang cocok dengan filter ini.",
     "providerFiltersTitle": "Filter penyedia",
     "providerFiltersOpen": "Filter",
@@ -5420,7 +5453,14 @@
     "billingDateRenewsAt": "Diperpanjang pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses tetap aktif hingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda."
+    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda.",
+    "cancelDialogTitle": "Batalkan {{plan}}?",
+    "cancelDialogMessage": "Langganan {{plan}} Anda tetap aktif hingga {{date}}. Pada saat itu, penagihan berhenti, Kilo menghapus kunci {{provider}} yang terpasang jika Anda belum menggantinya, dan mencabut kredensial yang diterbitkan untuk langganan ini.",
+    "cancelAtPeriodEnd": "Batalkan pada akhir periode",
+    "keepSubscription": "Pertahankan langganan",
+    "cancelled": "Langganan Paket Coding akan dibatalkan pada akhir periode",
+    "detailEmptyTitle": "Langganan tidak ditemukan",
+    "detailEmptyDescription": "Langganan Paket Coding ini sudah tidak tersedia."
   },
   "ssh": {
     "title": "SSH",

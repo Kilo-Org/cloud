@@ -273,10 +273,33 @@ describe('Axiom APL query route', () => {
     ["project ['a\\.b'], c = id", 'c', false],
     ['extend b = password | summarize dcount(b) | project c = dcount_b', 'c', false],
     ['extend b = password | project c = blob, b', 'c', false],
+    ['summarize c = count(pack_all())', 'c', false],
     ['extend c = message | where password == "x"', 'c', false],
     ['summarize c = dcount(session_id)', 'c', false],
     ['summarize c = sum(toint(inputTokens))', 'c', false],
     ['summarize arg_max(_time, id), count() by message', 'message', false],
+    [
+      "extend r = parse_json(tostring(message)) | extend k = 'password' | project c = r[k]",
+      'c',
+      true,
+    ],
+    ["extend r = parse_json(tostring(message)) | project c = r[tostring('password')]", 'c', true],
+    [
+      "extend r = parse_json(tostring(message)) | extend k = 'password' | project c = parse_json(r)[k]",
+      'c',
+      true,
+    ],
+    ["extend k = 'id' | project c = column_ifexists(k, 'message')", 'c', true],
+    ["extend r = parse_json(tostring(message)) | project c = r['safe']", 'c', false],
+    ["extend r = parse_json(tostring(message)) | project c = r['password']", 'c', true],
+    ['extend r = parse_json(tostring(message)) | project c = r[0]', 'c', false],
+    ['summarize c = dcount(session_id[k])', 'c', false],
+    ["extend c = message | where session_id[k] == 'x'", 'c', false],
+    [
+      "extend r = parse_json(tostring(message)) | extend k = 'password' | project s = r[k] | extend p = pack_all() | project c = p",
+      'c',
+      true,
+    ],
   ])('judges the output of %s by the column it derives from', async (stages, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -293,6 +316,33 @@ describe('Axiom APL query route', () => {
     );
     const { result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);
     expect(result).toMatchObject({ status: 'ok', rows: [[redacted ? '[secret]' : 'opaque']] });
+  });
+
+  it('redacts columns derived from pack_all and dynamic key extraction', async () => {
+    const apl =
+      "['vercel'] | extend p = pack_all() | extend k = bag_keys(p) | mv-expand k | extend c = p[tostring(k)] | project k, c";
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [
+              { name: 'k', type: 'string' },
+              { name: 'c', type: 'string' },
+            ],
+            columns: [['password'], ['opaque-secret-value']],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [['[secret]', '[secret]']],
+    });
   });
 
   it.each([
@@ -312,6 +362,11 @@ describe('Axiom APL query route', () => {
     "parse password with * '=' ['\\u0061']",
     "extend b = password | project ['\\u0062']",
     "extend b = password | summarize max(['\\u0062'])",
+    'extend r = parse_json(tostring(message)) | project r[k]',
+    "extend k = 'password' | project column_ifexists(k, '')",
+    'project pack_all()',
+    'summarize pack_all()',
+    'project request[k]',
   ])('refuses %s, whose sensitive output has no explicit alias', async stages => {
     const fetchImpl = vi.fn<typeof fetch>();
     const { status, result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);

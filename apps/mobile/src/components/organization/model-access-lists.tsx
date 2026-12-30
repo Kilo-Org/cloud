@@ -18,7 +18,6 @@ import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
-import { i18n } from '@/i18n';
 import { formatList } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { selectionHaptic } from '@/lib/haptics';
@@ -102,7 +101,7 @@ function ListHeader({
           />
           <View className="flex-row flex-wrap items-center gap-2">
             {filter}
-            {bulk}
+            <View className="flex-row items-center gap-2">{bulk}</View>
           </View>
           {activeFilters}
         </>
@@ -168,7 +167,7 @@ function ProviderSwitchRow({
   onValueChange: (next: boolean) => void;
   testID?: string;
 }>) {
-  const { t } = useTranslation();
+  const { t, i18n: activeI18n } = useTranslation();
   const colors = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const switchColors =
@@ -182,10 +181,12 @@ function ProviderSwitchRow({
     t(providerPolicyBadgeLabelKey(badge))
   );
   const headquarters =
-    metadata?.headquarters === undefined ? undefined : countryDisplayName(metadata.headquarters);
+    metadata?.headquarters === undefined
+      ? undefined
+      : countryDisplayName(metadata.headquarters, activeI18n.language);
   const spokenLabel = formatList(
     [title, ...badgeLabels, ...(headquarters === undefined ? [] : [headquarters])],
-    i18n.language
+    activeI18n.language
   );
   const flip = () => {
     onValueChange(!value);
@@ -254,7 +255,7 @@ export function ProviderAllowList({
   initialHeadquarters?: readonly string[];
   initialFilterSheetVisible?: boolean;
 }>) {
-  const { t } = useTranslation();
+  const { t, i18n: activeI18n } = useTranslation();
   const colors = useThemeColors();
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<ProviderFilters>(initialFilters);
@@ -349,6 +350,12 @@ export function ProviderAllowList({
       </View>
     ) : null;
 
+  const filterDrivenEmpty =
+    providers.length > 0 &&
+    searchMatchedProviders.length > 0 &&
+    hasActiveProviderFilters(filters, headquarters) &&
+    shown.length === 0;
+
   const activeFiltersNode =
     activeCount === 0 ? null : (
       <View
@@ -387,29 +394,31 @@ export function ProviderAllowList({
             }}
           />
         )}
-        {headquarters.map(code => (
-          <RemovableFilterChip
-            key={code}
-            label={t('organizationModelAccess.providerFilterChipLocation', {
-              value: countryDisplayName(code),
-            })}
-            accessibilityLabel={t('organizationModelAccess.providerFilterRemove', {
-              filter: countryDisplayName(code),
-            })}
-            testID={`provider-active-filter-location-${code}`}
-            onPress={() => {
-              setHeadquarters(current => toggleHeadquartersFilter(current, code));
-            }}
-          />
-        ))}
+        {headquarters.map(code => {
+          const locationName = countryDisplayName(code, activeI18n.language);
+          return (
+            <RemovableFilterChip
+              key={code}
+              label={t('organizationModelAccess.providerFilterChipLocation', {
+                value: locationName,
+              })}
+              accessibilityLabel={t('organizationModelAccess.providerFilterRemove', {
+                filter: locationName,
+              })}
+              testID={`provider-active-filter-location-${code}`}
+              onPress={() => {
+                setHeadquarters(current => toggleHeadquartersFilter(current, code));
+              }}
+            />
+          );
+        })}
+        {filterDrivenEmpty ? null : (
+          <Button variant="ghost" size="sm" onPress={clearFilters} testID="provider-clear-filters">
+            <Text>{t('common.clearFilters')}</Text>
+          </Button>
+        )}
       </View>
     );
-
-  const filterDrivenEmpty =
-    providers.length > 0 &&
-    searchMatchedProviders.length > 0 &&
-    hasActiveProviderFilters(filters, headquarters) &&
-    shown.length === 0;
   const emptyLabel = (() => {
     if (providers.length === 0) {
       return t('organizationModelAccess.providersNone');
@@ -446,30 +455,18 @@ export function ProviderAllowList({
             notice={metadataNotice}
             activeFilters={activeFiltersNode}
             filter={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  accessibilityLabel={t('organizationModelAccess.providerFiltersOpen')}
-                  testID="provider-open-filters"
-                  onPress={() => {
-                    setFilterSheetVisible(true);
-                  }}
-                >
-                  <SlidersHorizontal size={16} color={colors.foreground} />
-                  <Text>{t('organizationModelAccess.providerFiltersOpen')}</Text>
-                </Button>
-                {activeCount > 0 ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onPress={clearFilters}
-                    testID="provider-clear-filters"
-                  >
-                    <Text>{t('common.clearFilters')}</Text>
-                  </Button>
-                ) : null}
-              </>
+              <Button
+                variant="outline"
+                size="sm"
+                accessibilityLabel={t('organizationModelAccess.providerFiltersOpen')}
+                testID="provider-open-filters"
+                onPress={() => {
+                  setFilterSheetVisible(true);
+                }}
+              >
+                <SlidersHorizontal size={16} color={colors.foreground} />
+                <Text>{t('organizationModelAccess.providerFiltersOpen')}</Text>
+              </Button>
             }
             bulk={
               <>

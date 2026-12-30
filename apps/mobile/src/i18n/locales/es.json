@@ -1130,6 +1130,33 @@
       "disconnectTitle": "¿Desconectar Bitbucket?",
       "disconnectMessage": "Kilo dejará de revisar las solicitudes de extracción de Bitbucket para esta organización. Puedes volver a conectarlo en cualquier momento.",
       "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "El webhook gestionado no se pudo eliminar automáticamente; elimínalo en GitLab o vuelve a sincronizar los webhooks.",
+      "followUp": "Corrige el acceso o la configuración del proyecto en GitLab, vuelve a seleccionarlos y guarda.",
+      "toast_many": "Revisor de código activado; se desactivaron {{count}} repositorios. Revisa los detalles abajo.",
+      "toast_other": "Revisor de código activado; se desactivaron {{count}} repositorios. Revisa los detalles abajo.",
+      "title_many": "Se desactivaron {{count}} repositorios al activar Code Reviewer",
+      "title_other": "Se desactivaron {{count}} repositorios al activar Code Reviewer",
+      "description_one": "Code Reviewer está activado para tus otros repositorios seleccionados. El repositorio siguiente no se pudo configurar y se eliminó de tu selección:",
+      "description_many": "Code Reviewer está activado para tus otros repositorios seleccionados. Los repositorios siguientes no se pudieron configurar y se eliminaron de tu selección:",
+      "description_other": "Code Reviewer está activado para tus otros repositorios seleccionados. Los repositorios siguientes no se pudieron configurar y se eliminaron de tu selección:",
+      "toast_one": "Revisor de código activado; se desactivó {{count}} repositorio. Revisa los detalles a continuación.",
+      "title_one": "Se desactivó {{count}} repositorio al activar el Revisor de código"
+    },
+    "compute": {
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. La opción predeterminada de Kilo usa el cómputo dedicado a revisiones.",
+      "kiloDefaultDescription": "Cómputo dedicado a revisiones",
+      "rowTitle": "Asignación",
+      "rowLabel": "Cómputo: {{value}}",
+      "savedUnavailable": "La asignación de cómputo guardada no está disponible. Elige la predeterminada de Kilo u otra opción.",
+      "loadFailed": "No se pudieron cargar las opciones de cómputo.",
+      "reason": {
+        "kiloHosted": "Los tamaños de contenedor alojados en Kilo no están disponibles para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC.",
+        "unsupportedProvider": "Este proveedor de cómputo no está disponible para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC compatible.",
+        "disabled": "La selección de cómputo no está habilitada para esta organización.",
+        "notOffered": "Esta asignación de cómputo ya no se ofrece."
+      }
     }
   },
   "securityAgent": {
@@ -5423,7 +5450,15 @@
       },
       "skipIfRunning": "Omitir si una ejecución anterior sigue en curso",
       "skipIfRunningDescriptionWebhook": "Las solicitudes de webhook se confirman y se omiten mientras hay una ejecución en curso.",
-      "skipIfRunningDescriptionScheduled": "Las ejecuciones programadas se omiten hasta que finalice la ejecución actual."
+      "skipIfRunningDescriptionScheduled": "Las ejecuciones programadas se omiten hasta que finalice la ejecución actual.",
+      "sandboxHelp": "Automático usa los valores predeterminados de tu repositorio de Cloud Agent y de la organización. La selección del sandbox puede afectar los cargos por cómputo.",
+      "sandboxLoading": "Cargando opciones de sandbox...",
+      "sandboxLoadFailed": "No se pudieron cargar las opciones de sandbox. Vuelve a intentarlo para cambiar el sandbox o elige Automático.",
+      "sandboxUnavailableSaved": "El sandbox guardado ya no se ofrece. Se conserva a menos que elijas otro sandbox o Automático.",
+      "sandboxUnavailableSelected": "El sandbox seleccionado no está disponible. Elige otro sandbox o Automático.",
+      "sandboxRetry": "Reintentar opciones de sandbox",
+      "sandboxDedicatedLegacy": "Estándar dedicado (heredado)",
+      "sandboxUnavailableSuffix": "(no disponible)"
     }
   },
   "sessionShare": {
@@ -5553,6 +5588,10 @@
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
     "openAutoRouting": "Abrir enrutamiento automático",
+    "enableNewModels": "Activar nuevos modelos de forma predeterminada",
+    "enableNewModelsNote": "Los miembros pueden usar los nuevos modelos en cuanto un proveedor activado los ofrezca.",
+    "disableNewModelsNote": "Los nuevos modelos permanecen desactivados hasta que un administrador los active en la pestaña Modelos. Cada nuevo modelo figura en el registro de auditoría.",
+    "newModelsAutoTierRefusal": "Sustituye cualquier nivel Auto de la organización que se use como ruta o respaldo antes de desactivar los nuevos modelos de forma predeterminada.",
     "providersFilteredEmpty": "Ningún proveedor coincide con estos filtros.",
     "providerFiltersTitle": "Filtros de proveedores",
     "providerFiltersOpen": "Filtros",
@@ -5602,7 +5641,14 @@
     "billingDateRenewsAt": "Se renueva el",
     "attentionPastDue": "Se requiere regularizar el pago antes del {{date}}.",
     "attentionPendingCancellation": "El acceso permanece activo hasta el {{date}}.",
-    "staleRefresh": "No se pudieron actualizar tus planes de programación."
+    "staleRefresh": "No se pudieron actualizar tus planes de programación.",
+    "cancelDialogTitle": "¿Cancelar {{plan}}?",
+    "cancelDialogMessage": "Tu suscripción a {{plan}} permanece activa hasta el {{date}}. En ese momento, se detiene la facturación, Kilo elimina la clave de {{provider}} instalada si no la has reemplazado y revoca la credencial emitida para esta suscripción.",
+    "cancelAtPeriodEnd": "Cancelar al final del periodo",
+    "keepSubscription": "Mantener suscripción",
+    "cancelled": "La suscripción al plan de programación se cancelará al final del periodo",
+    "detailEmptyTitle": "Suscripción no encontrada",
+    "detailEmptyDescription": "Esta suscripción al plan de programación ya no está disponible."
   },
   "ssh": {
     "title": "SSH",

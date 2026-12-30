@@ -1120,6 +1120,27 @@
       "disconnectTitle": "中斷 Bitbucket 連線？",
       "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "無法自動移除受管理的 Webhook；請在 GitLab 中將其刪除，或重新同步 Webhook。",
+      "followUp": "請在 GitLab 中修正存取權限或專案設定，然後重新選取並儲存。",
+      "toast_other": "程式碼審查工具已啟用；有 {{count}} 個存放庫已停用。請查看下方詳細資訊。",
+      "title_other": "啟用 Code Reviewer 時，有 {{count}} 個存放庫已停用",
+      "description_other": "Code Reviewer 已為你選取的其他存放庫啟用。下列存放庫無法完成設定，且已從你的選取項目中移除："
+    },
+    "compute": {
+      "description": "選擇每項程式碼審查執行所在的機器。Kilo 預設使用專用的審查運算資源。",
+      "kiloDefaultDescription": "專用審查運算資源",
+      "rowTitle": "運算配置",
+      "rowLabel": "運算：{{value}}",
+      "savedUnavailable": "儲存的運算配置無法使用。請選擇 Kilo 預設值或其他選項。",
+      "loadFailed": "無法載入運算選項。",
+      "reason": {
+        "kiloHosted": "Kilo 託管的容器大小不適用於程式碼審查。請選擇 Kilo 預設或 BYOC 配置。",
+        "unsupportedProvider": "此運算供應商不適用於程式碼審查。請選擇 Kilo 預設或支援的 BYOC 配置。",
+        "disabled": "此組織尚未啟用運算選擇功能。",
+        "notOffered": "此運算配置已不再提供。"
+      }
     }
   },
   "securityAgent": {
@@ -5238,7 +5259,15 @@
       },
       "skipIfRunning": "若先前的執行仍在進行中，則跳過",
       "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
-      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。",
+      "sandboxHelp": "「自動」會使用你的 Cloud Agent 儲存庫與組織預設值。沙箱選擇可能會影響運算費用。",
+      "sandboxLoading": "正在載入沙箱選項…",
+      "sandboxLoadFailed": "無法載入沙箱選項。請重試以變更沙箱，或選擇「自動」。",
+      "sandboxUnavailableSaved": "已儲存的沙箱不再提供。除非你選擇其他沙箱或「自動」，否則會保留此設定。",
+      "sandboxUnavailableSelected": "選取的沙箱無法使用。請選擇其他沙箱或「自動」。",
+      "sandboxRetry": "重試載入沙箱選項",
+      "sandboxDedicatedLegacy": "專用標準（舊版）",
+      "sandboxUnavailableSuffix": "（無法使用）"
     }
   },
   "sessionShare": {
@@ -5368,6 +5397,10 @@
     "customRoutersTitle": "自訂路由器",
     "customRoutersDescription": "將請求路由至您選擇的模型池，並顯示項目狀態與基準測試進度。",
     "openAutoRouting": "開啟自動路由",
+    "enableNewModels": "預設啟用新模型",
+    "enableNewModelsNote": "一旦已啟用的供應商提供新模型，成員即可使用。",
+    "disableNewModelsNote": "新模型會保持停用，直到管理員在「模型」分頁中啟用。每個新模型都會列於稽核記錄中。",
+    "newModelsAutoTierRefusal": "在停用預設啟用新模型前，請先更換任何用作路由或備援的組織自動層級。",
     "providersFilteredEmpty": "沒有供應商符合這些篩選條件。",
     "providerFiltersTitle": "供應商篩選條件",
     "providerFiltersOpen": "篩選",
@@ -5417,7 +5450,14 @@
     "billingDateRenewsAt": "續訂於",
     "attentionPastDue": "必須在 {{date}} 前恢復付款。",
     "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
-    "staleRefresh": "無法重新整理你的 Coding 方案。"
+    "staleRefresh": "無法重新整理你的 Coding 方案。",
+    "cancelDialogTitle": "取消 {{plan}}？",
+    "cancelDialogMessage": "你的 {{plan}} 訂閱會持續有效至 {{date}}。屆時會停止計費，若你尚未更換已安裝的 {{provider}} 金鑰，Kilo 會將其刪除，並撤銷為此訂閱發行的憑證。",
+    "cancelAtPeriodEnd": "在週期結束時取消",
+    "keepSubscription": "保留訂閱",
+    "cancelled": "Coding 方案訂閱將於週期結束時取消",
+    "detailEmptyTitle": "找不到訂閱",
+    "detailEmptyDescription": "此 Coding 方案訂閱已無法使用。"
   },
   "ssh": {
     "title": "SSH",

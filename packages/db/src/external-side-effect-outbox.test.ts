@@ -7,12 +7,12 @@ import * as path from 'path';
 
 import {
   claimDueInviteEmails,
-  EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS,
-  EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS,
-  EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS,
   EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   purgeExpiredExternalSideEffectOutbox,
+  rearmFailedBotIdentityLinkPurges,
+  rearmFailedKFactoryOrganizationErasures,
+  rearmFailedWebhookTriggerErasures,
   reclaimStaleBotIdentityLinkPurges,
   reclaimStaleInviteEmails,
   reclaimStaleKFactoryOrganizationErasures,
@@ -324,6 +324,43 @@ describe('external side-effect outbox partial indexes and retention', () => {
         params: [],
       },
     });
+    expect(indexes.get('IDX_external_side_effect_outbox_failed_operation')).toEqual({
+      columns: ['operation'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."status" = 'failed'`,
+        params: [],
+      },
+    });
+  });
+
+  it('covers every failed re-arm predicate with the operation-scoped partial index', async () => {
+    const rearmCases = [
+      ['bot identity link purge', rearmFailedBotIdentityLinkPurges],
+      ['webhook trigger erasure', rearmFailedWebhookTriggerErasures],
+      ['KFactory organization erasure', rearmFailedKFactoryOrganizationErasures],
+    ] as const;
+    const index = indexDefinitions(schema.external_side_effect_outbox).get(
+      'IDX_external_side_effect_outbox_failed_operation'
+    );
+    if (!index) throw new Error('missing failed-operation partial index');
+    expect(index.columns).toEqual(['operation']);
+    expect(index.where).toEqual({
+      sql: `"external_side_effect_outbox"."status" = 'failed'`,
+      params: [],
+    });
+
+    for (const [name, rearm] of rearmCases) {
+      const { db, recorded } = recordingReclaimDatabase([]);
+      await rearm(db);
+      const whereSql = recorded.whereSql;
+      const whereParams = recorded.whereParams;
+      if (!whereSql || !whereParams) throw new Error(`expected re-arm predicate for ${name}`);
+      expect(whereSql).toMatch(/"external_side_effect_outbox"\."status" = \$\d+/);
+      expect(whereSql).toMatch(/"external_side_effect_outbox"\."operation" = \$\d+/);
+      expect(whereParams.slice(0, 2)).toEqual(['failed', expect.stringMatching(/^purge_/)]);
+    }
   });
 
   it('keeps the existing outbox indexes unchanged', () => {
@@ -373,6 +410,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'IDX_external_side_effect_outbox_pending_claim',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
+        'IDX_external_side_effect_outbox_failed_operation',
       ])
     );
 
@@ -420,7 +458,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(deliveredSql).toContain(
       `ORDER BY "external_side_effect_outbox"."delivered_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
-    expect(delivered.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS);
+    expect(delivered.where.params).toEqual([7, 75]);
 
     const failedSql = normalizedSql(failed.where);
     expect(failedSql).toContain(`"external_side_effect_outbox"."status" = 'failed'`);
@@ -442,7 +480,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(failedSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
-    expect(failed.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS);
+    expect(failed.where.params).toEqual([30, 75]);
 
     const pendingSql = normalizedSql(pending.where);
     expect(pendingSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
@@ -452,7 +490,23 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(pendingSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
-    expect(pending.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS);
+    expect(pending.where.params).toEqual([30, 75]);
+  });
+
+  it('purges with the configured default limit when no limit is provided', async () => {
+    const { db, deletes } = recordingPurgeDatabase({ delivered: 2, failed: 1, pending: 3 });
+
+    await expect(purgeExpiredExternalSideEffectOutbox(db)).resolves.toEqual({
+      delivered: 2,
+      failed: 1,
+      pending: 3,
+    });
+
+    expect(deletes).toHaveLength(3);
+    for (const entry of deletes) {
+      expect(entry.table).toBe(schema.external_side_effect_outbox);
+      expect(entry.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT);
+    }
   });
 
   it('clamps the purge limit to the configured maximum and skips non-positive or invalid limits', async () => {

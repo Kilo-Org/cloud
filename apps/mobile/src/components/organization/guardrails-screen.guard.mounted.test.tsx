@@ -4,7 +4,7 @@
 // shared leave guard through the form's own edit paths — a detector edit,
 // Cancel, a settled save — against a real `useMetadataLeaveGuard` with the
 // navigator's removal request mocked the way
-// `profile-overview-screen.guard.mounted.test.tsx` drives it. The sections are
+// `profile-overview-screen.mounted.test.tsx` drives it. The sections are
 // stubs that forward their `onChange`, so the suite exercises the form's dirty
 // accounting, not the sections' internal editors (they have their own suites).
 import { createElement, useState } from 'react';

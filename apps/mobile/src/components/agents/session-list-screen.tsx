@@ -267,9 +267,14 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: ActiveSession }) => (
-      <RemoteSessionRow session={item} onPress={handleRowPress} onRename={renameSession} />
-    ),
+    ({ item }: { item: ActiveSession | undefined }) => {
+      // A deferred search render that React discards can leave FlashList holding
+      // the shorter data while asking for an index past its end.
+      if (!item) {
+        return null;
+      }
+      return <RemoteSessionRow session={item} onPress={handleRowPress} onRename={renameSession} />;
+    },
     [handleRowPress, renameSession]
   );
 
@@ -419,11 +424,11 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
       // homogeneous, so one item type is enough. `style` stays the frame object
       // (FlashList's own root already carries `flex: 1`), where a `className`
       // would be ignored.
-      <FlashList
+      <FlashList<ActiveSession>
         ref={listRef}
         data={visibleSessions}
         renderItem={renderItem}
-        keyExtractor={item => item.id}
+        keyExtractor={(item: ActiveSession | undefined, index) => item?.id ?? String(index)}
         extraData={attentionFocusRevision}
         getItemType={() => 'session'}
         style={rowsInsets.frame}

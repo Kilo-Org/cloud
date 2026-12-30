@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type TextInput } from 'react-native';
 
 import {
@@ -43,17 +43,22 @@ export function useLiveSessionQuery<T extends LiveFilterSession>(
   }, []);
 
   // Options are only painted by the filter sheet. Avoid rebuilding them on
-  // every heartbeat while it is closed, and keep the last built set so the
-  // dismissal animation never flashes empty rows.
+  // every heartbeat while it is closed, and keep the last committed set in
+  // state so the dismissal animation never flashes empty rows. Layout effects
+  // commit synchronously with the open render, so an open-then-close in the
+  // same turn cannot read a stale set, and a discarded render never writes it.
   const openOptions = useMemo(
     () => (filterSheetOpen ? buildLiveFilterOptions(sessions) : null),
     [filterSheetOpen, sessions]
   );
-  const lastOptionsRef = useRef<LiveFilterOptions>(EMPTY_LIVE_FILTER_OPTIONS);
-  if (openOptions !== null) {
-    lastOptionsRef.current = openOptions;
-  }
-  const options = openOptions ?? lastOptionsRef.current;
+  const [lastCommittedOptions, setLastCommittedOptions] =
+    useState<LiveFilterOptions>(EMPTY_LIVE_FILTER_OPTIONS);
+  useLayoutEffect(() => {
+    if (openOptions !== null && openOptions !== lastCommittedOptions) {
+      setLastCommittedOptions(openOptions);
+    }
+  }, [openOptions, lastCommittedOptions]);
+  const options = openOptions ?? lastCommittedOptions;
   const hasFilterableSessions = useMemo(
     () =>
       sessions.some(

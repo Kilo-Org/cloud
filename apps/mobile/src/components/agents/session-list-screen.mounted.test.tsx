@@ -1936,12 +1936,24 @@ describe('AgentSessionListScreen live filtering', () => {
     const queried = filterLiveSessionsSpy.mock.calls.map(
       call => (call[1] as { searchQuery: string }).searchQuery
     );
-    expect(queried).not.toContain('b');
-    expect(queried).not.toContain('bu');
-    expect(queried).not.toContain('bum');
-    expect(queried.at(-1)).toBe('bump');
+    expect(filterLiveSessionsSpy).toHaveBeenCalledTimes(1);
+    expect(queried).toEqual(['bump']);
     const list = requireNode('FlashList');
     expect((list.props.data as ActiveSession[]).map(session => session.id)).toEqual(['a2']);
+  });
+
+  it('guards the live FlashList against an undefined item after a deferred shrink', async () => {
+    state.live.activeSessions = [{ ...row, id: 'a1', organizationId: null }];
+    await renderScreen();
+
+    const list = requireNode('FlashList');
+    const props = list.props as {
+      renderItem: (entry: { item: ActiveSession | undefined }) => ReactNode;
+      keyExtractor: (item: ActiveSession | undefined, index: number) => string;
+    };
+    expect(props.renderItem({ item: undefined })).toBeNull();
+    expect(props.keyExtractor(undefined, 3)).toBe('3');
+    expect(props.keyExtractor(state.live.activeSessions[0], 0)).toBe('a1');
   });
 
   it('builds filter options only while the sheet is open and retains them on close', async () => {

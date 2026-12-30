@@ -1183,7 +1183,7 @@ describe('UTS session-reader admission', () => {
 
   it('refuses an ungated UTS credential before reading the legacy secret', async () => {
     const token = await mint();
-    const { response, secret } = await request(token, { path: '/trpc/listWorkspaceArtifacts' });
+    const { response, secret } = await request(token, { path: '/trpc/getEgressAudit' });
     expect(response.status).toBe(401);
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -1660,7 +1660,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);
     // The read does not widen to another read procedure.
     expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(403);
-    expect((await request(write, { path: '/trpc/listWorkspaceArtifacts' })).status).toBe(401);
+    expect((await request(write, { path: '/trpc/getEgressAudit' })).status).toBe(401);
   });
 
   it('admits a write grant on both personal delete procedures and no read grant', async () => {
@@ -1707,9 +1707,9 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       )
     ).toBe(true);
     const kiloApiOnUndispatched = await mint();
-    expect(
-      (await request(kiloApiOnUndispatched, { path: '/trpc/listWorkspaceArtifacts' })).status
-    ).toBe(401);
+    expect((await request(kiloApiOnUndispatched, { path: '/trpc/getEgressAudit' })).status).toBe(
+      401
+    );
   });
 
   it('carries a personal grant to the header organization and refuses a mismatched signed one', async () => {

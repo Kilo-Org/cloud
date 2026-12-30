@@ -115,8 +115,8 @@ vi.mock('@shopify/flash-list', async () => {
 
 vi.mock('@/components/tab-screen', () => ({ useTabBarBottomPadding: () => 0 }));
 
-// The settings-row table resolves these at module scope, and the screen reads
-// `canViewOrgAuditLog` from it, so every icon it names must exist here.
+// The settings-row table resolves these at module scope, so every icon it names
+// must exist here.
 vi.mock('@/components/ui/icons', () => ({
   Building2: 'Building2',
   ChevronDown: 'ChevronDown',

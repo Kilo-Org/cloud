@@ -629,6 +629,61 @@ describe('admin organization mutation cache invalidation', () => {
   );
 
   it.each([
+    { name: 'binding', useHook: () => adminHooks.useBindDirectoryGroup('org-1') },
+    { name: 'unbinding', useHook: () => adminHooks.useUnbindDirectoryGroup('org-1') },
+  ])(
+    'invalidates both hierarchy caches and only child membership/details after $name a directory group for a distinct child organization',
+    ({ useHook }) => {
+      const seededKeys = [
+        organizationHierarchyQueryKey,
+        otherOrganizationHierarchyQueryKey,
+        organizationMembersQueryKey,
+        otherOrganizationMembersQueryKey,
+        organizationDetailsQueryKey,
+        otherOrganizationDetailsQueryKey,
+        organizationScopedQueryKey,
+        organizationTrialStatusQueryKey,
+        otherOrganizationTrialStatusQueryKey,
+        adminListQueryKey,
+        usageAnalyticsQueryKey,
+      ];
+      for (const key of seededKeys) seedQuery(key);
+      const mutation = readMutationOptions(useHook);
+
+      mutation.onSuccess?.(undefined, { organizationId: 'org-2' });
+
+      for (const key of [
+        organizationHierarchyQueryKey,
+        otherOrganizationHierarchyQueryKey,
+        otherOrganizationMembersQueryKey,
+        otherOrganizationDetailsQueryKey,
+        adminListQueryKey,
+      ]) {
+        expectQueryInvalidated(key);
+      }
+      for (const key of [
+        organizationMembersQueryKey,
+        organizationDetailsQueryKey,
+        organizationScopedQueryKey,
+        organizationTrialStatusQueryKey,
+        otherOrganizationTrialStatusQueryKey,
+        usageAnalyticsQueryKey,
+      ]) {
+        expectQueryNotInvalidated(key);
+      }
+      for (const key of [organizationHierarchyQueryKey, otherOrganizationHierarchyQueryKey]) {
+        expect(
+          invalidatedKeys().filter(
+            invalidatedKey => JSON.stringify(invalidatedKey) === JSON.stringify(key)
+          )
+        ).toHaveLength(1);
+      }
+      expectNoRootOrganizationInvalidation();
+      expectNoLegacyOrganizationKeys();
+    }
+  );
+
+  it.each([
     {
       name: 'updating Kilo Encrypt',
       useHook: () => organizationHooks.useUpdateKiloEncrypt(),

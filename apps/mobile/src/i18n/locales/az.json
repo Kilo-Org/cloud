@@ -5231,7 +5231,12 @@
       "now": "indi",
       "loadFailed": "Compute xərcləri yüklənmədi.",
       "noCharge": "Ödəniş yoxdur",
-      "additionalUncharged": "Əlavə compute ödənişsiz işlədi."
+      "additionalUncharged": "Əlavə compute ödənişsiz işlədi.",
+      "computeAtNextStart": "Növbəti başlamada compute",
+      "idleTimeNote": "Compute sandbox dayanana qədər boşdurma vaxtını əhatə edir. Model istifadəsi ayrıdır.",
+      "included": "Daxildir",
+      "noChargeRollout": "Ödəniş yoxdur (mərhələli yayım)",
+      "upcomingComputePrice": "Gələcək compute qiyməti"
     },
     "preview": {
       "title": "Önizləməni aç",

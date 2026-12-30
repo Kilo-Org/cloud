@@ -5231,7 +5231,12 @@
       "now": "manje",
       "loadFailed": "Izindleko ze-Compute azikwazanga ukulayishwa.",
       "noCharge": "Akukhokhwa lutho",
-      "additionalUncharged": "I-compute eyengeziwe isebenze ngaphandle kwenkokhelo."
+      "additionalUncharged": "I-compute eyengeziwe isebenze ngaphandle kwenkokhelo.",
+      "computeAtNextStart": "I-Compute ekusungulweni okulandelayo",
+      "idleTimeNote": "I-Compute ihlanganisa isikhathi sokungenzi lutho kuze kume isandbox. Ukusetshenziswa kwemodeli kuhlukile.",
+      "included": "Kufakiwe",
+      "noChargeRollout": "Akukhokhwa lutho (ukwethulwa)",
+      "upcomingComputePrice": "Intengo ye-Compute ezayo"
     },
     "preview": {
       "title": "Vula ukubuka kuqala",

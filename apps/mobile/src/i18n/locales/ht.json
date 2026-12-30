@@ -5231,7 +5231,12 @@
       "now": "kounye a",
       "loadFailed": "Frè Compute yo pa t ka chaje.",
       "noCharge": "Pa gen frè",
-      "additionalUncharged": "Compute siplemantè te egzekite san frè."
+      "additionalUncharged": "Compute siplemantè te egzekite san frè.",
+      "computeAtNextStart": "Compute nan pwochen demaraj",
+      "idleTimeNote": "Compute gen ladan tan inaktiv jiska sandbox la kanpe. Itilizasyon modèl se separe.",
+      "included": "Enkli",
+      "noChargeRollout": "Pa gen frè (lansman)",
+      "upcomingComputePrice": "Pri Compute k ap vini"
     },
     "preview": {
       "title": "Louvri apèsi",

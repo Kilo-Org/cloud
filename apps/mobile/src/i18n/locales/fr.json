@@ -5327,7 +5327,12 @@
       "now": "maintenant",
       "loadFailed": "Impossible de charger les frais de Compute.",
       "noCharge": "Aucun frais",
-      "additionalUncharged": "Des ressources Compute supplémentaires ont été exécutées sans frais."
+      "additionalUncharged": "Des ressources Compute supplémentaires ont été exécutées sans frais.",
+      "computeAtNextStart": "Compute au prochain démarrage",
+      "idleTimeNote": "Compute inclut le temps d'inactivité jusqu'à l'arrêt du bac à sable. L'utilisation du modèle est distincte.",
+      "included": "Inclus",
+      "noChargeRollout": "Aucun frais (déploiement progressif)",
+      "upcomingComputePrice": "Tarif Compute à venir"
     },
     "preview": {
       "title": "Ouvrir l'aperçu",

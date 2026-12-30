@@ -5423,7 +5423,12 @@
       "now": "dabar",
       "loadFailed": "Nepavyko įkelti skaičiavimo išteklių mokesčių.",
       "noCharge": "Be mokesčio",
-      "additionalUncharged": "Papildomi skaičiavimo ištekliai naudoti nemokamai."
+      "additionalUncharged": "Papildomi skaičiavimo ištekliai naudoti nemokamai.",
+      "computeAtNextStart": "Skaičiuoti nuo kito paleidimo",
+      "idleTimeNote": "Skaičiavimo ištekliai apima prastovos laiką, kol smėliadėžė sustabdoma. Modelio naudojimas skaičiuojamas atskirai.",
+      "included": "Įskaičiuota",
+      "noChargeRollout": "Be mokesčio (diegimas)",
+      "upcomingComputePrice": "Būsima skaičiavimo išteklių kaina"
     },
     "preview": {
       "title": "Atidaryti peržiūrą",

@@ -5231,7 +5231,12 @@
       "now": "orain",
       "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu.",
       "noCharge": "Kobrantzarik ez",
-      "additionalUncharged": "Konputazio gehigarria kobrantzarik gabe exekutatu da."
+      "additionalUncharged": "Konputazio gehigarria kobrantzarik gabe exekutatu da.",
+      "computeAtNextStart": "Konputazioa hurrengo abiaraztean",
+      "idleTimeNote": "Konputazioak sandbox-a gelditu arteko denbora inaktiboa barne hartzen du. Ereduaren erabilera bereizia da.",
+      "included": "Sartuta",
+      "noChargeRollout": "Kobrantzarik ez (zabalketa)",
+      "upcomingComputePrice": "Hurrengo konputazio-prezioa"
     },
     "preview": {
       "title": "Ireki aurrebista",

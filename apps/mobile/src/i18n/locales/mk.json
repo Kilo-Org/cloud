@@ -5231,7 +5231,12 @@
       "now": "сега",
       "loadFailed": "Трошоците за Compute не можеа да се вчитаат.",
       "noCharge": "Без наплата",
-      "additionalUncharged": "Дополнителниот Compute се изврши без наплата."
+      "additionalUncharged": "Дополнителниот Compute се изврши без наплата.",
+      "computeAtNextStart": "Compute при следното стартување",
+      "idleTimeNote": "Compute вклучува неактивно време додека sandbox-от не се запре. Користењето на моделот е одделно.",
+      "included": "Вклучено",
+      "noChargeRollout": "Без наплата (постепено воведување)",
+      "upcomingComputePrice": "Претстојна цена за Compute"
     },
     "preview": {
       "title": "Отвори преглед",

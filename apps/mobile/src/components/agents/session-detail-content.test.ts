@@ -779,6 +779,7 @@ vi.mock('@/lib/hooks/use-session-compute', () => ({
     return { data: undefined, isError: false, refetch: vi.fn() };
   },
   useComputeRates: () => ({ data: undefined }),
+  useComputePolicy: () => undefined,
 }));
 // The poll follows the screen's focus and the app's foreground state; that hook
 // has its own mounted suite, so this screen test supplies the reading.

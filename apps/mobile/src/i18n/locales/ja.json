@@ -5142,7 +5142,12 @@
       "now": "現在",
       "loadFailed": "コンピュート料金を読み込めませんでした。",
       "noCharge": "料金なし",
-      "additionalUncharged": "追加のコンピュートは料金なしで実行されました。"
+      "additionalUncharged": "追加のコンピュートは料金なしで実行されました。",
+      "computeAtNextStart": "次回起動時のコンピュート",
+      "idleTimeNote": "コンピュートには、サンドボックスが停止するまでのアイドル時間が含まれます。モデルの使用量は別です。",
+      "included": "含まれる",
+      "noChargeRollout": "料金なし（ロールアウト）",
+      "upcomingComputePrice": "今後のコンピュート料金"
     },
     "preview": {
       "title": "プレビューを開く",

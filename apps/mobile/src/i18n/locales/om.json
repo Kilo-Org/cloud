@@ -5231,7 +5231,12 @@
       "now": "amma",
       "loadFailed": "Kaffaltiiwwan Compute fe'amuu hin dandeenye.",
       "noCharge": "Kaffaltiin hin jiru",
-      "additionalUncharged": "Compute dabalataa kaffaltii malee hojjete."
+      "additionalUncharged": "Compute dabalataa kaffaltii malee hojjete.",
+      "computeAtNextStart": "Compute yeroo itti aanu jalqabu",
+      "idleTimeNote": "Compute hanga saandiboksiin dhaabatuutti yeroo hojii malee hammata. Fayyadamni moodelii adda ba'eera.",
+      "included": "Hammatame",
+      "noChargeRollout": "Kaffaltiin hin jiru (rollout)",
+      "upcomingComputePrice": "Gatii Compute dhufu"
     },
     "preview": {
       "title": "Agarsiisa dursaa bani",

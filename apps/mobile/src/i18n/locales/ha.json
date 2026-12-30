@@ -5231,7 +5231,12 @@
       "now": "yanzu",
       "loadFailed": "Ba a iya loda kuɗin Compute ba.",
       "noCharge": "Babu caji",
-      "additionalUncharged": "Ƙarin Compute ya gudana ba tare da caji ba."
+      "additionalUncharged": "Ƙarin Compute ya gudana ba tare da caji ba.",
+      "computeAtNextStart": "Compute a farawa na gaba",
+      "idleTimeNote": "Compute ya ƙunshi lokacin rashin aiki har sandbox ya tsaya. Amfani da model daban yake.",
+      "included": "An haɗa",
+      "noChargeRollout": "Babu caji (rollout)",
+      "upcomingComputePrice": "Farashin Compute mai zuwa"
     },
     "preview": {
       "title": "Buɗe preview",

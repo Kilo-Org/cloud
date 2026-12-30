@@ -5423,7 +5423,12 @@
       "now": "agora",
       "loadFailed": "Não foi possível carregar as cobranças de Compute.",
       "noCharge": "Sem cobrança",
-      "additionalUncharged": "Compute adicional executado sem cobrança."
+      "additionalUncharged": "Compute adicional executado sem cobrança.",
+      "computeAtNextStart": "Compute no próximo início",
+      "idleTimeNote": "O Compute inclui o tempo ocioso até o sandbox parar. O uso do modelo é separado.",
+      "included": "Incluído",
+      "noChargeRollout": "Sem cobrança (lançamento gradual)",
+      "upcomingComputePrice": "Próximo preço do Compute"
     },
     "preview": {
       "title": "Abrir pré-visualização",

@@ -5145,7 +5145,12 @@
       "now": "sekarang",
       "loadFailed": "Biaya compute gagal dimuat.",
       "noCharge": "Tanpa biaya",
-      "additionalUncharged": "Compute tambahan berjalan tanpa biaya."
+      "additionalUncharged": "Compute tambahan berjalan tanpa biaya.",
+      "computeAtNextStart": "Compute saat mulai berikutnya",
+      "idleTimeNote": "Compute mencakup waktu idle sampai sandbox berhenti. Penggunaan model dihitung terpisah.",
+      "included": "Termasuk",
+      "noChargeRollout": "Tanpa biaya (rollout)",
+      "upcomingComputePrice": "Tarif compute mendatang"
     },
     "preview": {
       "title": "Buka pratinjau",

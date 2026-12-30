@@ -5140,7 +5140,12 @@
       "now": "현재",
       "loadFailed": "컴퓨팅 요금을 불러올 수 없습니다.",
       "noCharge": "요금 없음",
-      "additionalUncharged": "추가 컴퓨팅은 요금 없이 실행되었습니다."
+      "additionalUncharged": "추가 컴퓨팅은 요금 없이 실행되었습니다.",
+      "computeAtNextStart": "다음 시작 시 컴퓨팅",
+      "idleTimeNote": "컴퓨팅에는 샌드박스가 중지될 때까지의 유휴 시간이 포함됩니다. 모델 사용량은 별도입니다.",
+      "included": "포함됨",
+      "noChargeRollout": "요금 없음 (롤아웃)",
+      "upcomingComputePrice": "예정된 컴퓨팅 요금"
     },
     "preview": {
       "title": "미리보기 열기",

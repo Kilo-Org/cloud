@@ -5231,7 +5231,12 @@
       "now": "nou",
       "loadFailed": "Compute-koste kon nie laai nie.",
       "noCharge": "Geen koste nie",
-      "additionalUncharged": "Bykomende compute het teen geen koste geloop."
+      "additionalUncharged": "Bykomende compute het teen geen koste geloop.",
+      "computeAtNextStart": "Bereken by volgende begin",
+      "idleTimeNote": "Compute sluit ledige tyd in totdat die sandbox stop. Modelgebruik is afsonderlik.",
+      "included": "Ingesluit",
+      "noChargeRollout": "Geen koste nie (uitrol)",
+      "upcomingComputePrice": "Komende compute-prys"
     },
     "preview": {
       "title": "Maak voorskou oop",

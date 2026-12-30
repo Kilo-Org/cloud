@@ -5231,7 +5231,12 @@
       "now": "praegu",
       "loadFailed": "Arvutusressursside tasusid ei õnnestunud laadida.",
       "noCharge": "Tasuta",
-      "additionalUncharged": "Täiendav arvutusressurss töötas tasuta."
+      "additionalUncharged": "Täiendav arvutusressurss töötas tasuta.",
+      "computeAtNextStart": "Arvutusressursid järgmisel käivitamisel",
+      "idleTimeNote": "Arvutusressursside hulka kuulub jõudeaeg kuni liivakasti peatamiseni. Mudeli kasutus on eraldi.",
+      "included": "Sisaldub",
+      "noChargeRollout": "Tasuta (kasutuselevõtt)",
+      "upcomingComputePrice": "Tulevane arvutusressursside hind"
     },
     "preview": {
       "title": "Ava eelvaade",

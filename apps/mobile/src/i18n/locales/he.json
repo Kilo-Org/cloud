@@ -5327,7 +5327,12 @@
       "now": "עכשיו",
       "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב.",
       "noCharge": "ללא חיוב",
-      "additionalUncharged": "מחשוב נוסף הופעל ללא חיוב."
+      "additionalUncharged": "מחשוב נוסף הופעל ללא חיוב.",
+      "computeAtNextStart": "מחשוב בהפעלה הבאה",
+      "idleTimeNote": "המחשוב כולל זמן סרק עד עצירת ארגז החול. שימוש במודל מחויב בנפרד.",
+      "included": "כלול",
+      "noChargeRollout": "ללא חיוב (הפצה)",
+      "upcomingComputePrice": "מחיר המחשוב הצפוי"
     },
     "preview": {
       "title": "פתיחת תצוגה מקדימה",

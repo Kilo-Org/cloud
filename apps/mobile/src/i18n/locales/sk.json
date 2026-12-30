@@ -5423,7 +5423,12 @@
       "now": "teraz",
       "loadFailed": "Poplatky za Compute sa nepodarilo načítať.",
       "noCharge": "Bez poplatku",
-      "additionalUncharged": "Dodatočný výpočet prebehol bez poplatku."
+      "additionalUncharged": "Dodatočný výpočet prebehol bez poplatku.",
+      "computeAtNextStart": "Compute pri ďalšom spustení",
+      "idleTimeNote": "Compute zahŕňa čas nečinnosti až do zastavenia sandboxu. Využitie modelu je samostatné.",
+      "included": "Zahrnuté",
+      "noChargeRollout": "Bez poplatku (postupné zavádzanie)",
+      "upcomingComputePrice": "Pripravovaná cena za Compute"
     },
     "preview": {
       "title": "Otvoriť náhľad",

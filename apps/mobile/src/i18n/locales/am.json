@@ -5231,7 +5231,12 @@
       "now": "አሁን",
       "loadFailed": "የCompute ክፍያዎችን መጫን አልተቻለም።",
       "noCharge": "ክፍያ የለም",
-      "additionalUncharged": "ተጨማሪ Compute ያለ ክፍያ ተሠርቷል።"
+      "additionalUncharged": "ተጨማሪ Compute ያለ ክፍያ ተሠርቷል።",
+      "computeAtNextStart": "Compute በሚቀጥለው ሲጀመር",
+      "idleTimeNote": "Compute እስከ sandbox መቆም ድረስ ያለውን የመታገድ ጊዜ ጨምሮ ያካትታል። የሞዴል አጠቃቀም ተለይቶ ይቆጠራል።",
+      "included": "ተካቷል",
+      "noChargeRollout": "ክፍያ የለም (በስርጭት)",
+      "upcomingComputePrice": "የሚመጣው የCompute ዋጋ"
     },
     "preview": {
       "title": "ቅድመ እይታ ክፈት",

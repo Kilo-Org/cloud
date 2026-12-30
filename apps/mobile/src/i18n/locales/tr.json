@@ -5231,7 +5231,12 @@
       "now": "şimdi",
       "loadFailed": "İşlem gücü ücretleri yüklenemedi.",
       "noCharge": "Ücret alınmaz",
-      "additionalUncharged": "Ek işlem gücü ücret alınmadan çalıştırıldı."
+      "additionalUncharged": "Ek işlem gücü ücret alınmadan çalıştırıldı.",
+      "computeAtNextStart": "Sonraki başlatmada işlem gücü",
+      "idleTimeNote": "İşlem gücü, kum havuzu durana kadar boşta kalma süresini içerir. Model kullanımı ayrıdır.",
+      "included": "Dahil",
+      "noChargeRollout": "Ücret alınmaz (kademeli yayın)",
+      "upcomingComputePrice": "Yaklaşan işlem gücü fiyatı"
     },
     "preview": {
       "title": "Önizlemeyi aç",

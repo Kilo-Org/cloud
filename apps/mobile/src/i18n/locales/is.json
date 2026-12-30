@@ -5231,7 +5231,12 @@
       "now": "núna",
       "loadFailed": "Ekki tókst að hlaða gjöldum fyrir reikniafl.",
       "noCharge": "Engin gjöld",
-      "additionalUncharged": "Viðbótarreikniafl keyrði án gjalda."
+      "additionalUncharged": "Viðbótarreikniafl keyrði án gjalda.",
+      "computeAtNextStart": "Reikniafl við næstu ræsingu",
+      "idleTimeNote": "Reikniafl felur í sér tómlæti þar til sandkassinn stöðvast. Notkun líkans er aðskilin.",
+      "included": "Innifalið",
+      "noChargeRollout": "Engin gjöld (útrullun)",
+      "upcomingComputePrice": "Væntanlegt verð reikniafls"
     },
     "preview": {
       "title": "Opna forskoðun",

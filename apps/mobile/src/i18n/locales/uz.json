@@ -5231,7 +5231,12 @@
       "now": "hozir",
       "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi.",
       "noCharge": "To‘lov olinmaydi",
-      "additionalUncharged": "Qo‘shimcha compute to‘lovsiz ishladi."
+      "additionalUncharged": "Qo‘shimcha compute to‘lovsiz ishladi.",
+      "computeAtNextStart": "Keyingi ishga tushirishda compute",
+      "idleTimeNote": "Compute sandbox to‘xtaguncha bo‘sh turish vaqtini ham o‘z ichiga oladi. Modeldan foydalanish alohida.",
+      "included": "Kiritilgan",
+      "noChargeRollout": "To‘lov olinmaydi (rollout)",
+      "upcomingComputePrice": "Kelgusi compute narxi"
     },
     "preview": {
       "title": "Oldindan ko‘rishni ochish",

@@ -5231,7 +5231,12 @@
       "now": "اب",
       "loadFailed": "کمپیوٹ چارجز لوڈ نہیں ہو سکے۔",
       "noCharge": "کوئی چارج نہیں",
-      "additionalUncharged": "اضافی کمپیوٹ بغیر کسی چارج کے چلا۔"
+      "additionalUncharged": "اضافی کمپیوٹ بغیر کسی چارج کے چلا۔",
+      "computeAtNextStart": "اگلے آغاز پر کمپیوٹ",
+      "idleTimeNote": "کمپیوٹ میں سینڈ باکس کے بند ہونے تک کا آئیڈل وقت شامل ہے۔ ماڈل کا استعمال الگ ہے۔",
+      "included": "شامل",
+      "noChargeRollout": "کوئی چارج نہیں (رول آؤٹ)",
+      "upcomingComputePrice": "کمپیوٹ کی آنے والی قیمت"
     },
     "preview": {
       "title": "پیش منظر کھولیں",

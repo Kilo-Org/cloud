@@ -5231,7 +5231,12 @@
       "now": "tani",
       "loadFailed": "Kostot e Compute nuk mund të ngarkoheshin.",
       "noCharge": "Pa tarifë",
-      "additionalUncharged": "Compute shtesë u ekzekutua pa tarifë."
+      "additionalUncharged": "Compute shtesë u ekzekutua pa tarifë.",
+      "computeAtNextStart": "Compute në nisjen e ardhshme",
+      "idleTimeNote": "Compute përfshin kohën e papunë derisa sandbox-i të ndalet. Përdorimi i modelit është i veçantë.",
+      "included": "Përfshirë",
+      "noChargeRollout": "Pa tarifë (lançim)",
+      "upcomingComputePrice": "Çmimi i ardhshëm i Compute"
     },
     "preview": {
       "title": "Hap pamjen paraprake",

@@ -5231,7 +5231,12 @@
       "now": "одоо",
       "loadFailed": "Compute-ийн төлбөрийг ачаалж чадсангүй.",
       "noCharge": "Төлбөргүй",
-      "additionalUncharged": "Нэмэлт Compute төлбөргүй ажилласан."
+      "additionalUncharged": "Нэмэлт Compute төлбөргүй ажилласан.",
+      "computeAtNextStart": "Дараагийн эхлэлтэд тооцоолно",
+      "idleTimeNote": "Compute нь sandbox зогсох хүртэлх сул зогсолтын хугацааг багтаана. Загварын ашиглалт тусдаа.",
+      "included": "Багтсан",
+      "noChargeRollout": "Төлбөргүй (нэвтрүүлэлт)",
+      "upcomingComputePrice": "Удахгүй хэрэгжих Compute үнэ"
     },
     "preview": {
       "title": "Урьдчилан харахыг нээх",

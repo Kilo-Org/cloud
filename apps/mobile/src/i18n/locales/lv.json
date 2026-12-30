@@ -5327,7 +5327,12 @@
       "now": "tagad",
       "loadFailed": "Neizdevās ielādēt maksu par skaitļošanas resursiem.",
       "noCharge": "Bez maksas",
-      "additionalUncharged": "Papildu skaitļošana darbojās bez maksas."
+      "additionalUncharged": "Papildu skaitļošana darbojās bez maksas.",
+      "computeAtNextStart": "Skaitļošana nākamajā palaišanā",
+      "idleTimeNote": "Skaitļošana ietver dīkstāves laiku, līdz smilškaste apstājas. Modeļa lietojums tiek uzskaitīts atsevišķi.",
+      "included": "Iekļauts",
+      "noChargeRollout": "Bez maksas (ieviešana)",
+      "upcomingComputePrice": "Gaidāmā skaitļošanas cena"
     },
     "preview": {
       "title": "Atvērt priekšskatījumu",

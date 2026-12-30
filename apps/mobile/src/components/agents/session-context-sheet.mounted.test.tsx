@@ -70,6 +70,7 @@ vi.mock('@/lib/hooks/use-session-compute', () => ({
     refetch: vi.fn<() => void>(),
   }),
   useComputeRates: () => ({ data: [] }),
+  useComputePolicy: () => undefined,
 }));
 vi.mock('./session-row-actions', () => ({
   copySessionId: async (id: string) => {

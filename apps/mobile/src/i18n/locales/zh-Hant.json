@@ -5142,7 +5142,12 @@
       "now": "現在",
       "loadFailed": "無法載入運算費用。",
       "noCharge": "不收費",
-      "additionalUncharged": "額外的運算未收取費用。"
+      "additionalUncharged": "額外的運算未收取費用。",
+      "computeAtNextStart": "下次啟動時計費",
+      "idleTimeNote": "運算時間包含沙箱停止前的閒置時間。模型使用量另計。",
+      "included": "已包含",
+      "noChargeRollout": "不收費（推出期間）",
+      "upcomingComputePrice": "即將生效的運算價格"
     },
     "preview": {
       "title": "開啟預覽",

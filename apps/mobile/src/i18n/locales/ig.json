@@ -5147,7 +5147,12 @@
       "now": "ugbu a",
       "loadFailed": "Enweghị ike ibudata ụgwọ Compute.",
       "noCharge": "Enweghị ụgwọ",
-      "additionalUncharged": "Compute agbakwunyere gbara n'enweghị ụgwọ."
+      "additionalUncharged": "Compute agbakwunyere gbara n'enweghị ụgwọ.",
+      "computeAtNextStart": "Compute na mmalite ọzọ",
+      "idleTimeNote": "Compute na-agụnye oge ịnọ nkịtị ruo mgbe sandbox kwụsịrị. Ojiji model dị iche.",
+      "included": "Agụnyere",
+      "noChargeRollout": "Enweghị ụgwọ (rollout)",
+      "upcomingComputePrice": "Ọnụ ahịa Compute na-abịa"
     },
     "preview": {
       "title": "Mepee nlele mbụ",

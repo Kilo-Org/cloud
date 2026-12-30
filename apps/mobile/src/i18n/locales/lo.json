@@ -5146,7 +5146,12 @@
       "now": "ດຽວນີ້",
       "loadFailed": "ບໍ່ສາມາດໂຫຼດຄ່າ Compute ໄດ້.",
       "noCharge": "ບໍ່ເສຍຄ່າ",
-      "additionalUncharged": "Compute ເພີ່ມເຕີມໄດ້ຣັນໂດຍບໍ່ເສຍຄ່າ."
+      "additionalUncharged": "Compute ເພີ່ມເຕີມໄດ້ຣັນໂດຍບໍ່ເສຍຄ່າ.",
+      "computeAtNextStart": "Compute ເມື່ອເລີ່ມຕົ້ນຄັ້ງຕໍ່ໄປ",
+      "idleTimeNote": "Compute ລວມມີເວລາວ່າງຈົນກວ່າ sandbox ຈະຢຸດ. ການໃຊ້ງານໂມເດວແມ່ນແຍກຕ່າງຫາກ.",
+      "included": "ລວມຢູ່ແລ້ວ",
+      "noChargeRollout": "ບໍ່ເສຍຄ່າ (ການເປີດໃຊ້ງານ)",
+      "upcomingComputePrice": "ລາຄາ Compute ທີ່ຈະມາເຖິງ"
     },
     "preview": {
       "title": "ເປີດຕົວຢ່າງ",

@@ -5327,7 +5327,12 @@
       "now": "sada",
       "loadFailed": "Troškovi za Compute se nisu mogli učitati.",
       "noCharge": "Nema naplate",
-      "additionalUncharged": "Dodatno računanje je izvršeno bez naplate."
+      "additionalUncharged": "Dodatno računanje je izvršeno bez naplate.",
+      "computeAtNextStart": "Compute pri sljedećem pokretanju",
+      "idleTimeNote": "Compute uključuje vrijeme mirovanja dok se sandbox ne zaustavi. Korištenje modela se računa odvojeno.",
+      "included": "Uključeno",
+      "noChargeRollout": "Nema naplate (postepeno uvođenje)",
+      "upcomingComputePrice": "Predstojeća cijena Compute"
     },
     "preview": {
       "title": "Otvori pregled",

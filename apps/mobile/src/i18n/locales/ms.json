@@ -5143,7 +5143,12 @@
       "now": "sekarang",
       "loadFailed": "Caj pengkomputeran tidak dapat dimuatkan.",
       "noCharge": "Tiada caj",
-      "additionalUncharged": "Pengkomputeran tambahan berjalan tanpa caj."
+      "additionalUncharged": "Pengkomputeran tambahan berjalan tanpa caj.",
+      "computeAtNextStart": "Pengkomputeran pada permulaan seterusnya",
+      "idleTimeNote": "Pengkomputeran termasuk masa melahu sehingga kotak pasir berhenti. Penggunaan model adalah berasingan.",
+      "included": "Termasuk",
+      "noChargeRollout": "Tiada caj (pelancaran)",
+      "upcomingComputePrice": "Harga pengkomputeran akan datang"
     },
     "preview": {
       "title": "Buka pratonton",

@@ -5615,7 +5615,12 @@
       "now": "nawr",
       "loadFailed": "Nid oedd modd llwytho'r taliadau cyfrifiadura.",
       "noCharge": "Dim tâl",
-      "additionalUncharged": "Rhedodd cyfrifiadura ychwanegol heb dâl."
+      "additionalUncharged": "Rhedodd cyfrifiadura ychwanegol heb dâl.",
+      "computeAtNextStart": "Cyfrifiadura ar y cychwyn nesaf",
+      "idleTimeNote": "Mae cyfrifiadura yn cynnwys amser segur hyd nes y bydd y blwch tywod yn stopio. Mae defnydd model ar wahân.",
+      "included": "Wedi'i gynnwys",
+      "noChargeRollout": "Dim tâl (rholio allan)",
+      "upcomingComputePrice": "Pris cyfrifiadura sydd ar ddod"
     },
     "preview": {
       "title": "Agor rhagolwg",

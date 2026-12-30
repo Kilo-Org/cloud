@@ -5423,7 +5423,12 @@
       "now": "agora",
       "loadFailed": "Não foi possível carregar os custos de computação.",
       "noCharge": "Sem custos",
-      "additionalUncharged": "Computação adicional executada sem custos."
+      "additionalUncharged": "Computação adicional executada sem custos.",
+      "computeAtNextStart": "Calcular no próximo início",
+      "idleTimeNote": "A computação inclui o tempo de inatividade até a sandbox parar. A utilização do modelo é separada.",
+      "included": "Incluído",
+      "noChargeRollout": "Sem custos (implementação)",
+      "upcomingComputePrice": "Próximo preço de computação"
     },
     "preview": {
       "title": "Abrir pré-visualização",

@@ -5231,7 +5231,12 @@
       "now": "sasa",
       "loadFailed": "Gharama za Compute hazikuweza kupakiwa.",
       "noCharge": "Hakuna malipo",
-      "additionalUncharged": "Compute ya ziada iliendeshwa bila malipo."
+      "additionalUncharged": "Compute ya ziada iliendeshwa bila malipo.",
+      "computeAtNextStart": "Compute kwenye uanzishaji unaofuata",
+      "idleTimeNote": "Compute inajumuisha muda wa kutokuwa na shughuli hadi sandbox isimame. Matumizi ya modeli ni tofauti.",
+      "included": "Imejumuishwa",
+      "noChargeRollout": "Hakuna malipo (ueneaji)",
+      "upcomingComputePrice": "Bei ijayo ya Compute"
     },
     "preview": {
       "title": "Fungua onyesho la kukagua",

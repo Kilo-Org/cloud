@@ -1,6 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 
-import { isCloudAgentSessionId, SESSION_COMPUTE_POLL_MS } from '@/lib/session-compute-total';
+import {
+  type ComputeContainerPolicy,
+  isCloudAgentSessionId,
+  type SandboxComputeInstance,
+  SESSION_COMPUTE_POLL_MS,
+} from '@/lib/session-compute-total';
 import { useTRPC } from '@/lib/trpc';
 import { isRetryableTrpcError } from '@/lib/trpc-error';
 
@@ -63,4 +68,23 @@ export function useComputeRates({ enabled }: { enabled: boolean }) {
       staleTime: 5 * 60_000,
     })
   );
+}
+
+/**
+ * The account or organization container billing policy for the observed
+ * instance. Undefined while loading, after a failed check, or with no
+ * instance, so a failed policy read never shows a misleading paid rate.
+ */
+export function useComputePolicy(
+  instance: SandboxComputeInstance | null,
+  organizationId: string | undefined
+): ComputeContainerPolicy | undefined {
+  const trpc = useTRPC();
+  const query = useQuery(
+    trpc.computeBilling.containerPolicy.queryOptions(
+      { instance: instance ?? 'standard-3', organizationId },
+      { enabled: instance !== null, retry: false }
+    )
+  );
+  return query.isError ? undefined : query.data;
 }

@@ -5231,7 +5231,12 @@
       "now": "nu",
       "loadFailed": "Compute-avgifterna kunde inte läsas in.",
       "noCharge": "Ingen kostnad",
-      "additionalUncharged": "Ytterligare Compute kördes utan kostnad."
+      "additionalUncharged": "Ytterligare Compute kördes utan kostnad.",
+      "computeAtNextStart": "Compute vid nästa start",
+      "idleTimeNote": "Compute inkluderar vilotid tills sandlådan stoppas. Modellanvändning är separat.",
+      "included": "Ingår",
+      "noChargeRollout": "Ingen kostnad (utrullning)",
+      "upcomingComputePrice": "Kommande Compute-pris"
     },
     "preview": {
       "title": "Öppna förhandsvisning",

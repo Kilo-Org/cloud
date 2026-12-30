@@ -5231,7 +5231,12 @@
       "now": "nu",
       "loadFailed": "Compute-omkostninger kunne ikke indlæses.",
       "noCharge": "Ingen omkostninger",
-      "additionalUncharged": "Yderligere compute kørte uden omkostninger."
+      "additionalUncharged": "Yderligere compute kørte uden omkostninger.",
+      "computeAtNextStart": "Compute ved næste start",
+      "idleTimeNote": "Compute omfatter inaktiv tid, indtil sandboxen stopper. Modelbrug er separat.",
+      "included": "Inkluderet",
+      "noChargeRollout": "Ingen omkostninger (udrulning)",
+      "upcomingComputePrice": "Kommende compute-pris"
     },
     "preview": {
       "title": "Åbn forhåndsvisning",

@@ -5327,7 +5327,12 @@
       "now": "ora",
       "loadFailed": "Impossibile caricare i costi di Compute.",
       "noCharge": "Nessun addebito",
-      "additionalUncharged": "Compute aggiuntivo eseguito senza addebito."
+      "additionalUncharged": "Compute aggiuntivo eseguito senza addebito.",
+      "computeAtNextStart": "Compute al prossimo avvio",
+      "idleTimeNote": "Compute include il tempo di inattività fino all'arresto della sandbox. L'utilizzo del modello è separato.",
+      "included": "Incluso",
+      "noChargeRollout": "Nessun addebito (rilascio)",
+      "upcomingComputePrice": "Prossimo prezzo di Compute"
     },
     "preview": {
       "title": "Apri anteprima",

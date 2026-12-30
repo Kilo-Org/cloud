@@ -5423,7 +5423,12 @@
       "now": "zdaj",
       "loadFailed": "Stroškov računskih virov ni bilo mogoče naložiti.",
       "noCharge": "Brez stroškov",
-      "additionalUncharged": "Dodatni računski viri so se izvajali brezplačno."
+      "additionalUncharged": "Dodatni računski viri so se izvajali brezplačno.",
+      "computeAtNextStart": "Računski viri ob naslednjem zagonu",
+      "idleTimeNote": "Računski viri vključujejo čas mirovanja, dokler se peskovnik ne ustavi. Uporaba modela se obračuna ločeno.",
+      "included": "Vključeno",
+      "noChargeRollout": "Brez stroškov (uvajanje)",
+      "upcomingComputePrice": "Prihajajoča cena računskih virov"
     },
     "preview": {
       "title": "Odpri predogled",

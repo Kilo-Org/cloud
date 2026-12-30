@@ -5231,7 +5231,12 @@
       "now": "agora",
       "loadFailed": "Non se puideron cargar os cargos de Compute.",
       "noCharge": "Sen cargo",
-      "additionalUncharged": "A computación adicional executouse sen cargo."
+      "additionalUncharged": "A computación adicional executouse sen cargo.",
+      "computeAtNextStart": "Compute no próximo inicio",
+      "idleTimeNote": "Compute inclúe o tempo de inactividade ata que a sandbox se deteña. O uso do modelo é independente.",
+      "included": "Incluído",
+      "noChargeRollout": "Sen cargo (despregamento)",
+      "upcomingComputePrice": "Próxima tarifa de Compute"
     },
     "preview": {
       "title": "Abrir vista previa",

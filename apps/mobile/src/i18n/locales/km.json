@@ -5142,7 +5142,12 @@
       "now": "ឥឡូវនេះ",
       "loadFailed": "មិនអាចផ្ទុកថ្លៃ Compute បានទេ។",
       "noCharge": "មិនគិតថ្លៃ",
-      "additionalUncharged": "Compute បន្ថែមបានដំណើរការដោយមិនគិតថ្លៃ។"
+      "additionalUncharged": "Compute បន្ថែមបានដំណើរការដោយមិនគិតថ្លៃ។",
+      "computeAtNextStart": "Compute នៅពេលចាប់ផ្តើមបន្ទាប់",
+      "idleTimeNote": "Compute រួមបញ្ចូលពេលទំនេរ រហូតដល់ Sandbox បញ្ឈប់។ ការប្រើប្រាស់ម៉ូដែលគឺដាច់ដោយឡែក។",
+      "included": "រួមបញ្ចូល",
+      "noChargeRollout": "មិនគិតថ្លៃ (ការដាក់ឱ្យប្រើ)",
+      "upcomingComputePrice": "ថ្លៃ Compute ខាងមុខ"
     },
     "preview": {
       "title": "បើកការមើលជាមុន",

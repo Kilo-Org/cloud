@@ -5250,7 +5250,12 @@
       "largeSandbox": "Large sandbox",
       "earlierActivity": "Earlier activity",
       "now": "now",
-      "loadFailed": "Compute charges could not load."
+      "loadFailed": "Compute charges could not load.",
+      "computeAtNextStart": "Compute at next start",
+      "idleTimeNote": "Compute includes idle time until the sandbox stops. Model usage is separate.",
+      "included": "Included",
+      "noChargeRollout": "No charge (rollout)",
+      "upcomingComputePrice": "Upcoming compute price"
     },
     "preview": {
       "title": "Open preview",

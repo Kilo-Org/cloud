@@ -5231,7 +5231,12 @@
       "now": "қазір",
       "loadFailed": "Compute төлемдерін жүктеу мүмкін болмады.",
       "noCharge": "Ақы алынбайды",
-      "additionalUncharged": "Қосымша Compute ақысыз іске қосылды."
+      "additionalUncharged": "Қосымша Compute ақысыз іске қосылды.",
+      "computeAtNextStart": "Келесі іске қосуда Compute",
+      "idleTimeNote": "Compute құмсәт тоқтағанға дейінгі бос тұру уақытын қамтиды. Модельді пайдалану бөлек.",
+      "included": "Кіреді",
+      "noChargeRollout": "Ақы алынбайды (енгізу)",
+      "upcomingComputePrice": "Алдағы Compute бағасы"
     },
     "preview": {
       "title": "Алдын ала қарауды ашу",

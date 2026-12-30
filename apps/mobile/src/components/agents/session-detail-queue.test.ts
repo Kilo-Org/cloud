@@ -364,6 +364,7 @@ vi.mock('@/lib/hooks/use-session-raise-reader', () => ({
 vi.mock('@/lib/hooks/use-session-compute', () => ({
   useSessionComputeCharges: () => ({ data: undefined, isError: false, refetch: vi.fn() }),
   useComputeRates: () => ({ data: undefined }),
+  useComputePolicy: () => undefined,
 }));
 // The compute poll follows the screen's focus and the app's foreground state;
 // this suite is about delivery order, so it stands in as on screen.

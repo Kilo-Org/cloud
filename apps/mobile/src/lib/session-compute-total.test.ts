@@ -4,6 +4,8 @@ import {
   computeChargesMicrodollars,
   computeHourlyUsdFromCentsPerSecond,
   isCloudAgentSessionId,
+  resolveComputeRatePresentation,
+  sandboxComputeInstance,
   sessionTotalMicrodollars,
 } from './session-compute-total';
 
@@ -53,6 +55,100 @@ describe('sessionTotalMicrodollars', () => {
 
   it('paints no total when neither is known', () => {
     expect(sessionTotalMicrodollars(null, null)).toBeNull();
+  });
+});
+
+describe('sandboxComputeInstance', () => {
+  it.each([
+    ['containers-standard-3', 'standard-3'],
+    ['containers-standard-4', 'standard-4'],
+  ] as const)('maps the observed %s sandbox to %s', (sandboxType, expected) => {
+    expect(
+      sandboxComputeInstance({
+        provider: 'Cloudflare Containers',
+        runtime: { sandboxType },
+      })
+    ).toBe(expected);
+  });
+
+  it.each(['Vercel', 'Cloudflare', 'AWS', 'Unknown'])('does not price a %s sandbox', provider => {
+    expect(
+      sandboxComputeInstance({
+        provider,
+        runtime: { sandboxType: 'containers-standard-3' },
+      })
+    ).toBeNull();
+  });
+
+  it.each([
+    undefined,
+    null,
+    {},
+    { provider: 'Cloudflare Containers' },
+    { provider: 'Cloudflare Containers', runtime: null },
+    { provider: 'Cloudflare Containers', runtime: { sandboxType: 'unknown' } },
+    { provider: 'Cloudflare Containers', runtime: { sandboxType: 'shared' } },
+  ])('does not price an unobserved or unsupported snapshot: %j', snapshot => {
+    expect(sandboxComputeInstance(snapshot)).toBeNull();
+  });
+});
+
+describe('resolveComputeRatePresentation', () => {
+  const paidRate = { available: true, hourlyUsd: 12 };
+
+  it('stays pending while the policy or billing mode is missing', () => {
+    expect(resolveComputeRatePresentation(undefined, paidRate)).toEqual({ kind: 'pending' });
+    expect(resolveComputeRatePresentation({}, paidRate)).toEqual({ kind: 'pending' });
+  });
+
+  it('shows policy labels ahead of missing or unavailable rates', () => {
+    expect(
+      resolveComputeRatePresentation({ policy: 'exempt', billingMode: 'paid' }, undefined)
+    ).toEqual({ kind: 'policy', labelKey: 'cloudAgent.compute.included' });
+    expect(
+      resolveComputeRatePresentation(
+        { policy: 'shadow', admitted: true, billingMode: 'shadow' },
+        undefined
+      )
+    ).toEqual({ kind: 'policy', labelKey: 'cloudAgent.compute.noChargeRollout' });
+    expect(
+      resolveComputeRatePresentation(
+        { policy: 'shadow', admitted: false, billingMode: 'shadow' },
+        { available: false, hourlyUsd: 12 }
+      )
+    ).toEqual({ kind: 'policy', labelKey: 'agentChat.modelSelector.unavailable' });
+  });
+
+  it('keeps a missing rate pending when there is no policy label', () => {
+    expect(
+      resolveComputeRatePresentation({ policy: 'charged', billingMode: 'paid' }, undefined)
+    ).toEqual({ kind: 'pending' });
+  });
+
+  it.each([
+    { available: false, hourlyUsd: 12 },
+    { available: true, hourlyUsd: 0 },
+    { available: true, hourlyUsd: -1 },
+    { available: true, hourlyUsd: Number.NaN },
+    { available: true, hourlyUsd: Number.POSITIVE_INFINITY },
+    { available: true, hourlyUsd: null },
+  ])('never returns a numeric price for an unavailable rate: %j', rate => {
+    expect(resolveComputeRatePresentation({ billingMode: 'paid' }, rate)).toEqual({
+      kind: 'unavailable',
+    });
+  });
+
+  it('labels a shadow-mode rate as upcoming and keeps a paid rate unlabeled', () => {
+    expect(resolveComputeRatePresentation({ billingMode: 'shadow' }, paidRate)).toEqual({
+      kind: 'price',
+      billingMode: 'shadow',
+      hourlyUsd: 12,
+    });
+    expect(resolveComputeRatePresentation({ billingMode: 'paid' }, paidRate)).toEqual({
+      kind: 'price',
+      billingMode: 'paid',
+      hourlyUsd: 12,
+    });
   });
 });
 

@@ -5231,7 +5231,12 @@
       "now": "nu",
       "loadFailed": "Compute-kosten konden niet worden geladen.",
       "noCharge": "Geen kosten",
-      "additionalUncharged": "Aanvullende compute is zonder kosten uitgevoerd."
+      "additionalUncharged": "Aanvullende compute is zonder kosten uitgevoerd.",
+      "computeAtNextStart": "Compute bij volgende start",
+      "idleTimeNote": "Compute omvat inactieve tijd totdat de sandbox stopt. Modelgebruik is apart.",
+      "included": "Inbegrepen",
+      "noChargeRollout": "Geen kosten (uitrol)",
+      "upcomingComputePrice": "Aankomende compute-prijs"
     },
     "preview": {
       "title": "Preview openen",

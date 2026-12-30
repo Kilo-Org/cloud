@@ -59,6 +59,17 @@ export function isolateLtrBidiText(text: string): string {
   return `${LTR_ISOLATE_OPEN}${containBidiControls(text)}${LTR_ISOLATE_CLOSE}`;
 }
 
+/**
+ * Wrap a run whose reading order is right-to-left whatever the paragraph
+ * direction. A right-to-left phrase that starts with an isolated left-to-right
+ * value would otherwise take its direction from that value, putting the value
+ * first in a left-to-right reading order instead of first in a right-to-left
+ * one.
+ */
+export function isolateRtlBidiText(text: string): string {
+  return `\u2067${containBidiControls(text)}${LTR_ISOLATE_CLOSE}`;
+}
+
 // Every Unicode Bidi_Control character: ALM (U+061C), LRM/RLM (U+200E/200F),
 // the explicit embedding/override marks (U+202A–U+202E), and the isolate marks
 // (U+2066–U+2069). Any of them can reorder otherwise LTR code in a diff, so

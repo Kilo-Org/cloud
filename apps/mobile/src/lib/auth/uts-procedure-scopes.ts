@@ -103,6 +103,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:billing.read
   'codingPlans.listSubscriptions': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.charges': KILO_API_UTS_SCOPES.billingRead,
+  'computeBilling.containerPolicy': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.rates': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.sessionCharges': KILO_API_UTS_SCOPES.billingRead,
   'credits.getMobileStoreProducts': KILO_API_UTS_SCOPES.billingRead,

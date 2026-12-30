@@ -5615,7 +5615,12 @@
       "now": "الآن",
       "loadFailed": "تعذّر تحميل رسوم الحوسبة.",
       "noCharge": "بلا رسوم",
-      "additionalUncharged": "تم تشغيل حوسبة إضافية بلا رسوم."
+      "additionalUncharged": "تم تشغيل حوسبة إضافية بلا رسوم.",
+      "computeAtNextStart": "الحوسبة عند التشغيل التالي",
+      "idleTimeNote": "تشمل الحوسبة وقت الخمول حتى يتوقف الصندوق الرملي. استخدام النموذج منفصل.",
+      "included": "مشمول",
+      "noChargeRollout": "بلا رسوم (إطلاق تدريجي)",
+      "upcomingComputePrice": "سعر الحوسبة القادم"
     },
     "preview": {
       "title": "فتح المعاينة",

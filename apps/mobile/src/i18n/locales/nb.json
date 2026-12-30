@@ -5231,7 +5231,12 @@
       "now": "nå",
       "loadFailed": "Kunne ikke laste inn Compute-kostnader.",
       "noCharge": "Ingen kostnad",
-      "additionalUncharged": "Ekstra Compute ble kjørt uten kostnad."
+      "additionalUncharged": "Ekstra Compute ble kjørt uten kostnad.",
+      "computeAtNextStart": "Compute ved neste oppstart",
+      "idleTimeNote": "Compute inkluderer inaktiv tid til sandkassen stopper. Modellbruk er separat.",
+      "included": "Inkludert",
+      "noChargeRollout": "Ingen kostnad (utrulling)",
+      "upcomingComputePrice": "Kommende Compute-pris"
     },
     "preview": {
       "title": "Åpne forhåndsvisning",

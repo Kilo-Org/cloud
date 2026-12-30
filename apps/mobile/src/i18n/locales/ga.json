@@ -5519,7 +5519,12 @@
       "now": "anois",
       "loadFailed": "Níorbh fhéidir na táillí ríomhaireachta a lódáil.",
       "noCharge": "Gan táille",
-      "additionalUncharged": "Rinneadh ríomhaireacht bhreise gan táille."
+      "additionalUncharged": "Rinneadh ríomhaireacht bhreise gan táille.",
+      "computeAtNextStart": "Ríomhaireacht ag an gcéad tosú eile",
+      "idleTimeNote": "Áiríonn ríomhaireacht am díomhaoin go dtí go stopann an bosca gainimh. Tá úsáid samhail ar leithligh.",
+      "included": "San áireamh",
+      "noChargeRollout": "Gan táille (seoladh)",
+      "upcomingComputePrice": "Praghas ríomhaireachta le teacht"
     },
     "preview": {
       "title": "Oscail réamhamharc",

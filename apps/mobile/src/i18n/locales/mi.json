@@ -5231,7 +5231,12 @@
       "now": "ināianei",
       "loadFailed": "Kāore i taea te uta i ngā utu tātaitanga.",
       "noCharge": "Kāore he utu",
-      "additionalUncharged": "I rere tātaitanga anō i runga i te kore utu."
+      "additionalUncharged": "I rere tātaitanga anō i runga i te kore utu.",
+      "computeAtNextStart": "Tātaitanga ā te tīmatanga e whai ake nei",
+      "idleTimeNote": "Ka uru te wā māngere ki roto i te tātaitanga tae noa ki te mutunga o te sandbox. He motuhake te whakamahinga tauira.",
+      "included": "Kua whakaurua",
+      "noChargeRollout": "Kāore he utu (whakarewanga)",
+      "upcomingComputePrice": "Utu tātaitanga e haere mai ana"
     },
     "preview": {
       "title": "Whakatuwhera arokite",

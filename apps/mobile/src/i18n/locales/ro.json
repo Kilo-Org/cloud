@@ -5327,7 +5327,12 @@
       "now": "acum",
       "loadFailed": "Costurile Compute nu au putut fi încărcate.",
       "noCharge": "Fără costuri",
-      "additionalUncharged": "Compute suplimentar a rulat fără costuri."
+      "additionalUncharged": "Compute suplimentar a rulat fără costuri.",
+      "computeAtNextStart": "Compute la următoarea pornire",
+      "idleTimeNote": "Compute include timpul de inactivitate până când sandboxul se oprește. Utilizarea modelului este separată.",
+      "included": "Inclus",
+      "noChargeRollout": "Fără costuri (lansare treptată)",
+      "upcomingComputePrice": "Prețul Compute viitor"
     },
     "preview": {
       "title": "Deschide previzualizarea",

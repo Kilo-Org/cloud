@@ -5141,7 +5141,12 @@
       "now": "现在",
       "loadFailed": "无法加载计算资源费用。",
       "noCharge": "不收费",
-      "additionalUncharged": "额外计算资源不收费。"
+      "additionalUncharged": "额外计算资源不收费。",
+      "computeAtNextStart": "下次启动时计算",
+      "idleTimeNote": "计算资源包含沙盒停止前的空闲时间。模型用量单独计费。",
+      "included": "已包含",
+      "noChargeRollout": "不收费（推出期间）",
+      "upcomingComputePrice": "即将生效的计算资源价格"
     },
     "preview": {
       "title": "打开预览",

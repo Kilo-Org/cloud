@@ -5231,7 +5231,12 @@
       "now": "izao",
       "loadFailed": "Tsy nety nampidirina ny saran'ny Compute.",
       "noCharge": "Tsy misy sara",
-      "additionalUncharged": "Nihazakazaka tsy misy sara ny Compute fanampiny."
+      "additionalUncharged": "Nihazakazaka tsy misy sara ny Compute fanampiny.",
+      "computeAtNextStart": "Compute amin'ny fanombohana manaraka",
+      "idleTimeNote": "Misy ao amin'ny Compute ny fotoana tsy miasa mandra-pijanona ny sandbox. Misaraka ny fampiasana modely.",
+      "included": "Tafiditra",
+      "noChargeRollout": "Tsy misy sara (rollout)",
+      "upcomingComputePrice": "Sarany ho avy amin'ny Compute"
     },
     "preview": {
       "title": "Sokafy ny topi-maso",

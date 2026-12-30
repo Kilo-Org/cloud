@@ -5423,7 +5423,12 @@
       "now": "teraz",
       "loadFailed": "Nie udało się wczytać opłat za moc obliczeniową.",
       "noCharge": "Brak opłat",
-      "additionalUncharged": "Dodatkowa moc obliczeniowa została wykorzystana bez opłat."
+      "additionalUncharged": "Dodatkowa moc obliczeniowa została wykorzystana bez opłat.",
+      "computeAtNextStart": "Moc obliczeniowa przy następnym uruchomieniu",
+      "idleTimeNote": "Moc obliczeniowa obejmuje czas bezczynności do zatrzymania piaskownicy. Zużycie modelu jest liczone osobno.",
+      "included": "Wliczone",
+      "noChargeRollout": "Brak opłat (wdrażanie)",
+      "upcomingComputePrice": "Nadchodząca cena mocy obliczeniowej"
     },
     "preview": {
       "title": "Otwórz podgląd",

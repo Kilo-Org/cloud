@@ -1,13 +1,21 @@
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { z } from 'zod';
 
 /** What the compute-billing router records for one session. */
 export type SessionComputeCharges =
   inferRouterOutputs<MobileRouter>['computeBilling']['sessionCharges'];
 
+/** The account or organization container billing policy for one instance. */
+export type ComputeContainerPolicy =
+  inferRouterOutputs<MobileRouter>['computeBilling']['containerPolicy'];
+
 /** One current compute rate from the billing catalogue. */
 export type SessionComputeRate =
   inferRouterOutputs<MobileRouter>['computeBilling']['rates'][number];
+
+/** The Kilo-hosted container instance whose usage is metered in the catalogue. */
+export type SandboxComputeInstance = 'standard-3' | 'standard-4';
 
 /** One charged sandbox run of the session, as the session sheet lists it. */
 export type SessionComputeRun = SessionComputeCharges['runs'][number];
@@ -30,6 +38,94 @@ export function isCloudAgentSessionId(value: unknown): value is `workspace_${str
  */
 export function computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond: number): number {
   return rateCentsPerSecond * 36;
+}
+
+/**
+ * The metered container instance an observed sandbox status snapshot describes.
+ * Only Kilo-hosted Cloudflare Containers sandboxes carry a compute catalogue
+ * rate; every other provider, missing runtime, or unknown sandbox type has no
+ * next-start compute rate to show.
+ */
+const sandboxComputeSnapshotSchema = z.object({
+  provider: z.literal('Cloudflare Containers'),
+  runtime: z.object({
+    sandboxType: z.enum(['containers-standard-3', 'containers-standard-4']),
+  }),
+});
+
+const SANDBOX_TYPES = {
+  'containers-standard-3': 'standard-3',
+  'containers-standard-4': 'standard-4',
+} as const satisfies Record<string, SandboxComputeInstance>;
+
+export function sandboxComputeInstance(snapshot: unknown): SandboxComputeInstance | null {
+  const parsed = sandboxComputeSnapshotSchema.safeParse(snapshot);
+  if (!parsed.success) {
+    return null;
+  }
+  return SANDBOX_TYPES[parsed.data.runtime.sandboxType];
+}
+
+type ComputeBillingMode = 'shadow' | 'paid';
+
+type ComputePolicyLabelKey =
+  | 'cloudAgent.compute.included'
+  | 'cloudAgent.compute.noChargeRollout'
+  | 'agentChat.modelSelector.unavailable';
+
+export type ComputeRatePresentation =
+  | { kind: 'policy'; labelKey: ComputePolicyLabelKey }
+  | { kind: 'price'; billingMode: ComputeBillingMode; hourlyUsd: number }
+  | { kind: 'unavailable' }
+  | { kind: 'pending' };
+
+function isKnownHourlyRate(hourlyUsd: number | null | undefined): hourlyUsd is number {
+  return hourlyUsd != null && Number.isFinite(hourlyUsd) && hourlyUsd > 0;
+}
+
+function computePolicyLabelKey(
+  status: Partial<ComputeContainerPolicy>
+): ComputePolicyLabelKey | undefined {
+  if (status.policy === 'exempt') {
+    return 'cloudAgent.compute.included';
+  }
+  if (status.policy === 'shadow') {
+    return status.admitted
+      ? 'cloudAgent.compute.noChargeRollout'
+      : 'agentChat.modelSelector.unavailable';
+  }
+  return undefined;
+}
+
+/**
+ * One policy, availability, and billing-mode decision for the next-start compute
+ * rate, matching the web sandbox compute rate surface.
+ */
+export function resolveComputeRatePresentation(
+  status: Partial<ComputeContainerPolicy> | undefined,
+  rate: Pick<SessionComputeRate, 'available' | 'hourlyUsd'> | undefined
+): ComputeRatePresentation {
+  if (!status) {
+    return { kind: 'pending' };
+  }
+  const labelKey = computePolicyLabelKey(status);
+  if (labelKey) {
+    return { kind: 'policy', labelKey };
+  }
+  if (!status.billingMode) {
+    return { kind: 'pending' };
+  }
+  if (!rate) {
+    return { kind: 'pending' };
+  }
+  if (!rate.available || !isKnownHourlyRate(rate.hourlyUsd)) {
+    return { kind: 'unavailable' };
+  }
+  return {
+    kind: 'price',
+    billingMode: status.billingMode,
+    hourlyUsd: rate.hourlyUsd,
+  };
 }
 
 /**

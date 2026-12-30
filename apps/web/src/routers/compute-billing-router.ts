@@ -80,6 +80,7 @@ export const computeBillingRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .query(() => readComputeRates(db)),
   containerPolicy: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(
       z.object({
         organizationId: z.uuid().optional(),

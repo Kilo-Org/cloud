@@ -5231,7 +5231,12 @@
       "now": "hiện tại",
       "loadFailed": "Không thể tải phí Compute.",
       "noCharge": "Không tính phí",
-      "additionalUncharged": "Compute bổ sung đã chạy không tính phí."
+      "additionalUncharged": "Compute bổ sung đã chạy không tính phí.",
+      "computeAtNextStart": "Compute ở lần khởi động kế tiếp",
+      "idleTimeNote": "Compute bao gồm thời gian rảnh cho đến khi sandbox dừng. Mức sử dụng mô hình được tính riêng.",
+      "included": "Đã bao gồm",
+      "noChargeRollout": "Không tính phí (triển khai)",
+      "upcomingComputePrice": "Mức giá Compute sắp tới"
     },
     "preview": {
       "title": "Mở bản xem trước",

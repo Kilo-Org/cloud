@@ -5327,7 +5327,12 @@
       "now": "ara",
       "loadFailed": "No s'han pogut carregar els càrrecs de computació.",
       "noCharge": "Sense càrrec",
-      "additionalUncharged": "La computació addicional es va executar sense càrrec."
+      "additionalUncharged": "La computació addicional es va executar sense càrrec.",
+      "computeAtNextStart": "Computació al proper inici",
+      "idleTimeNote": "La computació inclou el temps d'inactivitat fins que s'atura l'entorn aïllat. L'ús del model és a part.",
+      "included": "Inclòs",
+      "noChargeRollout": "Sense càrrec (desplegament)",
+      "upcomingComputePrice": "Proper preu de computació"
     },
     "preview": {
       "title": "Obre la previsualització",

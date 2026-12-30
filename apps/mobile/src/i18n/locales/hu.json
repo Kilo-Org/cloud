@@ -5231,7 +5231,12 @@
       "now": "most",
       "loadFailed": "A Compute-díjakat nem sikerült betölteni.",
       "noCharge": "Nincs díj",
-      "additionalUncharged": "A további Compute-futtatás díjmentesen zajlott."
+      "additionalUncharged": "A további Compute-futtatás díjmentesen zajlott.",
+      "computeAtNextStart": "Compute a következő indításkor",
+      "idleTimeNote": "A Compute magában foglalja a tétlenségi időt a homokozó leállásáig. A modellhasználat külön van elszámolva.",
+      "included": "Benne foglalt",
+      "noChargeRollout": "Nincs díj (bevezetés)",
+      "upcomingComputePrice": "Közelgő Compute-díj"
     },
     "preview": {
       "title": "Előnézet megnyitása",

@@ -5231,7 +5231,12 @@
       "now": "hadda",
       "loadFailed": "Kharashyada Compute-ka lama soo rari karin.",
       "noCharge": "Kharash ma jiro",
-      "additionalUncharged": "Compute dheeraad ah ayaa socday iyada oo aan kharash la bixin."
+      "additionalUncharged": "Compute dheeraad ah ayaa socday iyada oo aan kharash la bixin.",
+      "computeAtNextStart": "Compute-ka bilowga xiga",
+      "idleTimeNote": "Compute-ku wuxuu ku darayaa wakhtiga aan firfircoonayn ilaa sandbox-ku joogsado. Isticmaalka moodelka waa gooni.",
+      "included": "Lagu daray",
+      "noChargeRollout": "Kharash ma jiro (rollout)",
+      "upcomingComputePrice": "Qiimaha Compute-ka ee soo socda"
     },
     "preview": {
       "title": "Fur horudhaca",

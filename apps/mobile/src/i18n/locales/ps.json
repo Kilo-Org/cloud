@@ -5231,7 +5231,12 @@
       "now": "اوس",
       "loadFailed": "د کمپیوټ لګښتونه بار نه شول.",
       "noCharge": "هیڅ لګښت نشته",
-      "additionalUncharged": "اضافي کمپیوټ بې لګښت وچلېده."
+      "additionalUncharged": "اضافي کمپیوټ بې لګښت وچلېده.",
+      "computeAtNextStart": "په راتلونکي پیل کې کمپیوټ",
+      "idleTimeNote": "کمپیوټ تر هغه چې سینډ بکس ودرېږي د بې‌کارۍ وخت هم شاملوي. د ماډل کارونه جلا ده.",
+      "included": "شامل",
+      "noChargeRollout": "هیڅ لګښت نشته (خپرول)",
+      "upcomingComputePrice": "راتلونکې د کمپیوټ بیه"
     },
     "preview": {
       "title": "مخکتنه پرانیزئ",

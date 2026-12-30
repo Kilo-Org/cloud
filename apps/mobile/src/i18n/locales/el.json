@@ -5231,7 +5231,12 @@
       "now": "τώρα",
       "loadFailed": "Δεν ήταν δυνατή η φόρτωση των χρεώσεων Compute.",
       "noCharge": "Χωρίς χρέωση",
-      "additionalUncharged": "Επιπλέον Compute εκτελέστηκε χωρίς χρέωση."
+      "additionalUncharged": "Επιπλέον Compute εκτελέστηκε χωρίς χρέωση.",
+      "computeAtNextStart": "Compute στην επόμενη εκκίνηση",
+      "idleTimeNote": "Το Compute περιλαμβάνει τον χρόνο αδράνειας έως ότου σταματήσει το sandbox. Η χρήση του μοντέλου είναι ξεχωριστή.",
+      "included": "Περιλαμβάνεται",
+      "noChargeRollout": "Χωρίς χρέωση (διάθεση)",
+      "upcomingComputePrice": "Επερχόμενη τιμή Compute"
     },
     "preview": {
       "title": "Άνοιγμα προεπισκόπησης",

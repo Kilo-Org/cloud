@@ -5231,7 +5231,12 @@
       "now": "nyt",
       "loadFailed": "Laskentakuluja ei voitu ladata.",
       "noCharge": "Ei veloitusta",
-      "additionalUncharged": "Lisälaskenta suoritettiin veloituksetta."
+      "additionalUncharged": "Lisälaskenta suoritettiin veloituksetta.",
+      "computeAtNextStart": "Laskenta seuraavassa käynnistyksessä",
+      "idleTimeNote": "Laskentaan sisältyy joutoaika hiekkalaatikon pysähtymiseen asti. Mallin käyttö laskutetaan erikseen.",
+      "included": "Sisältyy",
+      "noChargeRollout": "Ei veloitusta (käyttöönotto)",
+      "upcomingComputePrice": "Tuleva laskentahinta"
     },
     "preview": {
       "title": "Avaa esikatselu",

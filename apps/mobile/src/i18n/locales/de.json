@@ -5231,7 +5231,12 @@
       "now": "jetzt",
       "loadFailed": "Compute-Kosten konnten nicht geladen werden.",
       "noCharge": "Keine Kosten",
-      "additionalUncharged": "Zusätzliches Compute wurde nicht berechnet."
+      "additionalUncharged": "Zusätzliches Compute wurde nicht berechnet.",
+      "computeAtNextStart": "Compute beim nächsten Start",
+      "idleTimeNote": "Compute umfasst die Leerlaufzeit bis zum Stoppen der Sandbox. Die Modellnutzung ist separat.",
+      "included": "Enthalten",
+      "noChargeRollout": "Keine Kosten (Rollout)",
+      "upcomingComputePrice": "Kommender Compute-Preis"
     },
     "preview": {
       "title": "Vorschau öffnen",

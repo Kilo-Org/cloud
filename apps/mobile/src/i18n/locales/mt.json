@@ -5519,7 +5519,12 @@
       "now": "issa",
       "loadFailed": "L-ispejjeż tal-Compute ma setgħux jitgħabbew.",
       "noCharge": "L-ebda ħlas",
-      "additionalUncharged": "Compute addizzjonali ġie esegwit mingħajr ħlas."
+      "additionalUncharged": "Compute addizzjonali ġie esegwit mingħajr ħlas.",
+      "computeAtNextStart": "Compute fil-bidu li jmiss",
+      "idleTimeNote": "Compute jinkludi l-ħin ta' inattività sakemm is-sandbox jieqaf. L-użu tal-mudell huwa separat.",
+      "included": "Inkluż",
+      "noChargeRollout": "L-ebda ħlas (rollout)",
+      "upcomingComputePrice": "Prezz tal-Compute li ġej"
     },
     "preview": {
       "title": "Iftaħ il-preview",

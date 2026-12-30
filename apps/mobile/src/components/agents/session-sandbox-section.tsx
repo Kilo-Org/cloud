@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
@@ -12,7 +13,21 @@ import {
   sandboxStatusSettled,
 } from '@/lib/cloud-environments/sandbox-status-copy';
 import { workspaceSnapshotRecoveryOffered } from '@kilocode/app-shared/cloud-agent';
-import { formatDate } from '@/lib/format';
+import { i18n } from '@/i18n';
+import { type SupportedLanguage } from '@/i18n/languages';
+import { isRtlLanguage } from '@/i18n/rtl';
+import { isolateLtrBidiText, isolateRtlBidiText } from '@/lib/bidi';
+import { formatDate, formatPrefixedMoney, UNMEASURED_VALUE } from '@/lib/format';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { useComputePolicy, useComputeRates } from '@/lib/hooks/use-session-compute';
+import {
+  type ComputeContainerPolicy,
+  type ComputeRatePresentation,
+  resolveComputeRatePresentation,
+  type SandboxComputeInstance,
+  sandboxComputeInstance,
+  type SessionComputeRate,
+} from '@/lib/session-compute-total';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
 
@@ -39,6 +54,88 @@ type SessionSandboxSectionProps = {
 };
 
 /**
+ * A per-hour rate with a leading marker for the approximate catalogue price.
+ * Only the amount is left-to-right isolated; the hour unit stays in the
+ * sentence's own direction so right-to-left copy reads the price before its
+ * unit. The slash is neutral between the amount and the hour unit, so a
+ * left-to-right mark after it keeps it beside the amount.
+ */
+function formatPerHourRate(hourlyUsd: number, prefix = ''): string {
+  const amount = isolateLtrBidiText(`${prefix}${formatPrefixedMoney(hourlyUsd, i18n.language)}`);
+  const phrase = i18n.t('cloudAgent.compute.perHour', { rate: amount });
+  const anchored = phrase.replaceAll('/', '/\u200E');
+  return isRtlLanguage(i18n.language as SupportedLanguage)
+    ? isolateRtlBidiText(anchored)
+    : anchored;
+}
+
+function formatApproxComputeRate(hourlyUsd: number): string {
+  if (hourlyUsd < 0.01) {
+    return formatPerHourRate(0.01, '<');
+  }
+  return formatPerHourRate(hourlyUsd, '~');
+}
+
+function formatComputeRatePresentation(presentation: ComputeRatePresentation): string {
+  if (presentation.kind === 'pending') {
+    return UNMEASURED_VALUE;
+  }
+  if (presentation.kind === 'unavailable') {
+    return i18n.t('credits.priceUnavailable');
+  }
+  if (presentation.kind === 'policy') {
+    return i18n.t(presentation.labelKey);
+  }
+  const price = formatApproxComputeRate(presentation.hourlyUsd);
+  return presentation.billingMode === 'shadow'
+    ? `${i18n.t('cloudAgent.compute.upcomingComputePrice')}: ${price}`
+    : price;
+}
+
+type SandboxComputeRateViewProps = Readonly<{
+  instance: SandboxComputeInstance;
+  policy: Partial<ComputeContainerPolicy> | undefined;
+  rate: Pick<SessionComputeRate, 'available' | 'hourlyUsd'> | undefined;
+}>;
+
+/**
+ * The next-start compute rate of a metered Kilo-hosted container sandbox. The
+ * policy label takes precedence over the catalogue rate, an unavailable rate
+ * never paints a number, and pending reads show an em dash instead of guessing.
+ */
+export function SandboxComputeRateView({ instance, policy, rate }: SandboxComputeRateViewProps) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  const sizeLabel =
+    instance === 'standard-3'
+      ? t('cloudAgent.compute.mediumSandbox')
+      : t('cloudAgent.compute.largeSandbox');
+  const presentation = resolveComputeRatePresentation(policy, rate);
+  const presentedRate = formatComputeRatePresentation(presentation);
+  return (
+    <View
+      className="mt-2 gap-2 border-t-[0.5px] border-hair-soft pt-3"
+      testID="session-sandbox-compute-rate"
+    >
+      <Text className="text-sm font-semibold text-foreground">
+        {t('cloudAgent.compute.computeAtNextStart')}
+      </Text>
+      <View className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <Text className="text-xs text-muted-foreground">{sizeLabel}</Text>
+        {presentation.kind === 'pending' ? (
+          <ActivityIndicator size={12} color={colors.mutedForeground} />
+        ) : (
+          <Text className="ms-auto text-right text-xs text-foreground tabular-nums">
+            {presentedRate}
+          </Text>
+        )}
+      </View>
+      <Text className="text-xs text-muted-foreground">{t('cloudAgent.compute.idleTimeNote')}</Text>
+    </View>
+  );
+}
+
+/**
  * The sandbox block of the session sheet: which sandbox the session runs on,
  * what its state means, and — after a failed start — the same recovery the web
  * offers, a fresh start that discards the workspace snapshot.
@@ -52,7 +149,7 @@ export function SessionSandboxSection({
   startFailed,
   isReadOnly,
 }: Readonly<SessionSandboxSectionProps>) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { confirm, dialog } = useConfirmDialog();
@@ -89,6 +186,9 @@ export function SessionSandboxSection({
           { enabled: cloudAgentSessionId !== null && startFailed, retry: false, staleTime: 0 }
         )
   );
+  const computeInstance = sandboxComputeInstance(statusQuery.data);
+  const computeRates = useComputeRates({ enabled: computeInstance !== null });
+  const computePolicy = useComputePolicy(computeInstance, organizationId);
   const removeSnapshot = useMutation({
     mutationFn: () => {
       if (organizationId) {
@@ -178,6 +278,13 @@ export function SessionSandboxSection({
             })}
           </Text>
         </>
+      )}
+      {computeInstance === null ? null : (
+        <SandboxComputeRateView
+          instance={computeInstance}
+          policy={computePolicy}
+          rate={computeRates.data?.find(rate => rate.instance === computeInstance)}
+        />
       )}
       {recovery === null ? null : (
         <View className="gap-2">

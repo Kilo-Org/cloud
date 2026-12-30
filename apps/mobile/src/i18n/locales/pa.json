@@ -5231,7 +5231,12 @@
       "now": "ਹੁਣ",
       "loadFailed": "ਕੰਪਿਊਟ ਖਰਚੇ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
       "noCharge": "ਕੋਈ ਖਰਚਾ ਨਹੀਂ",
-      "additionalUncharged": "ਵਾਧੂ ਕੰਪਿਊਟ ਬਿਨਾਂ ਕਿਸੇ ਖਰਚੇ ਦੇ ਚੱਲਿਆ।"
+      "additionalUncharged": "ਵਾਧੂ ਕੰਪਿਊਟ ਬਿਨਾਂ ਕਿਸੇ ਖਰਚੇ ਦੇ ਚੱਲਿਆ।",
+      "computeAtNextStart": "ਅਗਲੀ ਸ਼ੁਰੂਆਤ 'ਤੇ ਕੰਪਿਊਟ",
+      "idleTimeNote": "ਕੰਪਿਊਟ ਵਿੱਚ ਸੈਂਡਬਾਕਸ ਦੇ ਰੁਕਣ ਤੱਕ ਦਾ ਆਈਡਲ ਸਮਾਂ ਸ਼ਾਮਲ ਹੈ। ਮਾਡਲ ਦੀ ਵਰਤੋਂ ਵੱਖਰੀ ਹੈ।",
+      "included": "ਸ਼ਾਮਲ",
+      "noChargeRollout": "ਕੋਈ ਖਰਚਾ ਨਹੀਂ (ਰੋਲਆਊਟ)",
+      "upcomingComputePrice": "ਆਉਣ ਵਾਲੀ ਕੰਪਿਊਟ ਕੀਮਤ"
     },
     "preview": {
       "title": "ਪ੍ਰੀਵਿਊ ਖੋਲ੍ਹੋ",

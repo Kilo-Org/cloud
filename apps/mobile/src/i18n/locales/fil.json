@@ -5231,7 +5231,12 @@
       "now": "ngayon",
       "loadFailed": "Hindi ma-load ang mga singil sa Compute.",
       "noCharge": "Walang singil",
-      "additionalUncharged": "Tumakbo ang karagdagang compute nang walang singil."
+      "additionalUncharged": "Tumakbo ang karagdagang compute nang walang singil.",
+      "computeAtNextStart": "Compute sa susunod na pagsisimula",
+      "idleTimeNote": "Kasama sa Compute ang idle time hanggang tumigil ang sandbox. Hiwalay ang paggamit ng modelo.",
+      "included": "Kasama",
+      "noChargeRollout": "Walang singil (rollout)",
+      "upcomingComputePrice": "Paparating na presyo ng compute"
     },
     "preview": {
       "title": "Buksan ang preview",

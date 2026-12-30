@@ -148,6 +148,24 @@ type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
 };
 
+let animationFrameQueue = new Map<number, (time: number) => void>();
+let nextAnimationFrameId = 1;
+const requestAnimationFrameStub = jest.fn((callback: (time: number) => void) => {
+  const frame = nextAnimationFrameId;
+  nextAnimationFrameId += 1;
+  animationFrameQueue.set(frame, callback);
+  return frame;
+});
+const cancelAnimationFrameStub = jest.fn((frame: number) => {
+  animationFrameQueue.delete(frame);
+});
+
+function flushAnimationFrames() {
+  const pending = Array.from(animationFrameQueue.entries()).sort(([left], [right]) => left - right);
+  animationFrameQueue.clear();
+  for (const [, callback] of pending) callback(0);
+}
+
 function installDom() {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
@@ -156,6 +174,10 @@ function installDom() {
   );
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
   const previous = new Map<string, unknown>();
+  animationFrameQueue = new Map();
+  nextAnimationFrameId = 1;
+  requestAnimationFrameStub.mockClear();
+  cancelAnimationFrameStub.mockClear();
   for (const name of [
     'React',
     'window',
@@ -166,6 +188,8 @@ function installDom() {
     'Node',
     'Event',
     'IS_REACT_ACT_ENVIRONMENT',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
   ]) {
     previous.set(name, globals[name]);
   }
@@ -179,6 +203,8 @@ function installDom() {
     Node: (window as { Node: typeof Node }).Node,
     Event: (window as { Event: typeof Event }).Event,
     IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: requestAnimationFrameStub,
+    cancelAnimationFrame: cancelAnimationFrameStub,
   });
   const container = document.getElementById('root');
   document.oninput = null;
@@ -206,8 +232,9 @@ function scrollableList(container: HTMLElement) {
   const scrollIntoView = jest.fn(() => {
     scrollTop = 0;
   });
+  const getBoundingClientRect = jest.fn(() => ({ top: -scrollTop }));
   Object.defineProperties(list, {
-    getBoundingClientRect: { value: () => ({ top: -scrollTop }) },
+    getBoundingClientRect: { value: getBoundingClientRect },
     scrollIntoView: { value: scrollIntoView },
   });
   Object.defineProperty(header, 'getBoundingClientRect', {
@@ -215,10 +242,15 @@ function scrollableList(container: HTMLElement) {
   });
   return {
     scrollIntoView,
+    getBoundingClientRect,
+    moveTo(value: number) {
+      scrollTop = value;
+    },
     scrollTo(value: number) {
       scrollTop = value;
       act(() => {
         window.dispatchEvent(new Event('scroll'));
+        flushAnimationFrames();
       });
     },
   };
@@ -722,6 +754,7 @@ describe('providers and models tabs', () => {
       });
       act(() => {
         window.dispatchEvent(new Event('scroll'));
+        flushAnimationFrames();
       });
     };
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 960 });
@@ -1020,6 +1053,159 @@ describe('providers and models tabs', () => {
       3
     );
     expect([...bounded.keys()]).toEqual(['m1', 'm2', 'm3']);
+  });
+
+  it('coalesces scroll synchronization into one animation frame and cancels on unmount', () => {
+    const rows: ModelRow[] = Array.from({ length: 400 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+    const list = scrollableList(container);
+    list.getBoundingClientRect.mockClear();
+    requestAnimationFrameStub.mockClear();
+    cancelAnimationFrameStub.mockClear();
+
+    list.moveTo(500);
+    act(() => {
+      for (let index = 0; index < 5; index += 1) {
+        window.dispatchEvent(new Event('scroll'));
+      }
+    });
+    // Scroll events do not synchronously read layout or schedule multiple frames.
+    expect(list.getBoundingClientRect).not.toHaveBeenCalled();
+    expect(requestAnimationFrameStub).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id')).toBe(
+      'vendor/model-0'
+    );
+
+    act(() => flushAnimationFrames());
+    expect(list.getBoundingClientRect).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id')).toBe(
+      'vendor/model-2'
+    );
+
+    requestAnimationFrameStub.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event('scroll'));
+    });
+    expect(requestAnimationFrameStub).toHaveBeenCalledTimes(1);
+    const pendingFrame = requestAnimationFrameStub.mock.results[0]?.value as number;
+    act(() => root?.unmount());
+    root = undefined;
+    expect(cancelAnimationFrameStub).toHaveBeenCalledWith(pendingFrame);
+  });
+
+  it('keeps one ResizeObserver and measures only newly rendered rows while scrolling', () => {
+    const globals = globalThis as typeof globalThis & Record<string, unknown>;
+    const previousObserver = globals.ResizeObserver;
+    const instances: Array<{
+      callback: ResizeObserverCallback;
+      observed: Set<Element>;
+      observe: jest.Mock<(target: Element) => void>;
+      unobserve: jest.Mock<(target: Element) => void>;
+      disconnect: jest.Mock<() => void>;
+    }> = [];
+    class TestResizeObserver {
+      callback: ResizeObserverCallback;
+      observed = new Set<Element>();
+      observe = jest.fn((target: Element) => {
+        this.observed.add(target);
+      });
+      unobserve = jest.fn((target: Element) => {
+        this.observed.delete(target);
+      });
+      disconnect = jest.fn(() => {
+        this.observed.clear();
+      });
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        instances.push(this);
+      }
+    }
+    globals.ResizeObserver = TestResizeObserver;
+    try {
+      const rows: ModelRow[] = Array.from({ length: 604 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const list = scrollableList(container);
+      const dataRows = () =>
+        Array.from(table.querySelectorAll('tbody tr[data-model-id]')) as HTMLElement[];
+      const firstRow = dataRows()[0];
+      const firstRowRect = jest.fn(() => ({ height: 48, width: 0 }));
+      Object.defineProperty(firstRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: firstRowRect,
+      });
+
+      expect(instances).toHaveLength(1);
+      const observer = instances[0];
+      expect(observer.observed.size).toBe(dataRows().length);
+      const initialHeightReads = firstRowRect.mock.calls.length;
+      const initialObserveCalls = observer.observe.mock.calls.length;
+
+      list.scrollTo(modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+      expect(instances).toHaveLength(1);
+      expect(instances[0]).toBe(observer);
+      expect(firstRowRect).toHaveBeenCalledTimes(initialHeightReads);
+      expect(observer.observed.size).toBe(dataRows().length);
+      expect(observer.observe.mock.calls.length).toBeGreaterThan(initialObserveCalls);
+
+      list.scrollTo(100 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+      expect(instances).toHaveLength(1);
+      expect(instances[0]).toBe(observer);
+      expect(observer.observed.size).toBe(dataRows().length);
+      expect(observer.unobserve.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      if (previousObserver === undefined) Reflect.deleteProperty(globals, 'ResizeObserver');
+      else globals.ResizeObserver = previousObserver;
+    }
+  });
+
+  it('reads each row height at most once and handles empty and invalid layouts', () => {
+    const heights = Array.from({ length: 1000 }, (_, index) =>
+      index % 7 === 0 ? 96 : index % 11 === 0 ? 72 : 48
+    );
+    let reads = 0;
+    const tracked = new Proxy(heights, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const layout = modelsTabModule.computeModelsTableLayout(tracked, 5000, 560, 8);
+    expect(reads).toBeLessThanOrEqual(heights.length);
+    expect(layout.totalHeight).toBe(heights.reduce((total, height) => total + height, 0));
+
+    expect(modelsTabModule.computeModelsTableLayout([], 100)).toEqual({
+      start: 0,
+      end: 0,
+      topSpacerHeight: 0,
+      bottomSpacerHeight: 0,
+      totalHeight: 0,
+    });
+    expect(
+      modelsTabModule.computeModelsTableLayout(
+        [0, -10, Number.NaN, Number.POSITIVE_INFINITY, 60],
+        50,
+        100,
+        1
+      )
+    ).toEqual({
+      start: 0,
+      end: 5,
+      topSpacerHeight: 0,
+      bottomSpacerHeight: 0,
+      totalHeight: 252,
+    });
   });
 
   it('omits organization-only model columns in group scope', () => {

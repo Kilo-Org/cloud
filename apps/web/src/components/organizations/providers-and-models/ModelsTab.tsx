@@ -67,43 +67,63 @@ function normalizeRowHeight(height: number) {
   return height;
 }
 
-export function computeModelsTableLayout(
-  rowHeights: readonly number[],
+const MODELS_TABLE_LAYOUT_SCRATCH_MAX_ROWS = 16_384;
+let layoutOffsetsScratch: number[] = [];
+let layoutOffsetsScratchInUse = false;
+
+function fillModelsTableRowOffsets(rowHeights: readonly number[], offsets: number[]) {
+  const count = rowHeights.length;
+  offsets[0] = 0;
+  for (let index = 0; index < count; index += 1) {
+    offsets[index + 1] = offsets[index] + normalizeRowHeight(rowHeights[index]);
+  }
+}
+
+function buildModelsTableRowOffsets(rowHeights: readonly number[]): number[] {
+  const offsets = new Array<number>(rowHeights.length + 1);
+  fillModelsTableRowOffsets(rowHeights, offsets);
+  return offsets;
+}
+
+function computeModelsTableLayoutFromOffsets(
+  offsets: ArrayLike<number>,
+  count: number,
   scrollTop: number,
   viewportHeight = MODELS_TABLE_VIEWPORT_HEIGHT,
   overscanRows = MODELS_TABLE_OVERSCAN_ROWS
 ): ModelsTableLayout {
-  const count = rowHeights.length;
-  if (count === 0) {
+  if (count <= 0) {
     return { start: 0, end: 0, topSpacerHeight: 0, bottomSpacerHeight: 0, totalHeight: 0 };
   }
-  let totalHeight = 0;
-  for (let index = 0; index < count; index += 1) {
-    totalHeight += normalizeRowHeight(rowHeights[index]);
-  }
+  const totalHeight = offsets[count];
   const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
   const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
   const viewportBottom = clampedScrollTop + viewportHeight;
-  let firstVisibleRow = count;
-  let lastVisibleRow = 0;
-  let offset = 0;
-  for (let index = 0; index < count; index += 1) {
-    const height = normalizeRowHeight(rowHeights[index]);
-    const nextOffset = offset + height;
-    if (firstVisibleRow === count && nextOffset > clampedScrollTop) {
-      firstVisibleRow = index;
-    }
-    if (offset < viewportBottom) lastVisibleRow = index + 1;
-    offset = nextOffset;
+
+  // First row whose bottom edge passes the viewport top.
+  let low = 1;
+  let high = count + 1;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (offsets[middle] > clampedScrollTop) high = middle;
+    else low = middle + 1;
   }
+  const firstVisibleRow = low - 1;
+
+  // Number of rows whose top edge is above the viewport bottom.
+  low = 0;
+  high = count;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (offsets[middle] >= viewportBottom) high = middle;
+    else low = middle + 1;
+  }
+  const lastVisibleRow = low;
+
   const start = Math.max(0, firstVisibleRow - overscanRows);
   const end = Math.min(count, Math.max(lastVisibleRow, start + 1) + overscanRows);
-  let prefixToEnd = 0;
-  let topSpacerHeight = 0;
-  for (let index = 0; index < end; index += 1) {
-    if (index === start) topSpacerHeight = prefixToEnd;
-    prefixToEnd += normalizeRowHeight(rowHeights[index]);
-  }
+  const topSpacerHeight = start < end ? offsets[start] : 0;
+  const prefixToEnd = end > 0 ? offsets[end] : 0;
   return {
     start,
     end,
@@ -111,6 +131,43 @@ export function computeModelsTableLayout(
     bottomSpacerHeight: totalHeight - prefixToEnd,
     totalHeight,
   };
+}
+
+export function computeModelsTableLayout(
+  rowHeights: readonly number[],
+  scrollTop: number,
+  viewportHeight = MODELS_TABLE_VIEWPORT_HEIGHT,
+  overscanRows = MODELS_TABLE_OVERSCAN_ROWS
+): ModelsTableLayout {
+  const count = rowHeights.length;
+  if (count <= MODELS_TABLE_LAYOUT_SCRATCH_MAX_ROWS && !layoutOffsetsScratchInUse) {
+    if (layoutOffsetsScratch.length < count + 1) {
+      layoutOffsetsScratch = new Array<number>(count + 1);
+    }
+    layoutOffsetsScratchInUse = true;
+    const offsets = layoutOffsetsScratch;
+    offsets[0] = 0;
+    for (let index = 0; index < count; index += 1) {
+      offsets[index + 1] = offsets[index] + normalizeRowHeight(rowHeights[index]);
+    }
+    layoutOffsetsScratchInUse = false;
+    return computeModelsTableLayoutFromOffsets(
+      offsets,
+      count,
+      scrollTop,
+      viewportHeight,
+      overscanRows
+    );
+  }
+  const offsets = new Array<number>(count + 1);
+  fillModelsTableRowOffsets(rowHeights, offsets);
+  return computeModelsTableLayoutFromOffsets(
+    offsets,
+    count,
+    scrollTop,
+    viewportHeight,
+    overscanRows
+  );
 }
 
 export function pruneModelsTableRowHeightCache(
@@ -361,6 +418,303 @@ const ModelTableRow = memo(function ModelTableRow({
   );
 });
 
+const ModelsTableWindow = memo(function ModelsTableWindow({
+  id,
+  filteredModelRows,
+  allowedModelIds,
+  pendingAutoEnable,
+  enabledProviderSlugs,
+  routePolicyByModelId,
+  providerGrantsByModelId,
+  showEnabledProviders,
+  showOpenRouterRequired,
+  showRegions,
+  showDetails,
+  canEdit,
+  isSaving,
+  filterKey,
+  cacheKey,
+  onToggleModelAllowed,
+  onOpenModelDetails,
+}: {
+  id: string;
+  filteredModelRows: ReadonlyArray<ModelRow>;
+  allowedModelIds: ReadonlySet<string>;
+  pendingAutoEnable?: ReadonlySet<string>;
+  enabledProviderSlugs: ReadonlySet<string>;
+  routePolicyByModelId?: ReadonlyMap<string, ModelRoutePolicy>;
+  providerGrantsByModelId?: ReadonlyMap<string, readonly string[]>;
+  showEnabledProviders: boolean;
+  showOpenRouterRequired: boolean;
+  showRegions: boolean;
+  showDetails: boolean;
+  canEdit: boolean;
+  isSaving: boolean;
+  filterKey: string;
+  cacheKey: string;
+  onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
+  onOpenModelDetails: (modelId: string) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const heightCacheRef = useRef<{
+    key: string;
+    entries: ModelsTableRowHeightCache;
+  }>({ key: '', entries: new Map() });
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const observedRowsRef = useRef(new Set<Element>());
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
+  const [rowHeightVersion, setRowHeightVersion] = useState(0);
+
+  if (heightCacheRef.current.key !== cacheKey) {
+    // Row heights depend on the rendered columns/content, so re-measure them when
+    // layout-affecting props change. Keep the current scroll offset: only filterKey
+    // resets scrolling, and resetting the scroll offset during render without syncing
+    // the scroll container would leave the viewport over the bottom spacer.
+    heightCacheRef.current = { key: cacheKey, entries: new Map() };
+  }
+
+  const rowHeights = useMemo(() => {
+    const entries = heightCacheRef.current.entries;
+    const now = Date.now();
+    return filteredModelRows.map(row => {
+      const entry = entries.get(row.modelId);
+      if (!entry || now - entry.measuredAt > MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS) {
+        return MODELS_TABLE_ROW_HEIGHT;
+      }
+      return entry.height;
+    });
+  }, [filteredModelRows, cacheKey, rowHeightVersion]);
+
+  const rowOffsets = useMemo(() => buildModelsTableRowOffsets(rowHeights), [rowHeights]);
+
+  const layout = useMemo(
+    () =>
+      computeModelsTableLayoutFromOffsets(
+        rowOffsets,
+        rowOffsets.length - 1,
+        scrollTop,
+        viewportHeight
+      ),
+    [rowOffsets, scrollTop, viewportHeight]
+  );
+
+  useListTopOnFilterChange(listRef, filterKey);
+
+  useLayoutEffect(() => {
+    const element = listRef.current;
+    if (!element) return;
+    let frame: number | null = null;
+    const syncViewport = () => {
+      frame = null;
+      const nextScrollTop = Math.max(0, -element.getBoundingClientRect().top);
+      const nextViewportHeight = window.innerHeight;
+      setScrollTop(current => (current === nextScrollTop ? current : nextScrollTop));
+      setViewportHeight(current => (current === nextViewportHeight ? current : nextViewportHeight));
+    };
+    const scheduleViewportSync = () => {
+      if (frame !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        frame = requestAnimationFrame(syncViewport);
+      } else {
+        syncViewport();
+      }
+    };
+    syncViewport();
+    // Capturing also receives the scroll events of the drawer, which do not bubble.
+    window.addEventListener('scroll', scheduleViewportSync, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleViewportSync);
+    return () => {
+      if (frame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+      frame = null;
+      window.removeEventListener('scroll', scheduleViewportSync, { capture: true });
+      window.removeEventListener('resize', scheduleViewportSync);
+    };
+    // A filter change can scroll the list, so measure it again before painting.
+  }, [filterKey]);
+
+  const measureRowsRef = useRef<(elements: Iterable<Element>) => void>(() => {});
+  measureRowsRef.current = (elements: Iterable<Element>) => {
+    const measurements: Array<readonly [string, number]> = [];
+    for (const element of elements) {
+      const modelId = element.getAttribute('data-model-id');
+      if (!modelId) continue;
+      const height = readRenderedRowHeight(element);
+      if (height !== null) measurements.push([modelId, height]);
+    }
+    const changed = updateModelsTableRowHeights(
+      heightCacheRef.current.entries,
+      measurements,
+      Date.now()
+    );
+    if (changed) setRowHeightVersion(version => version + 1);
+  };
+
+  const syncObservedRowsRef = useRef<(rows: Element[], measureNewRows: boolean) => void>(() => {});
+  syncObservedRowsRef.current = (rows: Element[], measureNewRows: boolean) => {
+    const currentRows = new Set(rows);
+    const observer = observerRef.current;
+    for (const previous of observedRowsRef.current) {
+      if (currentRows.has(previous)) continue;
+      observer?.unobserve(previous);
+      observedRowsRef.current.delete(previous);
+    }
+    const enteredRows: Element[] = [];
+    for (const row of rows) {
+      if (observedRowsRef.current.has(row)) continue;
+      observedRowsRef.current.add(row);
+      if (observer) observer.observe(row);
+      else enteredRows.push(row);
+    }
+    if (!observer && measureNewRows && enteredRows.length > 0) {
+      measureRowsRef.current(enteredRows);
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      measureRowsRef.current(entries.map(entry => entry.target));
+    });
+    observerRef.current = observer;
+    return () => {
+      observer.disconnect();
+      observerRef.current = null;
+      observedRowsRef.current.clear();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const rows = Array.from(listRef.current?.querySelectorAll('tbody tr[data-model-id]') ?? []);
+    measureRowsRef.current(rows);
+    syncObservedRowsRef.current(rows, false);
+  }, [filteredModelRows, cacheKey]);
+
+  useLayoutEffect(() => {
+    const rows = Array.from(listRef.current?.querySelectorAll('tbody tr[data-model-id]') ?? []);
+    syncObservedRowsRef.current(rows, true);
+  }, [layout.start, layout.end, filteredModelRows, cacheKey]);
+
+  return (
+    <div ref={listRef} className={accessListClassName}>
+      <Table
+        aria-label="Models"
+        aria-rowcount={filteredModelRows.length + 1}
+        className="table-fixed [&_td]:py-1"
+      >
+        <TableHeader className={accessListHeaderClassName}>
+          <TableRow>
+            <TableHead scope="col" className="w-11 pl-4">
+              <span className="sr-only">Allowed</span>
+            </TableHead>
+            <TableHead scope="col">Model</TableHead>
+            {routePolicyByModelId && (
+              <>
+                <TableHead scope="col" className="hidden w-28 text-center @2xl:table-cell">
+                  No training
+                </TableHead>
+                <TableHead
+                  scope="col"
+                  className="hidden w-28 text-center @2xl:table-cell"
+                  title={ZDR_DESCRIPTION}
+                >
+                  ZDR
+                </TableHead>
+                {showRegions && (
+                  <TableHead scope="col" className="hidden w-32 text-center @2xl:table-cell">
+                    Regions
+                  </TableHead>
+                )}
+              </>
+            )}
+            <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
+              Providers
+            </TableHead>
+            {showEnabledProviders && (
+              <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
+                Enabled
+              </TableHead>
+            )}
+            {providerGrantsByModelId && (
+              <TableHead scope="col" className="hidden w-48 pl-6 @2xl:table-cell">
+                Granted by provider
+              </TableHead>
+            )}
+            {showDetails && (
+              <TableHead scope="col" className="w-14">
+                <span className="sr-only">Details</span>
+              </TableHead>
+            )}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {/* No colSpan on the spacers: the fixed layout would reserve width for hidden columns. */}
+          {layout.topSpacerHeight > 0 && (
+            <TableRow
+              aria-hidden="true"
+              className="h-auto border-b-0 hover:bg-transparent"
+              style={{ height: layout.topSpacerHeight, borderBottomWidth: 0 }}
+            >
+              <TableCell className="p-0" style={{ height: layout.topSpacerHeight, padding: 0 }} />
+            </TableRow>
+          )}
+          {filteredModelRows.slice(layout.start, layout.end).map((row, offset) => {
+            const rowIndex = layout.start + offset;
+            const checkboxId = `${id}-${row.modelId}`;
+            const checked = allowedModelIds.has(row.modelId);
+            let enabledProviderCount = 0;
+            if (showEnabledProviders) {
+              for (const slug of row.providerSlugs) {
+                if (enabledProviderSlugs.has(slug)) enabledProviderCount += 1;
+              }
+            }
+            return (
+              <ModelTableRow
+                key={row.modelId}
+                row={row}
+                rowIndex={rowIndex}
+                checkboxId={checkboxId}
+                checked={checked}
+                canEdit={canEdit}
+                isSaving={isSaving}
+                showEnabledProviders={showEnabledProviders}
+                showOpenRouterRequired={showOpenRouterRequired}
+                showRegions={showRegions}
+                hasRoutePolicyColumn={Boolean(routePolicyByModelId)}
+                hasProviderGrantsColumn={Boolean(providerGrantsByModelId)}
+                showDetails={showDetails}
+                routePolicy={routePolicyByModelId?.get(row.modelId)}
+                providerGrants={providerGrantsByModelId?.get(row.modelId)}
+                isPendingAutoEnable={Boolean(pendingAutoEnable?.has(row.modelId))}
+                enabledProviderCount={enabledProviderCount}
+                onToggleModelAllowed={onToggleModelAllowed}
+                onOpenModelDetails={onOpenModelDetails}
+              />
+            );
+          })}
+          {layout.bottomSpacerHeight > 0 && (
+            <TableRow
+              aria-hidden="true"
+              className="h-auto border-b-0 hover:bg-transparent"
+              style={{ height: layout.bottomSpacerHeight, borderBottomWidth: 0 }}
+            >
+              <TableCell
+                className="p-0"
+                style={{ height: layout.bottomSpacerHeight, padding: 0 }}
+              />
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
+      {filteredModelRows.length === 0 && (
+        <p className="text-muted-foreground p-3 text-center text-sm">No matching models</p>
+      )}
+    </div>
+  );
+});
+
 export function ModelsTab({
   isLoading,
   canEdit,
@@ -416,14 +770,6 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
-  const listRef = useRef<HTMLDivElement>(null);
-  const heightCacheRef = useRef<{
-    key: string;
-    entries: ModelsTableRowHeightCache;
-  }>({ key: '', entries: new Map() });
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
-  const [rowHeightVersion, setRowHeightVersion] = useState(0);
 
   // "Show enabled only" also lists models granted by a provider, which are enabled already.
   const { modelsToEnable, modelsToDisable } = useMemo(() => {
@@ -469,81 +815,6 @@ export function ModelsTab({
     routePolicyByModelId ? '1' : '0',
     providerGrantsByModelId ? '1' : '0',
   ].join('|');
-
-  if (heightCacheRef.current.key !== cacheKey) {
-    // Row heights depend on the rendered columns/content, so re-measure them when
-    // layout-affecting props change. Keep the current scroll offset: only filterKey
-    // resets scrolling, and resetting the scroll offset during render without syncing
-    // the scroll container would leave the viewport over the bottom spacer.
-    heightCacheRef.current = { key: cacheKey, entries: new Map() };
-  }
-
-  const rowHeights = useMemo(() => {
-    const entries = heightCacheRef.current.entries;
-    const now = Date.now();
-    return filteredModelRows.map(row => {
-      const entry = entries.get(row.modelId);
-      if (!entry || now - entry.measuredAt > MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS) {
-        return MODELS_TABLE_ROW_HEIGHT;
-      }
-      return entry.height;
-    });
-  }, [filteredModelRows, cacheKey, rowHeightVersion]);
-
-  const layout = useMemo(
-    () => computeModelsTableLayout(rowHeights, scrollTop, viewportHeight),
-    [rowHeights, scrollTop, viewportHeight]
-  );
-
-  useListTopOnFilterChange(listRef, filterKey);
-
-  useLayoutEffect(() => {
-    if (isLoading) return;
-    const element = listRef.current;
-    if (!element) return;
-    const updateViewport = () => {
-      setScrollTop(Math.max(0, -element.getBoundingClientRect().top));
-      setViewportHeight(window.innerHeight);
-    };
-    updateViewport();
-    // Capturing also receives the scroll events of the drawer, which do not bubble.
-    window.addEventListener('scroll', updateViewport, { capture: true, passive: true });
-    window.addEventListener('resize', updateViewport);
-    return () => {
-      window.removeEventListener('scroll', updateViewport, { capture: true });
-      window.removeEventListener('resize', updateViewport);
-    };
-    // A filter change can scroll the list, so measure it again before painting.
-  }, [isLoading, filterKey]);
-
-  useLayoutEffect(() => {
-    if (isLoading) return;
-    const container = listRef.current;
-    if (!container) return;
-    const measureRows = (elements: Iterable<Element>) => {
-      const measurements: Array<readonly [string, number]> = [];
-      for (const element of elements) {
-        const modelId = element.getAttribute('data-model-id');
-        if (!modelId) continue;
-        const height = readRenderedRowHeight(element);
-        if (height !== null) measurements.push([modelId, height]);
-      }
-      const changed = updateModelsTableRowHeights(
-        heightCacheRef.current.entries,
-        measurements,
-        Date.now()
-      );
-      if (changed) setRowHeightVersion(version => version + 1);
-    };
-    const rowElements = Array.from(container.querySelectorAll('tbody tr[data-model-id]'));
-    measureRows(rowElements);
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(entries => {
-      measureRows(entries.map(entry => entry.target));
-    });
-    for (const row of rowElements) observer.observe(row);
-    return () => observer.disconnect();
-  }, [isLoading, layout.start, layout.end, filteredModelRows, cacheKey]);
 
   return (
     <div className="flex flex-col gap-y-4">
@@ -646,126 +917,25 @@ export function ModelsTab({
                 </div>
               )}
             </div>
-            <div ref={listRef} className={accessListClassName}>
-              <Table
-                aria-label="Models"
-                aria-rowcount={filteredModelRows.length + 1}
-                className="table-fixed [&_td]:py-1"
-              >
-                <TableHeader className={accessListHeaderClassName}>
-                  <TableRow>
-                    <TableHead scope="col" className="w-11 pl-4">
-                      <span className="sr-only">Allowed</span>
-                    </TableHead>
-                    <TableHead scope="col">Model</TableHead>
-                    {routePolicyByModelId && (
-                      <>
-                        <TableHead scope="col" className="hidden w-28 text-center @2xl:table-cell">
-                          No training
-                        </TableHead>
-                        <TableHead
-                          scope="col"
-                          className="hidden w-28 text-center @2xl:table-cell"
-                          title={ZDR_DESCRIPTION}
-                        >
-                          ZDR
-                        </TableHead>
-                        {showRegions && (
-                          <TableHead
-                            scope="col"
-                            className="hidden w-32 text-center @2xl:table-cell"
-                          >
-                            Regions
-                          </TableHead>
-                        )}
-                      </>
-                    )}
-                    <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
-                      Providers
-                    </TableHead>
-                    {showEnabledProviders && (
-                      <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
-                        Enabled
-                      </TableHead>
-                    )}
-                    {providerGrantsByModelId && (
-                      <TableHead scope="col" className="hidden w-48 pl-6 @2xl:table-cell">
-                        Granted by provider
-                      </TableHead>
-                    )}
-                    {showDetails && (
-                      <TableHead scope="col" className="w-14">
-                        <span className="sr-only">Details</span>
-                      </TableHead>
-                    )}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {/* No colSpan on the spacers: the fixed layout would reserve width for hidden columns. */}
-                  {layout.topSpacerHeight > 0 && (
-                    <TableRow
-                      aria-hidden="true"
-                      className="h-auto border-b-0 hover:bg-transparent"
-                      style={{ height: layout.topSpacerHeight, borderBottomWidth: 0 }}
-                    >
-                      <TableCell
-                        className="p-0"
-                        style={{ height: layout.topSpacerHeight, padding: 0 }}
-                      />
-                    </TableRow>
-                  )}
-                  {filteredModelRows.slice(layout.start, layout.end).map((row, offset) => {
-                    const rowIndex = layout.start + offset;
-                    const checkboxId = `${id}-${row.modelId}`;
-                    const checked = allowedModelIds.has(row.modelId);
-                    let enabledProviderCount = 0;
-                    if (showEnabledProviders) {
-                      for (const slug of row.providerSlugs) {
-                        if (enabledProviderSlugs.has(slug)) enabledProviderCount += 1;
-                      }
-                    }
-                    return (
-                      <ModelTableRow
-                        key={row.modelId}
-                        row={row}
-                        rowIndex={rowIndex}
-                        checkboxId={checkboxId}
-                        checked={checked}
-                        canEdit={canEdit}
-                        isSaving={isSaving}
-                        showEnabledProviders={showEnabledProviders}
-                        showOpenRouterRequired={showOpenRouterRequired}
-                        showRegions={showRegions}
-                        hasRoutePolicyColumn={Boolean(routePolicyByModelId)}
-                        hasProviderGrantsColumn={Boolean(providerGrantsByModelId)}
-                        showDetails={showDetails}
-                        routePolicy={routePolicyByModelId?.get(row.modelId)}
-                        providerGrants={providerGrantsByModelId?.get(row.modelId)}
-                        isPendingAutoEnable={Boolean(pendingAutoEnable?.has(row.modelId))}
-                        enabledProviderCount={enabledProviderCount}
-                        onToggleModelAllowed={onToggleModelAllowed}
-                        onOpenModelDetails={onOpenModelDetails}
-                      />
-                    );
-                  })}
-                  {layout.bottomSpacerHeight > 0 && (
-                    <TableRow
-                      aria-hidden="true"
-                      className="h-auto border-b-0 hover:bg-transparent"
-                      style={{ height: layout.bottomSpacerHeight, borderBottomWidth: 0 }}
-                    >
-                      <TableCell
-                        className="p-0"
-                        style={{ height: layout.bottomSpacerHeight, padding: 0 }}
-                      />
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-              {filteredModelRows.length === 0 && (
-                <p className="text-muted-foreground p-3 text-center text-sm">No matching models</p>
-              )}
-            </div>
+            <ModelsTableWindow
+              id={id}
+              filteredModelRows={filteredModelRows}
+              allowedModelIds={allowedModelIds}
+              pendingAutoEnable={pendingAutoEnable}
+              enabledProviderSlugs={enabledProviderSlugs}
+              routePolicyByModelId={routePolicyByModelId}
+              providerGrantsByModelId={providerGrantsByModelId}
+              showEnabledProviders={showEnabledProviders}
+              showOpenRouterRequired={showOpenRouterRequired}
+              showRegions={showRegions}
+              showDetails={showDetails}
+              canEdit={canEdit}
+              isSaving={isSaving}
+              filterKey={filterKey}
+              cacheKey={cacheKey}
+              onToggleModelAllowed={onToggleModelAllowed}
+              onOpenModelDetails={onOpenModelDetails}
+            />
           </div>
         </LockableContainer>
       )}

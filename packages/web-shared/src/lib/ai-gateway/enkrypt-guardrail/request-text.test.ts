@@ -441,6 +441,18 @@ describe('extractRequestParts', () => {
                 output: 'ok',
                 error: null,
               },
+              {
+                type: 'mcp_call',
+                id: 'mcp_5',
+                name: 'lookup5',
+                arguments: '{}',
+                output: 'ok',
+                error: {
+                  type: 'mcp_tool_execution_error',
+                  message: 'both message',
+                  content: [{ type: 'text', text: 'both content' }],
+                },
+              },
               { type: 'clock_call', id: 'clk_1', call_id: 'call_clock' },
               {
                 type: 'clock_call_output',
@@ -554,6 +566,8 @@ describe('extractRequestParts', () => {
           seg('MCP tool result', 'ok', 'exec boom'),
           seg('assistant MCP tool call: lookup4', '{}'),
           seg('MCP tool result', 'ok'),
+          seg('assistant MCP tool call: lookup5', '{}'),
+          seg('MCP tool result', 'ok', 'both message', 'both content'),
           seg('tool result', '2026-01-01T00:00:00Z'),
           seg('current time reminder', '2026-01-01T00:00:00Z'),
           seg('assistant reasoning deadline', '2026-01-01T00:05:00Z'),

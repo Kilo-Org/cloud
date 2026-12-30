@@ -118,9 +118,10 @@ function jsonTexts(value: JsonValue | undefined): Text[] {
 function mcpErrorTexts(error: unknown): Text[] {
   if (typeof error === 'string') return [error];
   if (typeof error !== 'object' || error === null) return [];
-  if ('message' in error && typeof error.message === 'string') return [error.message];
-  if ('content' in error) return jsonTexts(error.content as JsonValue);
-  return [];
+  return [
+    ...('message' in error && typeof error.message === 'string' ? [error.message] : []),
+    ...('content' in error ? jsonTexts(error.content as JsonValue) : []),
+  ];
 }
 
 function toolCall(role: string, name: Text, input: Text): Piece {

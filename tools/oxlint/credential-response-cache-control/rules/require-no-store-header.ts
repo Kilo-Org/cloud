@@ -117,6 +117,35 @@ function findObjectPropertyValue(
   return null;
 }
 
+function destructuredPropertyKeyForVariable(
+  sourceCode: SourceCode,
+  variable: Variable
+): string | null {
+  for (const definition of variable.defs) {
+    if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') {
+      continue;
+    }
+    const id = definition.node.id;
+    if (id.type !== 'ObjectPattern') continue;
+    const property = id.properties.find(
+      candidate =>
+        candidate.type === 'Property' &&
+        patternBindsIdentifier(candidate.value as ESTree.Node, variable.name)
+    );
+    if (property === undefined || property.type !== 'Property') continue;
+    const key = propertyKeyName(sourceCode, property);
+    if (key !== null) return key;
+  }
+  return null;
+}
+
+function isCallOrAwaitCallExpression(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'CallExpression') return true;
+  if (target.type !== 'AwaitExpression') return false;
+  return unwrap(target.argument).type === 'CallExpression';
+}
+
 function variableInitializers(sourceCode: SourceCode, variable: Variable): ESTree.Expression[] {
   if (variable.references.some(reference => reference.isWrite() && !reference.init)) {
     return [];
@@ -148,7 +177,7 @@ function variableInitializers(sourceCode: SourceCode, variable: Variable): ESTre
     if (init.type === 'ObjectExpression') {
       const value = findObjectPropertyValue(sourceCode, init, key);
       if (value !== null) initializers.push(value);
-    } else {
+    } else if (isCallOrAwaitCallExpression(init)) {
       // A helper call initializer is kept whole so helper-name recognition can
       // see the producer of a destructured property.
       initializers.push(init);
@@ -570,6 +599,8 @@ function expressionHasCredentialPayload(
       const variable = resolveVariable(sourceCode, target);
       if (variable !== null && !seen.has(variable)) {
         seen.add(variable);
+        const destructuredKey = destructuredPropertyKeyForVariable(sourceCode, variable);
+        if (destructuredKey !== null && CREDENTIAL_KEYS.has(destructuredKey)) return true;
         const initializers = variableInitializers(sourceCode, variable);
         if (
           initializers.length > 0 &&

@@ -112,6 +112,13 @@ export function computedCredentialKeyAfterValue() {
   return NextResponse.json({ label: tokenKey, [tokenKey]: 'secret' }); // reported
 }
 
+export function destructuredCredentialAlias() {
+  const { token: value } = { token: 'secret' };
+  const { ticket: ticketValue = 'secret' } = { ticket: 'secret' };
+  return NextResponse.json({ value }); // reported
+  return NextResponse.json({ ticketValue }); // reported
+}
+
 export function destructuredHeaderBinding() {
   const v = tokenValue;
   const { foo: headers } = {

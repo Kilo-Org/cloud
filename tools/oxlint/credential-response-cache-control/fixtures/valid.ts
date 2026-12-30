@@ -105,3 +105,9 @@ export function destructuredNonCredentialBinding() {
   const { label } = { token: tokenValue, label: 'ok' };
   return NextResponse.json({ label });
 }
+
+export function destructuredNonCredentialFromVariable() {
+  const payload = { token: tokenValue, label: 'ok' };
+  const { label } = payload;
+  return NextResponse.json({ label });
+}

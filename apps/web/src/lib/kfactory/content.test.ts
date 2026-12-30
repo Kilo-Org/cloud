@@ -1,7 +1,6 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { and, count, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import {
   assertKFactoryContentReadyBatch,
@@ -13,8 +12,8 @@ import {
   publishKFactoryContentBatch,
   stageKFactoryContentBatch,
 } from './content';
-import { kfactoryPgConfig, type KFactoryDatabase, type KFactoryTransaction } from './database';
-import { applyKFactoryMigrations } from './migrate';
+import type { KFactoryDatabase, KFactoryTransaction } from './database';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
 import { contentVersions } from './schema';
 
 type OperationCounts = {
@@ -85,40 +84,16 @@ async function pendingRows(db: KFactoryDatabase, ownerId: string) {
 }
 
 describe('KFactory content staging and publication', () => {
-  const databaseName = `factory_content_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
-  let pool: pg.Pool | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory content tests require loopback PostgreSQL');
-    }
-    url.pathname = '/factory';
-    const config = kfactoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('factory_content_test');
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('handles empty and single-item staging without extra operations', async () => {

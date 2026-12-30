@@ -27,6 +27,9 @@ const POSTGRES_LABEL_URL =
   'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
 const TIMEOUT_GRACE_MS = 5000;
 const FORCE_SETTLE_MS = 250;
+const EXIT_CLOSE_GRACE_MS = 250;
+const SIGNAL_GRACE_MS = 250;
+let externalTerminationSignal = null;
 const AFFECTED_STRING_FIELDS = [
   'reasons',
   'full_checks',
@@ -1082,7 +1085,11 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     let termTimer = null;
     let killTimer = null;
     let forceTimer = null;
+    let exitTimer = null;
     let timedOut = false;
+    let groupKillSent = false;
+    let exitResult = null;
+    let decodersEnded = false;
     let cleanupSignals = () => {};
     const finish = outcome => {
       if (settled) return;
@@ -1090,6 +1097,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       clearTimeout(termTimer);
       clearTimeout(killTimer);
       clearTimeout(forceTimer);
+      clearTimeout(exitTimer);
       cleanupSignals();
       resolvePromise(outcome);
     };
@@ -1169,6 +1177,19 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       collect(decoders.stderr.write(chunk));
       forward(child.stderr, chunk, streamErr);
     });
+    const destroyStreams = () => {
+      if (child?.stdout && !child.stdout.destroyed) child.stdout.destroy();
+      if (child?.stderr && !child.stderr.destroyed) child.stderr.destroy();
+    };
+    const finalizeOutput = () => {
+      if (!decodersEnded) {
+        decodersEnded = true;
+        collect(decoders.stdout.end());
+        collect(decoders.stderr.end());
+      }
+      const tail = overflowed && overflowTail ? `\n${overflowTail}` : '';
+      return `${chunks.join('')}${tail}`;
+    };
     const killTree = signal => {
       if (!child?.pid) return;
       if (process.platform !== 'win32') {
@@ -1185,14 +1206,29 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         // The child may already be gone.
       }
     };
+    const settleExit = (fallbackCode = null) => {
+      const code = exitResult?.code ?? fallbackCode;
+      const signal = exitResult?.signal ?? null;
+      finish({
+        code: code ?? 1,
+        signal,
+        error: null,
+        timedOut,
+        output: finalizeOutput(),
+      });
+    };
     const signalHandlers = [
       ['SIGTERM', 143],
       ['SIGINT', 130],
       ['SIGHUP', 129],
     ].map(([signal, exitCode]) => {
       const handler = () => {
+        externalTerminationSignal = signal;
         killTree(signal);
-        process.exit(exitCode);
+        setTimeout(() => {
+          killTree('SIGKILL');
+          process.exit(exitCode);
+        }, SIGNAL_GRACE_MS);
       };
       process.once(signal, handler);
       return [signal, handler];
@@ -1211,22 +1247,17 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         killTree('SIGTERM');
         killTimer = setTimeout(() => {
           killTimer = null;
+          groupKillSent = true;
           killTree('SIGKILL');
-          child.stdout.destroy();
-          child.stderr.destroy();
+          destroyStreams();
           forceTimer = setTimeout(() => {
             forceTimer = null;
-            const drained = decoders.stdout.end();
-            const drainedErr = decoders.stderr.end();
-            collect(`${drained}${drainedErr}`);
-            const tail =
-              overflowed && overflowTail ? truncateUtf8Tail(`\n${overflowTail}`, 8192) : '';
             finish({
               code: 124,
               signal: 'SIGKILL',
               error: null,
               timedOut: true,
-              output: `${chunks.join('')}${tail}`,
+              output: finalizeOutput(),
             });
           }, FORCE_SETTLE_MS);
         }, graceMs);
@@ -1234,27 +1265,62 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     }
     child.on('error', error => {
       if (settled) return;
-      const finalOut = `${chunks.join('')}${decoders.stdout.end()}${decoders.stderr.end()}`;
       finish({
         code: 1,
         signal: null,
         error: error.message,
         timedOut,
-        output: finalOut,
+        output: finalizeOutput(),
       });
+    });
+    child.on('exit', (code, signal) => {
+      if (settled) return;
+      exitResult = { code, signal };
+      if (exitTimer) return;
+      exitTimer = setTimeout(() => {
+        exitTimer = null;
+        if (settled) return;
+        clearTimeout(killTimer);
+        killTimer = null;
+        groupKillSent = true;
+        killTree('SIGKILL');
+        destroyStreams();
+        if (timedOut) {
+          finish({
+            code: 124,
+            signal: 'SIGKILL',
+            error: null,
+            timedOut: true,
+            output: finalizeOutput(),
+          });
+          return;
+        }
+        settleExit();
+      }, EXIT_CLOSE_GRACE_MS);
     });
     child.on('close', (code, signal) => {
       if (settled) return;
-      const drained = `${decoders.stdout.end()}${decoders.stderr.end()}`;
-      collect(drained);
-      const tail = overflowed && overflowTail ? truncateUtf8Tail(`\n${overflowTail}`, 8192) : '';
-      finish({
-        code: code ?? 1,
-        signal,
-        error: null,
-        timedOut,
-        output: `${chunks.join('')}${tail}`,
-      });
+      exitResult = {
+        code: code ?? exitResult?.code ?? 1,
+        signal: signal ?? exitResult?.signal ?? null,
+      };
+      if (timedOut) {
+        if (!groupKillSent) {
+          groupKillSent = true;
+          clearTimeout(killTimer);
+          killTimer = null;
+          killTree('SIGKILL');
+        }
+        finish({
+          code: 124,
+          signal: 'SIGKILL',
+          error: null,
+          timedOut: true,
+          output: finalizeOutput(),
+        });
+        return;
+      }
+      settleExit();
     });
   });
 }
@@ -1300,6 +1366,12 @@ export async function executeTask(
   let exitCode = 0;
   let errorMessage = null;
   for (const current of resolved.steps) {
+    if (externalTerminationSignal !== null) {
+      status = 'error';
+      exitCode = 1;
+      errorMessage = `terminated by ${externalTerminationSignal}`;
+      break;
+    }
     const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
     const remaining = deadline === null ? undefined : deadline - Date.now();
     if (remaining !== undefined && remaining <= 0) {

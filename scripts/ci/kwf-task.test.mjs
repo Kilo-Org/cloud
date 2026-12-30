@@ -665,6 +665,64 @@ test('executeTask settles timed_out when a detached grandchild keeps pipes open'
   }
 });
 
+test('executeTask settles success fast when a detached grandchild holds pipes after exit', async () => {
+  const workDir = join(rootDir, 'exit-grandchild');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'exit-grandchild-fixture',
+        private: true,
+        scripts: { 'format:check': 'node ok-exit.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'ok-exit.js'),
+    [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {",
+      '  detached: true,',
+      "  stdio: ['ignore', 'inherit', 'inherit'],",
+      '});',
+      "writeFileSync('grandchild.pid', String(grandchild.pid));",
+      'grandchild.unref();',
+      "console.log('clean exit');",
+      '',
+    ].join('\n')
+  );
+  const pidPath = join(workDir, 'grandchild.pid');
+  try {
+    const result = await executeTask(
+      {
+        version: 1,
+        taskKey: 'ci/dedicated/format-check',
+        suite: 'ci',
+        profile: 'normal',
+        timeoutSeconds: 5,
+        input: { kind: 'format-check' },
+      },
+      { cwd: workDir, stream: false }
+    );
+    assert.equal(result.status, 'success');
+    assert.equal(result.exitCode, 0);
+    assert.ok(result.durationMs < 3500, `settled fast: ${result.durationMs}ms`);
+    assert.ok(existsSync(pidPath), 'detached grandchild was spawned');
+  } finally {
+    if (existsSync(pidPath)) {
+      try {
+        process.kill(Number(readFileSync(pidPath, 'utf8')), 'SIGKILL');
+      } catch {
+        // The grandchild may already be gone.
+      }
+    }
+  }
+});
+
 test('executeTask preserves the tail and final annotation when output exceeds capture budget', async () => {
   const workDir = join(rootDir, 'format-overflow-tail');
   mkdirSync(workDir, { recursive: true });

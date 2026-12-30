@@ -214,7 +214,7 @@ export function SessionTraceViewer() {
     : null;
   const containerTelemetryQuery = useAdminSessionContainerTelemetry(
     effectiveSessionId,
-    canViewSessions && !!cloudAgentSessionIdentity
+    canViewSessions
   );
   const messagesQuery = useAdminSessionMessages(effectiveSessionId, canViewSessions);
   // The raw history is only downloaded on demand; fetching it on every trace view

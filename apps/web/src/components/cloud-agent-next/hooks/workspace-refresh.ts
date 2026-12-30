@@ -1,8 +1,24 @@
-import type { QueryClient, QueryFilters } from '@tanstack/react-query';
+import type { QueryClient, QueryFilters, QueryKey } from '@tanstack/react-query';
 
 export const WORKSPACE_REFRESH_DELAY_MS = 300;
 export const WORKSPACE_REFRESH_BATCH_SIZE = 200;
 export const WORKSPACE_REFRESH_TIMEOUT_MS = 30_000;
+
+function trimInfiniteQueryToFirstPage(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  data: unknown
+): void {
+  if (!data || typeof data !== 'object') return;
+  const infinite = data as { pages?: unknown; pageParams?: unknown };
+  if (!Array.isArray(infinite.pages) || !Array.isArray(infinite.pageParams)) return;
+  if (infinite.pages.length <= 1 && infinite.pageParams.length <= 1) return;
+  queryClient.setQueryData(queryKey, {
+    ...infinite,
+    pages: infinite.pages.slice(0, 1),
+    pageParams: infinite.pageParams.slice(0, 1),
+  });
+}
 
 export async function refreshWorkspaceTabQueries(
   queryClient: QueryClient,
@@ -17,7 +33,8 @@ export async function refreshWorkspaceTabQueries(
       const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;
       // Preserve a pending next page, but do not let its older response absorb this refresh.
       if (pending) await Promise.allSettled([pending]);
-      if (!canRefetch() || cache.get(query.queryHash) !== query) return;
+      if (!canRefetch() || cache.get(query.queryHash) !== query || !query.isActive()) return;
+      trimInfiniteQueryToFirstPage(queryClient, query.queryKey, query.state.data);
       await queryClient.refetchQueries(
         { queryKey: query.queryKey, exact: true, type: 'active' },
         { cancelRefetch: false, throwOnError: true }

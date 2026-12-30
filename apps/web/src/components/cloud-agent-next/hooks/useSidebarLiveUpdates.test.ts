@@ -1058,13 +1058,10 @@ describe('useSidebarLiveUpdates', () => {
       await pagination;
       await advance(0);
 
-      expect(queryFn.mock.calls.map(([context]) => context.pageParam)).toEqual([
-        'next',
-        null,
-        'next',
-      ]);
+      expect(queryFn.mock.calls.map(([context]) => context.pageParam)).toEqual(['next', null]);
       expect(queryClient.getQueryData(queryKey)).toMatchObject({
-        pages: [{ chats: [] }, nextPage],
+        pages: [{ chats: [] }],
+        pageParams: [null],
       });
     }
   );

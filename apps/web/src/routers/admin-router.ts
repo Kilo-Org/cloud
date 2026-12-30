@@ -3230,48 +3230,40 @@ export const adminRouter = createTRPCRouter({
       const orderByColumn = sortByMap[sortBy];
       const orderFn = sortOrder === 'asc' ? asc : desc;
 
-      const results = await db
-        .select({
-          id: modelStats.id,
-          isActive: modelStats.isActive,
-          isFeatured: modelStats.isFeatured,
-          isStealth: modelStats.isStealth,
-          openrouterId: modelStats.openrouterId,
-          slug: modelStats.slug,
-          aaSlug: modelStats.aaSlug,
-          name: modelStats.name,
-          description: modelStats.description,
-          modelCreator: modelStats.modelCreator,
-          creatorSlug: modelStats.creatorSlug,
-          releaseDate: modelStats.releaseDate,
-          priceInput: modelStats.priceInput,
-          priceOutput: modelStats.priceOutput,
-          codingIndex: modelStats.codingIndex,
-          speedTokensPerSec: modelStats.speedTokensPerSec,
-          contextLength: modelStats.contextLength,
-          maxOutputTokens: modelStats.maxOutputTokens,
-          inputModalities: modelStats.inputModalities,
-          openrouterData: modelStats.openrouterData,
-          benchmarks: modelStats.benchmarks,
-          chartData: modelStats.chartData,
-          createdAt: modelStats.createdAt,
-          updatedAt: modelStats.updatedAt,
-          total: sql<number>`count(*) OVER()::int`.as('total'),
-          mostRecentUpdate: sql<string>`MAX(${modelStats.updatedAt}) OVER()`.as(
-            'most_recent_update'
-          ),
-        })
-        .from(modelStats)
-        .where(whereClause)
-        .orderBy(orderFn(orderByColumn))
-        .limit(limit)
-        .offset(offset);
+      const [results, [aggregate]] = await Promise.all([
+        db
+          .select({
+            id: modelStats.id,
+            isActive: modelStats.isActive,
+            isFeatured: modelStats.isFeatured,
+            isStealth: modelStats.isStealth,
+            openrouterId: modelStats.openrouterId,
+            slug: modelStats.slug,
+            aaSlug: modelStats.aaSlug,
+            name: modelStats.name,
+            codingIndex: modelStats.codingIndex,
+            createdAt: modelStats.createdAt,
+            updatedAt: modelStats.updatedAt,
+          })
+          .from(modelStats)
+          .where(whereClause)
+          .orderBy(orderFn(orderByColumn))
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({
+            total: sql<number>`count(*)::int`,
+            lastUpdated: max(modelStats.updatedAt),
+          })
+          .from(modelStats)
+          .where(whereClause),
+      ]);
 
-      const total = results[0]?.total || 0;
-      const lastUpdated = results[0]?.mostRecentUpdate || null;
+      const total = aggregate?.total ?? 0;
+      const lastUpdated = aggregate?.lastUpdated ?? null;
 
       return {
-        models: results.map(({ total: _, mostRecentUpdate: __, ...model }) => model),
+        models: results,
         pagination: {
           page,
           limit,

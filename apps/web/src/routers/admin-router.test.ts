@@ -1,6 +1,6 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
@@ -11,6 +11,7 @@ import {
   passkey_credentials,
   session_step_up_proofs,
   transactional_email_log,
+  modelStats,
   user_admin_notes,
   user_auth_provider,
 } from '@kilocode/db/schema';
@@ -52,6 +53,7 @@ import {
   readOpenAiChatGptConnectorCache,
   writeOpenAiChatGptConnectorCache,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
 
 const testRouter = createTRPCRouter({ admin: adminRouter });
 const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
@@ -1455,6 +1457,139 @@ describe('admin.syncProviders manual sync', () => {
     const caller = await createSessionCallerForUser(admin.id, { headers: allowedAddress });
 
     await expect(caller.admin.syncProviders.getManualSyncEnabled()).resolves.toBe(true);
+  });
+});
+
+describe('admin.modelStats.list', () => {
+  const searchPrefix = `model-stats-list-${crypto.randomUUID()}`;
+  const createdIds: string[] = [];
+
+  afterEach(async () => {
+    if (createdIds.length > 0) {
+      await db.delete(modelStats).where(inArray(modelStats.id, createdIds));
+      createdIds.length = 0;
+    }
+  });
+
+  test('returns only rendered columns with pagination and lastUpdated independent of page offset', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const older = await insertTestModelStats({
+      name: `${searchPrefix} A`,
+      openrouterId: `${searchPrefix}-a`,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+      openrouterData: {
+        id: `${searchPrefix}-a`,
+        name: 'wide blob',
+        description: 'x'.repeat(10_000),
+      } as never,
+    });
+    const newer = await insertTestModelStats({
+      name: `${searchPrefix} B`,
+      openrouterId: `${searchPrefix}-b`,
+      isActive: true,
+      createdAt: '2026-01-02T00:00:00.000Z',
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    });
+    createdIds.push(older.id, newer.id);
+
+    const firstPage = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 1,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      search: searchPrefix,
+    });
+
+    expect(firstPage.models).toHaveLength(1);
+    expect(firstPage.models[0]!.name).toBe(`${searchPrefix} A`);
+    expect(Object.keys(firstPage.models[0]!).sort()).toEqual([
+      'aaSlug',
+      'codingIndex',
+      'createdAt',
+      'id',
+      'isActive',
+      'isFeatured',
+      'isStealth',
+      'name',
+      'openrouterId',
+      'slug',
+      'updatedAt',
+    ]);
+    expect(firstPage.pagination).toEqual({ page: 1, limit: 1, total: 2, totalPages: 2 });
+    expect(firstPage.lastUpdated).not.toBeNull();
+
+    const outOfRange = await caller.admin.modelStats.list({
+      page: 5,
+      limit: 1,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      search: searchPrefix,
+    });
+
+    expect(outOfRange.models).toEqual([]);
+    expect(outOfRange.pagination).toEqual({ page: 5, limit: 1, total: 2, totalPages: 2 });
+    expect(outOfRange.lastUpdated).toBe(firstPage.lastUpdated);
+  });
+
+  test('preserves search, isActive filtering, and sorting', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const active = await insertTestModelStats({
+      name: `${searchPrefix} Active`,
+      openrouterId: `${searchPrefix}-active`,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const inactive = await insertTestModelStats({
+      name: `${searchPrefix} Inactive`,
+      openrouterId: `${searchPrefix}-inactive`,
+      isActive: false,
+      createdAt: '2026-01-02T00:00:00.000Z',
+    });
+    createdIds.push(active.id, inactive.id);
+
+    const activeOnly = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 10,
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+      search: searchPrefix,
+      isActive: 'true',
+    });
+
+    expect(activeOnly.models.map(model => model.id)).toEqual([active.id]);
+    expect(activeOnly.pagination.total).toBe(1);
+
+    const all = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 10,
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+      search: searchPrefix,
+    });
+
+    expect(all.models.map(model => model.id)).toEqual([inactive.id, active.id]);
+    expect(all.pagination.total).toBe(2);
+  });
+
+  test('returns zero total and null lastUpdated when no rows match', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const result = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 10,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      search: `${searchPrefix}-missing`,
+    });
+
+    expect(result.models).toEqual([]);
+    expect(result.pagination).toEqual({ page: 1, limit: 10, total: 0, totalPages: 0 });
+    expect(result.lastUpdated).toBeNull();
   });
 });
 

@@ -383,3 +383,49 @@ test('resolves exact tsconfig path aliases without prefix-matching longer specif
     cleanup();
   }
 });
+
+test('falls through to later path-alias targets when the first target file is missing', async () => {
+  const { root, cleanup } = fixture(
+    {
+      'a.ts': "import { b } from '@lib/b';\nexport const a = b;\n",
+      'two/b.ts': "import { a } from '@/a';\nexport const b = a;\n",
+    },
+    { paths: { '@/*': ['./src/*'], '@lib/*': ['./src/one/*', './src/two/*'] } }
+  );
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/two/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('detects cycles across all supported non-.ts source extensions', async () => {
+  const { root, cleanup } = fixture({
+    'a.tsx': "import { b } from './b';\nexport const A = () => <div>{b}</div>;\n",
+    'b.jsx': "import { c } from './c';\nexport const B = () => <span>{c}</span>;\n",
+    'c.js': "import { d } from './d';\nexport const c = d;\n",
+    'd.mjs': "import { e } from './e';\nexport const d = e;\n",
+    'e.cjs': "const { f } = require('./f');\nmodule.exports = { e: f };\n",
+    'f.mts': "import { g } from './g';\nexport const f: number = g;\n",
+    'g.cts': "const { A } = require('./a');\nmodule.exports = { g: A };\n",
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), [
+      'src/a.tsx',
+      'src/b.jsx',
+      'src/c.js',
+      'src/d.mjs',
+      'src/e.cjs',
+      'src/f.mts',
+      'src/g.cts',
+    ]);
+  } finally {
+    cleanup();
+  }
+});

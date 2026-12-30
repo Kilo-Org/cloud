@@ -654,6 +654,119 @@ describe('GET /admin/api/oss-sponsorships/export', () => {
     expect(records.slice(1).map(record => record.fields[1])).toEqual([orgA.id, orgB.id, orgC.id]);
   });
 
+  it('filters exported rows by tier and boolean query parameters', async () => {
+    const prefix = `oss-export-filters-${Date.now()}-${Math.random()}`;
+    const installationBase = `${Date.now()}${Math.floor(Math.random() * 1000)
+      .toString()
+      .padStart(3, '0')}`;
+
+    const [userA, userC] = await Promise.all([
+      insertTestUser({ google_user_email: `${prefix}-owner-a@example.com` }),
+      insertTestUser({ google_user_email: `${prefix}-owner-c@example.com` }),
+    ]);
+    insertedUserIds.push(userA.id, userC.id);
+
+    const insertedOrgs = await db
+      .insert(organizations)
+      .values([
+        {
+          name: `${prefix}-a`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 1 as const },
+          created_at: '2026-05-01T10:00:00.000Z',
+        },
+        {
+          name: `${prefix}-b`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 2 as const },
+          created_at: '2026-05-01T11:00:00.000Z',
+        },
+        {
+          name: `${prefix}-c`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 3 as const },
+          created_at: '2026-05-01T09:00:00.000Z',
+        },
+      ])
+      .returning({ id: organizations.id, name: organizations.name });
+    insertedOrgIds.push(...insertedOrgs.map(row => row.id));
+    const orgA = insertedOrgs.find(row => row.name === `${prefix}-a`);
+    const orgB = insertedOrgs.find(row => row.name === `${prefix}-b`);
+    const orgC = insertedOrgs.find(row => row.name === `${prefix}-c`);
+    if (!orgA || !orgB || !orgC) throw new Error('Expected all inserted organizations');
+
+    await db.insert(organization_memberships).values([
+      { organization_id: orgA.id, kilo_user_id: userA.id, role: 'owner' },
+      { organization_id: orgC.id, kilo_user_id: userC.id, role: 'owner' },
+    ]);
+    await db.insert(platform_integrations).values([
+      {
+        owned_by_organization_id: orgA.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `${installationBase}1`,
+        integration_status: 'active',
+        github_connection_role: 'workflow',
+      },
+      {
+        owned_by_organization_id: orgB.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `${installationBase}2`,
+        integration_status: 'active',
+        github_connection_role: 'workflow',
+      },
+    ]);
+    await db.insert(agent_configs).values([
+      {
+        owned_by_organization_id: orgB.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: 'oss-export-test',
+      },
+      {
+        owned_by_organization_id: orgC.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: 'oss-export-test',
+      },
+    ]);
+
+    const exportedIds = async (params: Record<string, string>): Promise<string[]> => {
+      const response = await GET(
+        makeRequest({
+          search: prefix,
+          sortField: 'organizationName',
+          sortDirection: 'asc',
+          ...params,
+        })
+      );
+      expect(response.status).toBe(200);
+      return parseCsvRecords(await response.text())
+        .slice(1)
+        .map(record => record.fields[1]);
+    };
+
+    expect(await exportedIds({ tier: '1' })).toEqual([orgA.id]);
+    expect(await exportedIds({ tier: '2' })).toEqual([orgB.id]);
+    expect(await exportedIds({ tier: '3' })).toEqual([orgC.id]);
+    expect(await exportedIds({ hasKiloAccount: 'yes' })).toEqual([orgA.id, orgC.id]);
+    expect(await exportedIds({ hasKiloAccount: 'no' })).toEqual([orgB.id]);
+    expect(await exportedIds({ hasGitHubIntegration: 'yes' })).toEqual([orgA.id, orgB.id]);
+    expect(await exportedIds({ hasGitHubIntegration: 'no' })).toEqual([orgC.id]);
+    expect(await exportedIds({ hasCodeReviewsEnabled: 'yes' })).toEqual([orgB.id, orgC.id]);
+    expect(await exportedIds({ hasCodeReviewsEnabled: 'no' })).toEqual([orgA.id]);
+    expect(await exportedIds({ isOnboardingComplete: 'yes' })).toEqual([orgB.id]);
+    expect(await exportedIds({ isOnboardingComplete: 'no' })).toEqual([orgA.id, orgC.id]);
+    expect(await exportedIds({ hasKiloAccount: 'yes', hasCodeReviewsEnabled: 'yes' })).toEqual([
+      orgC.id,
+    ]);
+  });
+
   it('stops querying after the stream is cancelled', async () => {
     const prefix = `oss-export-cancel-${Date.now()}-${Math.random()}`;
     await insertTiedOrganizations(prefix, 201);

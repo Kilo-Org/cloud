@@ -116,6 +116,7 @@ describe('BodyValidationField', () => {
   function renderProps(
     props: {
       initialSchema?: Record<string, unknown> | null;
+      resetKey?: number;
       disabled?: boolean;
       onChange?: (schema: Record<string, unknown> | null, valid: boolean) => void;
       ref?: React.Ref<BodyValidationFieldHandle>;
@@ -133,6 +134,7 @@ describe('BodyValidationField', () => {
         root?.render(
           createElement(BodyValidationField, {
             initialSchema: currentProps.initialSchema,
+            resetKey: currentProps.resetKey,
             disabled: currentProps.disabled,
             onChange,
             ref: currentProps.ref,
@@ -280,6 +282,64 @@ describe('BodyValidationField', () => {
     });
     expect(parseSpy).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('resets state and pending validation when resetKey changes on a null-to-null schema update', () => {
+    jest.useFakeTimers();
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const ref = createRef<BodyValidationFieldHandle>();
+    const onChange = jest.fn();
+    const { container, checkbox, textarea, render } = renderProps({
+      initialSchema: null,
+      resetKey: 0,
+      onChange,
+      ref,
+    });
+    parseSpy.mockClear();
+
+    toggleCheckbox(checkbox(), true);
+    parseSpy.mockClear();
+    onChange.mockClear();
+
+    changeTextarea(textarea(), '{ invalid');
+    blurTextarea(textarea());
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+
+    render({ initialSchema: null, resetKey: 1 });
+
+    expect(container.querySelector('#bodySchema')).toBeNull();
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      jest.advanceTimersByTime(BODY_VALIDATION_DEBOUNCE_MS * 2);
+    });
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    let result: ReturnType<BodyValidationFieldHandle['flush']> | undefined;
+    act(() => {
+      result = ref.current?.flush();
+    });
+    expect(result).toEqual({ schema: null, valid: true });
+  });
+
+  it('ignores recreated initialSchema references while resetKey is unchanged', () => {
+    jest.useFakeTimers();
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const onChange = jest.fn();
+    const { textarea, render } = renderProps({
+      initialSchema: validSchemaA,
+      resetKey: 0,
+      onChange,
+    });
+    parseSpy.mockClear();
+
+    changeTextarea(textarea(), JSON.stringify(validSchemaB));
+    render({ initialSchema: { ...validSchemaA }, resetKey: 0 });
+
+    expect(reactProps<TextareaChangeProps>(textarea()).value).toBe(JSON.stringify(validSchemaB));
+    act(() => {
+      jest.advanceTimersByTime(BODY_VALIDATION_DEBOUNCE_MS);
+    });
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(validSchemaB, true);
   });
 
   it('cancels pending validation on unmount', () => {

@@ -12303,8 +12303,28 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
   const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -12315,7 +12335,10 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
       })
     );
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
-    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'startup.sh'),
+      `${nodePinLines}\n[[ $1 == --prepare-caddy ]]\n`
+    );
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=relay\n'
@@ -12409,8 +12432,28 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
   const fixture = mkdtempSync(join(tmpdir(), 'relay-cutover-harness-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -12423,7 +12466,8 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
     writeFileSync(
       join(relayDir, 'deploy', 'startup.sh'),
-      `[[ $1 == --prepare-caddy ]] || exit 1
+      `${nodePinLines}
+[[ $1 == --prepare-caddy ]] || exit 1
 if [[ -f "$VM_STATE_DIR/new-unit" ]]; then
   cp "$VM_STATE_DIR/new-unit" "$RELAY_SYSTEMD_DIR/caddy.service"
 fi

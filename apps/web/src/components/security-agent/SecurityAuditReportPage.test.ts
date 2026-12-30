@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { TRPCClientError } from '@trpc/client';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
-import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryClientProvider,
+  focusManager,
+  onlineManager,
+} from '@tanstack/react-query';
 import type { Root } from 'react-dom/client';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type * as SecurityAuditReportPageModule from './SecurityAuditReportPage';
@@ -858,6 +863,7 @@ describe('audit report query caching and focus behavior', () => {
     if (activeCleanup) await activeCleanup();
     activeCleanup = undefined;
     focusManager.setFocused(undefined);
+    onlineManager.setOnline(true);
     jest.useRealTimers();
   });
 
@@ -943,6 +949,16 @@ describe('audit report query caching and focus behavior', () => {
     await flush();
   }
 
+  async function reconnect() {
+    await act(async () => {
+      onlineManager.setOnline(false);
+    });
+    await act(async () => {
+      onlineManager.setOnline(true);
+    });
+    await flush();
+  }
+
   it('reuses a cached report across remounts within staleTime and ignores window focus refetches', async () => {
     const harness = await mountHarness();
     await settle(() => mockAuditReportCalls.length === 1, 'the initial audit report query');
@@ -963,6 +979,9 @@ describe('audit report query caching and focus behavior', () => {
     await focusWindow();
     expect(mockAuditReportCalls).toHaveLength(1);
 
+    await reconnect();
+    expect(mockAuditReportCalls).toHaveLength(1);
+
     await harness.remount();
     await settle(() => mockAuditReportCalls.length === 2, 'the stale remount refresh');
     expect(mockAuditReportCalls).toHaveLength(2);
@@ -978,6 +997,12 @@ describe('audit report query caching and focus behavior', () => {
       form?.dispatchEvent(new harness.window.Event('submit', { bubbles: true, cancelable: true }));
     });
     await settle(() => mockAuditReportCalls.length === 2, 'the explicit refresh');
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(61_000);
+    });
+    await reconnect();
+    expect(mockAuditReportCalls).toHaveLength(2);
 
     mockSearchParams = new URLSearchParams('startDate=2026-06-02&endDate=2026-06-15');
     await harness.rerender();

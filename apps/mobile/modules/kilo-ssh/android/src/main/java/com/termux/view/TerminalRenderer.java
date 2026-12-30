@@ -9,7 +9,6 @@ import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TextStyle;
-import com.termux.terminal.WcWidth;
 
 /**
  * Renderer of a {@link TerminalEmulator} into a {@link Canvas}.
@@ -103,7 +102,7 @@ public final class TerminalRenderer {
 
             TerminalRow lineObject = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row));
             final char[] line = lineObject.mText;
-            final int charsUsedInLine = lineObject.getSpaceUsed();
+            final boolean fastPathRow = !lineObject.hasNonOneWidthOrSurrogateChars();
 
             long lastRunStyle = 0;
             boolean lastRunInsideCursor = false;
@@ -115,11 +114,22 @@ public final class TerminalRenderer {
             float measuredWidthForRun = 0.f;
 
             for (int column = 0; column < columns; ) {
-                final char charAtIndex = line[currentCharIndex];
-                final boolean charIsHighsurrogate = Character.isHighSurrogate(charAtIndex);
-                final int charsForCodePoint = charIsHighsurrogate ? 2 : 1;
-                final int codePoint = charIsHighsurrogate ? Character.toCodePoint(charAtIndex, line[currentCharIndex + 1]) : charAtIndex;
-                final int codePointWcWidth = WcWidth.width(codePoint);
+                final int codePoint;
+                final int codePointWcWidth;
+                final int charsForCodePoint;
+                if (fastPathRow) {
+                    currentCharIndex = column;
+                    codePoint = line[column];
+                    codePointWcWidth = 1;
+                    charsForCodePoint = 1;
+                } else {
+                    currentCharIndex = lineObject.findStartOfColumn(column);
+                    codePointWcWidth = lineObject.getCellWidth(column);
+                    final char charAtIndex = line[currentCharIndex];
+                    final boolean charIsHighsurrogate = Character.isHighSurrogate(charAtIndex);
+                    charsForCodePoint = charIsHighsurrogate ? 2 : 1;
+                    codePoint = charIsHighsurrogate ? Character.toCodePoint(charAtIndex, line[currentCharIndex + 1]) : charAtIndex;
+                }
                 final boolean insideCursor = (cursorX == column || (codePointWcWidth == 2 && cursorX == column + 1));
                 final boolean insideSelection = column >= selx1 && column <= selx2;
                 final long style = lineObject.getStyle(column);
@@ -157,11 +167,11 @@ public final class TerminalRenderer {
                 }
                 measuredWidthForRun += measuredCodePointWidth;
                 column += codePointWcWidth;
-                currentCharIndex += charsForCodePoint;
-                while (currentCharIndex < charsUsedInLine && WcWidth.width(line, currentCharIndex) <= 0) {
-                    // Eat combining chars so that they are treated as part of the last non-combining code point,
-                    // instead of e.g. being considered inside the cursor in the next run.
-                    currentCharIndex += Character.isHighSurrogate(line[currentCharIndex]) ? 2 : 1;
+                if (fastPathRow) {
+                    currentCharIndex = column;
+                } else {
+                    // Cached column starts skip trailing combining marks so they stay part of this cell's run.
+                    currentCharIndex = lineObject.findStartOfColumn(column);
                 }
             }
 

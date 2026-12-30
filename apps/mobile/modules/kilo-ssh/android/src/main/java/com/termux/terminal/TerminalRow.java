@@ -85,12 +85,27 @@ public final class TerminalRow {
         return mSpaceUsed;
     }
 
+    /** True when this row contains wide, combining, or surrogate characters and uses cached metadata. */
+    public boolean hasNonOneWidthOrSurrogateChars() {
+        return mHasNonOneWidthOrSurrogateChars;
+    }
+
     /** Note that the column may end of second half of wide character. */
     public int findStartOfColumn(int column) {
         if (column == mColumns) return getSpaceUsed();
         if (!mHasNonOneWidthOrSurrogateChars) return column;
         ensureMetadata();
         return mColumnStart[column];
+    }
+
+    /**
+     * Width in terminal columns of the cell starting at the given column. Returns 1 in O(1) for rows on the
+     * width-1 fast path, otherwise resolves the lazily cached metadata.
+     */
+    public int getCellWidth(int column) {
+        if (!mHasNonOneWidthOrSurrogateChars) return 1;
+        ensureMetadata();
+        return mCellWidth[column];
     }
 
     private boolean wideDisplayCharacterStartingAt(int column) {

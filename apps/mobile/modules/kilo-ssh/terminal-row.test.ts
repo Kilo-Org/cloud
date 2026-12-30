@@ -83,6 +83,10 @@ type RowLookup = (column: number) => number;
 
 type WideLookup = (column: number) => boolean;
 
+type CellWidthLookup = (column: number) => number;
+
+type NonOneWidthLookup = () => boolean;
+
 const COLUMNS = 160;
 const WIDE = 0x4e00;
 
@@ -112,6 +116,10 @@ function buildLookups() {
   const findBody = translateJavaBody(extractMethodBody(rowSource, 'findStartOfColumn'));
   const wideBody = translateJavaBody(
     extractMethodBody(rowSource, 'wideDisplayCharacterStartingAt')
+  );
+  const cellWidthBody = translateJavaBody(extractMethodBody(rowSource, 'getCellWidth'));
+  const nonOneWidthBody = translateJavaBody(
+    extractMethodBody(rowSource, 'hasNonOneWidthOrSurrogateChars')
   );
 
   let widthCalls = 0;
@@ -173,9 +181,17 @@ function buildLookups() {
     const wide = new Function(...params, `'use strict';\n${wideBody}`) as (
       ...values: unknown[]
     ) => boolean;
+    const cellWidth = new Function(...params, `'use strict';\n${cellWidthBody}`) as (
+      ...values: unknown[]
+    ) => number;
+    const nonOneWidth = new Function(...params, `'use strict';\n${nonOneWidthBody}`) as (
+      ...values: unknown[]
+    ) => boolean;
     return {
       findStartOfColumn: ((column: number) => find(...args, column)) as RowLookup,
       wideStartingAt: ((column: number) => wide(...args, column)) as WideLookup,
+      cellWidthAt: ((column: number) => cellWidth(...args, column)) as CellWidthLookup,
+      hasNonOneWidthOrSurrogateChars: (() => nonOneWidth(...args)) as NonOneWidthLookup,
     };
   }
   return { createRunner, getWidthCalls: () => widthCalls, resetWidthCalls: () => (widthCalls = 0) };
@@ -189,6 +205,8 @@ describe('TerminalRow wide-character column metadata', () => {
 
     expect(row.findStartOfColumn(120)).toBe(120);
     expect(row.wideStartingAt(120)).toBe(false);
+    expect(row.hasNonOneWidthOrSurrogateChars()).toBe(false);
+    expect(row.cellWidthAt(120)).toBe(1);
     expect(getWidthCalls()).toBe(0);
   });
 
@@ -212,6 +230,10 @@ describe('TerminalRow wide-character column metadata', () => {
     expect(row.wideStartingAt(0)).toBe(true);
     expect(row.findStartOfColumn(1)).toBe(0);
     expect(row.findStartOfColumn(COLUMNS)).toBe(fixture.spaceUsed);
+    expect(row.hasNonOneWidthOrSurrogateChars()).toBe(true);
+    expect(row.cellWidthAt(0)).toBe(2);
+    expect(row.cellWidthAt(1)).toBe(0);
+    expect(row.cellWidthAt(2)).toBe(1);
     // Metadata lookups perform no WcWidth scans; linear rescans would perform O(N^2) width calls.
     expect(getWidthCalls()).toBeLessThanOrEqual(2);
   });

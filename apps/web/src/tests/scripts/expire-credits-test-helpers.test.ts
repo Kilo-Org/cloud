@@ -8,10 +8,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   primaryDatabaseHost: () => mockPrimaryDatabaseHost(),
 }));
 
-jest.mock('@kilocode/web-shared/tests/helpers/user.helper', () => ({
-  defineTestUserInsert: (row: unknown) => row,
-}));
-
 async function loadAssertLocalDatabase() {
   const { assertLocalDatabase } = await import('@/scripts/lib/expire-credits-test-helpers');
   return assertLocalDatabase;

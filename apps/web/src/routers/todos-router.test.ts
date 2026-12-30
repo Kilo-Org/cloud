@@ -740,6 +740,232 @@ describe('todos session links', () => {
   });
 });
 
+describe('todos session candidates', () => {
+  it('returns only the narrow candidate fields without enriched session joins', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const session = await insertSession({
+      git_url: 'https://github.com/Kilo-Org/cloud.git',
+      cloud_agent_worktree_id: 'worktree-1',
+      cloud_agent_session_id: 'cloud-agent-1',
+      total_cost_microdollars: 12,
+    });
+
+    let candidates: Awaited<ReturnType<typeof caller.items.sessionCandidates>> = [];
+    const sqls = await captureSelectSql(async () => {
+      candidates = await caller.items.sessionCandidates({ id: item.id });
+    });
+
+    expect(candidates).toEqual([
+      {
+        sessionId: session.session_id,
+        title: 'Linked session',
+        gitUrl: 'https://github.com/Kilo-Org/cloud.git',
+      },
+    ]);
+    expect(Object.keys(candidates[0]!).sort()).toEqual(['gitUrl', 'sessionId', 'title']);
+    const candidateSql = sqls.find(query => query.includes('NOT EXISTS')) ?? '';
+    expect(candidateSql).toContain('cli_sessions_v2');
+    expect(candidateSql).not.toMatch(
+      /cloud_agent_worktrees|cloud_agent_session_runs|session_sync/i
+    );
+    expect(candidateSql).not.toMatch(/is not distinct from/i);
+  });
+
+  it('matches repository forms and rejects near-misses', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const matchingUrls = [
+      'https://github.com/Kilo-Org/Cloud.git',
+      'git@github.com:kilo-org/cloud.git',
+      'ssh://git@github.com/kilo-org/cloud',
+      'kilo-org/cloud',
+      'https://github.com/kilo-org/cloud/',
+    ];
+    const matchingIds: string[] = [];
+    for (const [index, gitUrl] of matchingUrls.entries()) {
+      const session = await insertSession({ git_url: gitUrl, title: `Match ${index}` });
+      matchingIds.push(session.session_id);
+    }
+    for (const [index, gitUrl] of [
+      'https://github.com/evil-kilo-org/cloud',
+      'https://github.com/kilo-org/cloud-extra',
+      'https://github.com/kilo-org/cloud2.git',
+      'https://github.com/kilo-org/other',
+      'https://github.com/x/kilo-org/cloud',
+    ].entries()) {
+      await insertSession({ git_url: gitUrl, title: `Miss ${index}` });
+    }
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates.map(candidate => candidate.sessionId).sort()).toEqual(matchingIds.sort());
+  });
+
+  it('matches raw and percent-encoded repository paths', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Encoded', gitUrl: 'kilo-org/山田-API' });
+    const item = await caller.items.create({ listId: list.id, title: 'Encoded task' });
+    const raw = await insertSession({
+      git_url: 'https://github.com/kilo-org/山田-API.git',
+      title: 'Raw',
+    });
+    const encoded = await insertSession({
+      git_url: 'https://github.com/kilo-org/%E5%B1%B1%E7%94%B0-API.git',
+      title: 'Encoded',
+    });
+    await insertSession({ git_url: 'https://github.com/kilo-org/API.git', title: 'Other' });
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates.map(candidate => candidate.sessionId).sort()).toEqual(
+      [raw.session_id, encoded.session_id].sort()
+    );
+  });
+
+  it('finds repository sessions older than 30 newer other-repository sessions', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const base = Date.parse('2026-01-01T00:00:00.000Z');
+    await db.insert(cli_sessions_v2).values(
+      Array.from({ length: 35 }, (_, index) => ({
+        session_id: `ses_other_${index}`,
+        kilo_user_id: USER_ID,
+        title: `Other ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        git_url: 'https://github.com/kilo-org/other.git',
+        updated_at: new Date(base + index * 1000).toISOString(),
+      }))
+    );
+    const older = await insertSession({
+      session_id: 'ses_repo_older',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      title: 'Older cloud',
+      updated_at: new Date(base - 60_000).toISOString(),
+    });
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates).toEqual([
+      {
+        sessionId: older.session_id,
+        title: 'Older cloud',
+        gitUrl: 'https://github.com/kilo-org/cloud.git',
+      },
+    ]);
+  });
+
+  it('excludes sessions linked to this to-do but keeps sessions linked elsewhere', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Current' });
+    const otherItem = await caller.items.create({ listId: list.id, title: 'Other' });
+    const linkedHere = await insertSession({
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      title: 'Here',
+    });
+    const linkedElsewhere = await insertSession({
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      title: 'Elsewhere',
+    });
+    await caller.items.linkSession({
+      id: item.id,
+      sessionId: linkedHere.session_id,
+      origin: 'linked',
+    });
+    await caller.items.linkSession({
+      id: otherItem.id,
+      sessionId: linkedElsewhere.session_id,
+      origin: 'linked',
+    });
+
+    const current = await caller.items.sessionCandidates({ id: item.id });
+    expect(current.map(candidate => candidate.sessionId)).toEqual([linkedElsewhere.session_id]);
+    const other = await caller.items.sessionCandidates({ id: otherItem.id });
+    expect(other.map(candidate => candidate.sessionId)).toEqual([linkedHere.session_id]);
+  });
+
+  it('excludes placeholders, child sessions, other tenants, and other users', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({
+      organizationId: ORGANIZATION_ID,
+      name: 'Org',
+      gitUrl: 'kilo-org/cloud',
+    });
+    const item = await caller.items.create({ listId: list.id, title: 'Org task' });
+    const repo = 'https://github.com/kilo-org/cloud.git';
+    const viable = await insertSession({
+      organization_id: ORGANIZATION_ID,
+      git_url: repo,
+      title: 'Viable',
+    });
+    const placeholder = await insertSession({
+      organization_id: ORGANIZATION_ID,
+      git_url: repo,
+      title: null,
+      status: null,
+      created_on_platform: 'unknown',
+      total_cost_microdollars: null,
+    });
+    await insertSession({
+      organization_id: ORGANIZATION_ID,
+      git_url: repo,
+      parent_session_id: viable.session_id,
+      title: 'Child',
+    });
+    await insertSession({ organization_id: null, git_url: repo, title: 'Personal' });
+    await insertSession({
+      organization_id: ORGANIZATION_ID,
+      kilo_user_id: OTHER_USER_ID,
+      git_url: repo,
+      title: 'Other user',
+    });
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates.map(candidate => candidate.sessionId)).toEqual([viable.session_id]);
+    expect(candidates.some(candidate => candidate.sessionId === placeholder.session_id)).toBe(
+      false
+    );
+  });
+
+  it('pages past prefilter near-misses and enforces the batch cap', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const base = Date.parse('2026-02-01T00:00:00.000Z');
+    const nearMisses = (offset: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        session_id: `ses_near_${offset + index}`,
+        kilo_user_id: USER_ID,
+        title: `Near ${offset + index}`,
+        created_on_platform: 'cloud-agent-web',
+        git_url: 'https://github.com/x/kilo-org/cloud',
+        updated_at: new Date(base + (offset + index) * 1000).toISOString(),
+      }));
+
+    // One full page of prefilter hits that exact verification rejects; the
+    // valid session is older and only reached on the next keyset page.
+    await db.insert(cli_sessions_v2).values(nearMisses(0, 100));
+    const valid = await insertSession({
+      session_id: 'ses_valid_older',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      title: 'Valid older',
+      updated_at: new Date(base - 60_000).toISOString(),
+    });
+    expect(await caller.items.sessionCandidates({ id: item.id })).toEqual([
+      {
+        sessionId: valid.session_id,
+        title: 'Valid older',
+        gitUrl: 'https://github.com/kilo-org/cloud.git',
+      },
+    ]);
+
+    // Five full pages exhaust the bounded loop, so a sixth-page match is unreachable.
+    await db.insert(cli_sessions_v2).values(nearMisses(100, 400));
+    expect(await caller.items.sessionCandidates({ id: item.id })).toEqual([]);
+  });
+});
+
 describe('todos deletion', () => {
   it('deletes links but keeps sessions when a to-do or list is deleted', async () => {
     const caller = callerFor();

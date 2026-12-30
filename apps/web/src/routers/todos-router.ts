@@ -1,5 +1,7 @@
 import 'server-only';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import {
   cli_sessions_v2,
   todo_item_sessions,
@@ -19,11 +21,13 @@ import {
   eq,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   max,
   min,
   ne,
+  or,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -41,6 +45,7 @@ import {
   TODO_TITLE_MAX_LENGTH,
 } from '@kilocode/app-shared/utils';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
 
@@ -518,6 +523,121 @@ async function selectOpenItemsWithList(
 }
 
 const CANDIDATES_LIMIT = 100;
+const SESSION_CANDIDATES_MAX_BATCHES = 5;
+
+type SessionCandidate = {
+  sessionId: string;
+  title: string | null;
+  gitUrl: string | null;
+};
+
+function repositoryProjectVariants(repository: string): string[] {
+  const project = formatGitUrlProject(repository).trim();
+  const variants = new Set<string>();
+  for (const value of [project, project.toLowerCase()]) {
+    if (value.length === 0) continue;
+    variants.add(value.toLowerCase());
+    variants.add(encodePercentEncodedSegments(value).toLowerCase());
+  }
+  return [...variants];
+}
+
+/**
+ * A superset SQL prefilter for sessions in the list's repository. The stored
+ * URL may be an https/ssh/scp form, end in `.git`, and percent-encode path
+ * segments, so the variant must sit at the end on a path/authority boundary.
+ * `sameGitProject` rejects any near-miss the prefilter lets through.
+ */
+function repositoryPrefilter(repository: string): SQL | undefined {
+  const variants = repositoryProjectVariants(repository);
+  if (variants.length === 0) return undefined;
+  const normalized = sql`lower(rtrim(${cli_sessions_v2.git_url}, '/'))`;
+  const conditions = variants.flatMap(variant => {
+    const escaped = escapeLikePattern(variant);
+    return [
+      sql`${normalized} = ${variant}`,
+      sql`${normalized} like ${`${escaped}.git`}`,
+      sql`${normalized} like ${`%/${escaped}`}`,
+      sql`${normalized} like ${`%/${escaped}.git`}`,
+      sql`${normalized} like ${`%:${escaped}`}`,
+      sql`${normalized} like ${`%:${escaped}.git`}`,
+    ];
+  });
+  return or(...conditions);
+}
+
+async function selectSessionCandidates(params: {
+  userId: string;
+  organizationId: string | null;
+  itemId: string;
+  repository: string | null;
+}): Promise<SessionCandidate[]> {
+  const { userId, organizationId, itemId, repository } = params;
+  const repositoryFilter = repository === null ? undefined : repositoryPrefilter(repository);
+  const candidates: SessionCandidate[] = [];
+  let cursor: { updatedAt: string; sessionId: string } | null = null;
+
+  for (let batch = 0; batch < SESSION_CANDIDATES_MAX_BATCHES; batch++) {
+    const conditions: SQL[] = [
+      eq(cli_sessions_v2.kilo_user_id, userId),
+      organizationId === null
+        ? isNull(cli_sessions_v2.organization_id)
+        : eq(cli_sessions_v2.organization_id, organizationId),
+      isNull(cli_sessions_v2.parent_session_id),
+      sql`(
+        ${isNotNull(cli_sessions_v2.title)}
+        OR ${isNotNull(cli_sessions_v2.status)}
+        OR ${cli_sessions_v2.created_on_platform} != 'unknown'
+        OR ${isNotNull(cli_sessions_v2.total_cost_microdollars)}
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${todo_item_sessions}
+        WHERE ${todo_item_sessions.session_id} = ${cli_sessions_v2.session_id}
+          AND ${todo_item_sessions.kilo_user_id} = ${cli_sessions_v2.kilo_user_id}
+          AND ${todo_item_sessions.todo_item_id} = ${itemId}
+      )`,
+    ];
+    if (repositoryFilter) conditions.push(repositoryFilter);
+    if (cursor) {
+      conditions.push(
+        sql`(
+          ${cli_sessions_v2.updated_at} < ${cursor.updatedAt}
+          OR (
+            ${cli_sessions_v2.updated_at} = ${cursor.updatedAt}
+            AND ${cli_sessions_v2.session_id} < ${cursor.sessionId}
+          )
+        )`
+      );
+    }
+
+    const rows = await db
+      .select({
+        sessionId: cli_sessions_v2.session_id,
+        title: cli_sessions_v2.title,
+        gitUrl: cli_sessions_v2.git_url,
+        updatedAt: cli_sessions_v2.updated_at,
+      })
+      .from(cli_sessions_v2)
+      .where(and(...conditions))
+      .orderBy(desc(cli_sessions_v2.updated_at), desc(cli_sessions_v2.session_id))
+      .limit(CANDIDATES_LIMIT);
+
+    for (const row of rows) {
+      if (repository !== null && (row.gitUrl === null || !sameGitProject(row.gitUrl, repository))) {
+        continue;
+      }
+      candidates.push({ sessionId: row.sessionId, title: row.title, gitUrl: row.gitUrl });
+      if (candidates.length >= CANDIDATES_LIMIT) break;
+    }
+
+    if (rows.length < CANDIDATES_LIMIT || candidates.length >= CANDIDATES_LIMIT) break;
+    const last = rows.at(-1);
+    if (!last) break;
+    cursor = { updatedAt: last.updatedAt, sessionId: last.sessionId };
+  }
+
+  return candidates;
+}
 
 async function selectOpenItemCandidates(
   userId: string,
@@ -1014,6 +1134,19 @@ const itemsRouter = createTRPCRouter({
       return row
         ? { id: row.id, title: row.title, listId: row.listId, listName: row.listName }
         : null;
+    }),
+
+  sessionCandidates: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead, mcpExcluded: true })
+    .input(z.object({ id: idSchema }))
+    .query(async ({ ctx, input }) => {
+      const { item, list } = await requireItemWithList(db, ctx, input.id);
+      return selectSessionCandidates({
+        userId: ctx.user.id,
+        organizationId: list.organization_id,
+        itemId: item.id,
+        repository: list.git_url,
+      });
     }),
 
   candidatesForSession: baseProcedure

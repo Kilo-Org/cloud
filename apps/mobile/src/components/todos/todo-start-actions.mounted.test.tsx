@@ -91,30 +91,28 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = (await importOriginal()) as typeof TanStackQuery;
   const { useEffect } = await import('react');
-  const useInfiniteQuery = (...args: unknown[]) => {
+  const useQuery = (...args: unknown[]) => {
     useEffect(() => {
       platform.observerCalls += 1;
     }, []);
-    return (actual.useInfiniteQuery as (...inner: unknown[]) => unknown)(...args);
+    return (actual.useQuery as (...inner: unknown[]) => unknown)(...args);
   };
-  return { ...actual, useInfiniteQuery: useInfiniteQuery as typeof actual.useInfiniteQuery };
+  return { ...actual, useQuery: useQuery as typeof actual.useQuery };
 });
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    cliSessionsV2: {
-      list: {
-        infiniteQueryOptions: () => ({
-          queryKey: ['stored-sessions'],
-          queryFn: () => {
-            platform.fetchCalls += 1;
-            return Promise.resolve({
-              cliSessions: [{ session_id: 'session-1', title: 'Pick me', git_url: null }],
-            });
-          },
-          initialPageParam: null,
-          getNextPageParam: () => undefined,
-          retryDelay: 0,
-        }),
+    todos: {
+      items: {
+        sessionCandidates: {
+          queryOptions: () => ({
+            queryKey: ['todo-session-candidates'],
+            queryFn: () => {
+              platform.fetchCalls += 1;
+              return Promise.resolve([{ sessionId: 'session-1', title: 'Pick me', gitUrl: null }]);
+            },
+            retryDelay: 0,
+          }),
+        },
       },
     },
   }),

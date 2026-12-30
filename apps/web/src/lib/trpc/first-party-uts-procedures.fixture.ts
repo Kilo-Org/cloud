@@ -499,6 +499,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'todos.items.forSession',
       'todos.items.get',
       'todos.items.list',
+      'todos.items.sessionCandidates',
       'todos.items.upNext',
       'todos.lists.list',
     ],

@@ -17,16 +17,20 @@ import {
   waitFor,
 } from '@/test/render-with-providers';
 
-type StoredSessionRow = {
-  session_id: string;
+type SessionCandidate = {
+  sessionId: string;
   title: string | null;
-  git_url: string | null;
+  gitUrl: string | null;
 };
 
-const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ cliSessions: StoredSessionRow[] }>>());
+const fetchCandidates = vi.hoisted(() => vi.fn<() => Promise<SessionCandidate[]>>());
 const onClose = vi.hoisted(() => vi.fn<() => void>());
 const onLink = vi.hoisted(() => vi.fn<(sessionId: string) => void>());
-const sheetWork = vi.hoisted(() => ({ observerCalls: 0, fetchCalls: 0 }));
+const sheetWork = vi.hoisted(() => ({
+  observerCalls: 0,
+  fetchCalls: 0,
+  queryOptionsCalls: [] as [unknown, unknown][],
+}));
 
 type Mounted = RenderWithProvidersResult;
 
@@ -69,29 +73,31 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = (await importOriginal()) as typeof TanStackQuery;
   const { useEffect } = await import('react');
-  const useInfiniteQuery = (...args: unknown[]) => {
+  const useQuery = (...args: unknown[]) => {
     useEffect(() => {
       sheetWork.observerCalls += 1;
     }, []);
-    return (actual.useInfiniteQuery as (...inner: unknown[]) => unknown)(...args);
+    return (actual.useQuery as (...inner: unknown[]) => unknown)(...args);
   };
-  return { ...actual, useInfiniteQuery: useInfiniteQuery as typeof actual.useInfiniteQuery };
+  return { ...actual, useQuery: useQuery as typeof actual.useQuery };
 });
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    cliSessionsV2: {
-      list: {
-        infiniteQueryOptions: () => ({
-          queryKey: ['stored-sessions'],
-          queryFn: () => {
-            sheetWork.fetchCalls += 1;
-            return fetchSessions();
+    todos: {
+      items: {
+        sessionCandidates: {
+          queryOptions: (input: unknown, options: unknown) => {
+            sheetWork.queryOptionsCalls.push([input, options]);
+            return {
+              queryKey: ['todo-session-candidates', input],
+              queryFn: () => {
+                sheetWork.fetchCalls += 1;
+                return fetchCandidates();
+              },
+              retryDelay: 0,
+            };
           },
-          // TanStack v5 refuses an infinite query without an initial page param.
-          initialPageParam: null,
-          getNextPageParam: () => undefined,
-          retryDelay: 0,
-        }),
+        },
       },
     },
   }),
@@ -130,18 +136,38 @@ function bodyText(mounted: Mounted): string {
     .join('\n');
 }
 
-function sheetElement(visible: boolean, gitUrl: string | null) {
+function sheetElement(
+  visible: boolean,
+  gitUrl: string | null,
+  linkedSessionIds: readonly string[] = []
+) {
   return createElement(TodoLinkSessionSheet, {
     visible,
-    todo: { id: 'todo-1', sessions: [] },
+    todo: {
+      id: 'todo-1',
+      sessions: linkedSessionIds.map(sessionId => ({
+        sessionId,
+        title: null,
+        status: null,
+        prUrl: null,
+        prVerified: false,
+        lastActivityAt: null,
+        origin: 'linked' as const,
+        linkedAt: '2026-01-01T00:00:00.000Z',
+      })),
+    },
     list: { organizationId: 'org-1', gitUrl },
     onLink,
     onClose,
   });
 }
 
-async function mountSheet(gitUrl: string | null = null, visible = true) {
-  const mounted = await renderWithProviders(sheetElement(visible, gitUrl));
+async function mountSheet(
+  gitUrl: string | null = null,
+  visible = true,
+  linkedSessionIds: readonly string[] = []
+) {
+  const mounted = await renderWithProviders(sheetElement(visible, gitUrl, linkedSessionIds));
   onTestFinished(mounted.unmount);
   return mounted;
 }
@@ -167,14 +193,15 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   onClose.mockReset();
   onLink.mockReset();
-  fetchSessions.mockReset();
+  fetchCandidates.mockReset();
   sheetWork.observerCalls = 0;
   sheetWork.fetchCalls = 0;
+  sheetWork.queryOptionsCalls = [];
 });
 
 describe('TodoLinkSessionSheet', () => {
   it('closes from the empty state, where no session row offers an exit', async () => {
-    fetchSessions.mockResolvedValue({ cliSessions: [] });
+    fetchCandidates.mockResolvedValue([]);
     const mounted = await mountSheet();
     await waitFor(() => bodyText(mounted).includes(i18n.t('todos.linkSession.empty')));
 
@@ -187,12 +214,10 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('closes from the candidate list and still links a picked session', async () => {
-    fetchSessions.mockResolvedValue({
-      cliSessions: [
-        { session_id: 'session-1', title: 'Refactor the parser', git_url: null },
-        { session_id: 'session-2', title: 'Fix the flake', git_url: null },
-      ],
-    });
+    fetchCandidates.mockResolvedValue([
+      { sessionId: 'session-1', title: 'Refactor the parser', gitUrl: null },
+      { sessionId: 'session-2', title: 'Fix the flake', gitUrl: null },
+    ]);
     const mounted = await mountSheet();
     await waitFor(() => bodyText(mounted).includes('Fix the flake'));
 
@@ -214,7 +239,7 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('keeps the close control while the sessions are still loading', async () => {
-    fetchSessions.mockReturnValue(new Promise(() => undefined));
+    fetchCandidates.mockReturnValue(new Promise(() => undefined));
     const mounted = await mountSheet();
     await waitFor(() => bodyText(mounted).includes(i18n.t('todos.linkSession.title')));
 
@@ -227,9 +252,9 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('mounts the query and rows only while presented and keeps them through dismissal', async () => {
-    fetchSessions.mockResolvedValue({
-      cliSessions: [{ session_id: 'session-1', title: 'Refactor the parser', git_url: null }],
-    });
+    fetchCandidates.mockResolvedValue([
+      { sessionId: 'session-1', title: 'Refactor the parser', gitUrl: null },
+    ]);
     const mounted = await mountSheet(null, false);
 
     expect(sheetWork.observerCalls).toBe(0);
@@ -267,12 +292,35 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('turns off the native drag dismissal, because the body scrolls', async () => {
-    fetchSessions.mockResolvedValue({ cliSessions: [] });
+    fetchCandidates.mockResolvedValue([]);
     const mounted = await mountSheet('kilo-org/cloud');
     await waitFor(() => closeControl(mounted) !== undefined);
 
     // An enabled drag is claimed by the native sheet over the scroll view, so
     // dragging the list back up would dismiss the sheet mid-pick.
     expect(sheetProps(mounted).dismissGestures).toBe(false);
+  });
+
+  it('asks the narrow candidate query with a fresh cache and no infinite query', async () => {
+    fetchCandidates.mockResolvedValue([]);
+    const mounted = await mountSheet('kilo-org/cloud');
+    await waitFor(() => closeControl(mounted) !== undefined);
+
+    expect(sheetWork.queryOptionsCalls.length).toBeGreaterThan(0);
+    expect(sheetWork.queryOptionsCalls).toEqual(
+      sheetWork.queryOptionsCalls.map(() => [{ id: 'todo-1' }, { staleTime: 0 }])
+    );
+    expect(sheetWork.observerCalls).toBe(1);
+  });
+
+  it('hides rows already linked to the to-do while a refetch is in flight', async () => {
+    fetchCandidates.mockResolvedValue([
+      { sessionId: 'linked-1', title: 'Already linked', gitUrl: null },
+      { sessionId: 'free-1', title: 'Still free', gitUrl: null },
+    ]);
+    const mounted = await mountSheet('kilo-org/cloud', true, ['linked-1']);
+    await waitFor(() => bodyText(mounted).includes('Still free'));
+
+    expect(bodyText(mounted)).not.toContain('Already linked');
   });
 });

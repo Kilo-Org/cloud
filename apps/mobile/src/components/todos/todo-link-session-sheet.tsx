@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { type ReactNode, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
@@ -11,9 +11,7 @@ import { SheetTitleRow } from '@/components/sheet-title-row';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
-import { buildStoredSessionsQueryOptions } from '@/lib/agent-session-queries';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
-import { todoLinkCandidates } from '@/lib/todos/todo-model';
 import { type TodoItem, type TodoList } from '@/lib/todos/todo-types';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
@@ -29,8 +27,10 @@ type TodoLinkSessionSheetProps = {
 };
 
 /**
- * Sheet for picking the session to link to a to-do. Filtering lives in
- * `todoLinkCandidates`.
+ * Sheet for picking the session to link to a to-do. The server narrows the
+ * candidates to open, linkable sessions in the list's repository and excludes
+ * links already on this to-do; the client also hides just-linked rows while a
+ * refetch is in flight.
  */
 export function TodoLinkSessionSheet({
   visible,
@@ -64,20 +64,14 @@ function TodoLinkSessionSheetContent({
   const { t } = useTranslation();
   const trpc = useTRPC();
   const bottomClearance = useDetailScreenBottomPadding();
-  const sessions = useInfiniteQuery(
-    buildStoredSessionsQueryOptions(trpc, {
-      organizationId: list.organizationId,
-    })
+  const sessions = useQuery(
+    trpc.todos.items.sessionCandidates.queryOptions({ id: todo.id }, { staleTime: 0 })
   );
 
   const candidates = useMemo(() => {
     const linkedSessionIds = new Set(todo.sessions.map(session => session.sessionId));
-    const page = sessions.data?.pages[0];
-    return todoLinkCandidates(page?.cliSessions ?? [], {
-      repository: list.gitUrl,
-      linkedSessionIds,
-    });
-  }, [list.gitUrl, sessions.data, todo.sessions]);
+    return (sessions.data ?? []).filter(candidate => !linkedSessionIds.has(candidate.sessionId));
+  }, [sessions.data, todo.sessions]);
 
   let body: ReactNode = null;
   if (sessions.isPending) {
@@ -108,12 +102,12 @@ function TodoLinkSessionSheetContent({
   } else {
     body = candidates.map(session => {
       const title =
-        namedSessionTitle(session.title, session.session_id) ?? t('agents.sessionRow.untitled');
+        namedSessionTitle(session.title, session.sessionId) ?? t('agents.sessionRow.untitled');
       return (
         <Pressable
-          key={session.session_id}
+          key={session.sessionId}
           onPress={() => {
-            onLink(session.session_id);
+            onLink(session.sessionId);
           }}
           accessibilityRole="button"
           accessibilityLabel={title}
@@ -122,9 +116,9 @@ function TodoLinkSessionSheetContent({
           <Text className="text-base text-foreground" numberOfLines={1}>
             {title}
           </Text>
-          {session.git_url ? (
+          {session.gitUrl ? (
             <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-              {formatGitUrlProject(session.git_url)}
+              {formatGitUrlProject(session.gitUrl)}
             </Text>
           ) : null}
         </Pressable>

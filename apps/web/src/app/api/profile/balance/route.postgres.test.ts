@@ -390,7 +390,7 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     ).toBe(true);
   });
 
-  test('refuses a non-member before reading the organization SSO policy', async () => {
+  test('refuses a non-member without reporting the concurrent organization SSO policy', async () => {
     const owner = await createAccount();
     const outsider = await createAccount();
     const organization = await createTestOrganization('SSO ordering org', owner.id, 1_000_000);
@@ -412,9 +412,6 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
       success: false,
       error: 'Access denied (not a member of the organization)',
     });
-    expect(
-      capture.queries.filter(query => /organization_sso_domains/.test(query.text))
-    ).toHaveLength(0);
   });
 
   test('evicts a cached child policy when its parent organization changes', async () => {

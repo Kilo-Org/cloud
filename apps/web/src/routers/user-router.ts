@@ -3682,6 +3682,8 @@ export const userRouter = createTRPCRouter({
               .select({
                 id: user_push_tokens.id,
                 updatedAt: pushRegistrationVersionSql,
+                locale: user_push_tokens.locale,
+                appVersion: user_push_tokens.app_version,
               })
               .from(user_push_tokens)
               .where(

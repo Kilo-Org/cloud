@@ -207,10 +207,14 @@ export async function ensureTemplateDatabase(originalUrl: string, flagDir: strin
       mkdirSync(flagDir, { recursive: true });
       writeFileSync(flagPath, 'ready');
     } finally {
-      await lockClient.query('SELECT pg_advisory_unlock($1)', [TEMPLATE_ADVISORY_LOCK_KEY]);
+      // Never mask a prepareTemplateDatabase error or fail a completed setup on unlock;
+      // closing lockClient also releases the session advisory lock automatically.
+      await lockClient
+        .query('SELECT pg_advisory_unlock($1)', [TEMPLATE_ADVISORY_LOCK_KEY])
+        .catch(() => undefined);
     }
   } finally {
-    await lockClient.end();
+    await lockClient.end().catch(() => undefined);
   }
 }
 

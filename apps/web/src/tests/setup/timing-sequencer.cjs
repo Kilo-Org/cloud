@@ -99,8 +99,9 @@ function shardTests(tests, { shardIndex, shardCount }) {
       const effectiveDbWeight = dbWeight * DB_SHARD_COST_MULTIPLIER;
       const totalEffectiveWeight = effectiveDbWeight + pureWeight;
       const proportional = Math.round((shardCount * effectiveDbWeight) / totalEffectiveWeight);
+      const minDbShards = Math.max(1, shardCount - pureTests.length);
       const dbShardCount = Math.max(
-        1,
+        minDbShards,
         Math.min(shardCount - 1, Math.min(dbTests.length, proportional))
       );
       const pureShardCount = shardCount - dbShardCount;

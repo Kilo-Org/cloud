@@ -2,9 +2,9 @@
 
 const fs = require('node:fs');
 
-// Explicit pragma for tests that reach Postgres indirectly through a production helper
-// without referencing test-utils or drizzle directly.
-const EXPLICIT_DB_PRAGMA_RE = /@jest-needs-db\b/;
+// Explicit leading-comment pragma for tests that reach Postgres indirectly through a
+// production helper without referencing test-utils or drizzle directly.
+const EXPLICIT_DB_PRAGMA_RE = /(?:^|\n)\s*(?:\/\/|\/\*)\s*@jest-needs-db\b/;
 
 // Path-level DB indicators: integration tests, packages/db suites, kfactory DB suites,
 // and GitHub adapter DB-backed tests.
@@ -15,8 +15,11 @@ const DB_PATH_RE =
 const DB_HELPER_RE =
   /(?:cleanupDbForTest|provisionTestPartitions|createTestUser|createTestOrg(?:anization)?|createTestApiKey|insertTestUser|tests\/test-utils|\/test-utils['"]|tests\/helpers\/(?:user|organization|ai-gateway)\.helper)/;
 
-const DRIZZLE_IMPORT_RE = /(?:from|import|require\()\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+const DRIZZLE_IMPORT_RE =
+  /(?:from|import\s*\(|import|require\()\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
 const DRIZZLE_MOCK_RE = /jest\.mock\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+const DRIZZLE_PARTIAL_MOCK_RE =
+  /requireActual[^(]*\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
 
 // Pure-content cache keyed by absolute path within one Jest process.
 const cache = new Map();
@@ -49,7 +52,8 @@ function isDbTestFile(testPath) {
   const needsDb =
     EXPLICIT_DB_PRAGMA_RE.test(source) ||
     DB_HELPER_RE.test(source) ||
-    (DRIZZLE_IMPORT_RE.test(source) && !DRIZZLE_MOCK_RE.test(source));
+    (DRIZZLE_IMPORT_RE.test(source) &&
+      (!DRIZZLE_MOCK_RE.test(source) || DRIZZLE_PARTIAL_MOCK_RE.test(source)));
 
   cache.set(normalized, needsDb);
   return needsDb;

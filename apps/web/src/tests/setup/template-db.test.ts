@@ -182,20 +182,29 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
     const dir = mkdtempSync(join(tmpdir(), 'kilo-db-detect-test-'));
     try {
       const pureFile = join(dir, 'pure.test.ts');
+      const stringPragmaFile = join(dir, 'string-pragma.test.ts');
       const mockedDrizzleFile = join(dir, 'mocked.test.ts');
+      const partialMockDrizzleFile = join(dir, 'partial-mock.test.ts');
       const directDrizzleFile = join(dir, 'direct.test.ts');
       const pragmaFile = join(dir, 'indirect.test.ts');
 
       writeFileSync(pureFile, "import { sum } from './math';\nexpect(sum(1, 2)).toBe(3);\n");
+      writeFileSync(stringPragmaFile, "const hint = 'add // @jest-needs-db';\nexport { hint };\n");
       writeFileSync(
         mockedDrizzleFile,
         "jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));\nimport { db } from '@kilocode/web-shared/lib/drizzle';\n"
+      );
+      writeFileSync(
+        partialMockDrizzleFile,
+        "jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ ...jest.requireActual('@kilocode/web-shared/lib/drizzle') }));\nimport { db } from '@kilocode/web-shared/lib/drizzle';\n"
       );
       writeFileSync(directDrizzleFile, "import { db } from '@kilocode/web-shared/lib/drizzle';\n");
       writeFileSync(pragmaFile, '// @jest-needs-db\nexport const x = 1;\n');
 
       expect(isDbTestFile(pureFile)).toBe(false);
+      expect(isDbTestFile(stringPragmaFile)).toBe(false);
       expect(isDbTestFile(mockedDrizzleFile)).toBe(false);
+      expect(isDbTestFile(partialMockDrizzleFile)).toBe(true);
       expect(isDbTestFile(directDrizzleFile)).toBe(true);
       expect(isDbTestFile(pragmaFile)).toBe(true);
       expect(isDbTestFile('/repo/apps/web/src/routers/x.integration.test.ts')).toBe(true);

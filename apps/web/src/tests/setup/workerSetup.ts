@@ -81,7 +81,7 @@ if (needsDb) {
     process.env.POSTGRES_URL = originalUrl;
 
     markSetupCompleted(workerId);
-  }, 60000);
+  }, 120000);
 } else {
   // Pure unit suites skip template migration and worker DB cloning entirely. Reset touch state
   // before the file runs so afterAll can fail loud if an unannotated suite hits real Postgres.

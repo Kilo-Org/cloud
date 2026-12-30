@@ -182,4 +182,20 @@ describe('timing-sequencer', () => {
     expect(dbShards).toBeGreaterThanOrEqual(1);
     expect(pureOnlyShards).toBeGreaterThanOrEqual(1);
   });
+
+  it('caps pureShardCount by pureTests.length so related-sharded runs avoid empty pure shards', () => {
+    const dbEntries = Array.from({ length: 10 }, (_, i) => ({
+      path: `/repo/apps/web/src/integration/db-${i}.integration.test.ts`,
+    }));
+    const pureEntries = [
+      { path: '/repo/apps/web/src/lib/pure-0.test.ts' },
+      { path: '/repo/apps/web/src/lib/pure-1.test.ts' },
+    ];
+    const all = [...dbEntries, ...pureEntries];
+    for (let shardIndex = 1; shardIndex <= 10; shardIndex++) {
+      expect(
+        sequencerModule.shardTests(all, { shardIndex, shardCount: 10 }).length
+      ).toBeGreaterThan(0);
+    }
+  });
 });

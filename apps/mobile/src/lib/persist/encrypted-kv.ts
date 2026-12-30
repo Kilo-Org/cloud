@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one encrypted store: the key, the open recovery, and every kv query share one module-level open */
 import * as Sentry from '@sentry/react-native';
-import { and, asc, eq, gte, inArray, like, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 // The `drizzle-orm/expo-sqlite` barrel also pulls in `useLiveQuery`, which
 // imports expo-sqlite for change listeners this store never uses; the driver
 // subpath is the same `drizzle()` without that.
@@ -992,12 +992,27 @@ export async function clearScope(scope: string): Promise<void> {
   db.delete(kv).where(eq(kv.scope, scope)).run();
 }
 
-/** Removes every entry whose scope starts with `prefix` (SQL `LIKE prefix || '%'`). */
+/**
+ * Removes every entry whose scope starts with `prefix`.
+ *
+ * Uses a primary-key range predicate on `(scope, k)` so the delete is a single
+ * indexed range statement against `sqlite_autoindex_kv_1` and `%`, `_`, and
+ * other characters in `prefix` are matched literally instead of as SQL `LIKE`
+ * wildcards. `prefix` is a scope prefix, so reject lone surrogates before
+ * touching the database, matching {@link removeKeyPrefix}.
+ */
 export async function clearScopePrefix(prefix: string): Promise<void> {
   validateScope(prefix);
+  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
+  // which sorts after the bound derived from the surrogate range and makes
+  // the range match the wrong scopes. Reject it before touching the database.
+  if (!isWellFormedUtf16(prefix)) {
+    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
+  }
+  const upperBound = keyPrefixUpperBound(prefix);
   const db = await openDatabase();
   db.delete(kv)
-    .where(like(kv.scope, sql`${prefix} || '%'`))
+    .where(and(gte(kv.scope, prefix), upperBound === null ? undefined : lt(kv.scope, upperBound)))
     .run();
 }
 

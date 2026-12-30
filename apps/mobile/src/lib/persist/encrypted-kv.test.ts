@@ -1717,7 +1717,7 @@ describe('kv behavior', () => {
     await expect(getItem('cache:u2:1', 'a')).resolves.toBe('y');
   });
 
-  it('clearScopePrefix removes every scope starting with the prefix (LIKE semantics)', async () => {
+  it('clearScopePrefix removes every scope starting with the prefix', async () => {
     await setItem('cache:u1:1', 'a', 'x');
     await setItem('cache:u12:1', 'a', 'y');
     await setItem('draft:u1', 'b', 'z');
@@ -1758,6 +1758,86 @@ describe('kv behavior', () => {
     await clearScopePrefix('cache:u1:1');
     await expect(getItem('cache:u1:1', 'a')).resolves.toBeNull();
     await expect(getItem('cache:u12:1', 'a')).resolves.toBe('y');
+  });
+
+  it('clearScopePrefix deletes in one statement over an indexed primary-key range', async () => {
+    await setItem('cache:u1:1', 'a', 'x');
+    await setItem('cache:u1:2', 'a', 'y');
+    await setItem('cache:u12:1', 'a', 'keep');
+    await setItem('draft:u1', 'a', 'keep');
+    sqlLog.length = 0;
+
+    await clearScopePrefix('cache:u1:');
+
+    expect(sqlLog).toHaveLength(1);
+    expect(sqlLog[0]).toMatch(/^delete from "kv"/i);
+    const plan = currentHandle()
+      .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+      .all('cache:u1:', 'cache:u1;')
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(plan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+    expect(plan.some(line => /\bSCAN\s+kv\b/i.test(line))).toBe(false);
+    await expect(getItem('cache:u12:1', 'a')).resolves.toBe('keep');
+    await expect(getItem('draft:u1', 'a')).resolves.toBe('keep');
+  });
+
+  it('clearScopePrefix matches SQL wildcard characters literally', async () => {
+    await setItem('a%:one', 'k', 'x');
+    await setItem('ax:one', 'k', 'keep');
+    await setItem('a_:one', 'k', 'y');
+    await setItem('ay:one', 'k', 'keep');
+
+    await clearScopePrefix('a%:');
+    await expect(getItem('a%:one', 'k')).resolves.toBeNull();
+    await expect(getItem('ax:one', 'k')).resolves.toBe('keep');
+
+    await clearScopePrefix('a_:');
+    await expect(getItem('a_:one', 'k')).resolves.toBeNull();
+    await expect(getItem('ay:one', 'k')).resolves.toBe('keep');
+  });
+
+  it('clearScopePrefix is case-sensitive under BINARY collation', async () => {
+    await setItem('cache:u1', 'a', 'x');
+    await setItem('Cache:u1', 'a', 'keep');
+    await clearScopePrefix('cache:u1');
+    await expect(getItem('cache:u1', 'a')).resolves.toBeNull();
+    await expect(getItem('Cache:u1', 'a')).resolves.toBe('keep');
+  });
+
+  it('clearScopePrefix handles Unicode boundaries and the maximum code point', async () => {
+    await setItem('\u{D7FF}a', 'k', 'x');
+    await setItem('\u{E000}a', 'k', 'keep');
+    await setItem('\u{10FFFF}a', 'k', 'y');
+    await setItem('\u{10FFFF}', 'k', 'z');
+    await setItem('\u{FFFD}', 'k', 'keep');
+    await setItem('\u{1F600}a', 'k', 'keep');
+
+    await clearScopePrefix('\u{D7FF}');
+    await expect(getItem('\u{D7FF}a', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{E000}a', 'k')).resolves.toBe('keep');
+
+    sqlLog.length = 0;
+    await clearScopePrefix('\u{10FFFF}');
+    expect(sqlLog).toHaveLength(1);
+    const plan = currentHandle()
+      .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+      .all('\u{10FFFF}')
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(plan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+    expect(plan.some(line => /\bSCAN\s+kv\b/i.test(line))).toBe(false);
+    await expect(getItem('\u{10FFFF}a', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{10FFFF}', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{FFFD}', 'k')).resolves.toBe('keep');
+    await expect(getItem('\u{1F600}a', 'k')).resolves.toBe('keep');
+  });
+
+  it('clearScopePrefix rejects lone surrogates before opening the database', async () => {
+    await expect(clearScopePrefix('\uD800')).rejects.toThrow(
+      new TypeError('encrypted-kv: prefix must be well-formed UTF-16')
+    );
+    await expect(clearScopePrefix('\uDC00')).rejects.toBeInstanceOf(TypeError);
+    await expect(clearScopePrefix('a\uD83D')).rejects.toBeInstanceOf(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
   });
 
   it('removeKeyPrefix removes every key with the prefix in one statement and isolates scopes', async () => {

@@ -2370,9 +2370,16 @@ describe('ReviewDetailScreen transcript attempt picker', () => {
       attemptId: ATTEMPT_TWO,
       includeStreamInfo: true,
     });
-    expect(
-      buttons.rendered.some(button => button.accessibilityLabel?.startsWith('Attempt 2'))
-    ).toBe(true);
+    const pickerButton = buttons.rendered.find(button =>
+      button.accessibilityLabel?.startsWith('Attempt 2')
+    );
+    expect(pickerButton).toBeDefined();
+    const pickerLabel = (
+      Array.isArray(pickerButton?.children) ? pickerButton.children[0] : pickerButton?.children
+    ) as { props?: { className?: string; numberOfLines?: number } } | undefined;
+    expect(pickerLabel?.props?.numberOfLines).toBe(1);
+    expect(String(pickerLabel?.props?.className)).toContain('min-w-0');
+    expect(String(pickerLabel?.props?.className)).toContain('shrink');
     expect(menuSheets.rendered.at(-1)?.options).toEqual([
       expect.objectContaining({
         label: 'Attempt 1 · Completed · session-001',

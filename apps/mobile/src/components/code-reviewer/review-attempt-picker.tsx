@@ -57,7 +57,9 @@ export function ReviewAttemptPicker({
           setOpen(true);
         }}
       >
-        <Text numberOfLines={1}>{selectedLabel}</Text>
+        <Text className="min-w-0 shrink" numberOfLines={1}>
+          {selectedLabel}
+        </Text>
         <ChevronDown size={14} color={colors.mutedForeground} />
       </Button>
       <MenuSheet

@@ -6,11 +6,13 @@ import type { useModelDrafts as UseModelDrafts } from './use-model-drafts';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-type TestConfig = { model: string; threshold: number };
-type TestDraft = { threshold: string };
+type TestConfig = { model: string; threshold: number; label?: string };
+type TestDraft = { threshold: string; label?: string };
 
 function toDraft(config: TestConfig): TestDraft {
-  return { threshold: String(config.threshold) };
+  return config.label === undefined
+    ? { threshold: String(config.threshold) }
+    : { threshold: String(config.threshold), label: config.label };
 }
 
 function createDefaultDraft(): TestDraft {
@@ -191,6 +193,36 @@ describe('useModelDrafts', () => {
     act(() => hook.current().addDraft('model-b'));
     expect(hook.current().drafts['model-b']).toEqual({ threshold: '100' });
     expect(hook.current().isDirty('model-b')).toBe(false);
+  });
+
+  it('uses the latest clean draft when a stale updateDraft callback runs after a refetch', () => {
+    const hook = mountHook([{ model: 'model-a', threshold: 100, label: 'old' }]);
+    const staleUpdateDraft = hook.current().updateDraft;
+
+    hook.setConfigs([{ model: 'model-a', threshold: 100, label: 'new' }]);
+
+    act(() => staleUpdateDraft('model-a', { threshold: '999' }));
+
+    expect(hook.current().drafts['model-a']).toEqual({ threshold: '999', label: 'new' });
+    expect(hook.current().isDirty('model-a')).toBe(true);
+  });
+
+  it('treats model ids matching Object.prototype keys as ordinary own keys', () => {
+    const hook = mountHook([
+      { model: 'constructor', threshold: 100 },
+      { model: '__proto__', threshold: 200 },
+    ]);
+
+    expect(hook.current().isDirty('constructor')).toBe(false);
+    expect(hook.current().isDirty('__proto__')).toBe(false);
+    expect(Object.hasOwn(hook.current().drafts, 'constructor')).toBe(true);
+    expect(Object.hasOwn(hook.current().drafts, '__proto__')).toBe(true);
+    expect(hook.current().drafts['constructor']).toEqual({ threshold: '100' });
+    expect(hook.current().drafts['__proto__']).toEqual({ threshold: '200' });
+
+    act(() => hook.current().updateDraft('constructor', { threshold: '999' }));
+    expect(hook.current().isDirty('constructor')).toBe(true);
+    expect(hook.current().drafts['constructor']).toEqual({ threshold: '999' });
   });
 
   it('keeps pending added drafts across unrelated refetches and replaces them when configs arrive', () => {

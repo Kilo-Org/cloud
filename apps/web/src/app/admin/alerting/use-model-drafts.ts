@@ -12,12 +12,29 @@ type UseModelDraftsParams<TConfig extends ModelConfig, TDraft> = {
   createDefaultDraft: (modelId: string) => TDraft;
 };
 
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function setOwn<T>(record: Record<string, T>, key: string, value: T) {
+  if (key === '__proto__') {
+    Object.defineProperty(record, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    record[key] = value;
+  }
+}
+
 function withoutKeys<T>(drafts: Record<string, T>, keys: string[] | Set<string>) {
   let changed = false;
   const next: Record<string, T> = {};
   for (const [key, value] of Object.entries(drafts)) {
     if (keys instanceof Set ? !keys.has(key) : !keys.includes(key)) {
-      next[key] = value;
+      setOwn(next, key, value);
     } else {
       changed = true;
     }
@@ -33,6 +50,7 @@ export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
   const [dirtyDrafts, setDirtyDrafts] = useState<Record<string, TDraft>>({});
   const [addedDrafts, setAddedDrafts] = useState<Record<string, TDraft>>({});
   const previousConfigModels = useRef<Set<string> | null>(null);
+  const draftsRef = useRef<Record<string, TDraft>>({});
 
   const configModels = useMemo(
     () => (configs ? new Set(configs.map(config => config.model)) : null),
@@ -60,34 +78,38 @@ export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
     const next: Record<string, TDraft> = {};
     if (configs) {
       for (const config of configs) {
-        next[config.model] = dirtyDrafts[config.model] ?? toDraft(config);
+        setOwn(next, config.model, getOwn(dirtyDrafts, config.model) ?? toDraft(config));
       }
     }
     for (const [modelId, draft] of Object.entries(addedDrafts)) {
       if (configModels?.has(modelId)) continue;
-      next[modelId] = dirtyDrafts[modelId] ?? draft;
+      setOwn(next, modelId, getOwn(dirtyDrafts, modelId) ?? draft);
     }
     return next;
   }, [configs, configModels, dirtyDrafts, addedDrafts, toDraft]);
 
-  const isDirty = useCallback((modelId: string) => modelId in dirtyDrafts, [dirtyDrafts]);
+  useEffect(() => {
+    draftsRef.current = drafts;
+  }, [drafts]);
 
-  const updateDraft = useCallback(
-    (modelId: string, partial: Partial<TDraft>) => {
-      setDirtyDrafts(prev => {
-        const existing = prev[modelId] ?? drafts[modelId];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          [modelId]: {
-            ...existing,
-            ...partial,
-          },
-        };
-      });
-    },
-    [drafts]
+  const isDirty = useCallback(
+    (modelId: string) => Object.hasOwn(dirtyDrafts, modelId),
+    [dirtyDrafts]
   );
+
+  const updateDraft = useCallback((modelId: string, partial: Partial<TDraft>) => {
+    setDirtyDrafts(prev => {
+      const existing = getOwn(prev, modelId) ?? getOwn(draftsRef.current, modelId);
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [modelId]: {
+          ...existing,
+          ...partial,
+        },
+      };
+    });
+  }, []);
 
   const addDraft = useCallback(
     (modelId: string) => {

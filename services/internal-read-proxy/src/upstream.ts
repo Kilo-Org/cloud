@@ -35,32 +35,6 @@ function escapeRegExpLiteral(literal: string): string {
 export type { InternalReadProxySecretName };
 
 /**
- * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
- * value (no binding, ungranted, unpublished, or empty): the route answers `not_configured`.
- * Transport and policy failures throw, so the caller answers `unavailable` instead.
- */
-async function readProxySecret(
-  env: Env,
-  name: InternalReadProxySecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string | null> {
-  if (env.STS === undefined) return null;
-  try {
-    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-    const value = await secrets.get(name, ctx);
-    return value === '' ? null : value;
-  } catch (error) {
-    if (
-      error instanceof SecretUnavailableError &&
-      (error.reason === 'missing' || error.reason === 'not_granted')
-    ) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-/**
  * Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned.
  * `invalid` names keys that ARE present but malformed: callers must fail closed
  * (`unavailable`), never treat them as simply unprovisioned.
@@ -193,17 +167,9 @@ export async function readRequiredProxySecret(
   env: Env,
   name: InternalReadProxySecretName,
   ctx?: SecretsExecutionContext
-): Promise<{ ok: true; value: string } | { ok: false; refusal: InternalReadProxyServiceError }> {
-  let value: string | null;
-  try {
-    value = await readProxySecret(env, name, ctx);
-  } catch (error) {
-    logSecretBundleReadFailed([name], error);
-    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
-  }
-  return value === null
-    ? { ok: false, refusal: { status: 'not_configured' } }
-    : { ok: true, value };
+): Promise<RequiredProxySecretResult> {
+  const result = (await readRequiredProxySecrets(env, [name], ctx))[0];
+  return result ?? { ok: false, refusal: { status: 'not_configured' } };
 }
 
 export type RequiredProxySecretResult =

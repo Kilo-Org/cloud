@@ -22,6 +22,7 @@ const OPENING_FENCE = /^(`{3,}|~{3,})(.*)$/;
 /** The same run of fence characters alone on a line, indented by up to three spaces. */
 const CLOSING_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const WHITESPACE = /\s/;
+const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029']);
 
 function openingFence(line: string): OpeningFence | null {
   const [, fence = '', info = ''] = OPENING_FENCE.exec(line) ?? [];
@@ -51,12 +52,76 @@ function languageOf(info: string): string | null {
   return token.length === 0 ? null : token;
 }
 
+type TextChunkNode = {
+  readonly text: string;
+  readonly previous: TextChunkNode | null;
+};
+
+/** An immutable, append-only string built from chunks without copying its prefix. */
+type TextChunks = {
+  readonly head: TextChunkNode | null;
+  readonly length: number;
+};
+
+const EMPTY_TEXT: TextChunks = { head: null, length: 0 };
+
+function appendText(chunks: TextChunks, text: string): TextChunks {
+  if (text.length === 0) {
+    return chunks;
+  }
+  return {
+    head: { text, previous: chunks.head },
+    length: chunks.length + text.length,
+  };
+}
+
+function collectTextPieces(chunks: TextChunks, pieces: string[]): void {
+  const reversed: string[] = [];
+  for (let node = chunks.head; node !== null; node = node.previous) {
+    reversed.push(node.text);
+  }
+  for (let index = reversed.length - 1; index >= 0; index -= 1) {
+    const piece = reversed[index];
+    if (piece !== undefined && piece.length > 0) {
+      pieces.push(piece);
+    }
+  }
+}
+
+/** Joins chunks in order, copying only when it produces the result. */
+function joinTextChunks(chunks: TextChunks): string {
+  const pieces: string[] = [];
+  collectTextPieces(chunks, pieces);
+  return pieces.join('');
+}
+
+/** Joins two chunked texts around an optional literal separator. */
+function joinTwoTextChunks(first: TextChunks, second: TextChunks, separator?: string): string {
+  const pieces: string[] = [];
+  collectTextPieces(first, pieces);
+  if (separator !== undefined && separator.length > 0) {
+    pieces.push(separator);
+  }
+  collectTextPieces(second, pieces);
+  return pieces.join('');
+}
+
+/** Joins a chunked text and a trailing literal substring when a line completes. */
+function joinTextChunksAndLiteral(chunks: TextChunks, literal: string): string {
+  const pieces: string[] = [];
+  collectTextPieces(chunks, pieces);
+  if (literal.length > 0) {
+    pieces.push(literal);
+  }
+  return pieces.join('');
+}
+
 /** The scanner state committed through the last newline of a previous value. */
 type FenceOpenState = {
   fenceChar: string;
   fenceLength: number;
   language: string | null;
-  code: string;
+  code: TextChunks;
   hasLines: boolean;
 };
 
@@ -67,15 +132,17 @@ type RunNode = {
 
 type FenceScannerState = {
   runs: RunNode | null;
-  text: string;
+  runsFlat: readonly MarkdownRun[] | null;
+  text: TextChunks;
   openFence: FenceOpenState | null;
 };
 
 /**
- * A fixed-size continuity fingerprint for the append boundary. Short values
- * keep their exact text; long values keep a few fixed-size windows spanning the
- * head, the middle, the stable prefix tail and the end of the value. Checking
- * it never reads the whole previous value.
+ * A fixed-size guard for the append boundary. Short values keep their exact
+ * text; long values keep a few fixed-size windows spanning the head, the
+ * middle, the stable prefix tail and the end of the value. Checking it never
+ * reads the whole previous value, so it rejects obvious replacements cheaply
+ * while the caller's append contract guarantees the rest of the prefix.
  */
 type PrefixWindow = { offset: number; text: string };
 type PrefixFingerprint =
@@ -95,7 +162,7 @@ type OpeningScan = {
   fenceChar: string;
   fenceCount: number;
   tokenPhase: 'leading' | 'token' | 'done';
-  token: string;
+  token: TextChunks;
 };
 
 /** The trailing partial line's closing-fence classification. */
@@ -111,9 +178,9 @@ type LineScan = OpeningScan | ClosingScan;
 
 type TrailingLine = {
   /** Exact partial line text, including any trailing `\r`. */
-  raw: string;
+  raw: TextChunks;
   /** `raw` with a single trailing `\r` removed, as `applyLine` sees it. */
-  body: string;
+  body: TextChunks;
   hadCr: boolean;
   /** Null once the line can no longer be an opening or closing fence line. */
   scan: LineScan | null;
@@ -146,12 +213,13 @@ type MarkdownFencesIncrementalResult = MarkdownRun[] & {
 };
 
 function emptyScannerState(): FenceScannerState {
-  return { runs: null, text: '', openFence: null };
+  return { runs: null, runsFlat: null, text: EMPTY_TEXT, openFence: null };
 }
 
 function cloneScannerState(state: FenceScannerState): FenceScannerState {
   return {
     runs: state.runs,
+    runsFlat: state.runsFlat,
     text: state.text,
     openFence: state.openFence === null ? null : { ...state.openFence },
   };
@@ -160,6 +228,7 @@ function cloneScannerState(state: FenceScannerState): FenceScannerState {
 function commitRuns(state: FenceScannerState, added: MarkdownRun[]): FenceScannerState {
   if (added.length > 0) {
     state.runs = { runs: added, previous: state.runs };
+    state.runsFlat = null;
   }
   return state;
 }
@@ -168,8 +237,8 @@ function pushText(state: FenceScannerState, added: MarkdownRun[]): void {
   if (state.text.length === 0) {
     return;
   }
-  added.push({ type: 'text', raw: state.text });
-  state.text = '';
+  added.push({ type: 'text', raw: joinTextChunks(state.text) });
+  state.text = EMPTY_TEXT;
 }
 
 /** Processes one source line, with `lineText` already stripped of a trailing `\r`. */
@@ -180,13 +249,16 @@ function applyLine(state: FenceScannerState, added: MarkdownRun[], rawLine: stri
     if (closesFence(lineText, open.fenceChar, open.fenceLength)) {
       added.push({
         type: 'code',
-        code: open.code,
+        code: joinTextChunks(open.code),
         language: open.language,
         closed: true,
       });
       state.openFence = null;
     } else {
-      open.code = open.hasLines ? `${open.code}\n${lineText}` : lineText;
+      if (open.hasLines) {
+        open.code = appendText(open.code, '\n');
+      }
+      open.code = appendText(open.code, lineText);
       open.hasLines = true;
     }
     return;
@@ -199,13 +271,13 @@ function applyLine(state: FenceScannerState, added: MarkdownRun[], rawLine: stri
       fenceChar: opening.fenceChar,
       fenceLength: opening.fenceLength,
       language: languageOf(opening.info),
-      code: '',
+      code: EMPTY_TEXT,
       hasLines: false,
     };
     return;
   }
 
-  state.text += rawLine;
+  state.text = appendText(state.text, rawLine);
 }
 
 function isWhitespace(character: string): boolean {
@@ -228,7 +300,7 @@ function initialLineScan(openFence: FenceOpenState | null): LineScan {
     fenceChar: '',
     fenceCount: 0,
     tokenPhase: 'leading',
-    token: '',
+    token: EMPTY_TEXT,
   };
 }
 
@@ -268,19 +340,24 @@ function feedClosingScan(scan: ClosingScan, character: string): ClosingScan | nu
 }
 
 function feedOpeningInfo(scan: OpeningScan, character: string): OpeningScan | null {
+  // The completed-line regex uses `.`, so a line terminator ends the possible
+  // match and leaves the line as text; mirror that for the trailing line.
+  if (LINE_TERMINATORS.has(character)) {
+    return null;
+  }
   if (scan.fenceChar === '`' && character === '`') {
     return null;
   }
   if (scan.tokenPhase === 'leading') {
     if (!isWhitespace(character)) {
       scan.tokenPhase = 'token';
-      scan.token = character;
+      scan.token = appendText(EMPTY_TEXT, character);
     }
   } else if (scan.tokenPhase === 'token') {
     if (isWhitespace(character)) {
       scan.tokenPhase = 'done';
     } else {
-      scan.token += character;
+      scan.token = appendText(scan.token, character);
     }
   }
   return scan;
@@ -331,8 +408,8 @@ function advanceTrailing(
   const hadCr = chunk.endsWith('\r');
   const chunkBody = hadCr ? chunk.slice(0, -1) : chunk;
   const oldHadCr = previous?.hadCr ?? false;
-  const oldRaw = previous?.raw ?? '';
-  const oldBody = previous?.body ?? '';
+  const oldRaw = previous?.raw ?? EMPTY_TEXT;
+  let body = previous?.body ?? EMPTY_TEXT;
   let scan: LineScan | null = null;
   if (previous === null) {
     scan = initialLineScan(openFence);
@@ -351,10 +428,12 @@ function advanceTrailing(
     }
   }
 
-  const baseBody = oldHadCr ? `${oldBody}\r` : oldBody;
-  const body = chunkBody.length === 0 ? baseBody : baseBody + chunkBody;
+  if (oldHadCr) {
+    body = appendText(body, '\r');
+  }
+  body = appendText(body, chunkBody);
   return {
-    raw: oldRaw + chunk,
+    raw: appendText(oldRaw, chunk),
     body,
     hadCr,
     scan,
@@ -377,7 +456,7 @@ function trailingOpening(scan: LineScan | null): { language: string | null } | u
   if (scan.phase === 'fence') {
     return scan.fenceCount >= 3 ? { language: null } : undefined;
   }
-  return { language: scan.tokenPhase === 'leading' ? null : scan.token };
+  return { language: scan.tokenPhase === 'leading' ? null : joinTextChunks(scan.token) };
 }
 
 function lineTextOfCompletedLine(rawLine: string): string {
@@ -420,7 +499,9 @@ function scanAppend(raw: string, previous: MarkdownFencesSnapshot): ScannedFence
   const state = cloneScannerState(previous.state);
   const added: MarkdownRun[] = [];
   const firstLineRaw =
-    (previous.trailing === null ? '' : previous.trailing.raw) + suffix.slice(0, firstNewline + 1);
+    previous.trailing === null
+      ? suffix.slice(0, firstNewline + 1)
+      : joinTextChunksAndLiteral(previous.trailing.raw, suffix.slice(0, firstNewline + 1));
   applyLine(state, added, firstLineRaw);
   let cursor = firstNewline + 1;
 
@@ -459,6 +540,9 @@ function createPrefixFingerprint(raw: string, stableLength: number): PrefixFinge
 }
 
 function matchesPrefix(raw: string, previous: MarkdownFencesSnapshot): boolean {
+  // This is a bounded rejection guard, not a proof that a long value extends
+  // the previous one; `splitMarkdownFencesIncremental` documents that append
+  // contract for callers.
   if (
     raw.length < previous.raw.length ||
     previous.stableLength > previous.raw.length ||
@@ -486,7 +570,10 @@ function matchesPrefix(raw: string, previous: MarkdownFencesSnapshot): boolean {
   return true;
 }
 
-function materializeRuns(state: FenceScannerState, trailing: TrailingLine | null): MarkdownRun[] {
+function flattenRuns(state: FenceScannerState): readonly MarkdownRun[] {
+  if (state.runsFlat !== null) {
+    return state.runsFlat;
+  }
   const chunks: RunNode[] = [];
   for (let node = state.runs; node !== null; node = node.previous) {
     chunks.push(node);
@@ -500,16 +587,23 @@ function materializeRuns(state: FenceScannerState, trailing: TrailingLine | null
       }
     }
   }
+  state.runsFlat = runs;
+  return runs;
+}
+
+function materializeRuns(state: FenceScannerState, trailing: TrailingLine | null): MarkdownRun[] {
+  const committed = flattenRuns(state);
+  const runs: MarkdownRun[] = committed.length === 0 ? [] : [...committed];
   if (trailing === null) {
     if (state.openFence !== null) {
       runs.push({
         type: 'code',
-        code: state.openFence.code,
+        code: joinTextChunks(state.openFence.code),
         language: state.openFence.language,
         closed: false,
       });
     } else if (state.text.length > 0) {
-      runs.push({ type: 'text', raw: state.text });
+      runs.push({ type: 'text', raw: joinTextChunks(state.text) });
     }
     return runs;
   }
@@ -519,14 +613,16 @@ function materializeRuns(state: FenceScannerState, trailing: TrailingLine | null
     if (trailingClosesFence(trailing.scan, open)) {
       runs.push({
         type: 'code',
-        code: open.code,
+        code: joinTextChunks(open.code),
         language: open.language,
         closed: true,
       });
     } else {
       runs.push({
         type: 'code',
-        code: open.hasLines ? `${open.code}\n${trailing.body}` : trailing.body,
+        code: open.hasLines
+          ? joinTwoTextChunks(open.code, trailing.body, '\n')
+          : joinTextChunks(trailing.body),
         language: open.language,
         closed: false,
       });
@@ -536,14 +632,14 @@ function materializeRuns(state: FenceScannerState, trailing: TrailingLine | null
 
   const opening = trailingOpening(trailing.scan);
   if (opening === undefined) {
-    const raw = state.text + trailing.raw;
+    const raw = joinTwoTextChunks(state.text, trailing.raw);
     if (raw.length > 0) {
       runs.push({ type: 'text', raw });
     }
     return runs;
   }
   if (state.text.length > 0) {
-    runs.push({ type: 'text', raw: state.text });
+    runs.push({ type: 'text', raw: joinTextChunks(state.text) });
   }
   runs.push({ type: 'code', code: '', language: opening.language, closed: false });
   return runs;
@@ -586,8 +682,17 @@ export function splitMarkdownFences(raw: string): MarkdownRun[] {
  * The streaming form of `splitMarkdownFences`: when `raw` extends the previous
  * snapshot's value, only the text from the previous newline boundary is
  * scanned, and the completed runs and open-fence state are reused. The output
- * is byte-for-byte identical to `splitMarkdownFences(raw)`; a non-append
- * replacement starts over from an empty state.
+ * is byte-for-byte identical to `splitMarkdownFences(raw)`.
+ *
+ * Append contract: callers must pass `previous` only when `raw` extends
+ * `previous.raw` byte for byte (`raw.startsWith(previous.raw)`). When that
+ * precondition holds the result is identical to `splitMarkdownFences(raw)`.
+ * Short values, same-length edits and changes inside the sampled continuity
+ * windows restart from an empty state as a best-effort guard, but detecting an
+ * arbitrary mid-prefix edit of a long value would require reading the whole
+ * previous value on every publish. A caller that may observe a replacement must
+ * verify the prefix itself (or call `splitMarkdownFences`) instead of passing a
+ * stale snapshot; behavior for an undetected mid-prefix edit is unspecified.
  */
 export function splitMarkdownFencesIncremental(
   raw: string,

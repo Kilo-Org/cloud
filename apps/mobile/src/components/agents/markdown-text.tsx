@@ -480,9 +480,16 @@ const MarkdownRun = memo(function MarkdownRun({
 }: Readonly<MarkdownRunProps>) {
   // The snapshot is committed in an effect so a render React discards never
   // installs state from a raw value that was never shown. A streaming append
-  // scans only from the previous newline boundary; a replacement starts over.
+  // scans only from the previous newline boundary; a replacement starts over
+  // with an undefined snapshot after this exact prefix check.
   const snapshotRef = useRef<MarkdownFencesSnapshot | undefined>(undefined);
-  const fences = useMemo(() => splitMarkdownFencesIncremental(raw, snapshotRef.current), [raw]);
+  const fences = useMemo(() => {
+    const previous = snapshotRef.current;
+    return splitMarkdownFencesIncremental(
+      raw,
+      previous !== undefined && raw.startsWith(previous.raw) ? previous : undefined
+    );
+  }, [raw]);
   useEffect(() => {
     snapshotRef.current = fences.snapshot;
   }, [fences]);

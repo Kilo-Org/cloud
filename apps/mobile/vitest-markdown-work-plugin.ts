@@ -2,7 +2,10 @@
 import { parseSync } from 'oxc-parser';
 import { type Plugin } from 'vitest/config';
 
-const TARGET_PATH = '/src/components/agents/markdown-rtl-list-items.ts';
+const TARGET_PATHS = [
+  '/src/components/agents/markdown-rtl-list-items.ts',
+  '/src/components/agents/markdown-fences.ts',
+];
 const CONCAT_HELPER = '__countMarkdownWorkConcat';
 const CONCAT_HOOK_KEY = 'kilo.markdownWorkConcat';
 
@@ -157,11 +160,12 @@ function rewrite(node: AstNode, source: string, parent?: AstNode): string {
 }
 
 /**
- * Instruments string concatenation in the RTL list rewriter for the deterministic
- * work counter. V8 builds ropes on `+` while Hermes copies both operands, so a
- * test that only observes prototype methods cannot see a quadratic concatenation
- * append. The transform runs after Vite has stripped TypeScript types and wraps
- * only `+`, `+=` and template literals in a small runtime helper.
+ * Instruments string concatenation in the RTL list rewriter and markdown fence
+ * splitter for the deterministic work counter. V8 builds ropes on `+` while
+ * Hermes copies both operands, so a test that only observes prototype methods
+ * cannot see a quadratic concatenation append. The transform runs after Vite has
+ * stripped TypeScript types and wraps only `+`, `+=` and template literals in a
+ * small runtime helper.
  */
 export function countMarkdownWorkPlugin(): Plugin {
   return {
@@ -169,7 +173,7 @@ export function countMarkdownWorkPlugin(): Plugin {
     enforce: 'post',
     transform(code, id) {
       const path = id.split('?')[0] ?? id;
-      if (!path.endsWith(TARGET_PATH)) {
+      if (!TARGET_PATHS.some(target => path.endsWith(target))) {
         return null;
       }
       const { program } = parseSync(path, code);

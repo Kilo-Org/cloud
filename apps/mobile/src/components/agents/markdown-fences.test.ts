@@ -224,9 +224,7 @@ describe('splitMarkdownFencesIncremental', () => {
     expect(opening.runs).toEqual(splitMarkdownFences('```\r'));
     const openingExtended = splitMarkdownFencesIncremental('```\rts', opening.snapshot);
     expect(openingExtended.runs).toEqual(splitMarkdownFences('```\rts'));
-    expect(openingExtended.runs).toEqual([
-      { type: 'code', code: '', language: 'ts', closed: false },
-    ]);
+    expect(openingExtended.runs).toEqual([{ type: 'text', raw: '```\rts' }]);
 
     const closing = splitMarkdownFencesIncremental('```\nx\n```\r');
     expect(closing.runs).toEqual(splitMarkdownFences('```\nx\n```\r'));
@@ -307,33 +305,37 @@ describe('splitMarkdownFencesIncremental', () => {
     expect(inspectedCharacters).toBeLessThan(steps * 200);
   });
 
-  it('materializes committed runs without copying the run array per publish', () => {
+  it('appends committed run nodes instead of copying the run list per publish', () => {
     let value = '```ts\nx\n```\n';
     let previous = splitMarkdownFencesIncremental(value).snapshot;
-    const originalSlice = Reflect.get(Array.prototype, 'slice') as (
-      this: readonly unknown[],
-      start?: number,
-      end?: number
-    ) => readonly unknown[];
-    let elementsCopied = 0;
-    const spy = vi.spyOn(Array.prototype, 'slice').mockImplementation(function countedSlice(
-      this: readonly unknown[],
-      start?: number,
-      end?: number
-    ): readonly unknown[] {
-      elementsCopied += this.length;
-      return originalSlice.call(this, start, end);
-    } as never);
-    try {
-      for (let index = 0; index < 100; index += 1) {
-        value += '```ts\nx\n```\n';
-        previous = splitMarkdownFencesIncremental(value, previous).snapshot;
-      }
-    } finally {
-      spy.mockRestore();
+    expect(previous.state.runs).not.toBeNull();
+    for (let index = 0; index < 100; index += 1) {
+      value += '```ts\nx\n```\n';
+      const next = splitMarkdownFencesIncremental(value, previous);
+      expect(next.runs).toEqual(splitMarkdownFences(value));
+      expect(next.snapshot.state.runs?.runs).toHaveLength(1);
+      expect(next.snapshot.state.runs?.previous).toBe(previous.state.runs);
+      previous = next.snapshot;
     }
-    expect(previous).toBeDefined();
-    expect(elementsCopied).toBeLessThan(200);
+  });
+
+  it('classifies trailing lines with internal line terminators like the completed-line parser', () => {
+    for (const terminator of ['\r', '\u2028', '\u2029']) {
+      const corpus = [
+        `\`\`\`ts${terminator}const a = 1;${terminator}\`\`\``,
+        `\`\`\`${terminator}ts\n`,
+        `x\n\`\`\`\ncode\n\`\`\`${terminator}x`,
+      ].join('');
+      let previous: MarkdownFencesSnapshot | undefined = undefined;
+      for (let index = 1; index <= corpus.length; index += 1) {
+        const value = corpus.slice(0, index);
+        const incremental = splitMarkdownFencesIncremental(value, previous);
+        previous = incremental.snapshot;
+        expect(incremental.runs, `${JSON.stringify(terminator)} prefix ${index}`).toEqual(
+          splitMarkdownFences(value)
+        );
+      }
+    }
   });
 
   it('advances a growing trailing fence line in work linear in the appended characters', () => {

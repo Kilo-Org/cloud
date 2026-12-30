@@ -443,4 +443,55 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.getParseError()).toBeInstanceOf(Error);
     expect(ext.pending).toEqual([]);
   });
+
+  it('fails closed before EOF when invalid UTF-8 desyncs a root key from the byte lexer', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    const prefix = new Uint8Array([0x7b, 0x22, 0xf0, 0x22, 0x20, 0x20]); // {"\xF0"  (invalid 4-byte lead eats quote)
+    ext.tokenizer.write(prefix);
+    const filler = encoder.encode('a '.repeat(2048)); // 4 KiB per chunk of 1-byte scalars to the lexer
+    const chunksNeeded = Math.ceil((MAX_SINGLE_ITEM_BYTES + 16 * 1024) / filler.byteLength);
+    for (let c = 0; c < chunksNeeded; c += 1) {
+      ext.tokenizer.write(filler);
+    }
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
+  });
+
+  it('fails closed before EOF when invalid UTF-8 desyncs a data array element from the byte lexer', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    const header = encoder.encode('{"data":[');
+    const badElem = new Uint8Array([0x22, 0xf0, 0x22, 0x20, 0x20]); // "\xF0"  (eats closing quote in tokenizer)
+    ext.tokenizer.write(header);
+    ext.tokenizer.write(badElem);
+    const filler = encoder.encode('a '.repeat(2048));
+    const chunksNeeded = Math.ceil((MAX_SINGLE_ITEM_BYTES + 16 * 1024) / filler.byteLength);
+    for (let c = 0; c < chunksNeeded; c += 1) {
+      ext.tokenizer.write(filler);
+    }
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
+  });
+
+  it('does not emit an oversized item when malformed root syntax puts data outside tracked byte budget', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    // Missing object key separator before "data" followed by a stray array
+    const parts = Array.from({ length: 40 }, () => 'x'.repeat(8 * 1024));
+    const bigItem = JSON.stringify({ type: 'big', data: { parts } });
+    const payload = `{"a":1 "data" [${bigItem}]}`;
+    writePayload(ext, payload);
+    expect(ext.pending).toEqual([]);
+    expect(ext.getParseError() !== null || ext.getOversizedItemCount() >= 1).toBe(true);
+  });
 });

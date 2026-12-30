@@ -129,6 +129,8 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerItemStarts = 0;
   let lexerByteSkipping = false;
   let lexerSkipKind: LexItemType | null = null;
+  let bytesSinceLastToken = 0;
+  let tokenEmittedInWrite = false;
 
   let activeTokenizer: Tokenizer | null = null;
 
@@ -546,6 +548,8 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   }
 
   function handleToken({ token, value }: Parameters<Tokenizer['onToken']>[0]) {
+    tokenEmittedInWrite = true;
+    bytesSinceLastToken = 0;
     if (parseError) return;
     if (structureInvalid && options.validateStructure) return;
 
@@ -620,6 +624,12 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       depth++;
 
       if (foundDataArray && depth === 3 && token === TokenType.LEFT_BRACE) {
+        if (!lexerItemActive) {
+          activeTokenizer = null;
+          itemParser = null;
+          setParseError('Malformed data array outside tracked byte budget');
+          return;
+        }
         itemContainerBaseline =
           !structureInvalid && (options.validateStructure || options.observeStructure)
             ? Math.max(0, containers.length - 1)
@@ -666,6 +676,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   }
 
   function createTokenizer(): Tokenizer {
+    bytesSinceLastToken = 0;
     const tokenizer = new Tokenizer({ stringBufferSize: 64 * 1024 });
     tokenizer.onToken = handleToken;
     tokenizer.onError = handleTokenizerError;
@@ -822,45 +833,82 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           }
         }
         const itemStartsBefore = lexerItemStarts;
+        const itemActiveBefore = lexerItemActive;
         stepLexerByte(byte, false);
         i += 1;
-        // End the tokenizer slice on the opening byte of a new item (always an
-        // ASCII delimiter) so itemParser byte accounting starts exactly there
-        // without slicing inside a multi-byte UTF-8 character.
-        if (lexerItemStarts !== itemStartsBefore) break;
+        // End the tokenizer slice on item open/close (both ASCII delimiters) so
+        // per-item byte accounting never mixes bytes from adjacent items or splits
+        // inside a multi-byte UTF-8 character.
+        if (lexerItemStarts !== itemStartsBefore || (itemActiveBefore && !lexerItemActive)) break;
+      }
+
+      if (boundary === 'item') {
+        beginByteSkip();
+        cursor = i;
+        continue;
+      }
+      if (boundary === 'token') {
+        activeTokenizer = null;
+        itemParser = null;
+        setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
+        return;
       }
 
       if (i > cursor) {
-        if (!activeTokenizer) activeTokenizer = createTokenizer();
-        const parserBefore = itemParser;
-        activeTokenizer.write(chunk.subarray(cursor, i));
-        if (parseError) return;
-        if (itemParser !== null) {
-          if (parserBefore !== null && itemParser === parserBefore) {
-            activeItemRawBytes += i - cursor;
+        if (itemParser !== null && activeItemRawBytes + (i - cursor) > MAX_SINGLE_ITEM_BYTES) {
+          if (lexerItemActive) {
+            beginByteSkip();
+            cursor = i;
+            continue;
           }
-          if (activeItemRawBytes > MAX_SINGLE_ITEM_BYTES) {
-            if (lexerItemActive) {
-              beginByteSkip();
-            } else {
+          activeTokenizer = null;
+          itemParser = null;
+          setParseError('Oversized malformed item');
+          return;
+        }
+        if (!activeTokenizer) activeTokenizer = createTokenizer();
+        const slice = chunk.subarray(cursor, i);
+        let slicePos = 0;
+        while (slicePos < slice.length && !parseError) {
+          let subEnd = Math.min(slicePos + MAX_SINGLE_ITEM_BYTES, slice.length);
+          // Align any cap split to a UTF-8 character boundary.
+          while (
+            subEnd > slicePos + 1 &&
+            subEnd < slice.length &&
+            (slice[subEnd] & 0xc0) === 0x80
+          ) {
+            subEnd -= 1;
+          }
+          const sub = slice.subarray(slicePos, subEnd);
+          const parserBefore = itemParser;
+          tokenEmittedInWrite = false;
+          activeTokenizer.write(sub);
+          if (parseError) return;
+          if (!tokenEmittedInWrite) {
+            bytesSinceLastToken += sub.length;
+            if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {
+              activeTokenizer = null;
+              itemParser = null;
+              setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
+              return;
+            }
+          }
+          if (itemParser !== null && parserBefore !== null && itemParser === parserBefore) {
+            activeItemRawBytes += sub.length;
+            if (activeItemRawBytes > MAX_SINGLE_ITEM_BYTES) {
+              if (lexerItemActive) {
+                beginByteSkip();
+                break;
+              }
               activeTokenizer = null;
               itemParser = null;
               setParseError('Oversized malformed item');
               return;
             }
           }
+          slicePos = subEnd;
         }
         cursor = i;
-      }
-
-      if (boundary === 'item') {
-        beginByteSkip();
-        continue;
-      }
-      if (boundary === 'token') {
-        activeTokenizer = null;
-        setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
-        return;
       }
     }
   }

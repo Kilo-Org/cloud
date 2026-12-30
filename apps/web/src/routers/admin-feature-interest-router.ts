@@ -201,7 +201,8 @@ function buildFeatureInterestDetailQueries({
           argMax(properties.name, timestamp) as name,
           argMax(properties.company, timestamp) as company,
           argMax(properties.role, timestamp) as role,
-          max(timestamp) as signed_up_at
+          max(timestamp) as signed_up_at,
+          count() OVER () as total_count
         FROM events
         WHERE ${FEATURE_INTEREST_EVENT_FILTER}
           AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
@@ -228,10 +229,7 @@ function buildFeatureInterestDetailQueries({
 async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput) {
   const { featureName, usersQuery, countQuery } = buildFeatureInterestDetailQueries(input);
 
-  const [usersResult, countResult] = await Promise.all([
-    posthogQuery('feature_interest_users', usersQuery),
-    posthogQuery('feature_interest_count', countQuery),
-  ]);
+  const usersResult = await posthogQuery('feature_interest_users', usersQuery);
 
   if (usersResult.status === 'error') {
     console.error('PostHog users query error:', usersResult.error);
@@ -241,15 +239,8 @@ async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput
     });
   }
 
-  if (countResult.status === 'error') {
-    console.error('PostHog count query error:', countResult.error);
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Failed to fetch feature interest count',
-    });
-  }
-
-  const users: FeatureSignupUser[] = (usersResult.body.results ?? []).map((row: unknown[]) => ({
+  const resultRows = usersResult.body.results ?? [];
+  const users: FeatureSignupUser[] = resultRows.map((row: unknown[]) => ({
     email: String(row[0] ?? ''),
     name: String(row[1] ?? ''),
     company: row[2] ? String(row[2]) : null,
@@ -257,14 +248,30 @@ async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput
     signed_up_at: String(row[4] ?? ''),
   }));
 
-  const total_count = Number((countResult.body.results?.[0] as unknown[])?.[0] ?? 0);
+  let total_count = Number((resultRows[0] as unknown[] | undefined)?.[5] ?? 0);
+  let executedCountQuery: string | undefined;
+
+  if (resultRows.length === 0 && input.offset > 0) {
+    const countResult = await posthogQuery('feature_interest_count', countQuery);
+
+    if (countResult.status === 'error') {
+      console.error('PostHog count query error:', countResult.error);
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to fetch feature interest count',
+      });
+    }
+
+    total_count = Number((countResult.body.results?.[0] as unknown[] | undefined)?.[0] ?? 0);
+    executedCountQuery = countQuery;
+  }
 
   return {
     feature: featureName,
     users,
     total_count,
     usersQuery,
-    countQuery,
+    ...(executedCountQuery === undefined ? {} : { countQuery: executedCountQuery }),
   };
 }
 

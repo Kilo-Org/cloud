@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { calendarDayIndex, calendarDaysBetween, calendarDayStartMs } from './device-calendar-day';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('calendarDayIndex', () => {
   it('counts calendar dates, not elapsed hours', () => {
@@ -72,7 +76,54 @@ describe('calendarDayStartMs', () => {
     );
   });
 
+  it('resolves a midnight that a daylight-saving transition skips or repeats', () => {
+    const zone = 'America/Havana';
+    // Havana springs forward from 00:00 to 01:00 on 2026-03-08, so that local
+    // day starts at 01:00 CDT (05:00Z), not 23:00 the previous day (04:00Z).
+    expect(calendarDayStartMs(new Date('2026-03-08T16:00:00.000Z'), zone)).toBe(
+      Date.parse('2026-03-08T05:00:00.000Z')
+    );
+    // The skipped midnight must not make the new day's bounds overlap the
+    // previous day's late evening.
+    expect(calendarDayStartMs(new Date('2026-03-08T04:00:00.000Z'), zone)).toBe(
+      Date.parse('2026-03-07T05:00:00.000Z')
+    );
+    // Havana falls back from 01:00 to 00:00 on 2026-11-01, repeating local
+    // midnight; the day starts at the earlier 00:00 CDT (04:00Z).
+    expect(calendarDayStartMs(new Date('2026-11-01T16:00:00.000Z'), zone)).toBe(
+      Date.parse('2026-11-01T04:00:00.000Z')
+    );
+  });
+
   it('reports no start for an invalid date', () => {
     expect(Number.isNaN(calendarDayStartMs(new Date('not a date'), 'UTC'))).toBe(true);
+  });
+
+  it('reuses the cached day bounds across ticks and local days without formatting again', () => {
+    const zone = 'Europe/Paris';
+    const firstDayNow = Date.parse('2026-11-10T12:00:00.000Z');
+    const secondDayNow = Date.parse('2026-11-11T12:00:00.000Z');
+    const firstDayStart = calendarDayStartMs(new Date(firstDayNow), zone);
+    const secondDayStart = calendarDayStartMs(new Date(secondDayNow), zone);
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+
+    // Sectioned rows in the 24h-30d window span multiple local dates in the
+    // same zone. Every ticker tick calls getSnapshot, which asks for each
+    // row's day start again; alternating between cached dates must still be a
+    // timestamp comparison only.
+    for (let tick = 1; tick <= 5; tick += 1) {
+      expect(calendarDayStartMs(new Date(firstDayNow + tick * 10_000), zone)).toBe(firstDayStart);
+      expect(calendarDayStartMs(new Date(secondDayNow + tick * 10_000), zone)).toBe(secondDayStart);
+    }
+    expect(formatToParts).not.toHaveBeenCalled();
+  });
+
+  it('rolls to the next local midnight across a daylight-saving transition', () => {
+    // New York falls back on 2026-11-01; the following local midnight is EST.
+    const zone = 'America/New_York';
+    const lateOnFirstDay = new Date('2026-11-02T04:30:00.000Z');
+    expect(calendarDayStartMs(lateOnFirstDay, zone)).toBe(Date.parse('2026-11-01T04:00:00.000Z'));
+    const afterMidnight = new Date('2026-11-02T05:30:00.000Z');
+    expect(calendarDayStartMs(afterMidnight, zone)).toBe(Date.parse('2026-11-02T05:00:00.000Z'));
   });
 });

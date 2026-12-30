@@ -23,6 +23,7 @@ const mockAdminNetworkRefusalFor = jest.fn((_denial: unknown) => ({
 const mockAdminStepUpGate = jest.fn((_props: unknown) => null);
 const mockAdminAccessDenied = jest.fn((_props: unknown) => null);
 const mockOrganizationContextProvider = jest.fn((_props: unknown) => null);
+const mockOrganizationAdminContextProvider = jest.fn((_props: unknown) => null);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -45,6 +46,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@/components/organizations/OrganizationContext', () => ({
   OrganizationContextProvider: mockOrganizationContextProvider,
+}));
+jest.mock('@/components/organizations/OrganizationContextWrapper', () => ({
+  OrganizationAdminContextProvider: mockOrganizationAdminContextProvider,
 }));
 jest.mock('@/components/organizations/SupportAccessRequestDialog', () => ({
   SupportAccessRequestDialog: () => null,
@@ -116,11 +120,15 @@ describe('WelcomeLayout authorization and rendering', () => {
     expect(mockGetOrganizationOnboardingState).not.toHaveBeenCalled();
     expect(mockCaptureException).not.toHaveBeenCalled();
 
-    const provider = collectElements(tree).find(
-      element => element.type === mockOrganizationContextProvider
+    const elements = collectElements(tree);
+    const provider = elements.find(
+      element => element.type === mockOrganizationAdminContextProvider
     );
-    expect(provider?.props.value).toEqual({ userRole: 'owner', isKiloAdmin: false });
+    expect(provider?.props.role).toBe('owner');
     expect(provider?.props.children).toBe(child);
+    expect(
+      elements.find(element => element.type === mockOrganizationContextProvider)
+    ).toBeUndefined();
   });
 
   it('decodes URL organization ids before authorization', async () => {

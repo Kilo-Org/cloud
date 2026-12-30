@@ -1022,6 +1022,174 @@ describe('providers and models tabs', () => {
     expect([...bounded.keys()]).toEqual(['m1', 'm2', 'm3']);
   });
 
+  it('coalesces scroll and resize events into one animation frame and cancels pending work on cleanup', () => {
+    const rows: ModelRow[] = Array.from({ length: 100 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const frames = new Map<number, (timestamp: number) => void>();
+    let nextFrameId = 0;
+    const requestAnimationFrameMock = jest.fn((callback: (timestamp: number) => void) => {
+      const id = ++nextFrameId;
+      frames.set(id, callback);
+      return id;
+    });
+    const cancelAnimationFrameMock = jest.fn((id: number) => {
+      frames.delete(id);
+    });
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousRequestAnimationFrame = globals.requestAnimationFrame;
+    const previousCancelAnimationFrame = globals.cancelAnimationFrame;
+    globals.requestAnimationFrame = requestAnimationFrameMock;
+    globals.cancelAnimationFrame = cancelAnimationFrameMock;
+    try {
+      const props = modelProps({ filteredModelRows: rows });
+      const container = mount(createElement(ModelsTab, props));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const list = scrollableList(container);
+      const firstRenderedModelId = () =>
+        table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
+
+      expect(firstRenderedModelId()).toBe('vendor/model-0');
+      expect(requestAnimationFrameMock).not.toHaveBeenCalled();
+
+      const step = 30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT;
+      list.scrollTo(step);
+      list.scrollTo(step + 10);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1);
+      expect(firstRenderedModelId()).toBe('vendor/model-0');
+
+      const firstFrame = [...frames.entries()][0];
+      if (!firstFrame) throw new Error('Frame missing');
+      const [frameId, callback] = firstFrame;
+      frames.delete(frameId);
+      act(() => callback(16));
+      expect(firstRenderedModelId()).toBe('vendor/model-22');
+
+      list.scrollTo(70 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+      expect(frames.has(2)).toBe(true);
+      act(() => root?.render(createElement(ModelsTab, { ...props, search: 'model' })));
+      expect(cancelAnimationFrameMock).toHaveBeenCalledWith(2);
+      expect(frames.has(2)).toBe(false);
+      expect(firstRenderedModelId()).toBe('vendor/model-0');
+    } finally {
+      globals.requestAnimationFrame = previousRequestAnimationFrame;
+      globals.cancelAnimationFrame = previousCancelAnimationFrame;
+    }
+  });
+
+  it('keeps one ResizeObserver while the window changes and measures from observer entries', () => {
+    type FakeEntry = { target: Element; contentRect?: { height: number } };
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      observed = new Set<Element>();
+      observe = jest.fn((target: Element) => {
+        this.observed.add(target);
+      });
+      unobserve = jest.fn((target: Element) => {
+        this.observed.delete(target);
+      });
+      disconnect = jest.fn(() => {
+        this.observed.clear();
+      });
+      constructor(public callback: (entries: FakeEntry[]) => void) {
+        FakeResizeObserver.instances.push(this);
+      }
+    }
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousResizeObserver = globals.ResizeObserver;
+    globals.ResizeObserver = FakeResizeObserver;
+    try {
+      const rows: ModelRow[] = Array.from({ length: 30 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const props = modelProps({ filteredModelRows: rows });
+      const container = mount(createElement(ModelsTab, props));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const list = scrollableList(container);
+      const renderedRows = () => Array.from(table.querySelectorAll('tbody tr[data-model-id]'));
+      const spacerHeights = () =>
+        Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+          cell => (cell as HTMLElement).style.height
+        );
+
+      expect(FakeResizeObserver.instances).toHaveLength(1);
+      const observer = FakeResizeObserver.instances[0];
+      if (!observer) throw new Error('ResizeObserver missing');
+      const initialObserved = new Set(observer.observed);
+      expect(initialObserved.size).toBe(renderedRows().length);
+      expect(initialObserved.size).toBeGreaterThan(0);
+
+      const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-0"]');
+      if (!tallRow) throw new Error('First model row missing');
+      const getBoundingClientRect = jest.fn(() => ({ height: 96, width: 0 }));
+      Object.defineProperty(tallRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: getBoundingClientRect,
+      });
+      act(() => observer.callback([{ target: tallRow, contentRect: { height: 96 } }]));
+      expect(getBoundingClientRect).not.toHaveBeenCalled();
+      // 29 remaining rows of 48px plus the 96px first row leave a 528px bottom spacer.
+      expect(spacerHeights()).toEqual(['528px']);
+
+      list.scrollTo(30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+      expect(FakeResizeObserver.instances).toHaveLength(1);
+      const currentRows = new Set(renderedRows());
+      for (const row of observer.observed) expect(currentRows.has(row)).toBe(true);
+      expect(observer.observed.has(tallRow)).toBe(false);
+      expect(observer.unobserve.mock.calls.some(call => call[0] === tallRow)).toBe(true);
+      expect(observer.observe.mock.calls.length).toBeGreaterThan(initialObserved.size);
+
+      act(() => root?.render(createElement(ModelsTab, { ...props, isLoading: true })));
+      expect(observer.disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      globals.ResizeObserver = previousResizeObserver;
+    }
+  });
+
+  it('uses precomputed row offsets without rescanning row heights', () => {
+    const rows = Array.from({ length: 120 }, (_, index) => 48 + (index % 5) * 12);
+    let heightReads = 0;
+    const countedRows = new Proxy(rows, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) heightReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const offsets = modelsTabModule.buildModelsTableRowOffsets(countedRows);
+    const readsAfterBuild = heightReads;
+    expect(readsAfterBuild).toBeGreaterThan(0);
+
+    const totalHeight = rows.reduce((sum, height) => sum + height, 0);
+    for (const scrollTop of [-100, 0, 60, 500, totalHeight / 2, totalHeight, totalHeight + 100]) {
+      expect(
+        modelsTabModule.computeModelsTableLayoutFromOffsets(offsets, scrollTop, 560, 8)
+      ).toEqual(modelsTabModule.computeModelsTableLayout(rows, scrollTop, 560, 8));
+      expect(
+        modelsTabModule.computeModelsTableLayoutFromOffsets(offsets, scrollTop, 100, 0)
+      ).toEqual(modelsTabModule.computeModelsTableLayout(rows, scrollTop, 100, 0));
+    }
+    expect(modelsTabModule.computeModelsTableLayoutFromOffsets(offsets, totalHeight, 0, 0)).toEqual(
+      modelsTabModule.computeModelsTableLayout(rows, totalHeight, 0, 0)
+    );
+    expect(heightReads).toBe(readsAfterBuild);
+
+    const emptyOffsets = modelsTabModule.buildModelsTableRowOffsets([]);
+    expect(modelsTabModule.computeModelsTableLayoutFromOffsets(emptyOffsets, 100)).toEqual(
+      modelsTabModule.computeModelsTableLayout([], 100)
+    );
+  });
+
   it('omits organization-only model columns in group scope', () => {
     const container = mount(createElement(ModelsTab, modelProps({ scope: 'group' })));
     expect(headers(container)).toEqual(['Allowed', 'Model', 'Providers']);

@@ -1,11 +1,13 @@
 const mockAdmitKFactoryApiRequest = jest.fn();
 const mockDownloadKFactoryContent = jest.fn();
+const mockHasKFactoryContentForOwner = jest.fn();
 
 jest.mock('@/lib/kfactory/api-access', () => ({
   admitKFactoryApiRequest: mockAdmitKFactoryApiRequest,
 }));
 jest.mock('@/lib/kfactory/runtime', () => ({
   downloadKFactoryContent: mockDownloadKFactoryContent,
+  hasKFactoryContentForOwner: mockHasKFactoryContentForOwner,
 }));
 
 const ownerId = 'oauth/kfactory-owner';
@@ -35,6 +37,7 @@ describe('KFactory content download API', () => {
     jest.resetAllMocks();
     mockAdmitKFactoryApiRequest.mockResolvedValue({ allowed: true, ownerId });
     mockDownloadKFactoryContent.mockResolvedValue(null);
+    mockHasKFactoryContentForOwner.mockResolvedValue(false);
   });
 
   afterEach(() => {
@@ -126,11 +129,8 @@ describe('KFactory content download API', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
   });
 
-  it('returns GET headers with an empty body for HEAD and cancels the stream', async () => {
-    const bytes = new TextEncoder().encode('# Private content\n');
-    const stream = new Response(bytes).body!;
-    const cancel = jest.spyOn(stream, 'cancel');
-    mockDownloadKFactoryContent.mockResolvedValue(stream);
+  it('returns GET headers with an empty body for HEAD using metadata without opening a stream', async () => {
+    mockHasKFactoryContentForOwner.mockResolvedValue(true);
 
     const response = await headDownload();
 
@@ -144,8 +144,8 @@ describe('KFactory content download API', () => {
     expect(response.headers.has('location')).toBe(false);
     expect(response.headers.has('etag')).toBe(false);
     expect(await response.text()).toBe('');
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(mockDownloadKFactoryContent).toHaveBeenCalledWith(ownerId, versionId);
+    expect(mockHasKFactoryContentForOwner).toHaveBeenCalledWith(ownerId, versionId);
+    expect(mockDownloadKFactoryContent).not.toHaveBeenCalled();
   });
 
   it('matches GET admission refusal status and empty-body conventions for HEAD', async () => {
@@ -158,6 +158,7 @@ describe('KFactory content download API', () => {
     const response = await headDownload();
 
     await expectPrivateEmpty(response, 404);
+    expect(mockHasKFactoryContentForOwner).not.toHaveBeenCalled();
     expect(mockDownloadKFactoryContent).not.toHaveBeenCalled();
   });
 
@@ -175,6 +176,7 @@ describe('KFactory content download API', () => {
     expect(response.headers.get('retry-after')).toBe('30');
     expect(await response.text()).toBe('');
     expect(mockAdmitKFactoryApiRequest).toHaveBeenCalledTimes(1);
+    expect(mockHasKFactoryContentForOwner).not.toHaveBeenCalled();
     expect(mockDownloadKFactoryContent).not.toHaveBeenCalled();
   });
 
@@ -183,16 +185,19 @@ describe('KFactory content download API', () => {
     async id => {
       const response = await headDownload(id);
       await expectPrivateEmpty(response, 404);
+      expect(mockDownloadKFactoryContent).not.toHaveBeenCalled();
+      expect(mockHasKFactoryContentForOwner).toHaveBeenCalledTimes(id === versionId ? 1 : 0);
     }
   );
 
   it('returns 503 with a fixed warning and no storage details on HEAD failure', async () => {
-    mockDownloadKFactoryContent.mockRejectedValue(new Error('private.blob.example secret'));
+    mockHasKFactoryContentForOwner.mockRejectedValue(new Error('private.blob.example secret'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     await expectPrivateEmpty(await headDownload(), 503);
 
     expect(warn).toHaveBeenCalledWith('KFactory content download unavailable');
+    expect(mockDownloadKFactoryContent).not.toHaveBeenCalled();
   });
 });
 

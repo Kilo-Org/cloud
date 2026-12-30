@@ -436,6 +436,25 @@ export async function assertKFactoryContentReadyBatch(
   return versions;
 }
 
+export async function hasReadyKFactoryContent(
+  db: KFactoryDatabase,
+  ownerId: string,
+  versionId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: contentVersions.id })
+    .from(contentVersions)
+    .where(
+      and(
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.id, versionId),
+        eq(contentVersions.state, 'ready')
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 export async function readKFactoryContent(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,

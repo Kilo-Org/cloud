@@ -1,3 +1,4 @@
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -7,8 +8,6 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { getWorkerDb } from '@kilocode/db/client';
 import { decodeJwt } from 'jose';
-
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type RuntimeAdmissionSource = 'user' | 'automation';
 
@@ -105,7 +104,7 @@ export async function validateKiloToken(
         }
         if (
           payload.organizationId !== undefined &&
-          !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+          !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
         ) {
           preLookupRefusal = 'malformed_organization_id';
           return false;

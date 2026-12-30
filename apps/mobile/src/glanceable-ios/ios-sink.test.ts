@@ -885,6 +885,38 @@ describe('iosSink coordinated frame delivery', () => {
     expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
   });
 
+  it('refreshes a deferred start from a newer context-less publish', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+
+    iosSink.publish(snapshotFor([{ status: 'question' }, { status: 'question' }], 3));
+
+    await iosSink.waitForNativeTerminal?.();
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
+  });
+
+  it('cancels a deferred start when a newer terminal frame arrives', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // A reconcile frame with no eligible work takes the terminal branch before
+    // discovery; it must still drop the deferred start instead of letting a
+    // stale card open once the earlier dismissal settles.
+    iosSink.publish(snapshotFor([], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
   it('does not rewind an adopted card when a deferred start settles after a newer frame', async () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
     iosSink.publish(snapshotFor([], 1));

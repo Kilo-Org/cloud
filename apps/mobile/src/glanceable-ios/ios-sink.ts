@@ -833,6 +833,18 @@ function updateLiveActivityFromSnapshot(
   const card = withoutFollowedSessions(snapshot);
 
   const contentState = liveActivityContentState(card, snapshot);
+  // Refresh (or drop) the deferred start's input on every newer frame before
+  // any early return, even one that carries no context: otherwise the
+  // replacement opens with the older snapshot once its dismissal settles.
+  if (pendingStart !== null && snapshot.revision >= pendingStartAt) {
+    const startCtx = ctx ?? pendingStartInput?.ctx;
+    if (!isStartableGlanceableWork(card)) {
+      cancelPendingStart();
+    } else if (startCtx !== undefined) {
+      pendingStartInput = { contentState, snapshot: card, ctx: startCtx };
+      pendingStartAt = snapshot.revision;
+    }
+  }
   if (!isEligibleGlanceableWork(card)) {
     // ActivityKit owns removal after this call, even if JavaScript stops.
     // The after-date retains Lock Screen content, not the Dynamic Island.
@@ -842,15 +854,6 @@ function updateLiveActivityFromSnapshot(
     // the idle counts, so the terminal window has to reach it.
     void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, { reachEnded: true });
     return;
-  }
-  if (
-    pendingStart !== null &&
-    snapshot.revision >= pendingStartAt &&
-    !isStartableGlanceableWork(card)
-  ) {
-    // A follow change can reduce the work to idle-only while a deferred start
-    // waits out its dismissal; idle-only work must not raise a stale card.
-    cancelPendingStart();
   }
   // Recheck cached native work and preserve update/end ordering.
   const instances = refreshActivity();
@@ -1004,11 +1007,6 @@ function reconcileLiveActivityFrame(
   lastSinkContext = ctx;
   lastSinkScopeKey = rawSnapshot.scopeKey;
   const contentState = liveActivityContentState(card, rawSnapshot);
-  if (!isEligibleGlanceableWork(card)) {
-    const immediate = isTerminalGlanceableStatus(rawSnapshot.status);
-    void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, { reachEnded: true });
-    return true;
-  }
   // The switch and the denied latch decide before any native call: with Live
   // Activities unavailable there is no ActivityKit work to do, so a missing
   // read must not fail the frame and retire the pending start.
@@ -1016,8 +1014,8 @@ function reconcileLiveActivityFrame(
     cancelPendingStart();
     return true;
   }
-  // A deferred start must refresh its input before the live-card branch or a
-  // failed discovery can drop this frame, or it would open with a stale
+  // A deferred start must refresh or cancel its input before any early return
+  // (terminal, live-card, or failed discovery), or it would open with a stale
   // snapshot once its dismissal settles.
   if (pendingStart !== null && rawSnapshot.revision >= pendingStartAt) {
     if (isStartableGlanceableWork(card)) {
@@ -1026,6 +1024,11 @@ function reconcileLiveActivityFrame(
     } else {
       cancelPendingStart();
     }
+  }
+  if (!isEligibleGlanceableWork(card)) {
+    const immediate = isTerminalGlanceableStatus(rawSnapshot.status);
+    void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, { reachEnded: true });
+    return true;
   }
   let instances = refreshActivity();
   if (instances === null) {

@@ -1545,6 +1545,19 @@ describe('native sign-in token', () => {
       missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'],
     });
 
+    const whitespaceSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: '   ',
+      }),
+      config
+    );
+    expect(whitespaceSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'],
+    });
+
     const orphanedSettings = readSignInConfig(
       signInInput({
         SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: mobileIosClientId,

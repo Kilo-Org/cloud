@@ -460,9 +460,9 @@ const GoogleNativeClientIdSchema = z
 function parseGoogleNativeClientIds(
   raw: string | undefined
 ): { status: 'absent' } | { status: 'ok'; clientIds: readonly string[] } | { status: 'bad' } {
-  if (raw === undefined || raw.trim() === '') return { status: 'absent' };
+  if (raw === undefined) return { status: 'absent' };
   const parts = raw.split(',').map(part => part.trim());
-  if (parts.length === 0 || parts.length > 8) return { status: 'bad' };
+  if (parts.length > 8) return { status: 'bad' };
   const unique = new Set<string>();
   for (const part of parts) {
     if (!GoogleNativeClientIdSchema.safeParse(part).success || unique.has(part)) {

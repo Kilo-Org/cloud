@@ -343,3 +343,43 @@ test('allows a mixed type and value import when the value edge is acyclic', asyn
     cleanup();
   }
 });
+
+test('fails closed when a source file has a syntax error', async () => {
+  const { root, cleanup } = fixture({
+    'broken.ts': 'export const broken = ;\n',
+    'a.ts': 'export const a = 1;\n',
+  });
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.ok(result.parseErrors.length > 0);
+    assert.ok(result.parseErrors.some(error => error.includes('src/broken.ts')));
+    assert.deepEqual(result.cycles, []);
+    const script = fileURLToPath(new URL('./check-web-dependency-cycles.mjs', import.meta.url));
+    const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /src\/broken\.ts/);
+    assert.doesNotMatch(run.stdout, /0 cycles/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('resolves exact tsconfig path aliases without prefix-matching longer specifiers', async () => {
+  const { root, cleanup } = fixture(
+    {
+      'a.ts': "import { v } from '@exact';\nexport const a = v;\n",
+      'exact-target.ts':
+        "import { a } from './a';\nimport { c } from './c';\nexport const v = a + c;\n",
+      'c.ts': "import { v } from '@exact/sub';\nexport const c = v;\n",
+    },
+    { paths: { '@exact': ['./src/exact-target.ts'] } }
+  );
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/exact-target.ts']);
+  } finally {
+    cleanup();
+  }
+});

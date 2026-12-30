@@ -13,6 +13,7 @@ import {
 } from '@/types/admin';
 import { toClientUser } from '@/lib/user/client-user';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   describePaymentMethods,
   getPaymentStatusByUserIds,
@@ -320,8 +321,16 @@ export async function GET(
 
     return NextResponse.json(response);
   } catch (error) {
-    console.error('Error fetching users:', error);
-    captureException(error, {
+    const redactionTerms = [
+      ...new Set(
+        [searchTerm, notesSearchTerm]
+          .filter(term => term.length >= 3)
+          .flatMap(term => [term, escapeLikePattern(term)])
+      ),
+    ].sort((a, b) => b.length - a.length);
+    const safeError = sanitizeErrorForTelemetry(error, redactionTerms);
+    console.error('Error fetching users:', safeError);
+    captureException(safeError, {
       tags: { source: 'admin_list_users' },
       extra: {
         page,

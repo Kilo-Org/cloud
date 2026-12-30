@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import {
@@ -87,7 +87,6 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   const [busy, setBusy] = useState<Busy | null>({ kind: 'load' });
   const [showGdprConfirmDialog, setShowGdprConfirmDialog] = useState(false);
   const [hasReadHandbook, setHasReadHandbook] = useState(false);
-  const requestIdRef = useRef<string | null>(null);
   const [request, setRequest] = useState<DeletionRequest | null>(null);
   const [steps, setSteps] = useState<DeletionStep[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -96,9 +95,6 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     (result: { request: DeletionRequest | null; steps: DeletionStep[] }) => {
       setRequest(result.request);
       setSteps(result.steps);
-      if (result.request) {
-        requestIdRef.current = result.request.id;
-      }
       setLoadFailed(false);
     },
     []
@@ -106,9 +102,8 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
 
   const fetchStatus = useCallback(
     async (overrideRequestId?: string) => {
-      const id = overrideRequestId ?? requestIdRef.current;
-      const query = id
-        ? `requestId=${encodeURIComponent(id)}`
+      const query = overrideRequestId
+        ? `requestId=${encodeURIComponent(overrideRequestId)}`
         : `userId=${encodeURIComponent(user.id)}`;
       const response = await adminFetch(`/admin/api/users/gdpr-removal?${query}`);
       const body: unknown = await readJson(response);
@@ -128,6 +123,11 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     let cancelled = false;
 
     const load = async () => {
+      setRequest(null);
+      setSteps([]);
+      setLoadFailed(false);
+      setHasReadHandbook(false);
+      setShowGdprConfirmDialog(false);
       setBusy({ kind: 'load' });
       try {
         const result = await fetchStatus();
@@ -269,7 +269,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   const handleRefreshStatus = async () => {
     setBusy({ kind: 'refresh' });
     try {
-      applyGetResult(await fetchStatus());
+      applyGetResult(await fetchStatus(request?.id));
     } catch (error) {
       toast.error('Could not refresh deletion status', {
         description: error instanceof Error ? error.message : 'Network error',
@@ -303,7 +303,6 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
           });
           return;
         }
-        requestIdRef.current = parsed.requestId;
         applyGetResult(await fetchStatus(parsed.requestId));
         toast.message('User deletion queued. Recovery continues on the deletion queue.');
         return;

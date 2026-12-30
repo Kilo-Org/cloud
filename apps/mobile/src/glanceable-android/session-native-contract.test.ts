@@ -783,7 +783,7 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     const guard = replace.indexOf('val reuseAlarm =');
     expect(guard).toBeGreaterThan(-1);
     expect(replace.slice(guard, replace.indexOf('val generation ='))).toMatch(
-      /snapshot != null && storedGeneration != null && storedArmed &&\s+armedGenerations\[action\] == storedGeneration &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| deadline > now\)/
+      /snapshot != null && storedGeneration != null && storedArmed &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| \(armedGenerations\[action\] == storedGeneration && deadline > now\)\)/
     );
     expect(replace).toContain(
       'val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()'
@@ -821,12 +821,28 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       replace.indexOf('val reuseAlarm ='),
       replace.indexOf('val generation =')
     );
-    expect(guard).toContain('armedGenerations[action] == storedGeneration');
+    expect(guard).toContain(
+      '(deadline == 0L || (armedGenerations[action] == storedGeneration && deadline > now))'
+    );
     const arm = body(DEADLINE, 'private fun armAlarm(');
     expect(arm).toContain('armedGenerations[action] = generation');
     expect(arm).toContain('armedGenerations.remove(action)');
     expect(body(DEADLINE, 'private fun expire(')).toContain('armedGenerations.remove(action)');
     expect(DEADLINE).toContain('private val armedGenerations = mutableMapOf<String, String>()');
+  });
+
+  it('reuses zero-deadline snapshot updates without an in-memory armed alarm', () => {
+    // A zero deadline never arms an alarm, so armedGenerations has no entry for
+    // it. Privacy and signed-out snapshot updates still reuse the persisted
+    // generation instead of minting a UUID and repeating the full alarm path.
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.slice(
+      replace.indexOf('val reuseAlarm ='),
+      replace.indexOf('val generation =')
+    );
+    expect(guard).toContain('deadline == 0L || (armedGenerations[action] == storedGeneration');
+    expect(guard).toContain('storedDeadline == deadline');
+    expect(guard).toContain('storedArmed');
   });
 
   it('restores the stored notification deadline after process start', () => {

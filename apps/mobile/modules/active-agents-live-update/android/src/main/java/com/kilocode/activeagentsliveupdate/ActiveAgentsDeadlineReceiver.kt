@@ -138,15 +138,17 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val now = System.currentTimeMillis()
       // Snapshot updates that keep the same live deadline reuse the armed alarm and
-      // its generation, avoiding UUID minting and alarm system-service IPC. Snapshot-less
-      // callers must take the full path so boot restore still re-arms a lost alarm.
+      // its generation, avoiding UUID minting and alarm system-service IPC. A zero
+      // deadline has no alarm to arm, so its persisted generation can be reused
+      // without the process-local check; a live deadline must also still be armed
+      // by this process. Snapshot-less callers must take the full path so boot
+      // restore still re-arms a lost alarm.
       val storedGeneration = preferences.getString("$action-$GENERATION", null)
       val storedDeadline = preferences.getLong(action, 0)
       val storedArmed = preferences.getBoolean("$action-$ARMED", false)
       val reuseAlarm = snapshot != null && storedGeneration != null && storedArmed &&
-        armedGenerations[action] == storedGeneration &&
         storedDeadline == deadline &&
-        (deadline == 0L || deadline > now)
+        (deadline == 0L || (armedGenerations[action] == storedGeneration && deadline > now))
 
       val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()
       val suppliedRedraws = redrawTimes?.sorted()?.distinct()

@@ -37,7 +37,7 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: (options?: { queryKey?: unknown[]; enabled?: boolean }) => {
     mockQueryOptions.push({ key: String(options?.queryKey?.[0]), enabled: options?.enabled });
     return {
-      data: mockQueryData[String(options?.queryKey?.[0])],
+      data: options?.enabled === false ? undefined : mockQueryData[String(options?.queryKey?.[0])],
       isLoading: false,
       error: null,
     };
@@ -254,22 +254,6 @@ describe('ReviewAgentPageClient URL tab state', () => {
       delete mockQueryData[key];
     }
   });
-
-  function latestStatusQueryEnabled(key: string) {
-    let enabled: unknown;
-    for (const query of mockQueryOptions) {
-      if (query.key === key) {
-        enabled = query.enabled;
-      }
-    }
-    return enabled;
-  }
-
-  function enabledStatusQueries() {
-    return ['getGitHubStatus', 'getGitLabStatus', 'getBitbucketReadiness'].filter(
-      key => latestStatusQueryEnabled(key) === true
-    );
-  }
 
   function renderClient(
     props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {}
@@ -609,46 +593,26 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('enables only the active platform status query on mount and after selection changes', async () => {
+  it('loads every platform status so the inactive tab badges render on first paint', () => {
+    mockQueryData.getGitHubStatus = { connected: true };
+    mockQueryData.getGitLabStatus = { connected: true };
+    mockQueryData.getBitbucketReadiness = {
+      connected: true,
+      ready: false,
+      missingRequiredScopes: ['repository:write'],
+    };
+
     renderClient({ initialPlatform: 'github', initialTab: 'config' });
-    expect(enabledStatusQueries()).toEqual(['getGitHubStatus']);
-    expect(latestStatusQueryEnabled('getBitbucketReadiness')).toBe(false);
 
-    await selectTab('GitLab');
-    expect(enabledStatusQueries()).toEqual(['getGitLabStatus']);
-
-    await selectTab('Bitbucket');
-    expect(enabledStatusQueries()).toEqual(['getBitbucketReadiness']);
-
-    await dispatchPopState('?platform=gitlab');
-    expect(enabledStatusQueries()).toEqual(['getGitLabStatus']);
-    expect(latestStatusQueryEnabled('getGitHubStatus')).toBe(false);
-
-    await act(async () => {
-      root?.render(
-        createElement(ReviewAgentPageClient, {
-          organizationId: 'org-1',
-          organizationName: 'Acme',
-          canManageGitLab: true,
-          initialPlatform: 'bitbucket',
-          initialTab: 'config',
-        })
-      );
-    });
-    expect(enabledStatusQueries()).toEqual(['getBitbucketReadiness']);
-
-    await act(async () => {
-      root?.render(
-        createElement(ReviewAgentPageClient, {
-          organizationId: 'org-1',
-          organizationName: 'Acme',
-          canManageGitLab: true,
-          initialPlatform: 'github',
-          initialTab: 'config',
-        })
-      );
-    });
-    expect(enabledStatusQueries()).toEqual(['getGitHubStatus']);
+    for (const key of ['getGitHubStatus', 'getGitLabStatus', 'getBitbucketReadiness']) {
+      const queries = mockQueryOptions.filter(query => query.key === key);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.some(query => query.enabled === false)).toBe(false);
+    }
+    const text = container.textContent ?? '';
+    expect(text).toContain('GitHubConnected');
+    expect(text).toContain('GitLabConnected');
+    expect(text).toContain('BitbucketPermissions');
   });
 
   it('keeps state changes working when history.pushState throws or is unavailable', async () => {

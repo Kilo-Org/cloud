@@ -7,6 +7,7 @@ import {
   fetchMetadata,
   getMetadata,
   readStoredMetadata,
+  type MetadataFetchOptions,
   type MetadataSource,
 } from './metadata-cache';
 
@@ -229,7 +230,10 @@ describe('fetchMetadata', () => {
       fetchMetadata(source, {
         validators: { etag: '"v1"', lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT' },
       })
-    ).resolves.toEqual({ notModified: true, validators: { etag: '"v1"' } });
+    ).resolves.toEqual({
+      notModified: true,
+      validators: { etag: '"v1"', lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT' },
+    });
 
     const init = fetchSpy.mock.calls[0][1];
     expect(new Headers(init?.headers).get('if-none-match')).toBe('"v1"');
@@ -237,6 +241,23 @@ describe('fetchMetadata', () => {
       'Wed, 01 Jan 2026 00:00:00 GMT'
     );
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key');
+  });
+
+  it('preserves sent validators when a 304 response omits them', async () => {
+    fetchSpy.mockResolvedValue(new Response(null, { status: 304 }));
+    const options: MetadataFetchOptions = {
+      validators: { etag: '"v1"', lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT' },
+    };
+
+    const result = await fetchMetadata(source, options);
+
+    if (!('notModified' in result)) throw new Error('expected a notModified result');
+    const notModified: true = result.notModified;
+    expect(notModified).toBe(true);
+    expect(result.validators).toEqual({
+      etag: '"v1"',
+      lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT',
+    });
   });
 
   it('returns the new validators when a conditional request gets a 200 response', async () => {

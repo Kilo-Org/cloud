@@ -168,6 +168,56 @@ function fetchedEndpointsUrls(gatewayApiUrl: string) {
   );
 }
 
+function interceptUpdateBeforeExecution(runBeforeUpdate: () => Promise<void>) {
+  // oxlint-disable-next-line drizzle/enforce-update-with-where -- test spy on db.update
+  const originalUpdate = db.update.bind(db);
+  const updateSpy = jest.spyOn(db, 'update').mockImplementation(((table: unknown) => {
+    const query = (originalUpdate as unknown as (table: unknown) => unknown)(table) as {
+      set: (...args: unknown[]) => unknown;
+    };
+    return new Proxy(query, {
+      get(target, property) {
+        if (property === 'set') {
+          return (...args: unknown[]) => {
+            const setQuery = target.set(...args) as { where: (...wargs: unknown[]) => unknown };
+            return new Proxy(setQuery, {
+              get(setTarget, setProperty) {
+                if (setProperty === 'where') {
+                  return (...wargs: unknown[]) => {
+                    const whereQuery = setTarget.where(...wargs) as {
+                      [key: string]: unknown;
+                    };
+                    return new Proxy(whereQuery, {
+                      get(whereTarget, whereProperty) {
+                        if (whereProperty === 'returning') {
+                          return async (...rargs: unknown[]) => {
+                            await runBeforeUpdate();
+                            const returning = whereTarget.returning as (
+                              ...args: unknown[]
+                            ) => unknown;
+                            return returning.apply(whereTarget, rargs);
+                          };
+                        }
+                        const value = Reflect.get(whereTarget, whereProperty, whereTarget);
+                        return typeof value === 'function' ? value.bind(whereTarget) : value;
+                      },
+                    });
+                  };
+                }
+                const value = Reflect.get(setTarget, setProperty, setTarget);
+                return typeof value === 'function' ? value.bind(setTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }) as unknown as typeof db.update);
+  return { originalUpdate, updateSpy };
+}
+
 beforeEach(async () => {
   await db.delete(ai_gateway_metadata_cache).where(sql`true`);
   mockRedisStore.clear();
@@ -787,7 +837,7 @@ describe('refreshMetadataCache', () => {
     }
   });
 
-  it('treats a row verified exactly five minutes ago as due', async () => {
+  it('treats a row verified at the freshness boundary as due', async () => {
     const now = 1_800_000_000_000;
     const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
     try {
@@ -813,6 +863,21 @@ describe('refreshMetadataCache', () => {
       expect(urls).not.toContain(freshUrl);
       expect(urls).toContain(dueUrl);
       expect(urls).toContain(invalidUrl);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes a row verified on the previous cron tick at the next tick', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const url = openRouterModelsMetadataSource.url;
+      await storeRow(url, catalogModels(), new Date(now - 5 * 60_000 + 5_000).toISOString());
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      expect(fetchedUrls()).toContain(url);
     } finally {
       dateNow.mockRestore();
     }
@@ -925,7 +990,13 @@ describe('refreshMetadataCache', () => {
   it('ignores an oversized validator snapshot and fetches unconditionally', async () => {
     const url = modelsDevCatalogSource.url;
     await storeRow(url, modelsDevCatalog(), hoursAgo(1));
-    mockRedisStore.set(METADATA_CACHE_VALIDATORS_REDIS_KEY, 'x'.repeat(600 * 1024));
+    const row = await readRow(url);
+    const oversized = JSON.stringify({
+      [url]: { version: row.updated_at, etag: '"v1"' },
+      padding: 'x'.repeat(600 * 1024),
+    });
+    expect(oversized.length).toBeGreaterThan(512 * 1024);
+    mockRedisStore.set(METADATA_CACHE_VALIDATORS_REDIS_KEY, oversized);
 
     await refreshMetadataCache({ skipFresh: true });
 
@@ -954,6 +1025,34 @@ describe('refreshMetadataCache', () => {
     const stored = await readRow(url);
     expect(stored.data).toEqual(modelsDevCatalog());
     expect(storedValidators()[url]).toEqual({ version: stored.updated_at, etag: '"v2"' });
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('treats a row updated between the 304 re-read and compare-and-swap as fresh without retrying', async () => {
+    const url = modelsDevCatalogSource.url;
+    await storeRow(url, modelsDevCatalog(), hoursAgo(1));
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    respond(url, () => new Response(null, { status: 304, headers: { etag: '"v1"' } }));
+    const concurrentData = { ...modelsDevCatalog(), concurrent: { models: {} } };
+    const concurrentUpdatedAt = new Date(Date.parse(row.updated_at) + 60_000).toISOString();
+    let raceInjected = false;
+    const { originalUpdate } = interceptUpdateBeforeExecution(async () => {
+      if (raceInjected) return;
+      raceInjected = true;
+      await originalUpdate(ai_gateway_metadata_cache)
+        .set({ data: concurrentData, updated_at: concurrentUpdatedAt })
+        .where(eq(ai_gateway_metadata_cache.url, url));
+    });
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(raceInjected).toBe(true);
+    expect(fetchCallsFor(url)).toHaveLength(1);
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(concurrentData);
+    expect(new Date(stored.updated_at).toISOString()).toBe(concurrentUpdatedAt);
+    expect(storedValidators()[url]).toBeUndefined();
     expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
   });
 

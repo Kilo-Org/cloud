@@ -65,11 +65,11 @@ function hasValidators(validators: MetadataValidators | undefined): boolean {
 
 export async function fetchMetadata<T>(
   source: MetadataSource<T>,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; validators?: undefined }
 ): Promise<MetadataFetchResult<T>>;
 export async function fetchMetadata<T>(
   source: MetadataSource<T>,
-  options: { signal?: AbortSignal; validators: MetadataValidators }
+  options?: MetadataFetchOptions
 ): Promise<ConditionalMetadataFetchResult<T>>;
 export async function fetchMetadata<T>(
   source: MetadataSource<T>,
@@ -104,7 +104,11 @@ export async function fetchMetadata<T>(
     signal,
   });
   if (response.status === 304 && conditional) {
-    return { notModified: true, validators: readResponseValidators(response) };
+    const validators: MetadataValidators = { ...options.validators };
+    const responseValidators = readResponseValidators(response);
+    if (responseValidators.etag) validators.etag = responseValidators.etag;
+    if (responseValidators.lastModified) validators.lastModified = responseValidators.lastModified;
+    return { notModified: true, validators };
   }
   if (response.status === 404 && source.rawWhenNotFound !== undefined) {
     const validators = readResponseValidators(response);

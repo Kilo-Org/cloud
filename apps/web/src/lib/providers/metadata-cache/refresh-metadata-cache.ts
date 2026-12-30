@@ -52,7 +52,9 @@ const ESCAPED_NUL_PATTERN = /(?:^|[^\\])(?:\\\\)*\\u0000/;
 const MAX_UPSERT_BATCH_ROWS = 50;
 const MAX_UPSERT_BATCH_BYTES = 2 * 1024 * 1024;
 export const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
-export const METADATA_CACHE_FRESH_FOR_MS = 5 * 60 * 1000;
+// The cron runs every 5 minutes and a refresh can spend up to its 3-minute budget, so the next
+// tick can see rows updated at the end of the previous run only 2 minutes old.
+export const METADATA_CACHE_FRESH_FOR_MS = 2 * 60 * 1000;
 const MAX_LOGGED_STALE_ENTRIES = 10;
 const VALIDATOR_SNAPSHOT_TTL_SECONDS = 24 * 60 * 60;
 const MAX_VALIDATOR_ENTRIES = 1000;

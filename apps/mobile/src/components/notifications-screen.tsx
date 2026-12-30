@@ -139,17 +139,20 @@ const MASTER_GATE_SUBTITLE_KEYS = {
 } as const;
 
 /**
- * The glanceable row's subtitle: what it promises while the OS allows it, and
- * what to do about it when the OS does not. Each platform names its own surface
- * and its own setting.
+ * Read the system live-activities switch, bypassing any cached answer so a
+ * return from Settings observes the switch immediately instead of waiting for
+ * the cache TTL.
  */
 function readSystemLiveActivitiesAllowed(): boolean {
-  // Drop any cached answer so a return from Settings observes the system
-  // switch immediately instead of waiting for the cache TTL.
   invalidateLiveActivitiesSystemSwitchCache();
   return liveActivitiesAllowedBySystem();
 }
 
+/**
+ * The glanceable row's subtitle: what it promises while the OS allows it, and
+ * what to do about it when the OS does not. Each platform names its own surface
+ * and its own setting.
+ */
 function glanceableSubtitleKey(allowed: boolean, isIos: boolean): string {
   if (!allowed) {
     return isIos ? 'glanceable.activityKitDisabledBody' : 'notifications.disabledMessage';

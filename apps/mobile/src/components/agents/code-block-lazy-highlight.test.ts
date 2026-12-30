@@ -379,7 +379,16 @@ describe('chunkCodeLines streamed fence extension', () => {
   });
 
   it('matches a fresh highlight when a markdown link closes outside the reuse window', () => {
-    const sources = ['[a **b** c](/x)', '[a **b** c][ref]', '![alt](https://example.test/x)'];
+    const sources = [
+      '[a **b** c](/x)',
+      '[a **b** c][ref]',
+      '![alt](https://example.test/x)',
+      '[a ] **b** c](/x)',
+      '[a \\] **b** c](/x)',
+      `[${'a'.repeat(300)}](/x)`,
+      `[${'a'.repeat(300)} ] **b** c](/x)`,
+      `[${'a'.repeat(300)} \\] **b** c](/x)`,
+    ];
 
     for (const source of sources) {
       for (let length = 1; length <= source.length; length += 1) {
@@ -387,6 +396,39 @@ describe('chunkCodeLines streamed fence extension', () => {
         const page = chunkCodeLines(text, 'markdown', Number.POSITIVE_INFINITY);
         expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'markdown')));
       }
+    }
+  });
+
+  it('does not rescan the whole line for every appended closer', () => {
+    let text = `const value = ${Array.from({ length: 400 }, (_, index) => `${index}`).join('+')}`;
+    chunkCodeLines(text, 'typescript', CODE_FIRST_PAINT_CHUNKS);
+    highlightCalls.lines = [];
+
+    const originalLastIndexOf = (value: string, search: string, position?: number) =>
+      value.lastIndexOf(search, position);
+    let longScans = 0;
+    const lastIndexOf = vi
+      .spyOn(String.prototype, 'lastIndexOf')
+      .mockImplementation(function countLongScans(this: string, search: string, position?: number) {
+        if (this.length > 1000) {
+          longScans += 1;
+        }
+        return originalLastIndexOf(this, search, position);
+      });
+    let longestHighlightedFragment = 0;
+    try {
+      for (let index = 0; index < 80; index += 1) {
+        text += '>';
+        highlightCalls.lines = [];
+        chunkCodeLines(text, 'typescript', CODE_FIRST_PAINT_CHUNKS);
+        for (const line of highlightCalls.lines) {
+          longestHighlightedFragment = Math.max(longestHighlightedFragment, line.length);
+        }
+      }
+      expect(longScans).toBe(0);
+      expect(longestHighlightedFragment).toBeLessThan(512);
+    } finally {
+      lastIndexOf.mockRestore();
     }
   });
 

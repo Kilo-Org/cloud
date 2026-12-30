@@ -1,6 +1,7 @@
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
 
 import { CharacterBoundedCache } from './character-bounded-cache';
+import { createTailOpenerIndex, type TailOpenerIndex } from './code-block-tail-openers';
 import { highlightAppendedTail, type TailReuse, tailReuseWeight } from './code-block-tail-reuse';
 
 /**
@@ -245,6 +246,10 @@ type ChunkWalk = {
   // The prior tail line whose stable token prefix a resumed walk can reuse on
   // its first pull. Cleared as soon as that pull runs.
   tailReuse: TailReuse | null;
+  // Opener positions of the unterminated line last pulled, carried into an
+  // extension's `tailReuse` so a closer older than the bounded lookback still
+  // finds its opener without rescanning the line.
+  tailOpeners: TailOpenerIndex | null;
 };
 
 /**
@@ -283,6 +288,7 @@ function createChunkWalk(pullLine: () => HighlightToken[] | undefined): ChunkWal
     lineIndex: 0,
     pullSnapshot: null,
     tailReuse: null,
+    tailOpeners: null,
   };
 }
 
@@ -600,13 +606,17 @@ function setFencePullLine(walk: ChunkWalk): void {
     walk.tailReuse = null;
     if (terminated) {
       // A line that just terminated gets its final, cached highlight once.
+      walk.tailOpeners = null;
       return highlightLine(line, walk.language);
     }
     if (previous !== null) {
-      return highlightAppendedTail(previous, line, walk.language);
+      const highlighted = highlightAppendedTail(previous, line, walk.language);
+      walk.tailOpeners = highlighted.openers;
+      return highlighted.tokens;
     }
     // A provisional unterminated tail is highlighted uncached so each
     // streamed prefix does not churn the shared line cache.
+    walk.tailOpeners = createTailOpenerIndex(line);
     return highlightLine(line, walk.language, { cache: false });
   };
 }
@@ -674,6 +684,7 @@ function extendFenceChunkWalk(walk: ChunkWalk, code: string): ChunkWalk {
     tailReuse = {
       text: previousTailText,
       tokens: walk.pendingSegments.flat(),
+      openers: walk.tailOpeners ?? createTailOpenerIndex(previousTailText),
     };
     const completedBefore = snapshot.sealed.length;
     const flushed =
@@ -725,6 +736,7 @@ function extendFenceChunkWalk(walk: ChunkWalk, code: string): ChunkWalk {
     lineIndex,
     pullSnapshot: null,
     tailReuse,
+    tailOpeners: walk.tailOpeners,
   };
   setFencePullLine(clone);
   return clone;

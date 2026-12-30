@@ -1,5 +1,11 @@
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
 
+import {
+  createTailOpenerIndex,
+  findCloserOpenerToken,
+  type TailOpenerIndex,
+} from './code-block-tail-openers';
+
 /**
  * The prior tail line a resumed walk keeps so its first pull can reuse the
  * stable token prefix instead of re-highlighting the whole growing line.
@@ -7,6 +13,12 @@ import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlig
 export type TailReuse = {
   readonly text: string;
   readonly tokens: readonly HighlightToken[];
+  readonly openers: TailOpenerIndex;
+};
+
+type AppendedTailHighlight = {
+  readonly tokens: HighlightToken[];
+  readonly openers: TailOpenerIndex;
 };
 
 // Tokens re-highlighted with the appended suffix on the first attempt. Keeping
@@ -15,25 +27,6 @@ export type TailReuse = {
 // example a regexp literal that only becomes valid once its closing `/` is
 // visible). A mismatch grows the window until the whole line is re-highlighted.
 const INITIAL_REUSE_WINDOW = 6;
-
-// Closing delimiters that can complete a lookahead-delimited highlighter mode
-// whose opener was tokenized as ordinary text. The opener is looked up in the
-// previous plain tokens so a completed mode grows the reuse window only back to
-// that opener instead of falling back to the whole line.
-const CLOSER_OPENERS: ReadonlyMap<string, CloserOpener> = new Map([
-  ['/', { opener: '/', sameChar: true }],
-  ['*', { opener: '*', sameChar: true }],
-  ['"', { opener: '"', sameChar: true }],
-  ["'", { opener: "'", sameChar: true }],
-  ['`', { opener: '`', sameChar: true }],
-  ['_', { opener: '_', sameChar: true }],
-  ['~', { opener: '~', sameChar: true }],
-  ['|', { opener: '|', sameChar: true }],
-  [')', { opener: '(', sameChar: false }],
-  [']', { opener: '[', sameChar: false }],
-  ['}', { opener: '{', sameChar: false }],
-  ['>', { opener: '<', sameChar: false }],
-]);
 
 function appendHighlightTokens(
   prefix: readonly HighlightToken[],
@@ -106,169 +99,6 @@ function matchesPreviousPrefix(
   return freshLast.text.startsWith(oldLast.text);
 }
 
-function findMatchingSquareOpen(text: string, closeIndex: number): number {
-  let depth = 0;
-  for (let index = closeIndex; index >= 0; index -= 1) {
-    const char = text[index];
-    if (char === ']') {
-      depth += 1;
-    } else if (char === '[') {
-      depth -= 1;
-      if (depth === 0) {
-        return index;
-      }
-    }
-  }
-  return -1;
-}
-
-function findMatchingParenOpen(text: string, closeIndex: number): number {
-  let depth = 0;
-  for (let index = closeIndex; index >= 0; index -= 1) {
-    const char = text[index];
-    if (char === ')') {
-      depth += 1;
-    } else if (char === '(') {
-      depth -= 1;
-      if (depth === 0) {
-        return index;
-      }
-    }
-  }
-  return -1;
-}
-
-function findParenOpenerOffset(text: string, closerIndex: number, previousLength: number): number {
-  const paren = findMatchingParenOpen(text, closerIndex);
-  if (paren < 0) {
-    return -1;
-  }
-  if (paren > 0 && text[paren - 1] === ']') {
-    const square = findMatchingSquareOpen(text, paren - 1);
-    if (square >= 0 && square < previousLength) {
-      return square;
-    }
-  }
-  return paren < previousLength ? paren : -1;
-}
-
-function findSquareOpenerOffset(text: string, closerIndex: number, previousLength: number): number {
-  let square = findMatchingSquareOpen(text, closerIndex);
-  while (square > 0 && text[square - 1] === ']') {
-    const previous = findMatchingSquareOpen(text, square - 1);
-    if (previous < 0) {
-      break;
-    }
-    square = previous;
-  }
-  return square >= 0 && square < previousLength ? square : -1;
-}
-
-type CloserOpener = {
-  readonly opener: string;
-  readonly sameChar: boolean;
-};
-
-function findGenericOpenerOffset(
-  text: string,
-  search: {
-    readonly searchEnd: number;
-    readonly previousLength: number;
-    readonly pair: CloserOpener;
-  }
-): number {
-  const { searchEnd, previousLength, pair } = search;
-  const { opener, sameChar } = pair;
-  let limit = searchEnd;
-  if (sameChar) {
-    while (limit > 0 && text[limit - 1] === opener) {
-      limit -= 1;
-    }
-  }
-  if (limit <= 0) {
-    return -1;
-  }
-  let index = text.lastIndexOf(opener, limit - 1);
-  if (index < 0) {
-    return -1;
-  }
-  if (sameChar) {
-    while (index > 0 && text[index - 1] === opener) {
-      index -= 1;
-    }
-  }
-  return index < previousLength ? index : -1;
-}
-
-function findCloserOpenerOffset(
-  text: string,
-  closer: string,
-  search: {
-    readonly index: number;
-    readonly previousLength: number;
-    readonly pair: CloserOpener;
-  }
-): number {
-  if (closer === ')') {
-    return findParenOpenerOffset(text, search.index, search.previousLength);
-  }
-  if (closer === ']') {
-    return findSquareOpenerOffset(text, search.index, search.previousLength);
-  }
-  return findGenericOpenerOffset(text, {
-    searchEnd: search.index,
-    previousLength: search.previousLength,
-    pair: search.pair,
-  });
-}
-
-function tokenIndexAtOffset(
-  tokens: readonly HighlightToken[],
-  textLength: number,
-  offset: number
-): number {
-  let end = textLength;
-  for (let index = tokens.length - 1; index >= 0; index -= 1) {
-    const token = tokens[index];
-    if (token === undefined) {
-      return -1;
-    }
-    const start = end - token.text.length;
-    if (offset >= start) {
-      return index;
-    }
-    end = start;
-  }
-  return -1;
-}
-
-function findCloserOpenerToken(
-  tokens: readonly HighlightToken[],
-  previousText: string,
-  nextText: string
-): number {
-  const previousLength = previousText.length;
-  let earliest = tokens.length;
-  for (let offset = previousLength; offset < nextText.length; offset += 1) {
-    const closer = nextText[offset];
-    const pair = closer === undefined ? undefined : CLOSER_OPENERS.get(closer);
-    if (closer !== undefined && pair !== undefined) {
-      const openerOffset = findCloserOpenerOffset(nextText, closer, {
-        index: offset,
-        previousLength,
-        pair,
-      });
-      if (openerOffset >= 0) {
-        const tokenIndex = tokenIndexAtOffset(tokens, previousLength, openerOffset);
-        if (tokens[tokenIndex]?.className === null) {
-          earliest = Math.min(earliest, tokenIndex);
-        }
-      }
-    }
-  }
-  return earliest;
-}
-
 /**
  * Re-highlight only the mutable end of an unterminated line that grew since
  * the previous publish. Token boundaries are reused, but never whitespace
@@ -287,18 +117,24 @@ export function highlightAppendedTail(
   previous: TailReuse,
   nextText: string,
   language: string | null
-): HighlightToken[] {
+): AppendedTailHighlight {
   const tokens = previous.tokens;
   if (tokens.length === 0 || !nextText.startsWith(previous.text)) {
-    return highlightLine(nextText, language, { cache: false });
+    return {
+      tokens: highlightLine(nextText, language, { cache: false }),
+      openers: createTailOpenerIndex(nextText),
+    };
   }
   // Keep the last previous token in the window so its growth can be verified;
   // a line with a single token has no safe boundary to split at yet.
   const maxWindow = tokens.length <= 1 ? tokens.length : tokens.length - 1;
   let reuseWindow = Math.min(INITIAL_REUSE_WINDOW, maxWindow);
-  const openerStart = findCloserOpenerToken(tokens, previous.text, nextText);
-  if (openerStart < tokens.length) {
-    reuseWindow = Math.max(reuseWindow, tokens.length - openerStart);
+  const found = findCloserOpenerToken(tokens, nextText, {
+    previousLength: previous.text.length,
+    openers: previous.openers,
+  });
+  if (found.earliest < tokens.length) {
+    reuseWindow = Math.max(reuseWindow, tokens.length - found.earliest);
   }
   for (;;) {
     const start = Math.max(0, tokens.length - reuseWindow);
@@ -308,7 +144,10 @@ export function highlightAppendedTail(
     );
     const fresh = highlightLine(nextText.slice(startOffset), language, { cache: false });
     if (start === 0 || matchesPreviousPrefix(tokens.slice(start), fresh)) {
-      return appendHighlightTokens(tokens.slice(0, start), fresh);
+      return {
+        tokens: appendHighlightTokens(tokens.slice(0, start), fresh),
+        openers: found.openers,
+      };
     }
     reuseWindow = Math.min(tokens.length, reuseWindow * 2);
   }

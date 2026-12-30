@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/usage-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { resolveUsageSessionId } from './lookup-ids';
+import { USAGE_SESSION_MAX_LENGTH, resolveUsageSessionId } from './lookup-ids';
+import { microdollarUsageV2CTEs } from './microdollar-usage-v2';
 
 const dialect = new PgDialect();
 
@@ -61,5 +63,21 @@ describe('resolveUsageSessionId', () => {
       'usage_session lookup resolution failed'
     );
     expect(statements).toHaveLength(4);
+  });
+});
+
+describe('usage session length cap', () => {
+  it('derives the session cap from the shared gateway header limit', () => {
+    expect(USAGE_SESSION_MAX_LENGTH).toBe(GATEWAY_HEADER_VALUE_MAX_LENGTH);
+  });
+
+  it('binds the session cap in every headerKey truncation', () => {
+    const { sql: query, params } = dialect.sqlToQuery(microdollarUsageV2CTEs);
+    const matches = [...query.matchAll(/nullif\(left\([^,]+, (\$\d+)\)/g)];
+    expect(matches).toHaveLength(6);
+    for (const [, placeholder] of matches) {
+      const index = Number(placeholder.slice(1)) - 1;
+      expect(params[index]).toBe(USAGE_SESSION_MAX_LENGTH);
+    }
   });
 });

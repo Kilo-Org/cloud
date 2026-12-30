@@ -86,6 +86,7 @@ export const USAGE_WRITER_TELEMETRY = {
   },
 } as const;
 
+export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 export {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,

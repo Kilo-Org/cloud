@@ -1,7 +1,7 @@
 import { getTableColumns, sql, type SQL } from 'drizzle-orm';
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
-import { LOOKUP_VALUE_MAX_LENGTH } from './lookup-ids';
+import { LOOKUP_VALUE_MAX_LENGTH, USAGE_SESSION_MAX_LENGTH } from './lookup-ids';
 import { kilocode_users, microdollar_usage_metadata, microdollar_usage_v2 } from './schema';
 import { goneOrDeletingBlockedReasonSql } from './user-soft-delete';
 
@@ -9,7 +9,7 @@ type Executor = Pick<PgDatabase<NodePgQueryResultHKT>, 'execute'>;
 
 // Both session fields and the machine id come from bounded gateway headers. Bound again for
 // other writers so even a four-byte character string fits the dictionary's unique index.
-const headerKey = (column: SQL) => sql`nullif(left(${column}, 500), '')`;
+const headerKey = (column: SQL) => sql`nullif(left(${column}, ${USAGE_SESSION_MAX_LENGTH}), '')`;
 const dimension = (column: SQL) => sql`left(${column}, ${LOOKUP_VALUE_MAX_LENGTH})`;
 
 // Read known ids without advancing the sequence or writing a new tuple. A concurrent insert

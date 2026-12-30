@@ -1261,4 +1261,79 @@ describe('audit report pagination rendering', () => {
     expect(items).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
     expect(items[0]?.textContent).toContain('Finding 1');
   });
+
+  it('uses the filtered finding total for paginated range labels', async () => {
+    const findings = [
+      ...Array.from({ length: 60 }, (_, index) =>
+        finding({
+          findingId: `high-${index + 1}`,
+          severity: 'high',
+          status: 'open',
+          title: `High finding ${index + 1}`,
+        })
+      ),
+      ...Array.from({ length: 140 }, (_, index) =>
+        finding({
+          findingId: `low-${index + 1}`,
+          severity: 'low',
+          status: 'open',
+          title: `Low finding ${index + 1}`,
+        })
+      ),
+    ];
+    mockSearchParams = new URLSearchParams('startDate=2026-06-01&endDate=2026-06-15&severity=high');
+    const filteredFindings = findings.filter(item => item.severity === 'high');
+    mockAuditReportResult = {
+      ...report(filteredFindings),
+      totalFindingCount: findings.length,
+    };
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 1–50 of 60') === true,
+      'the first filtered findings page'
+    );
+
+    await harness.click(
+      harness.container.querySelector('button[aria-label="Next findings page"]') as Element
+    );
+    await settle(
+      () => harness.container.textContent?.includes('Showing 51–60 of 60') === true,
+      'the second filtered findings page'
+    );
+    expect(harness.container.textContent).not.toContain('Showing 51–60 of 200');
+  });
+
+  it('keeps the unfiltered total for single-page filtered finding lists', async () => {
+    const findings = [
+      ...Array.from({ length: 10 }, (_, index) =>
+        finding({
+          findingId: `high-${index + 1}`,
+          severity: 'high',
+          status: 'open',
+          title: `High finding ${index + 1}`,
+        })
+      ),
+      ...Array.from({ length: 190 }, (_, index) =>
+        finding({
+          findingId: `low-${index + 1}`,
+          severity: 'low',
+          status: 'open',
+          title: `Low finding ${index + 1}`,
+        })
+      ),
+    ];
+    mockSearchParams = new URLSearchParams('startDate=2026-06-01&endDate=2026-06-15&severity=high');
+    const filteredFindings = findings.filter(item => item.severity === 'high');
+    mockAuditReportResult = {
+      ...report(filteredFindings),
+      totalFindingCount: findings.length,
+    };
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 10 of 200') === true,
+      'the single-page filtered findings label'
+    );
+
+    expect(harness.container.querySelector('button[aria-label="Next findings page"]')).toBeNull();
+  });
 });

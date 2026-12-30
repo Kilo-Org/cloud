@@ -841,7 +841,7 @@ function FindingTimelineList({
   );
   const showingLabel =
     pagination.pageCount > 1
-      ? `Showing ${(pagination.startIndex + 1).toLocaleString()}–${pagination.endIndex.toLocaleString()} of ${totalFindingCount.toLocaleString()}`
+      ? `Showing ${(pagination.startIndex + 1).toLocaleString()}–${pagination.endIndex.toLocaleString()} of ${pagination.total.toLocaleString()}`
       : `Showing ${findings.length.toLocaleString()} of ${totalFindingCount.toLocaleString()}`;
 
   function handlePageChange(nextPage: number) {

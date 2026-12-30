@@ -20,15 +20,11 @@ const UTS_PRODUCTION = { rpId: 'app.kilo.ai', origin: 'https://uts.kiloapps.io' 
 
 const production: RelatedOriginsInput = {
   appUrl: 'https://app.kilo.ai',
-  vercelEnv: 'production',
-  vercelTargetEnv: 'production',
   requestHost: 'app.kilo.ai',
 };
 
 const staging: RelatedOriginsInput = {
   appUrl: 'https://staging-app.kilo.ai',
-  vercelEnv: 'preview',
-  vercelTargetEnv: 'staging',
   requestHost: 'staging-app.kilo.ai',
 };
 
@@ -57,15 +53,7 @@ describe('webAuthnRelatedOrigins', () => {
   });
 
   test.each<[string, Partial<RelatedOriginsInput>]>([
-    ['a preview of the production app', { vercelEnv: 'preview', vercelTargetEnv: 'preview' }],
-    ['a development server', { vercelEnv: undefined, vercelTargetEnv: undefined }],
-    ['Vercel development', { vercelEnv: 'development', vercelTargetEnv: 'development' }],
-    ['a production build without the production target', { vercelTargetEnv: 'preview' }],
-    [
-      'a staging target on the production app origin',
-      { vercelEnv: 'preview', vercelTargetEnv: 'staging' },
-    ],
-    ['production on the staging app origin', { appUrl: 'https://staging-app.kilo.ai' }],
+    ['the staging app origin', { appUrl: 'https://staging-app.kilo.ai' }],
     ['plain HTTP', { appUrl: 'http://app.kilo.ai' }],
     ['a trailing slash', { appUrl: 'https://app.kilo.ai/' }],
     ['another port', { appUrl: 'https://app.kilo.ai:8443' }],
@@ -75,22 +63,8 @@ describe('webAuthnRelatedOrigins', () => {
     expect(webAuthnRelatedOrigins({ ...production, ...override })).toBeNull();
   });
 
-  test.each<[string, Partial<RelatedOriginsInput>]>([
-    ['its own deployment', {}],
-    [
-      'production on the staging app origin',
-      { vercelEnv: 'production', vercelTargetEnv: 'production' },
-    ],
-    ['a staging build promoted to production', { vercelEnv: 'production' }],
-    ['a preview', { vercelTargetEnv: 'preview' }],
-    ['a development server', { vercelEnv: undefined, vercelTargetEnv: undefined }],
-    ['the production app origin', { appUrl: 'https://app.kilo.ai' }],
-    [
-      'the production app origin and host',
-      { appUrl: 'https://app.kilo.ai', requestHost: 'app.kilo.ai' },
-    ],
-  ])('staging refuses %s', (_name, override) => {
-    expect(webAuthnRelatedOrigins({ ...staging, ...override })).toBeNull();
+  test('staging refuses the production app origin', () => {
+    expect(webAuthnRelatedOrigins({ ...staging, appUrl: 'https://app.kilo.ai' })).toBeNull();
   });
 
   test.each<[string | null]>([
@@ -177,13 +151,19 @@ describe('GET /.well-known/webauthn', () => {
     expect(await response.text()).toBe('');
   });
 
-  test.each([
+  test.each<[string, string | undefined, string | undefined, string]>([
+    ['no Vercel labels', undefined, undefined, 'app.kilo.ai'],
+    ['Vercel development', 'development', 'development', 'app.kilo.ai'],
+    ['a production build with a preview target', 'production', 'preview', 'app.kilo.ai'],
+    ['a production build with a staging target', 'production', 'staging', 'app.kilo.ai'],
     ['a preview deployment', 'preview', 'preview', 'app.kilo.ai'],
     ['a staging deployment', 'preview', 'staging', 'app.kilo.ai'],
     ['a staging deployment on the staging host', 'preview', 'staging', 'staging-app.kilo.ai'],
   ])('answers 404 with no body and no caching on %s', async (_name, env, target, host) => {
-    process.env.VERCEL_ENV = env;
-    process.env.VERCEL_TARGET_ENV = target;
+    if (env === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = env;
+    if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = target;
 
     const response = GET(wellKnownRequest(host));
 

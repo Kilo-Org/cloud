@@ -47,7 +47,7 @@ class HomeWidgetRefreshModule : Module() {
     AsyncFunction("disableBackground") { HomeWidgetStore.disableBackground(context) }
     AsyncFunction("clearUtsRefusal") { key: String, scope: String -> HomeWidgetStore.clearUtsRefusal(context, key, scope) }
     AsyncFunction("getData") { HomeWidgetStore.data(context)?.let { jsonMap(it) } }
-    AsyncFunction("widgetsChanged") { HomeWidgetStore.schedule(context, replace = true) }
+    AsyncFunction("widgetsChanged") { HomeWidgetStore.widgetsChanged(context) }
     AsyncFunction("isCurrent") { scope: String, epoch: Long, generation: String -> HomeWidgetStore.current(context, scope, epoch, generation) }
     OnDestroy {
       synchronized(operationLock) {

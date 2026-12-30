@@ -46,6 +46,13 @@ const ANDROID_STORE_SOURCE = readFileSync(
   ),
   'utf8'
 );
+const ANDROID_MODULE_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetRefreshModule.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -353,6 +360,88 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     'putString("protectedContext", protectConfig(latest.put("uts", renewed)))'
   );
   expect(tokenBody).not.toMatch(/\bprotect\s*\(/);
+});
+
+it('bounds Android widget config, fence and presence caches with monotonic TTLs', () => {
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val CONFIG_CACHE_TTL_MS = 30_000L\b/);
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val WIDGET_PRESENCE_CACHE_TTL_MS = 5_000L\b/);
+  // Each cache holds at most one entry, never a growing map.
+  expect(ANDROID_STORE_SOURCE).toContain('private var cachedConfig: CachedConfigEntry? = null');
+  expect(ANDROID_STORE_SOURCE).toContain('private var cachedFence: CachedFenceEntry? = null');
+  expect(ANDROID_STORE_SOURCE).toContain(
+    'private var cachedWidgetPresence: CachedWidgetPresenceEntry? = null'
+  );
+
+  const configCacheBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun cachedConfigEntry(');
+  expect(configCacheBody).toContain('SystemClock.elapsedRealtime()');
+  expect(configCacheBody).toContain('existing.packageName == context.packageName');
+  expect(configCacheBody).toContain('existing.ciphertext == ciphertext');
+  expect(configCacheBody).toContain('now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS');
+  expect(configCacheBody).toContain('runCatching { value.number("accountEpoch") }.getOrNull()');
+  // Missing ciphertext and transient decryption failures are never cached.
+  expect(configCacheBody).toContain('if (ciphertext == null)');
+  expect(configCacheBody).toContain('if (value == null)');
+  // Legacy migration re-reads the committed ciphertext after readProtected returns.
+  expect(configCacheBody).toContain('store.getString("protectedContext", null) ?: ciphertext');
+
+  const fenceCacheBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun cachedFenceEntry(');
+  expect(fenceCacheBody).toContain('SystemClock.elapsedRealtime()');
+  expect(fenceCacheBody).toContain('existing.packageName == context.packageName');
+  expect(fenceCacheBody).toContain('existing.fence == fence');
+  expect(fenceCacheBody).toContain('now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS');
+  expect(fenceCacheBody).toContain('runCatching { parsed.number("accountEpoch") }.getOrNull()');
+
+  const hasWidgetsBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun hasWidgets(');
+  expect(hasWidgetsBody).toContain('cachedWidgetPresence');
+  expect(hasWidgetsBody).toContain('existing.packageName == context.packageName');
+  expect(hasWidgetsBody).toContain(
+    'now - existing.cachedAtMs in 0L until WIDGET_PRESENCE_CACHE_TTL_MS'
+  );
+  expect(hasWidgetsBody).toContain('BuildConfig.ANDROID_WIDGET_NAME');
+});
+
+it('reads Android current from cached entries and returns a fresh config copy', () => {
+  const currentBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun current(context');
+  expect(currentBody).toContain('cachedConfigEntry(context)');
+  expect(currentBody).toContain('cachedFenceEntry(context)');
+  expect(currentBody).toContain('entry.scopeKey == scope && entry.accountEpoch == epoch');
+  expect(currentBody).toContain('fence.scopeKey == scope && fence.accountEpoch == epoch');
+  expect(currentBody).not.toContain('config(context)');
+
+  const configBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun config(context');
+  expect(configBody).toContain('cachedConfigEntry(context)');
+  expect(configBody).toContain('JSONObject(it.sanitizedJson)');
+});
+
+it('invalidates Android config and widget-presence caches on every mutation', () => {
+  for (const declaration of [
+    'fun configure(',
+    'fun clear(',
+    'fun disableBackground(',
+    'private fun widgetToken(',
+    'private fun terminal(',
+  ]) {
+    const body = swiftBlock(ANDROID_STORE_SOURCE, declaration);
+    expect(body, `${declaration} must invalidate the config cache`).toContain(
+      'invalidateConfigCache()'
+    );
+  }
+
+  const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
+  expect(readBody).toContain('if (name == "protectedContext") invalidateConfigCache()');
+
+  const changedBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun widgetsChanged(');
+  expect(changedBody).toContain('invalidateWidgetPresence()');
+  expect(changedBody.indexOf('invalidateWidgetPresence()')).toBeGreaterThanOrEqual(0);
+  expect(changedBody.indexOf('invalidateWidgetPresence()')).toBeLessThan(
+    changedBody.indexOf('schedule(context, replace = true)')
+  );
+  expect(ANDROID_MODULE_SOURCE).toContain(
+    'AsyncFunction("widgetsChanged") { HomeWidgetStore.widgetsChanged(context) }'
+  );
+  expect(ANDROID_MODULE_SOURCE).not.toContain(
+    'AsyncFunction("widgetsChanged") { HomeWidgetStore.schedule(context, replace = true) }'
+  );
 });
 
 it('keeps iOS mutable widget state only in App Group defaults', () => {

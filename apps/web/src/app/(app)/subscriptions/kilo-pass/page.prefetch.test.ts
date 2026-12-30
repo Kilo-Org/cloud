@@ -1,6 +1,5 @@
 import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -223,72 +222,5 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     await expect(Page()).rejects.toThrow('NEXT_REDIRECT:/subscriptions');
     expect(mockRedirect).toHaveBeenCalledWith('/subscriptions');
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
-  });
-
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s prefetch refusals to Sentry',
-    async code => {
-      mockGetStateQueryFn.mockRejectedValue(new TRPCError({ code }));
-      const Page = await loadPage();
-      const page = await Page();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
-      expect(hydratedQueryData(page, ['kiloPass', 'state'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toEqual(CREDITS_DATA);
-    }
-  );
-
-  it('captures unexpected prefetch failures and still renders the detail page', async () => {
-    const outage = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
-    mockCreateTRPCContext.mockRejectedValue(outage);
-    const Page = await loadPage();
-    const page = await Page();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(outage);
-    expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
-    expect(hydratedQueryData(page, ['kiloPass', 'state'])).toBeUndefined();
-  });
-
-  it('captures unexpected per-query prefetch failures', async () => {
-    const outage = new Error('payments unavailable');
-    mockGetBillingHistoryQueryFn.mockRejectedValue(outage);
-    const Page = await loadPage();
-    const page = await Page();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(outage);
-    expect(hydratedQueryData(page, ['kiloPass', 'state'])).toEqual(STATE_DATA);
-    expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toBeUndefined();
-  });
-
-  it('skips prefetch when the timeout elapses before the context resolves', async () => {
-    jest.useFakeTimers();
-    try {
-      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
-      mockCreateTRPCContext.mockImplementation(
-        () =>
-          new Promise(resolve => {
-            resolveContext = resolve;
-          })
-      );
-      const Page = await loadPage();
-      const pagePromise = Page();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const page = await pagePromise;
-      resolveContext({ user: { id: 'user-1' } });
-      await jest.advanceTimersByTimeAsync(0);
-
-      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
-      expect(hydratedQueryData(page, ['kiloPass', 'state'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
   });
 });

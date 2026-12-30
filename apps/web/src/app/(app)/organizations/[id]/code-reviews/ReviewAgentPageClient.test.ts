@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './ReviewAgentPageClient';
+import { parseReviewAgentUrlState } from './review-agent-url-state';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -24,11 +25,12 @@ let testControls: TestControls | undefined;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 jest.mock('next/link', () => ({
   __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) => children,
+  default: ({ href, children }: { href?: string; children: React.ReactNode }) =>
+    createElement('a', { href }, children),
 }));
 jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
@@ -129,9 +131,6 @@ jest.mock('@/lib/auth/server-component-auth', () => ({
 }));
 jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
   OrganizationByPageLayout: () => null,
-}));
-jest.mock('@/lib/integrations/validate-return-path', () => ({
-  validateReturnPath: (path: string) => path,
 }));
 jest.mock('@kilocode/app-shared/organizations', () => ({
   canManageOrganizationBilling: (role?: string) =>
@@ -242,6 +241,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
   let root: Root | undefined;
   let cleanup: (() => void) | undefined;
   let container: HTMLElement;
+  let renderedProps: React.ComponentProps<typeof ReviewAgentPageClientComponent>;
 
   afterEach(() => {
     if (root) act(() => root?.unmount());
@@ -256,22 +256,31 @@ describe('ReviewAgentPageClient URL tab state', () => {
   });
 
   function renderClient(
-    props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {}
+    props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {},
+    search = ''
   ) {
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
     testControls = dom.controls;
+    if (search) {
+      testControls.setLocation(`/organizations/org-1/code-reviews${search}`);
+    }
+    renderedProps = {
+      organizationId: 'org-1',
+      organizationName: 'Acme',
+      canManageGitLab: true,
+      ...props,
+    };
     root = createRoot(container);
     act(() => {
-      root?.render(
-        createElement(ReviewAgentPageClient, {
-          organizationId: 'org-1',
-          organizationName: 'Acme',
-          canManageGitLab: true,
-          ...props,
-        })
-      );
+      root?.render(createElement(ReviewAgentPageClient, renderedProps));
+    });
+  }
+
+  function rerenderClient() {
+    act(() => {
+      root?.render(createElement(ReviewAgentPageClient, renderedProps));
     });
   }
 
@@ -289,6 +298,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
       Object.assign(event, { button: 0, ctrlKey: false });
       tab(text).dispatchEvent(event);
     });
+    rerenderClient();
   }
 
   async function dispatchPopState(search: string) {
@@ -298,71 +308,44 @@ describe('ReviewAgentPageClient URL tab state', () => {
     await act(async () => {
       controls.window.dispatchEvent(new controls.window.Event('popstate'));
     });
+    rerenderClient();
   }
 
-  async function pageClientProps(search: Record<string, string | undefined>, role = 'owner') {
-    const { default: ReviewAgentPage } = await import('./page');
-    const element = await ReviewAgentPage({
-      params: Promise.resolve({ id: 'org-1' }),
-      searchParams: Promise.resolve(search),
-    });
-    const { render } = element.props as {
-      render: (context: { organization: { id: string; name: string }; role: string }) => {
-        props: { children?: React.ReactNode };
-      };
-    };
-    const rendered = render({
-      organization: { id: 'org-1', name: 'Acme' },
-      role,
-    });
-    const child = React.Children.toArray(rendered.props.children)[0];
-    if (
-      !React.isValidElement<Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>>>(
-        child
-      )
-    ) {
-      throw new Error('missing review agent page content');
-    }
-    return child.props;
-  }
-
-  it('renders the Analytics tab when deep-linked with ?tab=analytics', async () => {
-    const props = await pageClientProps({ tab: 'analytics' });
-    expect(props.initialTab).toBe('analytics');
-
-    renderClient(props);
+  it('renders the Analytics tab when deep-linked with ?tab=analytics', () => {
+    renderClient({}, '?tab=analytics');
     expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
     expect(tab('Analytics').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('validates the tab query parameter against the selected platform', async () => {
-    expect((await pageClientProps({ platform: 'gitlab', tab: 'analytics' })).initialTab).toBe(
-      'analytics'
-    );
-    expect((await pageClientProps({ platform: 'gitlab', tab: 'memory' })).initialTab).toBe(
-      'config'
-    );
-    expect((await pageClientProps({ platform: 'gitlab', tab: 'bogus' })).initialTab).toBe('config');
-    expect((await pageClientProps({})).initialTab).toBe('config');
-    expect((await pageClientProps({ platform: 'github', tab: 'jobs' })).initialTab).toBe('jobs');
+  it('validates the tab query parameter against the selected platform', () => {
+    const tabFor = (search: string) => parseReviewAgentUrlState(new URLSearchParams(search)).tab;
+    expect(tabFor('platform=gitlab&tab=analytics')).toBe('analytics');
+    expect(tabFor('platform=gitlab&tab=memory')).toBe('config');
+    expect(tabFor('platform=gitlab&tab=bogus')).toBe('config');
+    expect(tabFor('')).toBe('config');
+    expect(tabFor('platform=github&tab=jobs')).toBe('jobs');
   });
 
-  it('renders GitLab Analytics when deep-linked with ?platform=gitlab&tab=analytics', async () => {
-    renderClient({ initialPlatform: 'gitlab', initialTab: 'analytics' });
+  it('renders GitLab Analytics when deep-linked with ?platform=gitlab&tab=analytics', () => {
+    renderClient({}, '?platform=gitlab&tab=analytics');
     const panel = container.querySelector('[data-testid="analytics-panel"]');
     expect(panel?.getAttribute('data-platform')).toBe('gitlab');
     expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
   });
 
   it('preserves Bitbucket view parsing and switching', async () => {
-    const props = await pageClientProps({ platform: 'bitbucket', view: 'jobs' });
-    expect(props.initialPlatform).toBe('bitbucket');
-    expect(props.initialBitbucketView).toBe('jobs');
+    const urlState = parseReviewAgentUrlState(new URLSearchParams('platform=bitbucket&view=jobs'));
+    expect(urlState.platform).toBe('bitbucket');
+    expect(urlState.bitbucketView).toBe('jobs');
+
+    renderClient({}, '?platform=bitbucket&view=jobs');
+    expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
+    expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('updates client state and history URL when switching GitHub tabs', async () => {
-    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+  it('updates history URL and rendered state when switching GitHub tabs', async () => {
+    renderClient();
 
     await selectTab('Analytics');
     expect(mockPush).not.toHaveBeenCalled();
@@ -387,7 +370,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
   });
 
   it('switches platforms client-side and omits default query parameters', async () => {
-    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+    renderClient();
 
     await selectTab('GitLab');
     expect(mockPush).not.toHaveBeenCalled();
@@ -439,9 +422,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
   it.each(['github', 'gitlab'] as const)(
     'forwards the billing permission to ReviewConfigForm on the %s config tab',
     async platform => {
-      const ownerProps = await pageClientProps({ platform }, 'owner');
-      expect(ownerProps.canManageGitLab).toBe(true);
-      renderClient(ownerProps);
+      renderClient({ canManageGitLab: true }, `?platform=${platform}`);
       const ownerForm = container.querySelector('[data-testid="review-config"]');
       expect(ownerForm?.getAttribute('data-platform')).toBe(platform);
       expect(ownerForm?.getAttribute('data-can-manage')).toBe('true');
@@ -451,9 +432,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
       cleanup?.();
       cleanup = undefined;
 
-      const memberProps = await pageClientProps({ platform }, 'member');
-      expect(memberProps.canManageGitLab).toBe(false);
-      renderClient(memberProps);
+      renderClient({ canManageGitLab: false }, `?platform=${platform}`);
       const memberForm = container.querySelector('[data-testid="review-config"]');
       expect(memberForm?.getAttribute('data-platform')).toBe(platform);
       expect(memberForm?.getAttribute('data-can-manage')).toBe('false');
@@ -476,7 +455,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
         mockQueryData.getGitLabStatus = { connected };
       }
 
-      renderClient({ initialPlatform: platform, initialTab: 'config' });
+      renderClient({}, `?platform=${platform}`);
 
       const form = container.querySelector('[data-testid="review-config"]');
       expect(form?.getAttribute('data-platform')).toBe(platform);
@@ -515,7 +494,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     async ({ readiness, showsConfig, showsConnectionRequired, showsPermissionsRequired }) => {
       mockQueryData.getBitbucketReadiness = readiness;
 
-      renderClient({ initialPlatform: 'bitbucket', initialTab: 'config' });
+      renderClient({}, '?platform=bitbucket&view=config');
 
       const bitbucketTab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(
         element => element.textContent?.trim().startsWith('Bitbucket')
@@ -531,31 +510,33 @@ describe('ReviewAgentPageClient URL tab state', () => {
   );
 
   it('preserves platform and returnTo when switching GitLab tabs', async () => {
-    renderClient({
-      initialPlatform: 'gitlab',
-      initialTab: 'config',
-      returnTo: '/settings?x=1',
-    });
+    renderClient({}, '?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1');
 
     await selectTab('Analytics');
     expect(mockPush).not.toHaveBeenCalled();
-    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
-      null,
-      '',
-      '/organizations/org-1/code-reviews?platform=gitlab&tab=analytics&returnTo=%2Fsettings%3Fx%3D1'
-    );
+    expect(testControls?.location.search).toContain('platform=gitlab');
+    expect(testControls?.location.search).toContain('tab=analytics');
+    expect(testControls?.location.search).toContain('returnTo=%2Fsettings%3Fx%3D1');
 
     await selectTab('Config');
     expect(mockPush).not.toHaveBeenCalled();
-    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
-      null,
-      '',
-      '/organizations/org-1/code-reviews?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1'
-    );
+    expect(testControls?.location.search).toBe('?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1');
   });
 
-  it('restores platform, tab, and Bitbucket view on popstate', async () => {
-    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+  it('preserves unrelated query parameters when changing tabs', async () => {
+    renderClient({}, '?tab=config&returnTo=%2Fsettings%3Fx%3D1&success=github_connected&unknown=1');
+
+    await selectTab('Analytics');
+
+    const params = new URLSearchParams(testControls?.location.search ?? '');
+    expect(params.get('tab')).toBe('analytics');
+    expect(params.get('returnTo')).toBe('/settings?x=1');
+    expect(params.get('success')).toBe('github_connected');
+    expect(params.get('unknown')).toBe('1');
+  });
+
+  it('restores platform, tab, and Bitbucket view on history navigation', async () => {
+    renderClient();
 
     await dispatchPopState('?platform=gitlab&tab=analytics');
     const gitlabAnalytics = container.querySelector('[data-testid="analytics-panel"]');
@@ -573,24 +554,26 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(tab('Config').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('resyncs local state when initial props change', async () => {
-    renderClient({ initialPlatform: 'github', initialTab: 'config' });
-
-    await act(async () => {
-      root?.render(
-        createElement(ReviewAgentPageClient, {
-          organizationId: 'org-1',
-          organizationName: 'Acme',
-          canManageGitLab: true,
-          initialPlatform: 'bitbucket',
-          initialTab: 'config',
-          initialBitbucketView: 'jobs',
-        })
+  it('updates returnTo from the restored URL on history navigation', async () => {
+    renderClient({}, '?returnTo=%2Fsettings%3Fx%3D1');
+    const returnLink = () =>
+      Array.from(container.querySelectorAll<HTMLAnchorElement>('a')).find(anchor =>
+        anchor.textContent?.includes('Return to setup')
       );
-    });
+    expect(returnLink()?.getAttribute('href')).toBe('/settings?x=1&code_reviewer_return=true');
 
-    expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
-    expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+    await dispatchPopState('?returnTo=%2Fsettings%3Fx%3D2');
+    expect(returnLink()?.getAttribute('href')).toBe('/settings?x=2&code_reviewer_return=true');
+  });
+
+  it('ignores invalid returnTo values', () => {
+    renderClient({}, '?returnTo=https%3A%2F%2Fevil.example%2Fpath');
+
+    expect(container.textContent).not.toContain('Return to setup');
+    const installLink = Array.from(container.querySelectorAll<HTMLAnchorElement>('a')).find(
+      anchor => anchor.textContent?.includes('Install GitHub App')
+    );
+    expect(installLink?.getAttribute('href')).toBe('/organizations/org-1/integrations/github');
   });
 
   it('loads every platform status so the inactive tab badges render on first paint', () => {
@@ -602,7 +585,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
       missingRequiredScopes: ['repository:write'],
     };
 
-    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+    renderClient();
 
     for (const key of ['getGitHubStatus', 'getGitLabStatus', 'getBitbucketReadiness']) {
       const queries = mockQueryOptions.filter(query => query.key === key);
@@ -615,8 +598,8 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(text).toContain('BitbucketPermissions');
   });
 
-  it('keeps state changes working when history.pushState throws or is unavailable', async () => {
-    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+  it('does not crash when history.pushState throws or is unavailable', async () => {
+    renderClient();
 
     if (!testControls) throw new Error('Test window not installed');
     testControls.window.history.pushState = jest.fn(() => {
@@ -625,7 +608,8 @@ describe('ReviewAgentPageClient URL tab state', () => {
 
     await selectTab('Analytics');
     expect(mockPush).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
+    expect(testControls?.location.search).toBe('');
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
 
     testControls.window.history.pushState = undefined;
     await selectTab('Config');

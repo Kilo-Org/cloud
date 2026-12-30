@@ -3,6 +3,11 @@ import type { CodeReviewPlatform } from '@kilocode/app-shared/code-review';
 export type ReviewAgentPlatform = CodeReviewPlatform;
 export type ReviewAgentTab = 'config' | 'jobs' | 'memory' | 'analytics';
 export type BitbucketView = 'config' | 'jobs';
+export type ReviewAgentUrlState = {
+  platform: ReviewAgentPlatform;
+  tab: ReviewAgentTab;
+  bitbucketView: BitbucketView;
+};
 export const REVIEW_AGENT_TABS: Record<ReviewAgentPlatform, readonly ReviewAgentTab[]> = {
   github: ['config', 'jobs', 'memory', 'analytics'],
   gitlab: ['config', 'jobs', 'analytics'],
@@ -22,4 +27,40 @@ export function parseReviewAgentTab(
 }
 export function parseBitbucketView(value: string | null | undefined): BitbucketView {
   return value === 'jobs' ? 'jobs' : 'config';
+}
+export function parseReviewAgentUrlState(
+  params: Pick<URLSearchParams, 'get'>
+): ReviewAgentUrlState {
+  const platform = parseReviewAgentPlatform(params.get('platform'));
+  return {
+    platform,
+    tab: parseReviewAgentTab(platform, params.get('tab')),
+    bitbucketView: parseBitbucketView(params.get('view')),
+  };
+}
+function setDefaultParam(
+  params: URLSearchParams,
+  key: string,
+  value: string,
+  defaultValue: string
+) {
+  if (value === defaultValue) {
+    params.delete(key);
+  } else {
+    params.set(key, value);
+  }
+}
+export function buildReviewAgentSearchParams(
+  current: Pick<URLSearchParams, 'get' | 'toString'>,
+  state: ReviewAgentUrlState
+): URLSearchParams {
+  const next = new URLSearchParams(current.toString());
+  setDefaultParam(next, 'platform', state.platform, 'github');
+  setDefaultParam(next, 'tab', state.tab, 'config');
+  if (state.platform === 'bitbucket') {
+    setDefaultParam(next, 'view', state.bitbucketView, 'config');
+  } else {
+    next.delete('view');
+  }
+  return next;
 }

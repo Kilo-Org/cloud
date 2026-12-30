@@ -9,15 +9,7 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { rootRouter } from '@/routers/root-router';
 import { ReviewAgentPageClient } from './ReviewAgentPageClient';
-import { validateReturnPath } from '@/lib/integrations/validate-return-path';
-import {
-  parseBitbucketView,
-  parseReviewAgentPlatform,
-  parseReviewAgentTab,
-  type BitbucketView,
-  type ReviewAgentPlatform,
-  type ReviewAgentTab,
-} from './review-agent-url-state';
+import { parseReviewAgentPlatform, type ReviewAgentPlatform } from './review-agent-url-state';
 
 type ReviewAgentPageProps = {
   params: Promise<{ id: string }>;
@@ -38,10 +30,7 @@ async function ReviewAgentPageContent({
   successMessage,
   errorMessage,
   initialPlatform,
-  initialTab,
   localCodeReviewDevelopmentEnabled,
-  returnTo,
-  initialBitbucketView,
 }: {
   organizationId: string;
   organizationName: string;
@@ -49,10 +38,7 @@ async function ReviewAgentPageContent({
   successMessage?: string;
   errorMessage?: string;
   initialPlatform: ReviewAgentPlatform;
-  initialTab: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled: boolean;
-  returnTo?: string;
-  initialBitbucketView: BitbucketView;
 }) {
   // Seed the connection status, Bitbucket readiness, and selected configuration
   // queries so the tabs and config form render accurately on first paint. Use the
@@ -117,11 +103,7 @@ async function ReviewAgentPageContent({
         organizationName={organizationName}
         successMessage={successMessage}
         errorMessage={errorMessage}
-        initialPlatform={initialPlatform}
-        initialTab={initialTab}
         localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
-        returnTo={returnTo}
-        initialBitbucketView={initialBitbucketView}
       />
     </HydrationBoundary>
   );
@@ -130,10 +112,7 @@ async function ReviewAgentPageContent({
 export default async function ReviewAgentPage({ params, searchParams }: ReviewAgentPageProps) {
   const search = await searchParams;
   const localCodeReviewDevelopmentEnabled = isLocalCodeReviewDevelopmentEnabled();
-  const returnTo = search.returnTo ? validateReturnPath(search.returnTo) : null;
   const platform = parseReviewAgentPlatform(search.platform);
-  const bitbucketView = parseBitbucketView(search.view);
-  const initialTab = parseReviewAgentTab(platform, search.tab);
 
   return (
     <OrganizationByPageLayout
@@ -147,10 +126,7 @@ export default async function ReviewAgentPage({ params, searchParams }: ReviewAg
             successMessage={search.success}
             errorMessage={search.error}
             initialPlatform={platform}
-            initialTab={initialTab}
             localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
-            returnTo={returnTo ?? undefined}
-            initialBitbucketView={bitbucketView}
           />
         </Suspense>
       )}

@@ -300,8 +300,6 @@ describe('Organization review agent page prefetch', () => {
     expect(findClientProps(content)).toMatchObject({
       organizationId: ORG_ID,
       organizationName: 'Acme',
-      initialPlatform: 'github',
-      initialTab: 'config',
       canManageGitLab: true,
     });
   });
@@ -347,7 +345,7 @@ describe('Organization review agent page prefetch', () => {
       expect(
         hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform }))
       ).toEqual(selectedConfig);
-      expect(findClientProps(content)).toMatchObject({ initialPlatform: platform });
+      expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
     }
   );
 

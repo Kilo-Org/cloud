@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { ReviewConfigForm } from '@/components/code-reviews/ReviewConfigForm';
 import { BitbucketReviewConfigForm } from '@/components/code-reviews/BitbucketReviewConfigForm';
@@ -26,14 +26,15 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
+import { useSearchParams } from 'next/navigation';
+import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
-  parseBitbucketView,
-  parseReviewAgentPlatform,
-  parseReviewAgentTab,
+  buildReviewAgentSearchParams,
+  parseReviewAgentUrlState,
   REVIEW_AGENT_TABS,
-  type BitbucketView,
   type ReviewAgentPlatform,
   type ReviewAgentTab,
+  type ReviewAgentUrlState,
 } from './review-agent-url-state';
 import {
   CODE_REVIEW_COUNCIL_FLAG,
@@ -50,11 +51,7 @@ type ReviewAgentPageClientProps = {
   canManageGitLab: boolean;
   successMessage?: string;
   errorMessage?: string;
-  initialPlatform?: ReviewAgentPlatform;
-  initialTab?: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled?: boolean;
-  returnTo?: string;
-  initialBitbucketView?: BitbucketView;
 };
 
 export function ReviewAgentPageClient({
@@ -63,34 +60,17 @@ export function ReviewAgentPageClient({
   canManageGitLab,
   successMessage,
   errorMessage,
-  initialPlatform = 'github',
-  initialTab = 'config',
   localCodeReviewDevelopmentEnabled = false,
-  returnTo,
-  initialBitbucketView = 'config',
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
-  const [selectedPlatform, setSelectedPlatform] = useState<ReviewAgentPlatform>(initialPlatform);
-  const [selectedTab, setSelectedTab] = useState<ReviewAgentTab>(initialTab);
-  const [bitbucketView, setBitbucketView] = useState<BitbucketView>(initialBitbucketView);
-
-  useEffect(() => {
-    setSelectedPlatform(initialPlatform);
-    setSelectedTab(initialTab);
-    setBitbucketView(initialBitbucketView);
-  }, [initialPlatform, initialTab, initialBitbucketView]);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      const params = new URLSearchParams(window.location.search);
-      const platform = parseReviewAgentPlatform(params.get('platform'));
-      setSelectedPlatform(platform);
-      setSelectedTab(parseReviewAgentTab(platform, params.get('tab')));
-      setBitbucketView(parseBitbucketView(params.get('view')));
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const searchParams = useSearchParams();
+  const {
+    platform: selectedPlatform,
+    tab: selectedTab,
+    bitbucketView,
+  } = parseReviewAgentUrlState(searchParams);
+  const returnToParam = searchParams.get('returnTo');
+  const returnTo = returnToParam ? validateReturnPath(returnToParam) : null;
 
   // The council UI shows for `localMode || (entitled && rolloutFlag)`. Entitlement only
   // matters in the second branch, so skip the (DB-backed) entitlement query unless the
@@ -113,28 +93,19 @@ export function ReviewAgentPageClient({
   const conversionFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_MD_CONVERSION_FLAG);
   const conversionUiEnabled = localCodeReviewDevelopmentEnabled || !!conversionFlagEnabled;
 
-  const syncUrl = (params: URLSearchParams) => {
+  const syncUrl = (state: ReviewAgentUrlState) => {
+    const params = buildReviewAgentSearchParams(searchParams, state);
     const queryString = params.toString();
     const url = `/organizations/${organizationId}/code-reviews${queryString ? `?${queryString}` : ''}`;
     try {
       window.history.pushState(null, '', url);
     } catch {
-      // Keep the client-side state usable when history updates are unavailable.
+      // Keep the rendered URL usable when history updates are unavailable.
     }
   };
 
   const handlePlatformChange = (platform: ReviewAgentPlatform) => {
-    setSelectedPlatform(platform);
-    setSelectedTab('config');
-    setBitbucketView('config');
-    const params = new URLSearchParams();
-    if (platform !== 'github') {
-      params.set('platform', platform);
-    }
-    if (returnTo) {
-      params.set('returnTo', returnTo);
-    }
-    syncUrl(params);
+    syncUrl({ platform, tab: 'config', bitbucketView: 'config' });
   };
 
   const handleTabChange = (tab: string) => {
@@ -142,29 +113,14 @@ export function ReviewAgentPageClient({
     if (!validTabs.includes(tab as ReviewAgentTab)) {
       return;
     }
-    setSelectedTab(tab as ReviewAgentTab);
-    const params = new URLSearchParams();
-    if (selectedPlatform !== 'github') {
-      params.set('platform', selectedPlatform);
-    }
-    if (tab !== 'config') {
-      params.set('tab', tab);
-    }
-    if (returnTo) {
-      params.set('returnTo', returnTo);
-    }
-    syncUrl(params);
+    syncUrl({ platform: selectedPlatform, tab: tab as ReviewAgentTab, bitbucketView });
   };
 
   const handleBitbucketViewChange = (view: string) => {
     if (view !== 'config' && view !== 'jobs') {
       return;
     }
-    setBitbucketView(view);
-    const params = new URLSearchParams({ platform: 'bitbucket' });
-    if (view === 'jobs') params.set('view', 'jobs');
-    if (returnTo) params.set('returnTo', returnTo);
-    syncUrl(params);
+    syncUrl({ platform: 'bitbucket', tab: 'config', bitbucketView: view });
   };
 
   // Fetch GitHub App installation status for the platform tab badge and GitHub content.

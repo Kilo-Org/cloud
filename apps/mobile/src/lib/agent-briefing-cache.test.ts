@@ -62,6 +62,15 @@ const storage = vi.hoisted(() => {
         .filter(key => key.startsWith(prefix))
         .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
     }),
+    listKeysByPrefix: vi.fn(async (scope: string, prefix: string) => {
+      await Promise.resolve();
+      const scopePrefix = `${scope}/`;
+      return [...values.keys()]
+        .filter(key => key.startsWith(scopePrefix))
+        .map(key => key.slice(scopePrefix.length))
+        .filter(key => key.startsWith(prefix))
+        .sort();
+    }),
   };
 });
 vi.mock('@/lib/persist/encrypted-kv', () => storage);

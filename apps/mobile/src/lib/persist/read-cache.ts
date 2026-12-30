@@ -61,6 +61,13 @@ const READ_CACHE_KEY = 'read-cache';
  */
 export const COLD_START_HINT_TIMEOUT_MS = 2000;
 
+// Memoized briefing payload decisions, one WeakMap per validator so a payload
+// reference accepted by one schema cannot alias another validator's result.
+// WeakMap keys never retain a GC-eligible payload.
+let personalBriefingListCache = new WeakMap<object, boolean>();
+let personalBriefingReportCache = new WeakMap<object, boolean>();
+let personalBriefingPreferencesCache = new WeakMap<object, boolean>();
+
 // Test-only: resets the cold-start restore state and the shared sign-out flag
 // so a test can drive each lifecycle from a clean module (the same pattern as
 // `resetEncryptedKvOpenForTests` in encrypted-kv.ts).
@@ -69,6 +76,9 @@ export function resetReadCacheForTests(): void {
   coldStartRestoredScope = null;
   coldStartHint = { kind: 'none' };
   activeReadCacheUserId = null;
+  personalBriefingListCache = new WeakMap<object, boolean>();
+  personalBriefingReportCache = new WeakMap<object, boolean>();
+  personalBriefingPreferencesCache = new WeakMap<object, boolean>();
   setSignOutActive(false);
 }
 
@@ -159,7 +169,7 @@ function isPersonalBriefingPage(page: z.infer<typeof briefingListPageSchema>): b
   return page.reports.every(report => report.context.organizationId === null);
 }
 
-function isPersonalBriefingList(data: unknown): boolean {
+function isPersonalBriefingListUncached(data: unknown): boolean {
   const pages = briefingListPagesSchema.safeParse(data);
   if (pages.success) {
     return pages.data.pages.every(isPersonalBriefingPage);
@@ -168,15 +178,51 @@ function isPersonalBriefingList(data: unknown): boolean {
   return page.success && isPersonalBriefingPage(page.data);
 }
 
-function isPersonalBriefingReport(data: unknown): boolean {
+function isPersonalBriefingReportUncached(data: unknown): boolean {
   const parsed = briefingContextRefPayloadSchema.safeParse(data);
   return parsed.success && parsed.data.context.organizationId === null;
 }
 
-function isPersonalBriefingPreferences(data: unknown): boolean {
+function isPersonalBriefingPreferencesUncached(data: unknown): boolean {
   const parsed = briefingPreferencesPayloadSchema.safeParse(data);
   return parsed.success && parsed.data.contexts.every(item => item.context.organizationId === null);
 }
+
+function isObjectValue(value: unknown): value is object {
+  return value instanceof Object;
+}
+
+function memoizeObjectValidation(
+  getCache: () => WeakMap<object, boolean>,
+  validate: (data: unknown) => boolean
+): (data: unknown) => boolean {
+  return data => {
+    if (!isObjectValue(data)) {
+      return false;
+    }
+    const cache = getCache();
+    const cached = cache.get(data);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const result = validate(data);
+    cache.set(data, result);
+    return result;
+  };
+}
+
+const isPersonalBriefingList = memoizeObjectValidation(
+  () => personalBriefingListCache,
+  isPersonalBriefingListUncached
+);
+const isPersonalBriefingReport = memoizeObjectValidation(
+  () => personalBriefingReportCache,
+  isPersonalBriefingReportUncached
+);
+const isPersonalBriefingPreferences = memoizeObjectValidation(
+  () => personalBriefingPreferencesCache,
+  isPersonalBriefingPreferencesUncached
+);
 
 // Initial allowlist. Verified against the mobile tRPC router
 // (`packages/trpc/src/mobile.ts`) before coding.
@@ -611,15 +657,12 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       // Sweep prefixed entry rows the loaded manifest does not reference. This
       // removes rows left behind by an earlier crash, a corrupt or legacy
       // manifest that could not name its entries, or stale deletions that did
-      // not finish before the manifest was replaced.
-      const entries = await encryptedKv.listEntries(scope);
-      const orphanKeys = entries
-        .map(entry => entry.k)
-        .filter(
-          key =>
-            key.startsWith(READ_CACHE_ENTRY_KEY_PREFIX) &&
-            !parsedHashes.has(key.slice(READ_CACHE_ENTRY_KEY_PREFIX.length))
-        );
+      // not finish before the manifest was replaced. The prefix-bounded range
+      // query skips unrelated rows in the shared scope.
+      const entryKeys = await encryptedKv.listKeysByPrefix(scope, READ_CACHE_ENTRY_KEY_PREFIX);
+      const orphanKeys = entryKeys.filter(
+        key => !parsedHashes.has(key.slice(READ_CACHE_ENTRY_KEY_PREFIX.length))
+      );
       if (orphanKeys.length > 0) {
         // The sweep is destructive and the read yielded: a fence failure
         // means teardown or an auth epoch change raced the reads, so leave the
@@ -837,6 +880,14 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       if (manifest) {
         const hashes = Object.keys(manifest.queries);
         const entryKeys = hashes.map(hash => entryKeyForQueryHash(hash));
+        if (Date.now() - manifest.timestamp > READ_CACHE_MAX_AGE_MS) {
+          // A stale manifest is discarded with its referenced rows before any
+          // entry is read, parsed, or validated.
+          await (entryKeys.length > 0
+            ? encryptedKv.removeItems(scope, [manifestKey, ...entryKeys])
+            : encryptedKv.removeItem(scope, manifestKey));
+          return null;
+        }
         const entries =
           entryKeys.length > 0
             ? await encryptedKv.getItems(scope, entryKeys)
@@ -905,10 +956,8 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       try {
         // Sweep every prefixed row unconditionally: a valid manifest can still
         // coexist with orphans left by a prior crash or partial write.
-        for (const entry of await encryptedKv.listEntries(scope)) {
-          if (entry.k.startsWith(READ_CACHE_ENTRY_KEY_PREFIX)) {
-            entryKeys.add(entry.k);
-          }
+        for (const key of await encryptedKv.listKeysByPrefix(scope, READ_CACHE_ENTRY_KEY_PREFIX)) {
+          entryKeys.add(key);
         }
       } catch {
         // Best effort: the manifest and any referenced or tracked keys still go.

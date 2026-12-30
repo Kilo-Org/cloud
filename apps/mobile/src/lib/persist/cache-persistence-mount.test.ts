@@ -68,6 +68,7 @@ const kvMock = vi.hoisted(() => ({
   setItems: vi.fn(async (): Promise<void> => undefined),
   removeItems: vi.fn(async (): Promise<void> => undefined),
   listEntries: vi.fn(async (): Promise<{ k: string; updatedAt: number }[]> => []),
+  listKeysByPrefix: vi.fn(async (): Promise<string[]> => []),
   clearScope: vi.fn(async (): Promise<void> => undefined),
   clearScopePrefix: vi.fn(async (): Promise<void> => undefined),
 }));
@@ -134,6 +135,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   setItems: kvMock.setItems,
   removeItems: kvMock.removeItems,
   listEntries: kvMock.listEntries,
+  listKeysByPrefix: kvMock.listKeysByPrefix,
   clearScope: kvMock.clearScope,
   clearScopePrefix: kvMock.clearScopePrefix,
 }));
@@ -158,6 +160,7 @@ beforeEach(() => {
   kvMock.setItems.mockResolvedValue(undefined);
   kvMock.removeItems.mockResolvedValue(undefined);
   kvMock.listEntries.mockResolvedValue([]);
+  kvMock.listKeysByPrefix.mockResolvedValue([]);
   kvMock.clearScope.mockResolvedValue(undefined);
   kvMock.clearScopePrefix.mockResolvedValue(undefined);
   secureStoreMock.getItemAsync.mockResolvedValue(null);

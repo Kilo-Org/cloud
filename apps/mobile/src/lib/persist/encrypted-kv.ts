@@ -1045,6 +1045,50 @@ export function keyPrefixUpperBound(prefix: string): string | null {
 }
 /* oxlint-enable unicorn/number-literal-case */
 
+function validateKeyPrefix(scope: string, prefix: string): void {
+  validateScope(scope);
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
+  if (typeof prefix !== 'string' || prefix.length === 0) {
+    throw new TypeError('encrypted-kv: prefix must be a non-empty string');
+  }
+  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
+  // which sorts after the bound derived from the surrogate range and makes
+  // the range match the wrong keys. Reject it before touching the database.
+  if (!isWellFormedUtf16(prefix)) {
+    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
+  }
+}
+
+function keyPrefixPredicate(scope: string, prefix: string, upperBound: string | null) {
+  return and(
+    eq(kv.scope, scope),
+    gte(kv.k, prefix),
+    upperBound === null ? undefined : lt(kv.k, upperBound)
+  );
+}
+
+/**
+ * Lists every key in `scope` that starts with `prefix`, in ascending primary-
+ * key order.
+ *
+ * Uses the same primary-key range predicate on `(scope, k)` as
+ * {@link removeKeyPrefix}, so the scan is bounded to the prefix and `%`, `_`,
+ * and other characters in `prefix` are matched literally instead of as SQL
+ * `LIKE` wildcards.
+ */
+export async function listKeysByPrefix(scope: string, prefix: string): Promise<string[]> {
+  validateKeyPrefix(scope, prefix);
+  const upperBound = keyPrefixUpperBound(prefix);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k })
+    .from(kv)
+    .where(keyPrefixPredicate(scope, prefix, upperBound))
+    .orderBy(asc(kv.k))
+    .all()
+    .map(row => row.k);
+}
+
 /**
  * Removes every entry in `scope` whose key starts with `prefix`.
  *
@@ -1053,27 +1097,11 @@ export function keyPrefixUpperBound(prefix: string): string | null {
  * matched literally instead of as SQL `LIKE` wildcards.
  */
 export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
-  validateScope(scope);
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
-  if (typeof prefix !== 'string' || prefix.length === 0) {
-    throw new TypeError('encrypted-kv: prefix must be a non-empty string');
-  }
-  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
-  // which sorts after the bound derived from the surrogate range and makes
-  // the delete match the wrong keys. Reject it before touching the database.
-  if (!isWellFormedUtf16(prefix)) {
-    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
-  }
-  const db = await openDatabase();
+  validateKeyPrefix(scope, prefix);
   const upperBound = keyPrefixUpperBound(prefix);
+  const db = await openDatabase();
   db.delete(kv)
-    .where(
-      and(
-        eq(kv.scope, scope),
-        gte(kv.k, prefix),
-        upperBound === null ? undefined : lt(kv.k, upperBound)
-      )
-    )
+    .where(keyPrefixPredicate(scope, prefix, upperBound))
     .run();
 }
 

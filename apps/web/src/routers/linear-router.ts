@@ -13,7 +13,7 @@ import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizat
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
-import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationActive, PLATFORM } from '@/lib/integrations/core/constants';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 
 // Dynamic import to avoid a circular dependency with @/lib/bot (which imports
@@ -53,7 +53,7 @@ export const linearRouter = createTRPCRouter({
       return { installed: false, installation: null };
     }
 
-    const isInstalled = integration.integration_status === 'active';
+    const isInstalled = isPlatformIntegrationActive(integration);
     const metadata = integration.metadata as { model_slug?: string } | null;
 
     return {

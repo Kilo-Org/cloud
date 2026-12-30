@@ -20,7 +20,7 @@ import { IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
-import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationSuspended, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthConnectPath } from '@/lib/integrations/oauth/paths';
 import { useConfirm } from '@/components/ui/confirm';
 import { resolveConnectionErrorMessage } from '@/components/integrations/connection-error-message';
@@ -277,7 +277,12 @@ export function SlackIntegrationDetails({
 
   const isInstalled = installationData?.installed;
   const installation = installationData?.installation;
-  const isSuspended = installation?.status === 'suspended';
+  const isSuspended = installation
+    ? isPlatformIntegrationSuspended({
+        integration_status: installation.status,
+        suspended_at: installation.suspendedAt,
+      })
+    : false;
   const missingScopes = installation?.missingScopes ?? [];
 
   return (

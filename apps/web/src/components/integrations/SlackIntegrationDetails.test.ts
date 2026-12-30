@@ -86,6 +86,16 @@ const suspendedInstallation = {
   installation: { ...activeInstallation.installation, status: 'suspended' },
 };
 
+const timestampSuspendedInstallation = {
+  ...activeInstallation,
+  installed: false,
+  installation: {
+    ...activeInstallation.installation,
+    status: 'active',
+    suspendedAt: '2026-06-25T18:00:00.000Z',
+  },
+};
+
 const notConnectedInstallation = { installed: false, installation: null };
 
 function renderCard(props: React.ComponentProps<typeof SlackIntegrationDetails>) {
@@ -159,6 +169,15 @@ describe('SlackIntegrationDetails model catalog query gating', () => {
     renderCard({ organizationId: 'organization-id' });
 
     expect(mockModelSelectorCalls).toEqual([{ organizationId: 'organization-id', enabled: true }]);
+  });
+
+  test('renders the Suspended state when suspendedAt is set on an active row', () => {
+    mockInstallationData = timestampSuspendedInstallation;
+    const markup = renderCard({ organizationId: 'organization-id', canManage: true });
+
+    expect(markup).toContain('Slack integration suspended');
+    expect(markup).toContain('Suspended');
+    expect(markup).not.toMatch(/>\s*Connected\s*</);
   });
 
   test('skips the catalog while installation status is loading or disconnected', () => {

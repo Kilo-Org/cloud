@@ -103,6 +103,16 @@ const suspendedInstallation = {
   installation: { ...activeInstallation.installation, status: 'suspended' },
 };
 
+const timestampSuspendedInstallation = {
+  ...activeInstallation,
+  installed: false,
+  installation: {
+    ...activeInstallation.installation,
+    status: 'active',
+    suspendedAt: '2026-06-25T18:00:00.000Z',
+  },
+};
+
 const notConnectedInstallation = { installed: false, installation: null };
 
 function renderCard(props: React.ComponentProps<typeof LinearIntegrationDetails>) {
@@ -162,6 +172,16 @@ describe('LinearIntegrationDetails organization authority', () => {
     expect(rendersButtonLabel('Re-install')).toBe(true);
     expect(rendersButtonLabel('Disconnect')).toBe(true);
     expect(mockComboboxProps.at(-1)?.disabled).toBe(false);
+  });
+
+  test('states the suspension when suspendedAt is set on an active row', () => {
+    mockInstallationData = timestampSuspendedInstallation;
+    const markup = renderCard({ organizationId: 'organization-id', canManage: true });
+
+    expect(markup).toContain('Linear integration suspended');
+    expect(markup).toContain('Suspended');
+    expect(markup).not.toMatch(/>\s*Connected\s*</);
+    expect(rendersButtonLabel('Re-install Linear')).toBe(true);
   });
 
   test('states the suspension without offering the re-install action to a viewer', () => {

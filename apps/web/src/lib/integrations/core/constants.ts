@@ -200,6 +200,34 @@ export function isGitPlatform(platform: string): platform is GitPlatform {
   return Object.values(GIT_PLATFORM).some(gitPlatform => gitPlatform === platform);
 }
 
+type PlatformIntegrationSuspensionState = {
+  integration_status: string | null;
+  suspended_at: string | null;
+};
+
+export function isPlatformIntegrationSuspended(
+  integration: PlatformIntegrationSuspensionState | null | undefined
+): boolean {
+  return (
+    integration?.integration_status === INTEGRATION_STATUS.SUSPENDED ||
+    integration?.suspended_at != null
+  );
+}
+
+/**
+ * Whether an integration may act for its owner. The active status is required,
+ * and the integration must carry no suspension, whether it is recorded as a
+ * status or as a timestamp.
+ */
+export function isPlatformIntegrationActive(
+  integration: PlatformIntegrationSuspensionState | null | undefined
+): boolean {
+  return (
+    integration?.integration_status === INTEGRATION_STATUS.ACTIVE &&
+    !isPlatformIntegrationSuspended(integration)
+  );
+}
+
 // Type exports for use throughout the codebase
 export type IntegrationStatus = (typeof INTEGRATION_STATUS)[keyof typeof INTEGRATION_STATUS];
 export type PendingApprovalStatus =

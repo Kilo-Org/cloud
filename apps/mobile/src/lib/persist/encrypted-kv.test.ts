@@ -423,6 +423,10 @@ describe('scope and key validation', () => {
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
     await expect(removeKeyPrefix('', 'p')).rejects.toThrow(TypeError);
     await expect(removeKeyPrefix('s', '')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', 123 as unknown as string)).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '\uD800')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '\uDC00')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', 'a\uD83D')).rejects.toThrow(TypeError);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
   });
 
@@ -1794,9 +1798,14 @@ describe('kv behavior', () => {
     await setItem('s', '\u{10FFFF}a', 'x');
     await setItem('s', '\u{10FFFF}', 'y');
     await setItem('s', '\u{FFFD}', 'keep');
+    await setItem('s', '\u{1F600}a', 'astral');
     await removeKeyPrefix('s', '\u{10FFFF}');
     await expect(getItem('s', '\u{10FFFF}a')).resolves.toBeNull();
     await expect(getItem('s', '\u{10FFFF}')).resolves.toBeNull();
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
+    await expect(getItem('s', '\u{1F600}a')).resolves.toBe('astral');
+    await removeKeyPrefix('s', '\u{1F600}');
+    await expect(getItem('s', '\u{1F600}a')).resolves.toBeNull();
     await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
   });
 

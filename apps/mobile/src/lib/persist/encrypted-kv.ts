@@ -997,6 +997,26 @@ export async function clearScopePrefix(prefix: string): Promise<void> {
     .run();
 }
 
+/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
+/** Whether every code unit in `value` is a complete surrogate pair or a BMP scalar value. */
+function isWellFormedUtf16(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const codePoint = value.codePointAt(index);
+    if (codePoint === undefined) {
+      return false;
+    }
+    // A lone surrogate surfaces as a code point in the surrogate range; a
+    // complete pair surfaces as a single astral code point and is skipped whole.
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+      return false;
+    }
+    if (codePoint > 0xffff) {
+      index += 1;
+    }
+  }
+  return true;
+}
+
 /**
  * The smallest string that sorts after every string starting with `prefix`
  * under SQLite's UTF-8 BINARY collation, or null when no such string exists
@@ -1006,7 +1026,6 @@ export async function clearScopePrefix(prefix: string): Promise<void> {
  * U+10FFFF code points, and the surrogate range is skipped because those code
  * points have no UTF-8 encoding.
  */
-/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
 export function keyPrefixUpperBound(prefix: string): string | null {
   // oxlint-disable-next-line unicorn/prefer-spread -- iterate code points so astral characters stay whole
   const codePoints = Array.from(prefix);
@@ -1031,8 +1050,15 @@ export function keyPrefixUpperBound(prefix: string): string | null {
  */
 export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
   validateScope(scope);
-  if (prefix.length === 0) {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
+  if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new TypeError('encrypted-kv: prefix must be a non-empty string');
+  }
+  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
+  // which sorts after the bound derived from the surrogate range and makes
+  // the delete match the wrong keys. Reject it before touching the database.
+  if (!isWellFormedUtf16(prefix)) {
+    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
   }
   const db = await openDatabase();
   const upperBound = keyPrefixUpperBound(prefix);

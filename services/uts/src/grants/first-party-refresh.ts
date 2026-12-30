@@ -80,7 +80,10 @@ const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
  * `interaction_required` so the client keeps its healthy personal grant.
  */
 const MOBILE_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
+  KILO_API_UTS_SCOPES.autoRoutingRead,
+  KILO_API_UTS_SCOPES.autoRoutingWrite,
   KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   KILO_API_UTS_SCOPES.codeReviewsWrite,
 ];

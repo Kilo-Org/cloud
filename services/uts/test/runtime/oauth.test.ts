@@ -3588,13 +3588,23 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
 describe('kilo-mobile silent org refresh (/token org parameter)', () => {
   const orgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const {
+    autoRoutingRead,
+    autoRoutingWrite,
     cloudAgentOrgSessionHistoryHydrate,
     cloudAgentSessionsRead,
-    codeReviewsWrite,
     cloudAgentSessionsWrite,
+    codeReviewsWrite,
   } = KILO_API_UTS_SCOPES;
 
-  it.each([cloudAgentSessionsRead, cloudAgentOrgSessionHistoryHydrate, codeReviewsWrite] as const)(
+  const mobileOrgScopes = [
+    autoRoutingRead,
+    autoRoutingWrite,
+    cloudAgentSessionsRead,
+    cloudAgentSessionsWrite,
+    cloudAgentOrgSessionHistoryHydrate,
+    codeReviewsWrite,
+  ] as const;
+  it.each(mobileOrgScopes)(
     'forwards %s with canonical lowercase org and mints an org-bound mobile token',
     async scope => {
       const key = await dpopKey();
@@ -3654,7 +3664,12 @@ describe('kilo-mobile silent org refresh (/token org parameter)', () => {
     ['old grant', cloudAgentOrgSessionHistoryHydrate, 'invalid_scope', 'invalid_scope'],
     ['non-member', cloudAgentSessionsRead, 'org_denied', 'access_denied'],
     ['enforced SSO', codeReviewsWrite, 'interaction_required', 'interaction_required'],
-    ['unsupported write', cloudAgentSessionsWrite, 'invalid_scope', 'invalid_scope'],
+    ['unheld sessions.write', cloudAgentSessionsWrite, 'invalid_scope', 'invalid_scope'],
+    ['unheld auto-routing.read', autoRoutingRead, 'invalid_scope', 'invalid_scope'],
+    ['unheld auto-routing.write', autoRoutingWrite, 'invalid_scope', 'invalid_scope'],
+    ['SSO sessions.write', cloudAgentSessionsWrite, 'interaction_required', 'interaction_required'],
+    ['SSO auto-routing.read', autoRoutingRead, 'interaction_required', 'interaction_required'],
+    ['SSO auto-routing.write', autoRoutingWrite, 'interaction_required', 'interaction_required'],
     ['child grant', cloudAgentSessionsRead, 'invalid_request', 'invalid_request'],
   ] as const)('returns the OAuth refusal for %s', async (_label, scope, outcome, error) => {
     const key = await dpopKey();

@@ -165,7 +165,6 @@ export const BodyValidationField = forwardRef<BodyValidationFieldHandle, Props>(
               id="bodySchema"
               value={text}
               rows={12}
-              maxLength={32768}
               spellCheck={false}
               disabled={disabled}
               className="w-full min-w-0 font-mono text-xs"

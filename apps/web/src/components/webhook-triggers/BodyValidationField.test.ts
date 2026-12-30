@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals'
 import { createRequire } from 'node:module';
 import React, { act, createElement, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { WEBHOOK_BODY_SCHEMA_MAX_BYTES } from '@kilocode/worker-utils/webhook-body-validation';
 import type {
   BodyValidationField as BodyValidationFieldComponent,
   BodyValidationFieldHandle,
@@ -321,6 +322,45 @@ describe('BodyValidationField', () => {
     });
     expect(parseSpy).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates pretty-printed schemas by compact UTF-8 bytes', () => {
+    jest.useFakeTimers();
+    const { container, textarea, onChange } = renderProps({ initialSchema: validSchemaA });
+    expect(textarea().getAttribute('maxlength')).toBeNull();
+
+    let values: unknown = Array.from({ length: 490 }, () => 0);
+    for (let depth = 1; depth < 14; depth++) values = [values];
+    const schema = { const: { text: 'a'.repeat(20000), values } };
+    const pretty = JSON.stringify(schema, null, 2);
+    const compactBytes = new TextEncoder().encode(JSON.stringify(schema)).length;
+    expect(pretty.length).toBeGreaterThan(WEBHOOK_BODY_SCHEMA_MAX_BYTES);
+    expect(compactBytes).toBeLessThanOrEqual(WEBHOOK_BODY_SCHEMA_MAX_BYTES);
+
+    changeTextarea(textarea(), pretty);
+    act(() => {
+      jest.advanceTimersByTime(BODY_VALIDATION_DEBOUNCE_MS);
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith(schema, true);
+  });
+
+  it('rejects multi-byte UTF-8 schemas over the byte limit', () => {
+    jest.useFakeTimers();
+    const { container, textarea, onChange } = renderProps({ initialSchema: validSchemaA });
+    const schema = { const: '€'.repeat(11000) };
+    const text = JSON.stringify(schema);
+    expect(text.length).toBeLessThan(WEBHOOK_BODY_SCHEMA_MAX_BYTES);
+    expect(new TextEncoder().encode(text).length).toBeGreaterThan(WEBHOOK_BODY_SCHEMA_MAX_BYTES);
+
+    changeTextarea(textarea(), text);
+    act(() => {
+      jest.advanceTimersByTime(BODY_VALIDATION_DEBOUNCE_MS);
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Schema: Schema must be at most 32 KiB'
+    );
+    expect(onChange).toHaveBeenLastCalledWith(null, false);
   });
 
   it('serializes the initial schema only once across re-renders', () => {

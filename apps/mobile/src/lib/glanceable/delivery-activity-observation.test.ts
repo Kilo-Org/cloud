@@ -173,6 +173,46 @@ describe('observeActivity', () => {
     }
   });
 
+  it('treats an empty native token as missing and retries after the backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      const observation = emptyActivityObservation(new Set<string>());
+      const target = createTarget();
+      const registered: string[] = [];
+      const registerToken = recordingRegistrar(registered);
+      let reads = 0;
+      const instance = createListenable(() => {
+        reads += 1;
+        return Promise.resolve(reads === 1 ? '' : 'recovered-token');
+      });
+
+      await observeActivity({
+        observation,
+        target,
+        instance: instance.instance,
+        onSuperseded: () => undefined,
+        registerToken,
+      });
+      expect(observation.binding?.registration.token).toBeNull();
+      expect(registered).toEqual([]);
+      expect(reads).toBe(1);
+
+      vi.advanceTimersByTime(ACTIVITY_RETRY_BASE_DELAY_MS);
+      await observeActivity({
+        observation,
+        target,
+        instance: instance.instance,
+        onSuperseded: () => undefined,
+        registerToken,
+      });
+      expect(reads).toBe(2);
+      expect(registered).toEqual(['recovered-token']);
+      expect(instance.listeners.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('binds the same card again after its listener creation failed once', async () => {
     const observation = emptyActivityObservation(new Set<string>());
     const target = createTarget();
@@ -571,6 +611,7 @@ describe('observeActivity', () => {
       registerToken,
     });
     await drainMicrotasks();
+    const oldBinding = observation.binding;
     expect(registered).toEqual(['old-token']);
 
     const newActivity = createListenable(() => Promise.resolve('new-token'));
@@ -584,12 +625,14 @@ describe('observeActivity', () => {
       registerToken,
     });
     expect(superseded).toBe(1);
+    expect(oldActivity.listeners.size).toBe(0);
     expect(observation.binding?.instance).toBe(newActivity.instance);
     expect(registered).toEqual(['old-token', 'new-token']);
 
-    first.resolve('transient-failure');
+    first.resolve('success');
     await oldPending;
     await drainMicrotasks();
+    expect(oldBinding?.registration.registeredToken).toBeNull();
     expect(registered).toEqual(['old-token', 'new-token']);
     expect(observation.binding?.instance).toBe(newActivity.instance);
   });

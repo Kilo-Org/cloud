@@ -182,7 +182,7 @@ async function readActivityToken(
     if (observation.binding !== binding || binding.registration.token !== null) {
       return;
     }
-    if (token === null) {
+    if (!token) {
       recordRetryFailure(binding);
       return;
     }

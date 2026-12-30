@@ -1017,6 +1017,8 @@ describe('manual request label store', () => {
       let bystander: PoolClient | undefined;
       let bystanderPid: number | undefined;
       let bystanderWait: Promise<unknown> | undefined;
+      const cleanupErrors: unknown[] = [];
+      let testFailed = false;
       try {
         bystander = await client.pool.connect();
         const userId = await newUser();
@@ -1048,10 +1050,27 @@ describe('manual request label store', () => {
         } finally {
           idle.release();
         }
+      } catch (error) {
+        testFailed = true;
+        throw error;
       } finally {
-        await rollbackAndRelease(holder, holderPid);
+        try {
+          await rollbackAndRelease(holder, holderPid);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
         await settle(bystanderWait);
-        await rollbackAndRelease(bystander, bystanderPid);
+        try {
+          await rollbackAndRelease(bystander, bystanderPid);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        if (testFailed && cleanupErrors.length > 0) {
+          console.error('lock-test cleanup error after primary failure:', cleanupErrors[0]);
+        }
+      }
+      if (cleanupErrors.length > 0) {
+        throw cleanupErrors[0];
       }
     }
   );

@@ -33,6 +33,7 @@ import { UserAvatarLink } from './UserAvatarLink';
 import { UserSearchInput } from './UserSearchInput';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 // Both procedures share the same server-side column projection
@@ -53,7 +54,7 @@ type KFactoryConfirmAction = {
 type PermissionValues = RouterOutputs['admin']['getPermissions'];
 
 function AccountStatusBadge({ user }: { user: PlatformAdminUser }) {
-  if (user.blocked_reason) {
+  if (isBlockedAccount(user)) {
     return <Badge variant="destructive">Blocked</Badge>;
   }
   return <Badge variant="secondary">Active</Badge>;

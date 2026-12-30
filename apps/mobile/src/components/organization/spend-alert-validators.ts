@@ -1,4 +1,6 @@
 import {
+  SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_DISABLED_THRESHOLD_USD,
   SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
   SPEND_ALERT_MAX_THRESHOLD_USD,
   SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
@@ -44,8 +46,8 @@ export const DEFAULT_MULTIPLIER = 2;
  * so a switched-off kind submits the smallest value its schema accepts rather
  * than making the owner fill in a field for an alert that will not fire.
  */
-export const DISABLED_THRESHOLD_USD = 1;
-export const DISABLED_MULTIPLIER = MULTIPLIER_BOUNDS.minimum;
+export const DISABLED_THRESHOLD_USD = SPEND_ALERT_DISABLED_THRESHOLD_USD;
+export const DISABLED_MULTIPLIER = SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS / 100;
 
 /** Parse a USD limit: out-of-range values are `null` (no limit), never clamped. */
 export function parseThreshold(value: string): number | null {

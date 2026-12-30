@@ -1176,6 +1176,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SIGNIN_GITHUB_CLIENT_ID` | `worker:uts` | — | `Ov23lie6u5czgxYlcfcO` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_GITHUB_CLIENT_ID`. |
 | `SIGNIN_GITLAB_CLIENT_ID` | `worker:uts` | — | `1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_GITLAB_CLIENT_ID`. |
 | `SIGNIN_GOOGLE_CLIENT_ID` | `worker:uts` | — | `1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleuse…` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_GOOGLE_CLIENT_ID`. |
+| `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | `worker:uts` | — | `1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleuse…` | Comma-separated native mobile Google OAuth client IDs accepted as ID token audiences on `/signin/native/token`. |
 | `SIGNIN_LINKEDIN_CLIENT_ID` | `worker:uts` | — | `78089xi7ptev4z` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_LINKEDIN_CLIENT_ID`. |
 | `SIGNIN_OPENAI_CLIENT_ID` | `worker:uts` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_OPENAI_CLIENT_ID`. |
 | `SIGNIN_WORKOS_CLIENT_ID` | `worker:uts` | — | `client_01K1V7KF5MXBPGS665QA5JRXSX` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_WORKOS_CLIENT_ID`. |

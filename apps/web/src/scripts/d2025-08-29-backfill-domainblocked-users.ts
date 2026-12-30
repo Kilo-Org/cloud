@@ -1,8 +1,9 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { sql, eq, inArray } from 'drizzle-orm';
+import { sql, eq, and, inArray } from 'drizzle-orm';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
+import { listBlacklistedDomains } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { BLOCKED_REASON, blockableUserCondition } from '@/lib/abuse/block-blacklisted-domains';
 import { blockUsersAndCloseSockets, unblockedUserCondition } from '@/lib/user/block';
 import { isScriptDryRun } from '@/scripts/lib/dry-run';
 
@@ -11,11 +12,6 @@ type UnblockedUser = {
   google_user_email: string;
 };
 
-const blacklistDomainsEnv = getEnvVariable('BLACKLIST_DOMAINS');
-const BLACKLIST_DOMAINS = blacklistDomainsEnv
-  ? blacklistDomainsEnv.split('|').map((domain: string) => domain.trim())
-  : [];
-
 const isDryRun = isScriptDryRun(process.argv, '--run-actually');
 
 async function backfillDomainBlockedUsers() {
@@ -23,10 +19,11 @@ async function backfillDomainBlockedUsers() {
   if (isDryRun) {
     console.log('🔍 DRY RUN MODE - No changes will be made to the database');
   }
-  console.log(`Blacklisted domains: ${BLACKLIST_DOMAINS.join(', ')}`);
+  const blacklistDomains = await listBlacklistedDomains();
+  console.log(`Blacklisted domains: ${blacklistDomains.join(', ')}`);
 
-  if (BLACKLIST_DOMAINS.length === 0) {
-    console.log('No blacklisted domains found in environment. Exiting.');
+  if (blacklistDomains.length === 0) {
+    console.log('No blacklisted domains found in database. Exiting.');
     process.exit(0);
   }
 
@@ -36,13 +33,13 @@ async function backfillDomainBlockedUsers() {
       google_user_email: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
-    .where(unblockedUserCondition);
+    .where(and(unblockedUserCondition, blockableUserCondition()));
 
   console.log(`Found ${unblockedUsers.length} unblocked users`);
 
   // Filter users whose emails match blacklisted domains
   const usersToBlock = unblockedUsers.filter(user =>
-    isEmailBlacklistedByDomain(user.google_user_email, BLACKLIST_DOMAINS)
+    isEmailBlacklistedByDomain(user.google_user_email, blacklistDomains)
   );
 
   console.log(`Found ${usersToBlock.length} users matching blacklisted domains`);
@@ -78,8 +75,8 @@ async function backfillDomainBlockedUsers() {
         ? userIds
         : (
             await blockUsersAndCloseSockets({
-              where: inArray(kilocode_users.id, userIds),
-              reason: 'domainblocked',
+              where: sql`${inArray(kilocode_users.id, userIds)} AND ${blockableUserCondition()}`,
+              reason: BLOCKED_REASON,
             })
           ).blockedIds;
       blockedCount += updatedIds.length;
@@ -99,10 +96,10 @@ async function backfillDomainBlockedUsers() {
       count: sql<string>`count(*)`,
     })
     .from(kilocode_users)
-    .where(eq(kilocode_users.blocked_reason, 'domainblocked'));
+    .where(eq(kilocode_users.blocked_reason, BLOCKED_REASON));
 
   console.log(
-    `Verification: ${verificationCheck[0].count} users now have blocked_reason='domainblocked'`
+    `Verification: ${verificationCheck[0].count} users now have blocked_reason='${BLOCKED_REASON}'`
   );
 }
 

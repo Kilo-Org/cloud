@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { TRPCError } from '@trpc/server';
 import type { Organization } from '@kilocode/db/schema';
 import type * as SessionModule from '@/lib/app-shell/session';
-import type * as GuardsModule from '@/lib/app-shell/guards';
+import type * as EffectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
 import type * as SsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type * as SsoStatusModule from '@/lib/organizations/sso-status';
 import type * as SsoPageModule from './page';
@@ -13,9 +13,15 @@ import { shellUser } from '@/tests/helpers/shell-user.helper';
 jest.mock('@/lib/app-shell/session', () => ({
   readActiveAppShellSession: jest.fn(),
 }));
-jest.mock('@/lib/app-shell/guards', () => ({
-  loadAppShellOrganization: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<typeof EffectiveMembership>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRowsWithOrganization: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   assertOrganizationSso: jest.fn(),
   resolveEffectiveOrganizationSsoPolicy: jest.fn(),
@@ -48,8 +54,9 @@ jest.mock('../../../components/shell-outcome', () => {
 
 const { readActiveAppShellSession } =
   jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
-const { loadAppShellOrganization } =
-  jest.requireMock<typeof GuardsModule>('@/lib/app-shell/guards');
+const { loadEffectiveMembershipRowsWithOrganization } = jest.requireMock<
+  typeof EffectiveMembership
+>('@kilocode/web-shared/lib/organizations/effective-membership');
 const { assertOrganizationSso, resolveEffectiveOrganizationSsoPolicy } = jest.requireMock<
   typeof SsoPolicyModule
 >('@kilocode/web-shared/lib/organizations/organization-sso-policy');
@@ -65,7 +72,7 @@ const { AppShellSsoCard } = jest.requireMock<{ AppShellSsoCard: jest.Mock }>(
 const AppShellOrganizationSsoPage = jest.requireActual<typeof SsoPageModule>('./page').default;
 
 const mockActiveSession = jest.mocked(readActiveAppShellSession);
-const mockLoadOrganization = jest.mocked(loadAppShellOrganization);
+const mockLoadMembership = jest.mocked(loadEffectiveMembershipRowsWithOrganization);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockResolvePolicy = jest.mocked(resolveEffectiveOrganizationSsoPolicy);
 const mockReadSsoStatus = jest.mocked(readOrganizationSsoStatus);
@@ -73,7 +80,7 @@ const mockReadSsoStatus = jest.mocked(readOrganizationSsoStatus);
 const previousReact = Reflect.get(globalThis, 'React');
 Reflect.set(globalThis, 'React', React);
 
-const ORG_ID = '00000000-0000-0000-0000-000000000000';
+const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const organization = {
   id: ORG_ID,
   name: 'Acme',
@@ -105,14 +112,21 @@ function mockDomainRows(domains: string[]) {
 
 beforeEach(() => {
   mockActiveSession.mockReset();
-  mockLoadOrganization.mockReset();
+  mockLoadMembership.mockReset();
   mockAssertOrganizationSso.mockReset();
   mockResolvePolicy.mockReset();
   mockReadSsoStatus.mockReset();
   mockDb.select.mockReset();
   AppShellSsoCard.mockClear();
   mockActiveSession.mockResolvedValue(activeSession());
-  mockLoadOrganization.mockResolvedValue({ organization, role: 'owner' });
+  mockLoadMembership.mockResolvedValue([
+    {
+      role: 'owner',
+      organizationId: ORG_ID,
+      membershipOrganizationId: ORG_ID,
+      organization,
+    },
+  ] as never);
 });
 
 afterAll(() => {

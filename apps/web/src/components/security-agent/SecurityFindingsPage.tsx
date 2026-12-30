@@ -29,13 +29,44 @@ import {
 } from './manual-analysis-admission-copy';
 import {
   getActiveVisibleFindingIds,
+  patchFindingsWithStatusDeltas,
   useScopedFindingStatusPolling,
+  type FindingStatusSnapshot,
+  type FindingStatusTransitionResult,
 } from './security-findings-polling';
 
 const PAGE_SIZE = 10;
 const CAPACITY_POLL_INTERVAL_MS = 5000;
 const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
+
+function shouldPatchListFindings(transition: FindingStatusTransitionResult): boolean {
+  return (
+    !transition.lifecycleChanged &&
+    transition.removedIds.length === 0 &&
+    transition.changedSnapshots.length > 0
+  );
+}
+
+function patchCachedFindingsData(
+  data: unknown,
+  changedSnapshots: readonly FindingStatusSnapshot[]
+): { data: unknown; needsRefetch: boolean } {
+  if (
+    data === null ||
+    typeof data !== 'object' ||
+    !Array.isArray((data as { findings?: unknown }).findings)
+  ) {
+    return { data, needsRefetch: false };
+  }
+  const listData = data as { findings: SecurityFindingWithRemediation[] };
+  const { findings, needsRefetch } = patchFindingsWithStatusDeltas(
+    listData.findings,
+    changedSnapshots
+  );
+  if (findings === listData.findings) return { data, needsRefetch };
+  return { data: { ...listData, findings }, needsRefetch };
+}
 
 type CardFilters = {
   status?: string;
@@ -267,30 +298,42 @@ export function SecurityFindingsPage() {
     findings,
     enabled: findingsEnabled,
     queryOptions: findingStatusesQueryOptions,
-    onInvalidate: invalidation => {
-      if (isOrg) {
-        const ownerInput = { organizationId: organizationId ?? '' };
-        if (invalidation.listFindings) {
-          void queryClient.invalidateQueries({
-            queryKey: trpc.organizations.securityAgent.listFindings.queryKey(ownerInput),
-          });
-        }
-        if (invalidation.stats) {
-          void queryClient.invalidateQueries({
-            queryKey: trpc.organizations.securityAgent.getStats.queryKey(ownerInput),
-          });
-        }
-        return;
-      }
+    onInvalidate: (invalidation, transition) => {
+      const ownerInput = { organizationId: organizationId ?? '' };
+      const listFindingsQueryKey = isOrg
+        ? trpc.organizations.securityAgent.listFindings.queryKey(ownerInput)
+        : trpc.securityAgent.listFindings.queryKey();
+      const statsQueryKey = isOrg
+        ? trpc.organizations.securityAgent.getStats.queryKey(ownerInput)
+        : trpc.securityAgent.getStats.queryKey();
+      const capacityQueryKey = isOrg
+        ? trpc.organizations.securityAgent.listFindings.queryKey({
+            organizationId: organizationId ?? '',
+            ...CAPACITY_QUERY_PARAMS,
+          })
+        : trpc.securityAgent.listFindings.queryKey(CAPACITY_QUERY_PARAMS);
+
       if (invalidation.listFindings) {
-        void queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.listFindings.queryKey(),
-        });
+        if (shouldPatchListFindings(transition)) {
+          let needsRefetch = false;
+          queryClient.setQueriesData({ queryKey: listFindingsQueryKey }, data => {
+            const patched = patchCachedFindingsData(data, transition.changedSnapshots);
+            if (patched.needsRefetch) needsRefetch = true;
+            return patched.data;
+          });
+          if (needsRefetch) {
+            void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
+          } else {
+            // The row patch bumps the list's updatedAt; refresh the cached
+            // capacity response so its counters stay authoritative.
+            void queryClient.invalidateQueries({ queryKey: capacityQueryKey, exact: true });
+          }
+        } else {
+          void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
+        }
       }
       if (invalidation.stats) {
-        void queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.getStats.queryKey(),
-        });
+        void queryClient.invalidateQueries({ queryKey: statsQueryKey });
       }
     },
   });

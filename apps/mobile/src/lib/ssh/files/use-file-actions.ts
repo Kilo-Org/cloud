@@ -213,11 +213,15 @@ export function useFileActions({
       const nativeCode = nativeErrorCode(error);
       const code = overLimit.value ? PREVIEW_TOO_LARGE : (nativeCode ?? 'Protocol');
       if (!downloaded) {
-        trackSshSftpTransfer(
-          'download',
-          'failed',
-          code === PREVIEW_TOO_LARGE ? 'OutputLimit' : code
-        );
+        if (download.signal.aborted && !overLimit.value) {
+          trackSshSftpTransfer('download', 'cancelled', null);
+        } else {
+          trackSshSftpTransfer(
+            'download',
+            'failed',
+            code === PREVIEW_TOO_LARGE ? 'OutputLimit' : code
+          );
+        }
       }
       cache?.release();
       if (request === previewRequest.current) {

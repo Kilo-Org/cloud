@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SSH_SFTP_TRANSFER_EVENT } from '@kilocode/app-shared/analytics';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import { captureEvent } from '@/lib/analytics/posthog';
 import { shareLocalFile } from '@/lib/share-remote-file';
 import { fakeFs } from './fake-file-system.test-helpers';
 import { MAX_IMAGE_PREVIEW_BYTES } from './paths';
@@ -262,6 +264,11 @@ it('aborts the in-flight download synchronously when the preview closes', async 
   });
   expect(actions.preview).toBeNull();
   expect(fakeFs.files.has(preview.local)).toBe(false);
+  expect(captureEvent).toHaveBeenCalledWith(SSH_SFTP_TRANSFER_EVENT, {
+    direction: 'download',
+    outcome: 'cancelled',
+    category: 'none',
+  });
 });
 
 it('aborts the superseded download synchronously when another preview opens', async () => {
@@ -406,6 +413,11 @@ it('stops a download that passes the preview limit, whatever size the listing cl
   expect(actions.preview?.uri).toBeNull();
   expect(actions.preview?.code).toBe('TooLarge');
   expect(previewFiles()).toEqual([]);
+  expect(captureEvent).toHaveBeenCalledWith(SSH_SFTP_TRANSFER_EVENT, {
+    direction: 'download',
+    outcome: 'failed',
+    category: 'output_limit',
+  });
 });
 
 it('drops a finished download that is larger than the preview limit', async () => {

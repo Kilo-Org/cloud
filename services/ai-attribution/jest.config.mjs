@@ -9,7 +9,7 @@ export default {
   },
   transformIgnorePatterns: ['/node_modules/(?!.*(?:jose|workers-tagged-logger))'],
   transform: {
-    '^.+\\.[tj]s$': [
+    '^.+\\.m?[tj]sx?$': [
       '@swc/jest',
       {
         jsc: {

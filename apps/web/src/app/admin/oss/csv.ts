@@ -1,17 +1,14 @@
 import { CsvParseError, parseCsvRecords, type CsvRecord } from '@/lib/admin-csv';
 import { isValidEmail } from '@/lib/email-validation';
 import {
+  extractOssRepoNameFromUrl,
+  MAX_OSS_CSV_ROWS,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
   OSS_TIERS,
-  type OssTier,
+  type OssCsvRow,
 } from '@/lib/oss-sponsorship/constants';
 
-export type CsvRow = {
-  githubUrl: string;
-  email: string;
-  creditsDollars: number;
-  tier: OssTier;
-};
+export type CsvRow = OssCsvRow;
 
 export type SkippedRow = {
   lineNumber: number;
@@ -135,9 +132,7 @@ export function extractRepoName(githubUrl: string): string | null {
   if (!normalized) {
     return null;
   }
-  const pathParts = new URL(normalized).pathname.split('/').filter(Boolean);
-  const repoName = pathParts[1]?.replace(/\.git$/, '');
-  return repoName || null;
+  return extractOssRepoNameFromUrl(normalized);
 }
 
 export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
@@ -266,6 +261,14 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
         lineNumber: record.lineNumber,
         rawLine,
         reason: `Tier must be ${TIER_LIST_FORMAT.format(OSS_TIERS.map(String))}, got "${tierStr}"`,
+      });
+      continue;
+    }
+    if (rows.length >= MAX_OSS_CSV_ROWS) {
+      skippedRows.push({
+        lineNumber: record.lineNumber,
+        rawLine,
+        reason: `Maximum of ${MAX_OSS_CSV_ROWS} rows per upload exceeded`,
       });
       continue;
     }

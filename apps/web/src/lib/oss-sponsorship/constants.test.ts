@@ -1,5 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
+import { OSS_SPONSORSHIP_TIERS } from '@kilocode/organization-entitlement';
 import {
+  extractOssRepoNameFromUrl,
   OSS_SPONSORSHIP_SORT_FIELDS,
   OSS_TIERS,
   OSS_TIER_CONFIG,
@@ -12,6 +14,7 @@ import {
 
 describe('OSS sponsorship tier registry', () => {
   it('defines the canonical tier names and credit eligibility', () => {
+    expect(OSS_TIERS).toBe(OSS_SPONSORSHIP_TIERS);
     expect(OSS_TIERS).toEqual([1, 2, 3]);
     expect(OSS_TIER_CONFIG).toEqual({
       1: { name: 'Premier', allowsCredits: true },
@@ -30,6 +33,13 @@ describe('OSS sponsorship tier registry', () => {
     expect(isOssTier(null)).toBe(false);
     expect(getOssTierName(null)).toBe('Unknown');
     expect(getOssTierName(99)).toBe('Unknown');
+  });
+
+  it('extracts repository names only from HTTPS GitHub URLs', () => {
+    expect(extractOssRepoNameFromUrl('https://github.com/owner/repo.git')).toBe('repo');
+    expect(extractOssRepoNameFromUrl('http://github.com/owner/repo')).toBeNull();
+    expect(extractOssRepoNameFromUrl('https://evil.example/owner/repo')).toBeNull();
+    expect(extractOssRepoNameFromUrl('https://github.com/owner')).toBeNull();
   });
 
   it('normalizes credits and the initial grant for Seed-tier organizations', () => {

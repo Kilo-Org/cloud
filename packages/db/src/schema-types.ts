@@ -59,6 +59,7 @@ import {
   ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
   ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  OSS_SPONSORSHIP_TIERS,
   DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
   hasRequiredPiiGroups,
   hasUniquePiiGroups,
@@ -1917,11 +1918,8 @@ const OrganizationSettingsSchema = z.object({
   recommendations_digest_enabled: z.boolean().optional(),
   suppress_trial_messaging: z.boolean().optional(),
   // OSS Sponsorship fields
-  // null/undefined = not an OSS org, values: 1, 2, or 3
-  oss_sponsorship_tier: z
-    .union([z.literal(1), z.literal(2), z.literal(3)])
-    .nullable()
-    .optional(),
+  // null/undefined = not an OSS org
+  oss_sponsorship_tier: z.literal(OSS_SPONSORSHIP_TIERS).nullable().optional(),
   github_app_type: z.enum(['lite', 'standard']).nullable().optional(),
   // Credits to reset to every 30 days (in microdollars)
   oss_monthly_credit_amount_microdollars: z.number().nullable().optional(),

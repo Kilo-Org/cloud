@@ -134,9 +134,14 @@ export function toOrganizationSeatPurchaseSubscriptionStatus(
     : UNRECOGNIZED_ORGANIZATION_SEAT_PURCHASE_STATUS;
 }
 
+/** Canonical OSS sponsorship tier values stored on organizations. */
+export const OSS_SPONSORSHIP_TIERS = [1, 2, 3] as const;
+
+export type OssSponsorshipTier = (typeof OSS_SPONSORSHIP_TIERS)[number];
+
 export type OrganizationEntitlementSettings = {
   suppress_trial_messaging?: boolean;
-  oss_sponsorship_tier?: 1 | 2 | 3 | null;
+  oss_sponsorship_tier?: OssSponsorshipTier | null;
 };
 
 export type OrganizationEntitlementOrganization = {

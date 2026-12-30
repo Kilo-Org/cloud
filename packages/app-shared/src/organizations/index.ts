@@ -18,3 +18,4 @@ export * from './organization-defaults';
 export * from './request-logs';
 export * from './organization-id';
 export * from './support-access';
+export { OSS_SPONSORSHIP_TIERS, type OssSponsorshipTier } from '@kilocode/organization-entitlement';

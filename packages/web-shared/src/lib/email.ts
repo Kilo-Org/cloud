@@ -17,6 +17,7 @@ import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-dia
 import { SERVICE_FEE_DESCRIPTION } from '@kilocode/web-shared/lib/service-fees/constants';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import type { OssSponsorshipTier } from '@kilocode/organization-entitlement';
 
 // Subject lines for each template — also serves as the canonical list of template names
 export const subjects = {
@@ -1104,7 +1105,7 @@ const ossTierConfig = {
   3: { name: 'Seed', seats: 5, seatValue: 9000 },
 } as const;
 
-type OssTier = 1 | 2 | 3;
+type OssTier = OssSponsorshipTier;
 
 type OssInviteEmailData = {
   to: string;

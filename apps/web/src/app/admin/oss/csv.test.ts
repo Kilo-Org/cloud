@@ -195,6 +195,20 @@ describe('parseCsv', () => {
     expect(result.skippedRows[2].reason).toMatch(/Invalid credits value/);
   });
 
+  it('skips valid rows beyond the shared upload row limit', () => {
+    const header = 'github,email,credits,tier';
+    const dataRows = Array.from(
+      { length: 1001 },
+      (_, index) => `https://github.com/owner/repo-${index},owner${index}@example.com,100,1`
+    );
+    const result = parseCsv([header, ...dataRows].join('\n'));
+
+    expect(result.rows).toHaveLength(1000);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/Maximum of 1000 rows/);
+    expect(result.rows.at(-1)?.githubUrl).toBe('https://github.com/owner/repo-999');
+  });
+
   it('fails closed on malformed quoting', () => {
     const csv = 'github,email,credits,tier\nhttps://github.com/a/b,"a@example.com,10,1\n';
     const result = parseCsv(csv);

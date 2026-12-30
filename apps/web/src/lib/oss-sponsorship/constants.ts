@@ -1,8 +1,18 @@
+import { OSS_SPONSORSHIP_TIERS, type OssSponsorshipTier } from '@kilocode/organization-entitlement';
+
 export const MAX_OSS_MONTHLY_CREDITS_DOLLARS = 10_000;
+export const MAX_OSS_CSV_ROWS = 1000;
 
-export const OSS_TIERS = [1, 2, 3] as const;
+export const OSS_TIERS = OSS_SPONSORSHIP_TIERS;
 
-export type OssTier = (typeof OSS_TIERS)[number];
+export type OssTier = OssSponsorshipTier;
+
+export type OssCsvRow = {
+  githubUrl: string;
+  email: string;
+  creditsDollars: number;
+  tier: OssTier;
+};
 
 export const OSS_SPONSORSHIP_SORT_FIELDS = [
   'organizationName',
@@ -88,5 +98,22 @@ export function isSafeOssGitHubUrl(url: string): boolean {
     );
   } catch {
     return false;
+  }
+}
+
+export function extractOssRepoNameFromUrl(githubUrl: string): string | null {
+  if (!isSafeOssGitHubUrl(githubUrl)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(githubUrl);
+    const pathParts = parsed.pathname.split('/').filter(Boolean);
+    if (pathParts.length < 2) {
+      return null;
+    }
+    const repoName = pathParts[1].replace(/\.git$/, '');
+    return repoName || null;
+  } catch {
+    return null;
   }
 }

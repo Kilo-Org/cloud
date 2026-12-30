@@ -30,6 +30,163 @@ import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index'
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps, withMintBinding, withMintBindingFor } from './fake-auth';
 
+type FakeCombinedOverride =
+  | { status: 'rate_limited'; retryAfterSeconds: number; windowResetAtMs?: number }
+  | { status: 'unauthorized' };
+
+type FakeCombinedInterceptor = (input: {
+  tokenHash: string;
+}) => Promise<FakeCombinedOverride | undefined> | FakeCombinedOverride | undefined;
+
+async function createFakeTokenLedgerHarness(namespace: string) {
+  const baseNow = Date.now();
+  const authDeps = fakeAuthDeps();
+  const tokensByHash = new Map<
+    string,
+    {
+      status: 'ok';
+      tokenId: string;
+      subject: string;
+      service: 'db';
+      permissionGeneration: number;
+      createdAt: number;
+      expiresAt: number;
+    }
+  >();
+  const rawByIndex = new Map<number, string>();
+  const ledgerCalls: string[] = [];
+  let interceptCombined: FakeCombinedInterceptor | undefined;
+
+  const testEnv = {
+    ...env,
+    DB_REPLICA: {
+      connectionString: 'postgresql://fake:fake@db.example.test:5432/postgres',
+    } as Hyperdrive,
+    TOKEN_LEDGER_DO: {
+      ...env.TOKEN_LEDGER_DO,
+      idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const real = env.TOKEN_LEDGER_DO.get(id);
+        return new Proxy(real, {
+          get(target, prop, receiver) {
+            if (prop === 'authenticateAndConsumeRate') {
+              return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                ledgerCalls.push(prop);
+                const token = tokensByHash.get(input.tokenHash);
+                return token === undefined ? { status: 'unauthorized' as const } : { ...token };
+              };
+            }
+            if (prop === 'admitExecution') {
+              return async (input: Parameters<typeof real.admitExecution>[0]) => {
+                ledgerCalls.push(prop);
+                const now = input.nowMs ?? baseNow;
+                return {
+                  status: 'acquired' as const,
+                  leaseId: `lease-${input.tokenId}-${now}`,
+                  expiresAtMs: now + 30_000,
+                  ...(input.admittedEvent === undefined ? {} : { admittedRecorded: true as const }),
+                };
+              };
+            }
+            if (prop === 'authenticateAdmitAndConfirm') {
+              return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
+                ledgerCalls.push(prop);
+                const override = await interceptCombined?.(input);
+                if (override !== undefined) return override;
+                const token = tokensByHash.get(input.tokenHash);
+                if (token === undefined) return { status: 'unauthorized' as const };
+                const now = input.nowMs ?? baseNow;
+                return {
+                  status: 'acquired' as const,
+                  leaseId: `lease-${token.tokenId}-${now}`,
+                  expiresAtMs: now + 30_000,
+                  admittedRecorded: true as const,
+                  token: { ...token },
+                };
+              };
+            }
+            if (prop === 'releaseConcurrencyLease') {
+              return async () => {
+                ledgerCalls.push(prop);
+                return { outcomeRecorded: true, live: true };
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      },
+    } as typeof env.TOKEN_LEDGER_DO,
+  };
+  const executeQuery = vi.fn(async () => ({
+    status: 'ok' as const,
+    columns: [{ name: 'n', dataTypeId: 23 }],
+    rows: [[1]],
+    rowCount: 1,
+    truncated: false,
+    durationMs: 1,
+  }));
+
+  const rawTokenFor = async (index: number): Promise<string> => {
+    const existing = rawByIndex.get(index);
+    if (existing !== undefined) return existing;
+    const secret = `${namespace}${index}`.padEnd(43, 'x').slice(0, 43);
+    const raw = `kilo_irp_db_${secret}`;
+    rawByIndex.set(index, raw);
+    const tokenHash = await sha256Hex(raw);
+    tokensByHash.set(tokenHash, {
+      status: 'ok',
+      tokenId: `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+      subject: `subject-${namespace}-${index}`,
+      service: 'db',
+      permissionGeneration: 1,
+      createdAt: baseNow,
+      expiresAt: baseNow + 7 * 24 * 60 * 60 * 1000,
+    });
+    return raw;
+  };
+
+  const query = async (index: number, atMs = baseNow): Promise<Response> => {
+    const rawToken = await rawTokenFor(index);
+    const ctx = createExecutionContext();
+    const res = await handleRequest(
+      new Request(`https://example.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${rawToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctx,
+      { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  };
+
+  return {
+    baseNow,
+    query,
+    ledgerCalls,
+    executeQuery,
+    setCombinedInterceptor: (fn: typeof interceptCombined): void => {
+      interceptCombined = fn;
+    },
+  };
+}
+
+async function fillTokenMetaCache(
+  query: (index: number, atMs?: number) => Promise<Response>,
+  startIndex: number,
+  count: number
+): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    const res = await query(startIndex + i);
+    expect(res.status).toBe(200);
+  }
+}
+
 describe('internal-read-proxy HTTP handler', () => {
   it('mints, queries with live feed+eligibility checks, blocks stale generation/revoked account, and revokes', async () => {
     const authDeps = fakeAuthDeps();
@@ -2441,6 +2598,86 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(revoked.status).toBe(401);
     expect(await revoked.json()).toEqual({ status: 'unauthorized' });
     expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
+  });
+
+  it('treats cache hits as most-recently-used so hot tokens survive eviction', async () => {
+    const harness = await createFakeTokenLedgerHarness('lru-warm');
+    const { query, ledgerCalls } = harness;
+
+    // Flush any cache entries left by earlier tests so eviction order is deterministic.
+    await fillTokenMetaCache(query, 0, 512);
+    const hotIndex = 512;
+    const coldIndex = 513;
+    expect((await query(hotIndex)).status).toBe(200);
+    expect((await query(coldIndex)).status).toBe(200);
+    await fillTokenMetaCache(query, 514, 510);
+
+    // A live hit on the oldest entry refreshes its recency.
+    ledgerCalls.length = 0;
+    expect((await query(hotIndex)).status).toBe(200);
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+
+    // The evictor must remove the unrefreshed oldest entry, not the hot token.
+    expect((await query(1024)).status).toBe(200);
+
+    ledgerCalls.length = 0;
+    expect((await query(coldIndex)).status).toBe(200);
+    expect(ledgerCalls).toEqual([
+      'authenticateAndConsumeRate',
+      'admitExecution',
+      'releaseConcurrencyLease',
+    ]);
+
+    ledgerCalls.length = 0;
+    expect((await query(hotIndex)).status).toBe(200);
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+  });
+
+  it('refreshes rate-limit recency when updating an existing cached entry under cache pressure', async () => {
+    const harness = await createFakeTokenLedgerHarness('lru-rate');
+    const { baseNow, query, ledgerCalls } = harness;
+
+    await fillTokenMetaCache(query, 0, 512);
+    const hotIndex = 512;
+    expect((await query(hotIndex)).status).toBe(200);
+
+    let releaseGate: (() => void) | undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let markEntered: (() => void) | undefined;
+    const entered = new Promise<void>(resolve => {
+      markEntered = resolve;
+    });
+    harness.setCombinedInterceptor(async () => {
+      markEntered?.();
+      await gate;
+      return {
+        status: 'rate_limited',
+        retryAfterSeconds: 59,
+        windowResetAtMs: baseNow + 60_000,
+      };
+    });
+
+    const inFlight = query(hotIndex, baseNow + 1_000);
+    await entered;
+    // While the warm admission RPC is in flight, 511 new entries displace every pre-existing
+    // entry ahead of the hot token, leaving it at the oldest position.
+    await fillTokenMetaCache(query, 513, 511);
+    releaseGate?.();
+    const limited = await inFlight;
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+
+    // The updated rate-limit entry must have moved to the tail before this evictor lands.
+    harness.setCombinedInterceptor(undefined);
+    expect((await query(1024)).status).toBe(200);
+
+    ledgerCalls.length = 0;
+    const shortCircuited = await query(hotIndex, baseNow + 1_000);
+    expect(shortCircuited.status).toBe(429);
+    expect(await shortCircuited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    expect(ledgerCalls).toEqual([]);
   });
 
   it('preserves warm metadata and cold rate-limit deadlines across a sweep that revokes nothing', async () => {

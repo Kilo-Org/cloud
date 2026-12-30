@@ -29,15 +29,15 @@ import {
   verifyProxyReleaseSignature,
   type ReleaseKeySet,
 } from './proxy-release.js';
+import { DEFAULT_READY_FILE, DEFAULT_STATE_DIR } from './proxy-paths.js';
 
 export { canonicalProxyReleasePayload, verifyProxyReleaseSignature } from './proxy-release.js';
 export type { ProxyReleaseManifest, ReleaseKeySet } from './proxy-release.js';
+export { DEFAULT_READY_FILE, DEFAULT_STATE_DIR };
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_STATE_DIR = '/var/lib/kilo-proxy';
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
-export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => {

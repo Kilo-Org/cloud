@@ -28,13 +28,13 @@ import {
   Calendar,
   Users,
 } from 'lucide-react';
-import { downloadCsv } from '@/lib/admin-csv';
+import { csvField, downloadCsv } from '@/lib/admin-csv';
 import { parseCsvEmails } from './csv';
 import { useAdminCreditManagementPermission } from '@/app/admin/useAdminCreditManagementPermission';
 import { CreditManagementAccessOverlay } from '@/app/admin/components/CreditManagementAccessOverlay';
 
 function generateEmailsCsv(emails: string[]): string {
-  return 'email\n' + emails.join('\n');
+  return 'email\n' + emails.map(csvField).join('\n');
 }
 
 export function BulkCreditsTab() {
@@ -66,6 +66,7 @@ export function BulkCreditsTab() {
 
   const { reset: resetMatchUsers } = matchUsersMutation;
   const { reset: resetGrantCredits } = grantCreditsMutation;
+  const isGrantPending = grantCreditsMutation.isPending;
 
   const startNewBatch = useCallback(() => {
     const batch = ++batchRef.current;
@@ -78,6 +79,7 @@ export function BulkCreditsTab() {
 
   const handleFile = useCallback(
     (file: File) => {
+      if (isGrantPending) return;
       const batch = startNewBatch();
       const reader = new FileReader();
       reader.onload = e => {
@@ -89,23 +91,27 @@ export function BulkCreditsTab() {
       };
       reader.readAsText(file);
     },
-    [startNewBatch]
+    [startNewBatch, isGrantPending]
   );
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
       setIsDragging(false);
+      if (isGrantPending) return;
       const file = e.dataTransfer.files[0];
       if (file) handleFile(file);
     },
-    [handleFile]
+    [handleFile, isGrantPending]
   );
 
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
-  }, []);
+  const handleDragOver = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      if (!isGrantPending) setIsDragging(true);
+    },
+    [isGrantPending]
+  );
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -181,6 +187,7 @@ export function BulkCreditsTab() {
   };
 
   const handleClear = () => {
+    if (isGrantPending) return;
     startNewBatch();
     setAmountUsd('');
     setExpirationDate('');
@@ -256,6 +263,7 @@ export function BulkCreditsTab() {
               type="file"
               accept=".csv,text/csv"
               onChange={handleInputChange}
+              disabled={isGrantPending}
               className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             />
           </div>
@@ -302,7 +310,7 @@ export function BulkCreditsTab() {
                     ? 'Matching...'
                     : `Match ${parsedEmails.length} Emails to Users`}
                 </Button>
-                <Button variant="outline" onClick={handleClear}>
+                <Button variant="outline" onClick={handleClear} disabled={isGrantPending}>
                   Clear
                 </Button>
               </div>
@@ -457,7 +465,7 @@ export function BulkCreditsTab() {
                       : `Send Credits to ${matchedUsers.length} Users`}
                   </Button>
                 </div>
-                <Button variant="outline" onClick={handleClear}>
+                <Button variant="outline" onClick={handleClear} disabled={isGrantPending}>
                   Clear & Start Over
                 </Button>
               </div>
@@ -537,7 +545,7 @@ export function BulkCreditsTab() {
               </Table>
             </div>
 
-            <Button variant="outline" onClick={handleClear}>
+            <Button variant="outline" onClick={handleClear} disabled={isGrantPending}>
               Clear & Upload New
             </Button>
           </CardContent>

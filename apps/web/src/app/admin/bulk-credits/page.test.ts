@@ -337,8 +337,8 @@ describe('BulkCreditsTab batch isolation', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('ignores a stale grant response after a new CSV is uploaded', async () => {
-    const { container, toast, downloadCsv } = rendered;
+  it('disables batch-changing actions while a grant is pending', async () => {
+    const { container, toast } = rendered;
 
     uploadCsv(container, 'first@example.com\n');
     completeReader(0);
@@ -351,19 +351,18 @@ describe('BulkCreditsTab batch isolation', () => {
     setInputValue(container, '#amount', '10');
     await click(findButton(container, 'Send Credits to 1 Users'));
     expect(grantRequests).toHaveLength(1);
-    jest.clearAllMocks();
 
-    uploadCsv(container, 'second@example.com\n');
-    completeReader(1);
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput.disabled).toBe(true);
+    expect(findButton(container, 'Clear & Start Over').disabled).toBe(true);
 
     await settle(grantRequests[0], [
       { email: 'first@example.com', userId: 'user-1', success: true },
     ]);
 
-    expect(container.textContent).not.toContain('Credit Results');
-    expect(container.textContent).toContain('second@example.com');
-    expect(toast.success).not.toHaveBeenCalled();
-    expect(downloadCsv).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Credit Results');
+    expect(toast.success).toHaveBeenCalledWith('Successfully added credits to 1 accounts');
+    expect(findButton(container, 'Clear & Upload New').disabled).toBe(false);
   });
 
   it('suppresses stale match errors and reports active-batch match errors', async () => {
@@ -383,7 +382,7 @@ describe('BulkCreditsTab batch isolation', () => {
     expect(toast.error).toHaveBeenCalledWith('active match failed');
   });
 
-  it('ignores a stale grant response and error after Clear', async () => {
+  it('keeps the grant batch until the pending grant settles, then allows clearing', async () => {
     const { container, toast } = rendered;
 
     uploadCsv(container, 'first@example.com\n');
@@ -396,21 +395,15 @@ describe('BulkCreditsTab batch isolation', () => {
 
     setInputValue(container, '#amount', '10');
     await click(findButton(container, 'Send Credits to 1 Users'));
-    await click(findButton(container, 'Clear'));
-    await reject(grantRequests[0], new Error('stale grant failed'));
-    expect(toast.error).not.toHaveBeenCalled();
+    await click(findButton(container, 'Clear & Start Over'));
+    expect(container.textContent).toContain('Matched Users (1)');
 
-    uploadCsv(container, 'second@example.com\n');
-    completeReader(1);
-    await click(findButton(container, 'Match 1 Emails to Users'));
-    await settle(matchRequests[1], {
-      matched: [{ email: 'second@example.com', userId: 'user-2', userName: null }],
-      unmatched: [],
-    });
-    setInputValue(container, '#amount', '10');
-    await click(findButton(container, 'Send Credits to 1 Users'));
-    await reject(grantRequests[1], new Error('active grant failed'));
-    expect(toast.error).toHaveBeenCalledWith('active grant failed');
+    await reject(grantRequests[0], new Error('grant failed'));
+    expect(toast.error).toHaveBeenCalledWith('grant failed');
+    expect(findButton(container, 'Clear & Start Over').disabled).toBe(false);
+
+    await click(findButton(container, 'Clear & Start Over'));
+    expect(container.textContent).not.toContain('Matched Users');
   });
 
   it('keeps matching, granting, and CSV export working for the active batch', async () => {
@@ -435,6 +428,24 @@ describe('BulkCreditsTab batch isolation', () => {
 
     await click(findButton(container, 'Export Successful'));
     expect(downloadCsv).toHaveBeenCalledWith('email\nfirst@example.com', 'successful-credits.csv');
+  });
+
+  it('escapes formula-like unmatched emails in CSV exports', async () => {
+    const { container, downloadCsv } = rendered;
+
+    uploadCsv(container, 'first@example.com\n');
+    completeReader(0);
+    await click(findButton(container, 'Match 1 Emails to Users'));
+    await settle(matchRequests[0], {
+      matched: [{ email: 'first@example.com', userId: 'user-1', userName: null }],
+      unmatched: [{ email: '+cmd@example.com' }, { email: '-flag@example.com' }],
+    });
+
+    await click(findButton(container, 'Download Unmatched'));
+    expect(downloadCsv).toHaveBeenCalledWith(
+      "email\n'+cmd@example.com\n'-flag@example.com",
+      'unmatched-emails.csv'
+    );
   });
 
   it('ignores out-of-order FileReader completions', async () => {

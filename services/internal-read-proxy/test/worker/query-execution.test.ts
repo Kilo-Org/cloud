@@ -16,6 +16,7 @@ import {
   executeReadOnlyQuery,
   executeReadOnlyQueryEncoded,
   INTERNAL_QUERY_COLUMN_COUNT,
+  INTERNAL_QUERY_COLUMN_OFFSETS,
   MAX_EXPLAIN_WIRE_BYTES_IN,
   MAX_QUERY_WIRE_BUDGET_BYTES,
   MAX_QUERY_WIRE_BYTES_IN,
@@ -546,13 +547,11 @@ async function withFakePg<T>(
   run: () => Promise<T>
 ): Promise<T> {
   const origClient = pg.Client;
-  const allFields = [
-    ...userFields,
-    { name: '_irp_rn', dataTypeID: 23 },
-    { name: '_irp_ln', dataTypeID: 23 },
-    { name: '_irp_cm', dataTypeID: 20 },
-    { name: '_irp_mr', dataTypeID: 16 },
-  ];
+  const wrapperFields = Array.from({ length: INTERNAL_QUERY_COLUMN_COUNT }, (_, idx) => ({
+    name: `_irp_col_${idx}`,
+    dataTypeID: idx === INTERNAL_QUERY_COLUMN_OFFSETS.more ? 16 : 23,
+  }));
+  const allFields = [...userFields, ...wrapperFields];
   class FakeClient {
     on() {
       return this;
@@ -568,7 +567,10 @@ async function withFakePg<T>(
       if (query instanceof pg.Query) {
         for (let idx = 0; idx < rowSpecs.length; idx += 1) {
           const spec = rowSpecs[idx];
-          query.emit('row', [...spec.values, idx + 1, 0, 0, spec.hasMore ?? false], {
+          const wrapperValues = new Array<unknown>(INTERNAL_QUERY_COLUMN_COUNT).fill(0);
+          wrapperValues[INTERNAL_QUERY_COLUMN_OFFSETS.rn] = idx + 1;
+          wrapperValues[INTERNAL_QUERY_COLUMN_OFFSETS.more] = spec.hasMore ?? false;
+          query.emit('row', [...spec.values, ...wrapperValues], {
             fields: allFields,
           });
         }
@@ -781,6 +783,31 @@ describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => 
       }
     });
   }
+
+  it('derives wrapper column count and row offsets from one canonical mapping', async () => {
+    expect(INTERNAL_QUERY_COLUMN_OFFSETS).toEqual({ rn: 0, len: 1, cum: 2, more: 3 });
+    expect(INTERNAL_QUERY_COLUMN_COUNT).toBe(Object.keys(INTERNAL_QUERY_COLUMN_OFFSETS).length);
+    const rows: FakeRowSpec[] = [
+      { values: [1, 'first'] },
+      { values: [2, 'lookahead'], hasMore: true },
+    ];
+    const result = await withFakePg(fields, rows, () =>
+      executeReadOnlyQuery('postgres://localhost/db', input, { preNormalized })
+    );
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns: [
+        { name: 'id', dataTypeId: 23 },
+        { name: 'txt', dataTypeId: 25 },
+      ],
+      rows: [
+        [1, 'first'],
+        [2, 'lookahead'],
+      ],
+      rowCount: 2,
+      truncated: true,
+    });
+  });
 
   it('returns response_too_large identically for an oversized first row', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);

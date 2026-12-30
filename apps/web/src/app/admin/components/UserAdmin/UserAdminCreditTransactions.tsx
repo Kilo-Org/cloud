@@ -73,6 +73,12 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
   };
 
   const goToPreviousPage = () => {
+    if (cursorStack.length <= 1) return;
+    const nextStack = cursorStack.slice(0, -1);
+    const nextCursor = nextStack[nextStack.length - 1] ?? null;
+    if (nextCursor === null && firstPageQuery.isStale) {
+      void firstPageQuery.refetch();
+    }
     setPageState(current => {
       const stack = current.userId === id ? current.stack : [null];
       if (stack.length <= 1) return { userId: id, stack };

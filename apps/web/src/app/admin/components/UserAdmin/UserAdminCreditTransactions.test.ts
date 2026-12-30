@@ -671,4 +671,43 @@ describe('UserAdminCreditTransactions', () => {
       'back to page 1'
     );
   });
+
+  it('refetches stale page 1 data when navigating back from a cursor page', async () => {
+    let pageOneSummary = { total_count: 2, total_microdollars: 2_000_000 };
+    let firstPageRequests = 0;
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('cursor=cursor-2')) {
+        return jsonResponse(
+          page({
+            credit_transactions: [transaction('tx-page-2')],
+            summary: null,
+          })
+        );
+      }
+      firstPageRequests += 1;
+      return jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-page-1')],
+          next_cursor: 'cursor-2',
+          has_more: true,
+          summary: pageOneSummary,
+        })
+      );
+    });
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
+    expect(firstPageRequests).toBe(1);
+
+    await settle(() => button('Next').click());
+    await waitFor(() => dom.container.textContent?.includes('tx-page-2') ?? false, 'page 2');
+
+    pageOneSummary = { total_count: 4, total_microdollars: 4_000_000 };
+    await settle(() => button('Previous').click());
+    await waitFor(
+      () => dom.container.textContent?.includes('Total transactions: 4 ($4.00)') ?? false,
+      'refreshed page 1 totals'
+    );
+    expect(firstPageRequests).toBe(2);
+  });
 });

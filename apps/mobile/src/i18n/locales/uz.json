@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "provayder xatosi",
     "metadataFailureTool": "vosita xatosi",
     "metadataStopped": "Oxirgi navbat to‘xtatildi",
-    "metadataFailureOther": "aniqlanmagan xato"
+    "metadataFailureOther": "aniqlanmagan xato",
+    "capped": "Eng so'nggi brifinglar ko'rsatilmoqda."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu qidiruv natijasini ochib bo'lmadi"

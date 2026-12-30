@@ -5019,7 +5019,8 @@
     "metadataFailureProvider": "njehie onye na-enye ọrụ",
     "metadataFailureTool": "njehie ngwa ọrụ",
     "metadataStopped": "A kwụsịrị ntụgharị ikpeazụ",
-    "metadataFailureOther": "njehie a na-akọwaghị"
+    "metadataFailureOther": "njehie a na-akọwaghị",
+    "capped": "Na-egosi akụkọ ndị kachasị ọhụrụ."
   },
   "systemSearch": {
     "couldNotOpenResult": "Enweghị ike imepe nsonaazụ ọchụchọ a"

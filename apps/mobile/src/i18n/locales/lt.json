@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "tiekėjo klaida",
     "metadataFailureTool": "įrankio klaida",
     "metadataStopped": "Paskutinis ėjimas buvo sustabdytas",
-    "metadataFailureOther": "nenurodyta klaida"
+    "metadataFailureOther": "nenurodyta klaida",
+    "capped": "Rodomos naujausios suvestinės."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepavyko atidaryti šio paieškos rezultato"

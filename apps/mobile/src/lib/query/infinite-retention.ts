@@ -294,7 +294,7 @@ export async function reconcileFirstPage(
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
-  await queryClient.invalidateQueries({
+  const invalidated = queryClient.invalidateQueries({
     queryKey: queryKeyPrefix,
     ...(exact ? { exact: true } : {}),
     refetchType: 'none',
@@ -308,5 +308,5 @@ export async function reconcileFirstPage(
     }
   }
 
-  await Promise.all(refetches);
+  await Promise.all([invalidated, ...refetches]);
 }

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "የአቅራቢ ስህተት",
     "metadataFailureTool": "የመሣሪያ ስህተት",
     "metadataStopped": "የመጨረሻው ዙር ተቆመ",
-    "metadataFailureOther": "ያልተገለጸ ስህተት"
+    "metadataFailureOther": "ያልተገለጸ ስህተት",
+    "capped": "የቅርብ ጊዜ ሪፖርቶችን በማሳየት ላይ።"
   },
   "systemSearch": {
     "couldNotOpenResult": "ይህን የፍለጋ ውጤት መክፈት አልተቻለም"

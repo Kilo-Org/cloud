@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "σφάλμα παρόχου",
     "metadataFailureTool": "σφάλμα εργαλείου",
     "metadataStopped": "Ο τελευταίος κύκλος διακόπηκε",
-    "metadataFailureOther": "απροσδιόριστο σφάλμα"
+    "metadataFailureOther": "απροσδιόριστο σφάλμα",
+    "capped": "Εμφανίζονται οι πιο πρόσφατες αναφορές."
   },
   "systemSearch": {
     "couldNotOpenResult": "Δεν ήταν δυνατό το άνοιγμα αυτού του αποτελέσματος αναζήτησης"

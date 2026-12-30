@@ -141,6 +141,23 @@ export const adminSlackBotStatsViewAuditRedisKey = (input: {
 }) =>
   redisKey(`admin:slack-bot-stats-view-audit:v1:${input.adminUserId}:${input.days}:${input.limit}`);
 
+/**
+ * One admin's repeated code review export of the same filter window, including
+ * subsequent cursor pages; see the export audit coalescing.
+ */
+export const adminCodeReviewExportAuditRedisKey = (input: {
+  adminUserId: string;
+  startDate: string;
+  endDate: string;
+  userId: string | undefined;
+  organizationId: string | undefined;
+  ownershipType: string;
+  retryAccountingMode: string;
+}) =>
+  redisKey(
+    `admin:code-review-export-audit:v1:${input.adminUserId}:${input.ownershipType}:${input.retryAccountingMode}:${input.startDate}:${input.endDate}:${input.userId ?? ''}:${input.organizationId ?? ''}`
+  );
+
 /** Per-user fixed-window counter for self-serve profile avatar uploads. */
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);

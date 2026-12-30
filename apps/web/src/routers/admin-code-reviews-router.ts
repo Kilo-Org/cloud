@@ -39,9 +39,12 @@ import {
 } from '@/app/admin/api/code-reviews/contracts';
 import {
   organizationActionTarget,
-  recordAdminAction,
+  recordCoalescedAdminAction,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { adminCodeReviewExportAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+
+const CODE_REVIEW_EXPORT_AUDIT_WINDOW_MS = 5 * 60_000;
 
 function billingErrorCondition(terminalReasonColumn: PgColumn, errorMessageColumn: PgColumn): SQL {
   return (
@@ -1312,10 +1315,11 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getExportData: adminProcedure.input(ExportDataFilterSchema).query(async ({ input, ctx }) => {
-    // Paginated exports issue one request per cursor page; audit only the initial
-    // page so one export writes a single audit entry.
-    if (!input.cursor) {
-      await recordAdminAction(ctx, {
+    // Every page stays auditable, including client-supplied cursors, while the
+    // filter window coalesces the pages of one export into a single entry.
+    await recordCoalescedAdminAction(
+      ctx,
+      {
         action: 'code_review.export_data.view',
         target: input.userId
           ? userActionTarget(input.userId)
@@ -1324,8 +1328,20 @@ export const adminCodeReviewsRouter = createTRPCRouter({
             : null,
         message: 'Viewed code review export data',
         metadata: { retryAccountingMode: input.retryAccountingMode },
-      });
-    }
+      },
+      {
+        windowKey: adminCodeReviewExportAuditRedisKey({
+          adminUserId: ctx.user.id,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          userId: input.userId,
+          organizationId: input.organizationId,
+          ownershipType: input.ownershipType,
+          retryAccountingMode: input.retryAccountingMode,
+        }),
+        windowMs: CODE_REVIEW_EXPORT_AUDIT_WINDOW_MS,
+      }
+    );
 
     const conditions = buildBaseConditions(input);
     const limit = input.limit ?? CODE_REVIEW_EXPORT_MAX_ROWS;

@@ -11,6 +11,13 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 
+const mockRedisGet = jest.fn();
+const mockRedisSet = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+}));
+
 const REPO = `test-org/admin-code-review-wait-${Date.now()}`;
 const START_DATE = '2035-01-01T00:00:00.000Z';
 const END_DATE = '2035-01-20T00:00:00.000Z';
@@ -99,6 +106,18 @@ describe('adminCodeReviewsRouter', () => {
   let regularUser: User;
   let testOrganizationId = '';
   let reviewSequence = 0;
+  const auditWindows = new Map<string, string>();
+
+  beforeEach(() => {
+    mockRedisGet.mockReset();
+    mockRedisSet.mockReset();
+    auditWindows.clear();
+    mockRedisGet.mockImplementation(async (key: string) => auditWindows.get(key) ?? null);
+    mockRedisSet.mockImplementation(async (key: string, value: string) => {
+      auditWindows.set(key, value);
+      return 'OK';
+    });
+  });
 
   beforeAll(async () => {
     adminUser = await insertTestUser({
@@ -623,6 +642,49 @@ describe('adminCodeReviewsRouter', () => {
         )
       );
     expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('audits an export page that starts from a client-supplied cursor', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(650) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(600),
+      endDate: timestamp(700),
+      limit: 2,
+    });
+    const auditCountBefore = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+
+    const rows = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: { createdAt: timestamp(690), id: review.id },
+    });
+    expect(rows).toHaveLength(1);
+
+    const auditCountAfter = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
   });
 
   it('preserves microsecond cursor precision across export pages', async () => {

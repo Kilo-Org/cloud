@@ -1,4 +1,53 @@
 import { createInterface } from 'node:readline';
+import { z } from 'zod';
+
+const creditMutationSchema = z.object({
+  type: z.literal('credit_transaction'),
+  id: z.string(),
+  user_id: z.string(),
+  old: z.object({
+    expiry_date: z.string().nullable(),
+    expiration_baseline_microdollars_used: z.number().nullable(),
+  }),
+  new: z.object({
+    expiry_date: z.string(),
+    expiration_baseline_microdollars_used: z.number(),
+  }),
+});
+
+const userMutationSchema = z.object({
+  type: z.literal('kilocode_user'),
+  id: z.string(),
+  old: z.object({
+    next_credit_expiration_at: z.string().nullable(),
+  }),
+  new: z.object({
+    next_credit_expiration_at_input: z.string(),
+  }),
+});
+
+export const expireFreeCreditsMutationSchema = z.discriminatedUnion('type', [
+  creditMutationSchema,
+  userMutationSchema,
+]);
+
+export type CreditMutation = z.infer<typeof creditMutationSchema>;
+export type UserMutation = z.infer<typeof userMutationSchema>;
+export type ExpireFreeCreditsMutation = z.infer<typeof expireFreeCreditsMutationSchema>;
+
+export function serializeExpireFreeCreditsMutation(mutation: ExpireFreeCreditsMutation): string {
+  return `${JSON.stringify(expireFreeCreditsMutationSchema.parse(mutation))}\n`;
+}
+
+export function parseExpireFreeCreditsMutationLine(line: string): ExpireFreeCreditsMutation {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch (err) {
+    throw new Error(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return expireFreeCreditsMutationSchema.parse(parsed);
+}
 
 export type ExpiryScriptArgs = {
   execute: boolean;

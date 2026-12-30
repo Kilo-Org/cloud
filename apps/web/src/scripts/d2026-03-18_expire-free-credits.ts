@@ -51,6 +51,7 @@ import {
   confirmProceed,
   formatMicrodollars,
   parseExpiryScriptArgs,
+  serializeExpireFreeCreditsMutation,
 } from './lib/expire-credits-script-utils';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -412,7 +413,7 @@ async function processUser(
         credit.description
       );
       mutationLog.write(
-        JSON.stringify({
+        serializeExpireFreeCreditsMutation({
           type: 'credit_transaction',
           id: credit.id,
           user_id: userId,
@@ -424,11 +425,11 @@ async function processUser(
             expiry_date: resolved.expiryDateIso,
             expiration_baseline_microdollars_used: credit.original_baseline_microdollars_used ?? 0,
           },
-        }) + '\n'
+        })
       );
     }
     mutationLog.write(
-      JSON.stringify({
+      serializeExpireFreeCreditsMutation({
         type: 'kilocode_user',
         id: userId,
         old: {
@@ -437,7 +438,7 @@ async function processUser(
         new: {
           next_credit_expiration_at_input: earliestExpiryForLog,
         },
-      }) + '\n'
+      })
     );
   }
 

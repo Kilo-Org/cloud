@@ -26,34 +26,12 @@ import {
 import { credit_transactions } from '@kilocode/db/schema';
 import { refreshExpirationPointer } from '@kilocode/web-shared/lib/creditAdjustments';
 import { eq } from 'drizzle-orm';
-import { confirmProceed } from './lib/expire-credits-script-utils';
-
-type CreditMutation = {
-  type: 'credit_transaction';
-  id: string;
-  user_id: string;
-  old: {
-    expiry_date: string | null;
-    expiration_baseline_microdollars_used: number | null;
-  };
-  new: {
-    expiry_date: string;
-    expiration_baseline_microdollars_used: number;
-  };
-};
-
-type UserMutation = {
-  type: 'kilocode_user';
-  id: string;
-  old: {
-    next_credit_expiration_at: string | null;
-  };
-  new: {
-    next_credit_expiration_at_input: string;
-  };
-};
-
-type Mutation = CreditMutation | UserMutation;
+import {
+  confirmProceed,
+  parseExpireFreeCreditsMutationLine,
+  type CreditMutation,
+  type ExpireFreeCreditsMutation,
+} from './lib/expire-credits-script-utils';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -78,8 +56,18 @@ async function main() {
   const userIds = new Set<string>();
 
   const rl = createInterface({ input: createReadStream(mutationsFile) });
+  let lineNumber = 0;
   for await (const line of rl) {
-    const mutation: Mutation = JSON.parse(line);
+    lineNumber++;
+    if (line.trim() === '') continue;
+    let mutation: ExpireFreeCreditsMutation;
+    try {
+      mutation = parseExpireFreeCreditsMutationLine(line);
+    } catch (err) {
+      throw new Error(
+        `Invalid mutation on line ${lineNumber}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     if (mutation.type === 'credit_transaction') {
       creditMutations.push(mutation);
     } else if (mutation.type === 'kilocode_user') {

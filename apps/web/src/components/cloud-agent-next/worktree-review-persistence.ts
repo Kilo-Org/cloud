@@ -14,6 +14,7 @@ import {
 } from './worktree-review-state';
 import {
   persistedWorktreeReviewDraftSchema,
+  projectPersistedWorktreeReviewDraft,
   type PersistedWorktreeReviewDraft,
   type StoredWorktreeReviewDraft,
 } from './worktree-review-persistence-contract';
@@ -106,22 +107,11 @@ function invalidateMaintenanceMarker(storage: WorktreeReviewMaintenanceStorage |
   }
 }
 
-function normalizeDraft(draft: StoredWorktreeReviewDraft): PersistedWorktreeReviewDraft {
-  return {
-    version: draft.version,
-    comments: [...draft.comments],
-    editor: draft.editor,
-    overall: draft.overall,
-    destinationKiloSessionId: draft.destinationKiloSessionId,
-    allowOlderCapture: draft.allowOlderCapture,
-  };
-}
-
 function validateStoredDraft(
   key: string,
   draft: StoredWorktreeReviewDraft
 ): PersistedWorktreeReviewDraft | null {
-  const normalized = normalizeDraft(draft);
+  const normalized = projectPersistedWorktreeReviewDraft(draft);
   const scope = parseWorktreeReviewScopeKey(key);
   if (
     !scope ||

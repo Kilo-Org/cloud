@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so mocked modules are required after the mocks register. */
 import * as React from 'react';
+import { act } from 'react';
 import type { ReactNode } from 'react';
 import type { EnvironmentResponse } from '@kilocode/cloud-agent-profile';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
@@ -19,6 +20,11 @@ let mockProfiles: Array<{ id: string; name: string; isDefault?: boolean }>;
 let mockBindings: Array<{ platform: string; repoFullName: string; profileId: string }>;
 let mockBaseProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
 let mockTopProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
+let mockUpdatePayload: Record<string, unknown> | undefined;
+const mockUpdateEnvironment = jest.fn(async (input: Record<string, unknown>) => {
+  mockUpdatePayload = input;
+  return { configurationRevision: 2 };
+});
 
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
@@ -37,7 +43,7 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
   }),
   useCloudAgentEnvironmentMutations: () => ({
     createEnvironment: { isPending: false, mutateAsync: async () => undefined },
-    updateEnvironment: { isPending: false, mutateAsync: async () => undefined },
+    updateEnvironment: { isPending: false, mutateAsync: mockUpdateEnvironment },
     deleteEnvironment: { isPending: false, mutateAsync: async () => undefined },
   }),
 }));
@@ -289,6 +295,24 @@ jest.mock('./EnvironmentVariablesEditor', () => {
             onClick: () => onChange('BROKEN LINE'),
           },
           'break variables'
+        ),
+        react.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'change-variable',
+            onClick: () => onChange('NODE_ENV="changed"'),
+          },
+          'change variable'
+        ),
+        react.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'clear-variables',
+            onClick: () => onChange(''),
+          },
+          'clear variables'
         )
       ),
   };
@@ -403,6 +427,8 @@ const topProfile = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUpdateEnvironment.mockClear();
+  mockUpdatePayload = undefined;
   mockEnvironment = environmentDetail;
   mockProfiles = [
     { id: 'base', name: baseProfile.name, isDefault: false },
@@ -524,6 +550,58 @@ describe('environment editor parsing and profile impact work', () => {
       expect(omitUnresolvedSeededSecrets).not.toHaveBeenCalled();
       expect(describeEnvironmentProfileImpact).toHaveBeenCalledTimes(1);
       expect(content().textContent).toContain('Personal profile');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('saving unchanged plaintext variables omits plainVars from the update', async () => {
+    const mounted = mount(dialogElement());
+    try {
+      await act(async () => {
+        clickButton(dialogContent(mounted.container), 'Save environment');
+      });
+
+      expect(mockUpdateEnvironment).toHaveBeenCalledTimes(1);
+      expect(mockUpdatePayload).toBeDefined();
+      expect(mockUpdatePayload).not.toHaveProperty('plainVars');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('saving when a plaintext value changes into a secret sends the updated plainVars map', async () => {
+    const mounted = mount(dialogElement());
+    try {
+      clickButton(dialogContent(mounted.container), 'Environment variables');
+      clickTestId(dialogContent(mounted.container), 'change-variable');
+      await act(async () => {
+        clickButton(dialogContent(mounted.container), 'Save environment');
+      });
+
+      expect(mockUpdateEnvironment).toHaveBeenCalledTimes(1);
+      expect(mockUpdatePayload).toMatchObject({
+        plainVars: {},
+        secrets: expect.arrayContaining([{ key: 'NODE_ENV', value: 'changed' }]),
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('saving when a saved plaintext variable is removed sends the retained plaintext map', async () => {
+    const mounted = mount(dialogElement());
+    try {
+      clickButton(dialogContent(mounted.container), 'Environment variables');
+      clickTestId(dialogContent(mounted.container), 'clear-variables');
+      await act(async () => {
+        clickButton(dialogContent(mounted.container), 'Save environment');
+      });
+
+      expect(mockUpdateEnvironment).toHaveBeenCalledTimes(1);
+      expect(mockUpdatePayload).toMatchObject({
+        plainVars: {},
+      });
     } finally {
       mounted.cleanup();
     }

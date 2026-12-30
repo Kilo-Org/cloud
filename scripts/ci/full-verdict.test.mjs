@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -58,7 +58,7 @@ function job(name, conclusion = 'success', steps = null, overrides = {}) {
           : [];
   }
   return {
-    id: nextJobId++,
+    id: overrides.id ?? nextJobId++,
     run_id: 4242,
     run_attempt: 1,
     head_sha: SHA,
@@ -1868,11 +1868,13 @@ function spawnFixture({ firewall = 'true' } = {}) {
     entry.expectations.push(expectation);
     byJob.set(display, entry);
   }
-  nextJobId = 10000;
+  let fixtureJobId = 10000;
+  const fixtureJob = (name, conclusion = 'success', steps = null, overrides = {}) =>
+    job(name, conclusion, steps, { ...overrides, id: fixtureJobId++ });
   const jobs = [];
   const logs = {};
   for (const entry of byJob.values()) {
-    const created = job(
+    const created = fixtureJob(
       entry.display,
       'success',
       [...entry.steps].map(name => [name]),
@@ -1918,16 +1920,16 @@ function spawnFixture({ firewall = 'true' } = {}) {
   }
   for (const name of CONTROL_ROWS) {
     jobs.push(
-      job(name, 'success', name === 'changes' ? [[FULL_SELECTION_STEP]] : [], {
+      fixtureJob(name, 'success', name === 'changes' ? [[FULL_SELECTION_STEP]] : [], {
         head_sha: headSha,
       })
     );
   }
   if (firewall === 'false') {
-    jobs.push(job('vercel-firewall-rules', 'skipped', [], { head_sha: headSha }));
+    jobs.push(fixtureJob('vercel-firewall-rules', 'skipped', [], { head_sha: headSha }));
   }
-  jobs.push(job('full-tests', null, [], { head_sha: headSha, status: 'in_progress' }));
-  jobs.push(job('uts-migrations', null, [], { head_sha: headSha, status: 'queued' }));
+  jobs.push(fixtureJob('full-tests', null, [], { head_sha: headSha, status: 'in_progress' }));
+  jobs.push(fixtureJob('uts-migrations', null, [], { head_sha: headSha, status: 'queued' }));
   return { headSha, tree, candidate, jobs, logs, run: {} };
 }
 
@@ -2089,191 +2091,240 @@ async function liveVerdict(change = () => {}, options = {}) {
 }
 const rowNamed = (fixture, name) => fixture.jobs.find(row => row.name === name);
 
-test('a healthy full run of the real inventory is a live complete-green with exit zero', async () => {
-  await runPool(['true', 'false'], async firewall => {
-    const green = await liveVerdict(undefined, { firewall });
-    assert.deepEqual(green.record.reasons, []);
+describe('spawned CLI', { concurrency: Math.min(availableParallelism(), 6) }, () => {
+  test('a healthy full run of the real inventory is a live complete-green with exit zero', async () => {
+    await runPool(['true', 'false'], async firewall => {
+      const green = await liveVerdict(undefined, { firewall });
+      assert.deepEqual(green.record.reasons, []);
+      assert.equal(green.record.verdict, 'complete-green');
+      assert.equal(green.record.mode, 'enforce');
+      assert.equal(green.record.totals.unexpected, 0);
+      assert.equal(green.status, 0, green.stderr);
+    });
+  });
+
+  test('the extension selection row never proves full selection and its failure is red', async () => {
+    const [misplaced, failed] = await runPool(
+      [
+        fixture => {
+          const step = rowNamed(fixture, 'changes').steps;
+          rowNamed(fixture, 'changes').steps = [];
+          rowNamed(fixture, 'extension-full / changes').steps = step;
+        },
+        fixture => {
+          rowNamed(fixture, 'extension-full / changes').conclusion = 'failure';
+        },
+      ],
+      change => liveVerdict(change)
+    );
+    assert.equal(misplaced.record.verdict, 'incomplete');
+    assert.ok(misplaced.record.inventoryProblems.includes('full-selection-unproven'));
+    assert.equal(misplaced.status, 1);
+    assert.equal(failed.record.verdict, 'red');
+    assert.equal(failed.status, 1);
+  });
+
+  test('live enforce rejects every run that is not the checked-out push to main', async () => {
+    await runPool(
+      [
+        [{ event: 'merge_group' }, {}, 'run-not-main-push'],
+        [{ head_branch: 'feature' }, {}, 'run-not-main-push'],
+        [{}, { env: { GITHUB_SHA: 'f'.repeat(40) } }, 'environment-mismatch'],
+        [{}, { env: { GITHUB_REPOSITORY: 'Kilo-Org/other' } }, 'environment-mismatch'],
+        [{}, { env: { GITHUB_RUN_ATTEMPT: '2' } }, 'environment-mismatch'],
+      ],
+      async ([run, options, code]) => {
+        const result = await liveVerdict(fixture => Object.assign(fixture.run, run), options);
+        assert.deepEqual(result.record.reasons, [`error:${code}`]);
+        assert.equal(result.status, 1);
+      }
+    );
+  });
+
+  test('live enforce rejects another commit even when it has the same tree', async () => {
+    const objects = mkdtempSync(join(tmpdir(), 'full-verdict-objects-'));
+    const store = execFileSync(
+      'git',
+      ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
+      { encoding: 'utf8' }
+    ).trim();
+    const objectEnv = { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: store };
+    const fixture = spawnFixture();
+    const other = execFileSync('git', ['commit-tree', fixture.tree, '-m', 'same tree'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...objectEnv,
+        GIT_AUTHOR_NAME: 'fixture',
+        GIT_AUTHOR_EMAIL: 'fixture@example.test',
+        GIT_COMMITTER_NAME: 'fixture',
+        GIT_COMMITTER_EMAIL: 'fixture@example.test',
+      },
+    }).trim();
+    assert.notEqual(other, fixture.headSha);
+    for (const row of fixture.jobs) row.head_sha = other;
+    const moved = { ...fixture, headSha: other };
+    const result = await spawnVerdict(writeSpawnFiles(moved), moved, 'enforce', { env: objectEnv });
+    assert.deepEqual(result.record.reasons, ['error:checkout-mismatch']);
+    assert.equal(result.status, 1);
+  });
+
+  test('replay and live inputs never mix and unknown flags are rejected', async () => {
+    const fixture = spawnFixture();
+    const dir = writeSpawnFiles(fixture);
+    await runPool(
+      [
+        ['enforce', ['--jobs-file', join(dir, 'jobs.json')], 'mode-mismatch'],
+        ['enforce', ['--run-file', join(dir, 'run.json')], 'mode-mismatch'],
+        ['enforce', ['--logs-dir', join(dir, 'logs')], 'mode-mismatch'],
+        ['replay', [], 'mode-mismatch'],
+        ['enforce', ['--bogus', '1'], 'invalid-arguments'],
+        ['enforce', ['--mobile-qualifer=mobile-full'], 'invalid-arguments'],
+        ['enforce', ['--head-sha', fixture.headSha], 'invalid-arguments'],
+        ['replay', [...replayFiles(dir), '--replay-exit-zero-on-green=true'], 'invalid-arguments'],
+      ],
+      async ([mode, extra, code], index) => {
+        const result = await spawnVerdict(dir, fixture, mode, {
+          extra,
+          summary: join(dir, `summary-${index}.md`),
+        });
+        assert.deepEqual(result.record.reasons, [`error:${code}`], extra.join(' '));
+        assert.equal(result.status, 1);
+      }
+    );
+  });
+
+  test('a green verdict whose output cannot be written is not green', async () => {
+    await runPool(
+      [
+        { extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'] },
+        { env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' } },
+      ],
+      async options => {
+        const result = await liveVerdict(undefined, options);
+        assert.equal(result.record.verdict, 'inconclusive');
+        assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
+        assert.equal(result.status, 1);
+      }
+    );
+  });
+
+  test('a failed verdict file still persists the error summary', async () => {
+    const fixture = spawnFixture();
+    const dir = writeSpawnFiles(fixture);
+    const summaryFile = join(dir, 'persisted-summary.md');
+    const result = await spawnVerdict(dir, fixture, 'enforce', {
+      extra: [
+        '--verdict-file',
+        '/nonexistent-full-verdict/verdict.json',
+        '--summary-file',
+        summaryFile,
+      ],
+    });
+    assert.equal(result.record.verdict, 'inconclusive');
+    assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
+    assert.equal(result.status, 1);
+    assert.equal(readFileSync(summaryFile, 'utf8'), readFileSync(join(dir, 'summary.md'), 'utf8'));
+    assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
+  });
+
+  test('the two summaries are written independently', async () => {
+    const fixture = spawnFixture();
+    const dir = writeSpawnFiles(fixture);
+    const summaryFile = join(dir, 'only-file.md');
+    const [badFile, badStep] = await runPool(
+      [
+        () =>
+          spawnVerdict(dir, fixture, 'enforce', {
+            extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'],
+          }),
+        () =>
+          spawnVerdict(dir, fixture, 'enforce', {
+            extra: ['--summary-file', summaryFile],
+            env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
+          }),
+      ],
+      spawn => spawn()
+    );
+    assert.equal(badFile.record.verdict, 'inconclusive');
+    assert.match(
+      readFileSync(join(dir, 'summary.md'), 'utf8'),
+      /Verdict: `inconclusive`/,
+      'a failed summary file does not prevent the step summary'
+    );
+    assert.equal(badStep.record.verdict, 'inconclusive');
+    assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
+  });
+
+  test('a failed step summary leaves no verdict file behind', async () => {
+    const fixture = spawnFixture();
+    const dir = writeSpawnFiles(fixture);
+    const verdictFile = join(dir, 'verdict.json');
+    const extra = ['--verdict-file', verdictFile];
+    const failed = await spawnVerdict(dir, fixture, 'enforce', {
+      extra,
+      env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
+    });
+    assert.deepEqual(failed.record.reasons, ['error:output-unwritable']);
+    assert.equal(existsSync(verdictFile), false);
+    const written = await spawnVerdict(dir, fixture, 'enforce', { extra });
+    assert.equal(written.status, 0, written.stderr);
+    assert.equal(JSON.parse(readFileSync(verdictFile, 'utf8')).verdict, 'complete-green');
+  });
+
+  test('spawned help prints the usage without a record and exits one', async () => {
+    const help = await runCli([join(process.cwd(), 'scripts/ci/full-verdict.mjs'), '--help']);
+    assert.equal(help.stdout, `${FULL_VERDICT_CLI_USAGE}\n`);
+    assert.equal(help.status, 1);
+    assert.match(FULL_VERDICT_CLI_USAGE, /--help alone prints this text and exits 1/);
+  });
+
+  test('spawned replay never exits zero and prints the record for every verdict', async () => {
+    const fixture = spawnFixture();
+    const dir = writeSpawnFiles(fixture);
+    const redFixture = spawnFixture();
+    const formatJob = redFixture.jobs.find(j => j.name === 'format-check');
+    formatJob.conclusion = 'failure';
+    formatJob.steps = [
+      { name: 'Format check', status: 'completed', conclusion: 'failure', number: 1 },
+    ];
+    const redDir = writeSpawnFiles(redFixture);
+    const errorDir = mkdtempSync(join(tmpdir(), 'full-verdict-spawn-'));
+    const [green, red, errored] = await runPool(
+      [
+        () => spawnCli(dir, fixture.tree),
+        () => spawnCli(redDir, redFixture.tree),
+        () =>
+          runCli(
+            [
+              join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
+              '--run-id',
+              '4242',
+              '--attempt',
+              '1',
+              '--tree',
+              fixture.tree,
+              '--mode',
+              'enforce',
+              '--firewall-configured',
+              'true',
+              '--jobs-file',
+              join(errorDir, 'missing.json'),
+            ],
+            { ...process.env, GITHUB_STEP_SUMMARY: join(errorDir, 'summary.md') }
+          ),
+      ],
+      spawn => spawn()
+    );
+    assert.equal(green.status, 1, green.stderr);
     assert.equal(green.record.verdict, 'complete-green');
-    assert.equal(green.record.mode, 'enforce');
-    assert.equal(green.record.totals.unexpected, 0);
-    assert.equal(green.status, 0, green.stderr);
+    assert.equal(green.record.mode, 'replay');
+    assert.equal(red.status, 1);
+    assert.match(red.stdout, /^full-verdict \{.*"verdict":"red"/);
+    assert.equal(errored.status, 1);
+    assert.match(errored.stdout, /^full-verdict \{.*"verdict":"inconclusive"/);
+    assert.match(errored.stdout, /"error:mode-mismatch"/);
   });
-});
-
-test('the extension selection row never proves full selection and its failure is red', async () => {
-  const [misplaced, failed] = await runPool(
-    [
-      fixture => {
-        const step = rowNamed(fixture, 'changes').steps;
-        rowNamed(fixture, 'changes').steps = [];
-        rowNamed(fixture, 'extension-full / changes').steps = step;
-      },
-      fixture => {
-        rowNamed(fixture, 'extension-full / changes').conclusion = 'failure';
-      },
-    ],
-    change => liveVerdict(change)
-  );
-  assert.equal(misplaced.record.verdict, 'incomplete');
-  assert.ok(misplaced.record.inventoryProblems.includes('full-selection-unproven'));
-  assert.equal(misplaced.status, 1);
-  assert.equal(failed.record.verdict, 'red');
-  assert.equal(failed.status, 1);
-});
-
-test('live enforce rejects every run that is not the checked-out push to main', async () => {
-  await runPool(
-    [
-      [{ event: 'merge_group' }, {}, 'run-not-main-push'],
-      [{ head_branch: 'feature' }, {}, 'run-not-main-push'],
-      [{}, { env: { GITHUB_SHA: 'f'.repeat(40) } }, 'environment-mismatch'],
-      [{}, { env: { GITHUB_REPOSITORY: 'Kilo-Org/other' } }, 'environment-mismatch'],
-      [{}, { env: { GITHUB_RUN_ATTEMPT: '2' } }, 'environment-mismatch'],
-    ],
-    async ([run, options, code]) => {
-      const result = await liveVerdict(fixture => Object.assign(fixture.run, run), options);
-      assert.deepEqual(result.record.reasons, [`error:${code}`]);
-      assert.equal(result.status, 1);
-    }
-  );
-});
-
-test('live enforce rejects another commit even when it has the same tree', async () => {
-  const objects = mkdtempSync(join(tmpdir(), 'full-verdict-objects-'));
-  const store = execFileSync(
-    'git',
-    ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
-    { encoding: 'utf8' }
-  ).trim();
-  const objectEnv = { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: store };
-  const fixture = spawnFixture();
-  const other = execFileSync('git', ['commit-tree', fixture.tree, '-m', 'same tree'], {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      ...objectEnv,
-      GIT_AUTHOR_NAME: 'fixture',
-      GIT_AUTHOR_EMAIL: 'fixture@example.test',
-      GIT_COMMITTER_NAME: 'fixture',
-      GIT_COMMITTER_EMAIL: 'fixture@example.test',
-    },
-  }).trim();
-  assert.notEqual(other, fixture.headSha);
-  for (const row of fixture.jobs) row.head_sha = other;
-  const moved = { ...fixture, headSha: other };
-  const result = await spawnVerdict(writeSpawnFiles(moved), moved, 'enforce', { env: objectEnv });
-  assert.deepEqual(result.record.reasons, ['error:checkout-mismatch']);
-  assert.equal(result.status, 1);
-});
-
-test('replay and live inputs never mix and unknown flags are rejected', async () => {
-  const fixture = spawnFixture();
-  const dir = writeSpawnFiles(fixture);
-  await runPool(
-    [
-      ['enforce', ['--jobs-file', join(dir, 'jobs.json')], 'mode-mismatch'],
-      ['enforce', ['--run-file', join(dir, 'run.json')], 'mode-mismatch'],
-      ['enforce', ['--logs-dir', join(dir, 'logs')], 'mode-mismatch'],
-      ['replay', [], 'mode-mismatch'],
-      ['enforce', ['--bogus', '1'], 'invalid-arguments'],
-      ['enforce', ['--mobile-qualifer=mobile-full'], 'invalid-arguments'],
-      ['enforce', ['--head-sha', fixture.headSha], 'invalid-arguments'],
-      ['replay', [...replayFiles(dir), '--replay-exit-zero-on-green=true'], 'invalid-arguments'],
-    ],
-    async ([mode, extra, code], index) => {
-      const result = await spawnVerdict(dir, fixture, mode, {
-        extra,
-        summary: join(dir, `summary-${index}.md`),
-      });
-      assert.deepEqual(result.record.reasons, [`error:${code}`], extra.join(' '));
-      assert.equal(result.status, 1);
-    }
-  );
-});
-
-test('a green verdict whose output cannot be written is not green', async () => {
-  await runPool(
-    [
-      { extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'] },
-      { env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' } },
-    ],
-    async options => {
-      const result = await liveVerdict(undefined, options);
-      assert.equal(result.record.verdict, 'inconclusive');
-      assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
-      assert.equal(result.status, 1);
-    }
-  );
-});
-
-test('a failed verdict file still persists the error summary', async () => {
-  const fixture = spawnFixture();
-  const dir = writeSpawnFiles(fixture);
-  const summaryFile = join(dir, 'persisted-summary.md');
-  const result = await spawnVerdict(dir, fixture, 'enforce', {
-    extra: [
-      '--verdict-file',
-      '/nonexistent-full-verdict/verdict.json',
-      '--summary-file',
-      summaryFile,
-    ],
-  });
-  assert.equal(result.record.verdict, 'inconclusive');
-  assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
-  assert.equal(result.status, 1);
-  assert.equal(readFileSync(summaryFile, 'utf8'), readFileSync(join(dir, 'summary.md'), 'utf8'));
-  assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
-});
-
-test('the two summaries are written independently', async () => {
-  const fixture = spawnFixture();
-  const dir = writeSpawnFiles(fixture);
-  const summaryFile = join(dir, 'only-file.md');
-  const [badFile, badStep] = await runPool(
-    [
-      () =>
-        spawnVerdict(dir, fixture, 'enforce', {
-          extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'],
-        }),
-      () =>
-        spawnVerdict(dir, fixture, 'enforce', {
-          extra: ['--summary-file', summaryFile],
-          env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
-        }),
-    ],
-    spawn => spawn()
-  );
-  assert.equal(badFile.record.verdict, 'inconclusive');
-  assert.match(
-    readFileSync(join(dir, 'summary.md'), 'utf8'),
-    /Verdict: `inconclusive`/,
-    'a failed summary file does not prevent the step summary'
-  );
-  assert.equal(badStep.record.verdict, 'inconclusive');
-  assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
-});
-
-test('a failed step summary leaves no verdict file behind', async () => {
-  const fixture = spawnFixture();
-  const dir = writeSpawnFiles(fixture);
-  const verdictFile = join(dir, 'verdict.json');
-  const extra = ['--verdict-file', verdictFile];
-  const failed = await spawnVerdict(dir, fixture, 'enforce', {
-    extra,
-    env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
-  });
-  assert.deepEqual(failed.record.reasons, ['error:output-unwritable']);
-  assert.equal(existsSync(verdictFile), false);
-  const written = await spawnVerdict(dir, fixture, 'enforce', { extra });
-  assert.equal(written.status, 0, written.stderr);
-  assert.equal(JSON.parse(readFileSync(verdictFile, 'utf8')).verdict, 'complete-green');
-});
-
-test('spawned help prints the usage without a record and exits one', async () => {
-  const help = await runCli([join(process.cwd(), 'scripts/ci/full-verdict.mjs'), '--help']);
-  assert.equal(help.stdout, `${FULL_VERDICT_CLI_USAGE}\n`);
-  assert.equal(help.status, 1);
-  assert.match(FULL_VERDICT_CLI_USAGE, /--help alone prints this text and exits 1/);
 });
 
 test('only an enforcing complete-green maps to exit zero', () => {
@@ -2343,53 +2394,6 @@ test('job log redirects accept only storage subdomains without credentials or po
   ]) {
     await assert.rejects(follow(location), /not allowed/, location);
   }
-});
-
-test('spawned replay never exits zero and prints the record for every verdict', async () => {
-  const fixture = spawnFixture();
-  const dir = writeSpawnFiles(fixture);
-  const redFixture = spawnFixture();
-  const formatJob = redFixture.jobs.find(j => j.name === 'format-check');
-  formatJob.conclusion = 'failure';
-  formatJob.steps = [
-    { name: 'Format check', status: 'completed', conclusion: 'failure', number: 1 },
-  ];
-  const redDir = writeSpawnFiles(redFixture);
-  const errorDir = mkdtempSync(join(tmpdir(), 'full-verdict-spawn-'));
-  const [green, red, errored] = await runPool(
-    [
-      () => spawnCli(dir, fixture.tree),
-      () => spawnCli(redDir, redFixture.tree),
-      () =>
-        runCli(
-          [
-            join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
-            '--run-id',
-            '4242',
-            '--attempt',
-            '1',
-            '--tree',
-            fixture.tree,
-            '--mode',
-            'enforce',
-            '--firewall-configured',
-            'true',
-            '--jobs-file',
-            join(errorDir, 'missing.json'),
-          ],
-          { ...process.env, GITHUB_STEP_SUMMARY: join(errorDir, 'summary.md') }
-        ),
-    ],
-    spawn => spawn()
-  );
-  assert.equal(green.status, 1, green.stderr);
-  assert.equal(green.record.verdict, 'complete-green');
-  assert.equal(green.record.mode, 'replay');
-  assert.equal(red.status, 1);
-  assert.match(red.stdout, /^full-verdict \{.*"verdict":"red"/);
-  assert.equal(errored.status, 1);
-  assert.match(errored.stdout, /^full-verdict \{.*"verdict":"inconclusive"/);
-  assert.match(errored.stdout, /"error:mode-mismatch"/);
 });
 
 test('a green job with a final failed record and no failed step is red', () => {

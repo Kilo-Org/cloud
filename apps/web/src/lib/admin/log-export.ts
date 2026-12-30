@@ -314,6 +314,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
   remainingRows,
   writeRows,
   writeSummary,
+  assertAuthorized,
 }: {
   startedAt: number;
   maxDurationSeconds: number;
@@ -325,6 +326,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
   remainingRows: (after: Row) => Promise<number | 'some'>;
   writeRows: (rows: Row[], append: ZipEntryWriter, flush: () => Promise<void>) => Promise<void>;
   writeSummary?: (append: ZipEntryWriter) => void;
+  assertAuthorized?: () => Promise<void>;
 }): ReadableStream<Uint8Array> {
   const timeBudgetMs = (maxDurationSeconds - 60) * 1000;
   const archive = new ZipArchive({ zlib: { level: 6 } });
@@ -411,6 +413,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
     let exportedRows = 0;
     let rows = firstBatch ?? (await fetchBatch(null));
     while (rows.length > 0) {
+      await assertAuthorized?.();
       const lastRow = rows[rows.length - 1];
       // Start the next keyset query before loading this batch's payloads and
       // waiting for archiver backpressure, so DB latency overlaps with R2 reads

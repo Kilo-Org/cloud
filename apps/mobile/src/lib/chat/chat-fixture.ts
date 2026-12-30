@@ -85,7 +85,7 @@ async function deleteStartedChat(sessionId: string): Promise<void> {
     () => releaseChat(sessionId),
     () => forgetQuestions(sessionId),
     async () => {
-      deleteChat(await encryptedDatabase(), sessionId);
+      await deleteChat(await encryptedDatabase(), sessionId);
     },
   ];
   for (const step of steps) {

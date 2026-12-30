@@ -485,12 +485,12 @@ export function renameChat(db: ChatDatabase, sessionId: string, title: string): 
 }
 
 /**
- * Deletes one conversation's rows, children first, without opening a
+ * Forgets one conversation's rows, children first, without opening a
  * transaction of its own.
  *
  * The store runs with foreign keys on, so a session deleted out from under its
- * own turns is refused. Callers wrap this in a transaction so a failure halfway
- * through leaves nothing deleted.
+ * own turns is refused. Callers wait for the SDK store's unit, then wrap this
+ * in a transaction so a failure halfway through leaves nothing deleted.
  */
 function deleteConversationRows(db: ChatDatabase, sessionId: string): void {
   db.runSync('delete from parts where session_id = ?', [sessionId]);
@@ -503,16 +503,20 @@ function deleteConversationRows(db: ChatDatabase, sessionId: string): void {
  *
  * Children first, all in one transaction: a failure at any statement rolls the
  * whole delete back rather than leaving turns nothing can reach and nothing can
- * remove.
+ * remove. The unit waits for the SDK store to close any unit it holds across
+ * awaits first, so this delete neither fails on a nested `BEGIN` nor joins a
+ * transaction that may roll back.
  */
-export function forgetSession(db: ChatDatabase, sessionId: string): void {
+export async function forgetSession(db: ChatDatabase, sessionId: string): Promise<void> {
+  await ownUnit(db, 'the session was not forgotten');
   db.withTransactionSync(() => {
     deleteConversationRows(db, sessionId);
   });
 }
 
 /** Forgets a chat: the row that lists it, and the conversation under it. */
-export function deleteChat(db: ChatDatabase, sessionId: string): void {
+export async function deleteChat(db: ChatDatabase, sessionId: string): Promise<void> {
+  await ownUnit(db, 'the chat was not deleted');
   db.withTransactionSync(() => {
     deleteConversationRows(db, sessionId);
     db.runSync('delete from chats where session_id = ?', [sessionId]);
@@ -538,17 +542,17 @@ const turn = (): Promise<void> => {
 };
 
 /**
- * Answers once no unit is open on this connection, or throws when the store is
- * still inside one after the wait.
+ * Answers once no unit is open on this connection, or throws with what did not
+ * happen when the store is still inside one after the wait.
  */
-async function ownUnit(db: ChatDatabase): Promise<void> {
+async function ownUnit(db: ChatDatabase, refusal: string): Promise<void> {
   const until = Date.now() + STORE_UNIT_WAIT_MS;
   while (db.isInTransactionSync() && Date.now() < until) {
     // eslint-disable-next-line no-await-in-loop -- each turn lets the write that holds the unit run on
     await turn();
   }
   if (db.isInTransactionSync()) {
-    throw new Error('the store did not finish its write, so the chats were not wiped');
+    throw new Error(`the store did not finish its write, so ${refusal}`);
   }
 }
 
@@ -596,7 +600,7 @@ export async function wipeChats(
           where: 'where substr(scope, 1, length(?)) = ?',
           args: [prefix, prefix] as SqlValue[],
         };
-  await ownUnit(db);
+  await ownUnit(db, 'the chats were not wiped');
   const owned = `(select session_id from chats ${account.where})`;
   let stored: readonly string[] = [];
   db.withTransactionSync(() => {

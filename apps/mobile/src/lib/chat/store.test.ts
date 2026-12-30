@@ -772,7 +772,7 @@ describe('deleteChat', () => {
     await write(conversation('s1', 'kilo/one', 'hello'));
     rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
 
-    deleteChat(db, 's1');
+    await deleteChat(db, 's1');
 
     expect(listChats(db, 'me:personal')).toEqual([]);
     for (const table of ['sessions', 'turns', 'parts']) {
@@ -785,7 +785,7 @@ describe('deleteChat', () => {
     rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
     const watched = watchedDatabase(database);
 
-    deleteChat(watched.db, 's1');
+    await deleteChat(watched.db, 's1');
 
     expect(watched.counts.transactions).toBe(1);
     expect(watched.counts.statements).toHaveLength(4);
@@ -800,14 +800,44 @@ describe('deleteChat', () => {
     rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
     const watched = watchedDatabase(database, 3);
 
-    expect(() => {
-      deleteChat(watched.db, 's1');
-    }).toThrow('the database refused the statement');
+    await expect(deleteChat(watched.db, 's1')).rejects.toThrow(
+      'the database refused the statement'
+    );
 
     expect(tally('select count(*) as n from parts')).toBeGreaterThan(0);
     expect(tally('select count(*) as n from turns')).toBeGreaterThan(0);
     expect(tally('select count(*) as n from sessions')).toBe(1);
     expect(tally('select count(*) as n from chats')).toBe(1);
+  });
+
+  it('waits for an open store unit before deleting, so the delete survives its rollback', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    /* The SDK store holds a transaction across awaits. The delete must wait for
+       that unit to close before opening its own, or its BEGIN nests and the
+       store's failure rolls back both. */
+    database.exec('begin');
+    database
+      .prepare('insert into turns (id, session_id, role) values (?, ?, ?)')
+      .run('trn_pending', 's1', 'user');
+    const storeUnit = Promise.withResolvers<undefined>();
+    const closing = (async () => {
+      await storeUnit.promise;
+      database.exec('rollback');
+    })();
+
+    const deleting = deleteChat(db, 's1');
+    expect(database.isTransaction).toBe(true);
+    expect(tally('select count(*) as n from chats')).toBe(1);
+    expect(tally('select count(*) as n from sessions')).toBe(1);
+
+    storeUnit.resolve(undefined);
+    await closing;
+    await deleting;
+
+    for (const table of ['chats', 'sessions', 'turns', 'parts']) {
+      expect(tally(`select count(*) as n from ${table}`)).toBe(0);
+    }
   });
 });
 
@@ -817,7 +847,7 @@ describe('forgetSession', () => {
     rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
     const watched = watchedDatabase(database);
 
-    forgetSession(watched.db, 's1');
+    await forgetSession(watched.db, 's1');
 
     expect(watched.counts.transactions).toBe(1);
     expect(watched.counts.statements).toHaveLength(3);
@@ -835,13 +865,40 @@ describe('forgetSession', () => {
     rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
     const watched = watchedDatabase(database, 2);
 
-    expect(() => {
-      forgetSession(watched.db, 's1');
-    }).toThrow('the database refused the statement');
+    await expect(forgetSession(watched.db, 's1')).rejects.toThrow(
+      'the database refused the statement'
+    );
 
     expect(tally('select count(*) as n from parts')).toBeGreaterThan(0);
     expect(tally('select count(*) as n from turns')).toBeGreaterThan(0);
     expect(tally('select count(*) as n from sessions')).toBe(1);
+    expect(tally('select count(*) as n from chats')).toBe(1);
+  });
+
+  it('waits for an open store unit before forgetting, so the delete survives its rollback', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    database.exec('begin');
+    database
+      .prepare('insert into turns (id, session_id, role) values (?, ?, ?)')
+      .run('trn_pending', 's1', 'user');
+    const storeUnit = Promise.withResolvers<undefined>();
+    const closing = (async () => {
+      await storeUnit.promise;
+      database.exec('rollback');
+    })();
+
+    const forgetting = forgetSession(db, 's1');
+    expect(database.isTransaction).toBe(true);
+    expect(tally('select count(*) as n from sessions')).toBe(1);
+
+    storeUnit.resolve(undefined);
+    await closing;
+    await forgetting;
+
+    for (const table of ['sessions', 'turns', 'parts']) {
+      expect(tally(`select count(*) as n from ${table}`)).toBe(0);
+    }
     expect(tally('select count(*) as n from chats')).toBe(1);
   });
 });

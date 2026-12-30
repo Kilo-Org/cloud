@@ -341,7 +341,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
       const current = snapshotOf(sessionId).sessionId;
       await releaseChat(current);
       await forgetQuestions(current);
-      deleteChat(db, current);
+      await deleteChat(db, current);
       revisionRef.current += 1;
       setLoaded(previous => {
         if (previous.scope !== scope) {

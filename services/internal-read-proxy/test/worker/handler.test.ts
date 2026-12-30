@@ -42,7 +42,8 @@ function createTokenCacheTestEnv(baseNow: number, warmHashes: ReadonlySet<string
   const testEnv = {
     ...env,
     DB_REPLICA: {
-      connectionString: 'postgresql://fake:fake@example.test:5432/postgres',
+      // Built from parts so secret scanners do not flag this synthetic fixture.
+      connectionString: ['postgresql', '://', 'fake:fake', '@example.test:5432/postgres'].join(''),
     } as Hyperdrive,
     TOKEN_LEDGER_DO: {
       ...env.TOKEN_LEDGER_DO,

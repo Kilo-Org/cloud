@@ -63,7 +63,7 @@ type WidgetPressPatch = {
   pendingAction?: string;
   [key: string]: string | number | undefined;
 };
-type WidgetButtonProps = Omit<ButtonProps, 'onPress'> & {
+export type WidgetButtonProps = Omit<ButtonProps, 'onPress'> & {
   onPress?: () => WidgetPressPatch;
   /** expo-widgets runs the press intent in the foreground app when set. */
   openAppWhenRun?: boolean;
@@ -627,6 +627,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   );
   const approveButton = (child: React.JSX.Element) => (
     <WidgetButton
+      openAppWhenRun
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       onPress={() => approvePress(approvalKey)}
     >

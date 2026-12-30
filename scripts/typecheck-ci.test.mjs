@@ -10131,6 +10131,16 @@ test('setup-smoke isolates issue commenting from PR-executing code', () => {
   );
 });
 
+test('setup-smoke checkout disables the Blacksmith v1 mirror refresh', () => {
+  const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>
+    String(step.uses ?? '').includes('useblacksmith/checkout@')
+  );
+  assert.ok(checkout, 'useblacksmith/checkout step must exist');
+  assert.equal(checkout.env?.BLACKSMITH_VM_ID, '');
+  assert.equal(checkout.with?.lfs, true);
+  assert.equal(checkout.with?.['persist-credentials'], false);
+});
+
 test('no workflow or composite action interpolates expressions directly into run scripts', () => {
   const offenders = [];
   const workflowDir = new URL('../.github/workflows/', import.meta.url);

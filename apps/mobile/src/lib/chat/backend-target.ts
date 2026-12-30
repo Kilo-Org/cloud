@@ -272,6 +272,45 @@ export function decodeBackendTarget(id: string): BackendTarget | null {
   }
 }
 
+const backendIndexes = new WeakMap<
+  readonly StoredChatBackend[],
+  ReadonlyMap<string, StoredChatBackend>
+>();
+const modelIndexes = new WeakMap<readonly BackendModel[], ReadonlyMap<string, BackendModel>>();
+
+/** Indexes are keyed by immutable snapshot arrays, so edits get a fresh index. */
+function getBackendIndex(
+  backends: readonly StoredChatBackend[]
+): ReadonlyMap<string, StoredChatBackend> {
+  let index = backendIndexes.get(backends);
+  if (index === undefined) {
+    const built = new Map<string, StoredChatBackend>();
+    for (const backend of backends) {
+      if (!built.has(backend.id)) {
+        built.set(backend.id, backend);
+      }
+    }
+    index = built;
+    backendIndexes.set(backends, index);
+  }
+  return index;
+}
+
+function getModelIndex(models: readonly BackendModel[]): ReadonlyMap<string, BackendModel> {
+  let index = modelIndexes.get(models);
+  if (index === undefined) {
+    const built = new Map<string, BackendModel>();
+    for (const model of models) {
+      if (!built.has(model.id)) {
+        built.set(model.id, model);
+      }
+    }
+    index = built;
+    modelIndexes.set(models, index);
+  }
+  return index;
+}
+
 export function resolveChatTarget(
   id: string,
   backends: readonly StoredChatBackend[]
@@ -284,14 +323,14 @@ export function resolveChatTarget(
   if (target === null) {
     return { kind: 'kilo', modelId: id };
   }
-  const backend = backends.find(one => one.id === target.backendId);
+  const backend = getBackendIndex(backends).get(target.backendId);
   if (backend === undefined) {
     throw new BackendTargetError('deletedBackend');
   }
   if (backend.revision !== target.revision) {
     throw new BackendTargetError('staleBackend');
   }
-  const model = backend.models.find(one => one.id === target.modelId);
+  const model = getModelIndex(backend.models).get(target.modelId);
   if (model === undefined) {
     throw new BackendTargetError('missingModel');
   }

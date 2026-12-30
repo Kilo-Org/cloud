@@ -55,6 +55,7 @@ const saveButton = vi.hoisted(() => ({
   valid: false,
 }));
 const repoRowRenders = vi.hoisted(() => new Map<number, number>());
+const flashListRenders = vi.hoisted(() => ({ count: 0 }));
 const sideInsets = vi.hoisted(() => ({ left: 0, right: 0 }));
 const manageAccess = vi.hoisted(() => ({
   openAppShellHandoff: vi.fn<(target: unknown, options?: unknown) => Promise<void>>(),
@@ -96,6 +97,7 @@ vi.mock('@shopify/flash-list', () => ({
     ListHeaderComponent?: ReactNode;
     ListFooterComponent?: ReactNode;
   }) => {
+    flashListRenders.count += 1;
     const data = props.data ?? [];
     return createElement(
       'FlashList',
@@ -105,6 +107,8 @@ vi.mock('@shopify/flash-list', () => ({
         getItemType: props.getItemType,
         style: props.style,
         contentContainerStyle: props.contentContainerStyle,
+        ListHeaderComponent: props.ListHeaderComponent,
+        ListFooterComponent: props.ListFooterComponent,
       },
       props.ListHeaderComponent,
       data.map((item, index) =>
@@ -385,6 +389,7 @@ beforeEach(() => {
   saveButton.dirty = false;
   saveButton.valid = false;
   repoRowRenders.clear();
+  flashListRenders.count = 0;
   repositories.refetch.mockReset();
   repositories.refetch.mockResolvedValue(undefined);
   invalidateRepositoryCount.mockReset();
@@ -523,6 +528,38 @@ describe('RepositorySettingsScreen repository picker', () => {
     expect(updatedProps.renderItem).toBe(renderItem);
     expect(updatedProps.keyExtractor).toBe(keyExtractor);
     expect(updatedProps.getItemType).toBe(getItemType);
+  });
+
+  it('keeps the list and header stable on steady-state selection toggles', async () => {
+    config.data = configData('selected', [1, 2]);
+    const { renderer } = await mount();
+    const initialHeader = listOf(renderer).props.ListHeaderComponent;
+
+    // The first toggle flips dirty state, so the screen re-renders, but the
+    // memoized header element keeps its identity.
+    act(() => {
+      (repoRow(renderer, 2).props as { onPress: () => void }).onPress();
+    });
+    expect(saveButton.dirty).toBe(true);
+    expect(listOf(renderer).props.ListHeaderComponent).toBe(initialHeader);
+
+    // The next toggle leaves both hasSelection and dirty unchanged, so neither
+    // the FlashList nor its header re-renders.
+    flashListRenders.count = 0;
+    repoRowRenders.clear();
+    act(() => {
+      (repoRow(renderer, 0).props as { onPress: () => void }).onPress();
+    });
+    expect(flashListRenders.count).toBe(0);
+    expect(listOf(renderer).props.ListHeaderComponent).toBe(initialHeader);
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(repoRowRenderCount(1)).toBe(1);
+    expect(repoRowRenderCount(2)).toBe(0);
+    expect(repoRowRenderCount(3)).toBe(0);
   });
 
   it('hydrates selection and toggles off and on while gating save validity', async () => {

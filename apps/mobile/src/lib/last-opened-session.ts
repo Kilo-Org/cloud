@@ -267,6 +267,15 @@ export function recordLastOpenedSession(sessionId: string, userId: string | null
  */
 export function getLastOpenedSession(userId: string | null): string | null {
   void hydrate();
+  return getLastOpenedSessionSnapshotForUser(userId);
+}
+
+/**
+ * The account-scoped snapshot reader for `useSyncExternalStore`: synchronous
+ * and side-effect free, so an unrelated render never starts a SecureStore
+ * read. Hydration starts from the subscription and the unlock retry.
+ */
+export function getLastOpenedSessionSnapshotForUser(userId: string | null): string | null {
   if (userId === null || record === null || record.userId !== userId) {
     return null;
   }

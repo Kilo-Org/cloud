@@ -206,6 +206,261 @@ describe('eventEvidenceLines', () => {
       )
     ).toEqual([]);
   });
+
+  const EVIDENCE_KEYS = ['reason_code', 'confidence', 'status', 'severity'] as const;
+
+  function trackedRecord(fields: Record<string, unknown>) {
+    const reads: Record<string, number> = {};
+    const record: Record<string, unknown> = {};
+    for (const key of EVIDENCE_KEYS) {
+      Object.defineProperty(record, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads[key] = (reads[key] ?? 0) + 1;
+          return fields[key];
+        },
+      });
+    }
+    return { record, reads };
+  }
+
+  it('reads evidence fields for an action that renders none', () => {
+    const before = trackedRecord({ status: 'open', severity: 'critical' });
+    const after = trackedRecord({ status: 'fixed', confidence: 'high' });
+    const metadata = trackedRecord({ reason_code: 'not_used', confidence: 'high' });
+
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.created',
+          beforeState: before.record,
+          afterState: after.record,
+          metadata: metadata.record,
+        },
+        t
+      )
+    ).toEqual([]);
+    expect(before.reads).toEqual({});
+    expect(after.reads).toEqual({});
+    expect(metadata.reads).toEqual({});
+  });
+
+  it('reads only the dismissal fields for a dismissal', () => {
+    const before = trackedRecord({ status: 'open', reason_code: 'inaccurate' });
+    const after = trackedRecord({ reason_code: 'not_used', status: 'ignored' });
+    const metadata = trackedRecord({ reason_code: 'inaccurate', confidence: 'high' });
+
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.auto_dismissed',
+          beforeState: before.record,
+          afterState: after.record,
+          metadata: metadata.record,
+        },
+        t
+      )
+    ).toEqual(['Reason: Vulnerable code is not used', 'Confidence: High']);
+    expect(before.reads).toEqual({});
+    expect(after.reads).toEqual({ reason_code: 1 });
+    expect(metadata.reads).toEqual({ confidence: 1 });
+  });
+
+  it('falls back to the metadata dismissal reason only when the after-state lacks a string', () => {
+    const afterMissing = trackedRecord({ status: 'ignored' });
+    const metadata = trackedRecord({ reason_code: 'inaccurate' });
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.dismissed',
+          beforeState: null,
+          afterState: afterMissing.record,
+          metadata: metadata.record,
+        },
+        t
+      )
+    ).toEqual(['Reason: The finding is inaccurate']);
+    expect(metadata.reads).toEqual({ reason_code: 1, confidence: 1 });
+
+    const afterNonString = trackedRecord({ reason_code: 42 });
+    const metadataFallback = trackedRecord({ reason_code: 'inaccurate' });
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.dismissed',
+          beforeState: null,
+          afterState: afterNonString.record,
+          metadata: metadataFallback.record,
+        },
+        t
+      )
+    ).toEqual(['Reason: The finding is inaccurate']);
+    expect(metadataFallback.reads).toEqual({ reason_code: 1, confidence: 1 });
+
+    const afterEmpty = trackedRecord({ reason_code: '' });
+    const metadataUnused = trackedRecord({ reason_code: 'inaccurate' });
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.dismissed',
+          beforeState: null,
+          afterState: afterEmpty.record,
+          metadata: metadataUnused.record,
+        },
+        t
+      )
+    ).toEqual([]);
+    expect(metadataUnused.reads).toEqual({ confidence: 1 });
+  });
+
+  it('reads only the matching status fields for a status change', () => {
+    const before = trackedRecord({ status: 'open' });
+    const after = trackedRecord({ status: 'fixed', reason_code: 'fixed_upstream' });
+    const metadata = trackedRecord({ reason_code: 'fixed_upstream', confidence: 'high' });
+
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.status_change',
+          beforeState: before.record,
+          afterState: after.record,
+          metadata: metadata.record,
+        },
+        t
+      )
+    ).toEqual(['Status: Open → Fixed']);
+    expect(before.reads).toEqual({ status: 1 });
+    expect(after.reads).toEqual({ status: 1 });
+    expect(metadata.reads).toEqual({});
+  });
+
+  it('skips the after-state when the previous status is missing or unknown', () => {
+    for (const beforeFields of [{}, { status: 'mystery' }]) {
+      const before = trackedRecord(beforeFields);
+      const after = trackedRecord({ status: 'fixed' });
+      const metadata = trackedRecord({ reason_code: 'not_used', confidence: 'high' });
+
+      expect(
+        eventEvidenceLines(
+          {
+            action: 'security.finding.status_change',
+            beforeState: before.record,
+            afterState: after.record,
+            metadata: metadata.record,
+          },
+          t
+        )
+      ).toEqual([]);
+      expect(after.reads).toEqual({});
+      expect(metadata.reads).toEqual({});
+    }
+  });
+
+  it('reads only the matching severity fields for a severity change', () => {
+    const before = trackedRecord({ severity: 'critical' });
+    const after = trackedRecord({ severity: 'high', status: 'open' });
+    const metadata = trackedRecord({ reason_code: 'not_used', confidence: 'high' });
+
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.severity_changed',
+          beforeState: before.record,
+          afterState: after.record,
+          metadata: metadata.record,
+        },
+        t
+      )
+    ).toEqual(['Severity: Critical → High']);
+    expect(before.reads).toEqual({ severity: 1 });
+    expect(after.reads).toEqual({ severity: 1 });
+    expect(metadata.reads).toEqual({});
+  });
+
+  it('skips the after-state when the previous severity is missing or unknown', () => {
+    for (const beforeFields of [{}, { severity: 'blocker' }]) {
+      const before = trackedRecord(beforeFields);
+      const after = trackedRecord({ severity: 'high' });
+      const metadata = trackedRecord({ reason_code: 'not_used', confidence: 'high' });
+
+      expect(
+        eventEvidenceLines(
+          {
+            action: 'security.finding.severity_changed',
+            beforeState: before.record,
+            afterState: after.record,
+            metadata: metadata.record,
+          },
+          t
+        )
+      ).toEqual([]);
+      expect(after.reads).toEqual({});
+      expect(metadata.reads).toEqual({});
+    }
+  });
+
+  it('reads only after-state confidence for a finished analysis', () => {
+    const before = trackedRecord({ status: 'open', confidence: 'low' });
+    const after = trackedRecord({ confidence: 'medium', analysis_status: 'completed' });
+    const metadata = trackedRecord({ confidence: 'high', reason_code: 'not_used' });
+
+    expect(
+      eventEvidenceLines(
+        {
+          action: 'security.finding.analysis_completed',
+          beforeState: before.record,
+          afterState: after.record,
+          metadata: metadata.record,
+        },
+        t
+      )
+    ).toEqual(['Confidence: Medium']);
+    expect(before.reads).toEqual({});
+    expect(after.reads).toEqual({ confidence: 1 });
+    expect(metadata.reads).toEqual({});
+  });
+
+  it('rejects non-string required fields without rejecting unrelated valid fields', () => {
+    expect(
+      eventEvidenceLines(
+        auditEvent({
+          action: 'security.finding.status_change',
+          beforeState: { status: 123 },
+          afterState: { status: 'fixed' },
+        }),
+        t
+      )
+    ).toEqual([]);
+    expect(
+      eventEvidenceLines(
+        auditEvent({
+          action: 'security.finding.severity_changed',
+          beforeState: { severity: 'critical' },
+          afterState: { severity: 7 },
+        }),
+        t
+      )
+    ).toEqual([]);
+    expect(
+      eventEvidenceLines(
+        auditEvent({
+          action: 'security.finding.analysis_completed',
+          afterState: { confidence: 5 },
+        }),
+        t
+      )
+    ).toEqual([]);
+    expect(
+      eventEvidenceLines(
+        auditEvent({
+          action: 'security.finding.dismissed',
+          afterState: { status: 123, reason_code: 'not_used' },
+        }),
+        t
+      )
+    ).toEqual(['Reason: Vulnerable code is not used']);
+  });
 });
 
 describe('summaryCountLabel', () => {

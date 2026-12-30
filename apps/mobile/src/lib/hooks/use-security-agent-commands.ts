@@ -29,6 +29,28 @@ import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_COMMANDS: readonly SecurityCommand[] = [];
 
+export type SecuritySyncActivity = {
+  syncRunning: boolean;
+  updatedAt: number;
+  readFailedAt: number;
+};
+
+export const EMPTY_SYNC_ACTIVITY: SecuritySyncActivity = {
+  syncRunning: false,
+  updatedAt: 0,
+  readFailedAt: 0,
+};
+
+export function securitySyncActivityKey(scope: string) {
+  return ['security-agent-sync-activity', scope] as const;
+}
+
+export function hasActiveSyncCommand(commands: readonly SecurityCommand[] | undefined): boolean {
+  return (commands ?? []).some(
+    command => command.commandType === 'sync' && isActiveSecurityCommand(command)
+  );
+}
+
 // Compatibility: per-command polling fallback for servers without getCommandStatuses; remove when all deployed servers serve the batch procedure.
 let batchProcedureUnavailable = false;
 
@@ -42,6 +64,15 @@ export function activeCommandPollInterval(
 ): number | false {
   const anyActive = commands?.some(command => isActiveSecurityCommand(command));
   return anyActive ? COMMAND_POLL_INTERVAL_MS : false;
+}
+
+// Status queries keep polling until their first successful response: a failed
+// initial poll leaves `data` undefined, and stopping there would strand the
+// active commands still reported by the recovered active list.
+function observerCommandPollInterval(
+  commands: readonly SecurityCommand[] | undefined
+): number | false {
+  return commands === undefined ? COMMAND_POLL_INTERVAL_MS : activeCommandPollInterval(commands);
 }
 
 // Registers a freshly created command for background tracking (polling, invalidation, toast).
@@ -208,7 +239,8 @@ export function useSecurityAgentCommands(scope: string): void {
     enabled: !isPersonal,
     refetchInterval: false,
   });
-  const recoveredCommands = (isPersonal ? personalActive.data : orgActive.data) ?? EMPTY_COMMANDS;
+  const activeQuery = isPersonal ? personalActive : orgActive;
+  const recoveredCommands = activeQuery.data ?? EMPTY_COMMANDS;
 
   // A local-only cache slot for the tracked id list — read reactively via
   // `useQuery` so writes from `trackSecurityAgentCommand` (called by
@@ -253,7 +285,7 @@ export function useSecurityAgentCommands(scope: string): void {
   const personalBatchStatus = useQuery({
     ...trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds: batchIds }),
     enabled: isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+    refetchInterval: query => observerCommandPollInterval(query.state.data),
   });
   const orgBatchStatus = useQuery({
     ...trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
@@ -261,7 +293,7 @@ export function useSecurityAgentCommands(scope: string): void {
       commandIds: batchIds,
     }),
     enabled: !isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+    refetchInterval: query => observerCommandPollInterval(query.state.data),
   });
   const batchStatusQuery = isPersonal ? personalBatchStatus : orgBatchStatus;
 
@@ -276,7 +308,7 @@ export function useSecurityAgentCommands(scope: string): void {
           })),
       enabled: useBatchPath,
       refetchInterval: (query: { state: { data?: SecurityCommandBatch } }) =>
-        activeCommandPollInterval(query.state.data),
+        observerCommandPollInterval(query.state.data),
     })),
   });
 
@@ -290,7 +322,7 @@ export function useSecurityAgentCommands(scope: string): void {
             commandId,
           })),
       refetchInterval: (query: { state: { data?: SecurityCommand } }) =>
-        query.state.data && isActiveSecurityCommand(query.state.data)
+        query.state.data === undefined || isActiveSecurityCommand(query.state.data)
           ? COMMAND_POLL_INTERVAL_MS
           : false,
     })),
@@ -369,6 +401,75 @@ export function useSecurityAgentCommands(scope: string): void {
     batchIds,
     overflowBatchIds,
     perCommandIds,
+  ]);
+
+  useEffect(() => {
+    const polledById = new Map<string, SecurityCommand>();
+    const addPolled = (commands: readonly SecurityCommand[] | undefined) => {
+      for (const command of commands ?? []) {
+        // A later polled source supersedes an earlier one for the same id: a
+        // stale batch entry must not keep a command active after its
+        // per-command status reported terminal.
+        polledById.set(command.id, command);
+      }
+    };
+    addPolled(batchStatusQuery.data);
+    for (const query of overflowBatchQueries) {
+      addPolled(query.data);
+    }
+    for (const query of commandStatusQueries) {
+      if (query.data) {
+        addPolled([query.data]);
+      }
+    }
+    const recovered = recoveredCommands.filter(
+      command => !processedTerminalIdsRef.current.has(command.id) && !polledById.has(command.id)
+    );
+    const syncRunning = hasActiveSyncCommand([...polledById.values(), ...recovered]);
+    const updatedAt = Math.max(
+      activeQuery.dataUpdatedAt,
+      batchStatusQuery.dataUpdatedAt,
+      ...overflowBatchQueries.map(query => query.dataUpdatedAt),
+      ...commandStatusQueries.map(query => query.dataUpdatedAt)
+    );
+    const readFailedAt = Math.max(
+      activeQuery.errorUpdatedAt,
+      isMissingQueryProcedureError(batchStatusQuery.error) ? 0 : batchStatusQuery.errorUpdatedAt,
+      ...overflowBatchQueries.map(query =>
+        isMissingQueryProcedureError(query.error) ? 0 : query.errorUpdatedAt
+      ),
+      ...commandStatusQueries.map(query => query.errorUpdatedAt)
+    );
+    queryClient.setQueryData<SecuritySyncActivity>(securitySyncActivityKey(scope), previous => {
+      const next: SecuritySyncActivity = {
+        syncRunning,
+        updatedAt: Math.max(previous?.updatedAt ?? 0, updatedAt),
+        readFailedAt: Math.max(previous?.readFailedAt ?? 0, readFailedAt),
+      };
+      if (
+        previous &&
+        previous.syncRunning === next.syncRunning &&
+        previous.updatedAt === next.updatedAt &&
+        previous.readFailedAt === next.readFailedAt
+      ) {
+        return previous;
+      }
+      return next;
+    });
+  }, [
+    activeQuery.data,
+    activeQuery.dataUpdatedAt,
+    activeQuery.errorUpdatedAt,
+    batchStatusQuery.data,
+    batchStatusQuery.dataUpdatedAt,
+    batchStatusQuery.error,
+    batchStatusQuery.errorUpdatedAt,
+    overflowBatchQueries,
+    commandStatusQueries,
+    recoveredCommands,
+    trackedIds,
+    scope,
+    queryClient,
   ]);
 }
 

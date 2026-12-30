@@ -24,11 +24,25 @@ const kvMock = vi.hoisted(() => {
     removeItem: vi.fn(async (scope: string, k: string) => {
       scopes.get(scope)?.delete(k);
     }),
-    listEntries: vi.fn(async (scope: string) =>
-      [...(scopes.get(scope)?.entries() ?? [])]
-        .map(([k, entry]) => ({ k, updatedAt: entry.updatedAt }))
-        .sort((a, b) => a.updatedAt - b.updatedAt)
-    ),
+    evictOldestEntriesByPrefix: vi.fn(async (scope: string, prefix: string, maxEntries: number) => {
+      const bucket = scopes.get(scope);
+      if (!bucket) {
+        return 0;
+      }
+      const owned = [...bucket.entries()]
+        .filter(([k]) => k.startsWith(prefix))
+        .sort(
+          (a, b) => a[1].updatedAt - b[1].updatedAt || (a[0] < b[0] ? -1 : Number(a[0] > b[0]))
+        );
+      const excess = owned.length - maxEntries;
+      if (excess <= 0) {
+        return 0;
+      }
+      for (const [k] of owned.slice(0, excess)) {
+        bucket.delete(k);
+      }
+      return excess;
+    }),
   };
 });
 
@@ -36,7 +50,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
   setItem: kvMock.setItem,
   removeItem: kvMock.removeItem,
-  listEntries: kvMock.listEntries,
+  evictOldestEntriesByPrefix: kvMock.evictOldestEntriesByPrefix,
 }));
 
 // `readCacheScope` is imported from read-cache, which loads expo-secure-store.
@@ -69,6 +83,7 @@ describe('pending send confirmations', () => {
     kvMock.getItem.mockClear();
     kvMock.setItem.mockClear();
     kvMock.removeItem.mockClear();
+    kvMock.evictOldestEntriesByPrefix.mockClear();
     setSignOutActive(false);
   });
 
@@ -187,6 +202,11 @@ describe('pending send confirmations', () => {
     expect(pending).toHaveLength(20);
     expect(pending).not.toContain('pending-send:ses-0');
     expect(pending).toContain('pending-send:ses-20');
+    expect(kvMock.evictOldestEntriesByPrefix).toHaveBeenCalledWith(
+      scope,
+      'pending-send:',
+      expect.any(Number)
+    );
   });
 
   it('keeps the other entries readable when a send carried only attachments', async () => {

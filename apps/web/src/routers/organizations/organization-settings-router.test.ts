@@ -1,6 +1,7 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createCallerForRouter } from '@/routers/router-test-caller';
 import { organizationsSettingsRouter } from './organization-settings-router';
+import { assertBalanceAlertRecipientsAllowed } from './balance-alert-recipients';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -9,6 +10,7 @@ import {
   mutateOrganizationSettings,
   getOrganizationById,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import type {
   OpenRouterCatalogModel,
@@ -2293,6 +2295,132 @@ describe('organizations settings trpc router', () => {
         await db
           .delete(organization_sso_domains)
           .where(eq(organization_sso_domains.domain, verifiedDomain));
+      }
+    });
+
+    it('accepts case-insensitive saved and duplicate member recipients', async () => {
+      const domain = `${crypto.randomUUID()}.mixedcase.test`;
+      const mixedCaseMember = await insertTestUser({
+        google_user_email: `MixedCase-${crypto.randomUUID()}@${domain}`,
+      });
+      await addUserToOrganization(testOrganization.id, mixedCaseMember.id, 'member');
+      await mutateOrganizationSettings(testOrganization.id, () => ({
+        minimum_balance: 5,
+        minimum_balance_alert_email: ['saved@outside.test'],
+      }));
+      const caller = await createCallerForRouter(testRouter, owner.id);
+      const save = (recipients: string[]) =>
+        caller.organizations.settings.updateMinimumBalanceAlert({
+          organizationId: testOrganization.id,
+          enabled: true,
+          minimum_balance: 100,
+          minimum_balance_alert_email: recipients,
+        });
+      try {
+        // A previously saved recipient stays valid case-insensitively without a new candidate.
+        expect((await save(['SAVED@OUTSIDE.TEST'])).settings.minimum_balance_alert_email).toEqual([
+          'SAVED@OUTSIDE.TEST',
+        ]);
+        // Duplicate candidates differing only by case are deduplicated before querying.
+        const upper = mixedCaseMember.google_user_email.toUpperCase();
+        const lower = mixedCaseMember.google_user_email.toLowerCase();
+        expect((await save([upper, lower])).settings.minimum_balance_alert_email).toEqual([
+          upper,
+          lower,
+        ]);
+        await expect(save([`stranger@${domain}`])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      } finally {
+        await mutateOrganizationSettings(testOrganization.id, () => ({}));
+      }
+    });
+
+    it('inherits parent organization members and verified SSO domains', async () => {
+      const parentOrganization = await createTestOrganization(
+        'Balance Alert Parent',
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const parentDomain = `${crypto.randomUUID()}.parent-alerts.test`;
+      const parentMember = await insertTestUser({
+        google_user_email: `ParentMember-${crypto.randomUUID()}@parentmember.test`,
+      });
+      await addUserToOrganization(parentOrganization.id, parentMember.id, 'member');
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: parentOrganization.id, domain: parentDomain });
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parentOrganization.id })
+        .where(eq(organizations.id, testOrganization.id));
+      const caller = await createCallerForRouter(testRouter, owner.id);
+      try {
+        const recipients = [parentMember.google_user_email, `ops@${parentDomain}`];
+        const result = await caller.organizations.settings.updateMinimumBalanceAlert({
+          organizationId: testOrganization.id,
+          enabled: true,
+          minimum_balance: 100,
+          minimum_balance_alert_email: recipients,
+        });
+        expect(result.settings.minimum_balance_alert_email).toEqual(recipients);
+        await expect(
+          caller.organizations.settings.updateMinimumBalanceAlert({
+            organizationId: testOrganization.id,
+            enabled: true,
+            minimum_balance: 100,
+            minimum_balance_alert_email: ['stranger@outside.test'],
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, testOrganization.id));
+        await db.delete(organizations).where(eq(organizations.id, parentOrganization.id));
+        await mutateOrganizationSettings(testOrganization.id, () => ({}));
+      }
+    });
+
+    it('matches legacy non-ASCII SSO domains by Unicode and Punycode recipients', async () => {
+      const unicodeDomain = `${crypto.randomUUID()}.bücher.test`;
+      const punycodeDomain = normalizeSsoDomain(unicodeDomain);
+      expect(punycodeDomain).not.toBeNull();
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: testOrganization.id, domain: unicodeDomain });
+      const caller = await createCallerForRouter(testRouter, owner.id);
+      try {
+        // The tRPC email validator accepts ASCII addresses only, so exercise the legacy
+        // Unicode recipient through the validation helper directly.
+        const unicodeOrganization = {
+          id: testOrganization.id,
+          parentOrganizationId: null,
+        };
+        await expect(
+          assertBalanceAlertRecipientsAllowed(unicodeOrganization, [`ops@${unicodeDomain}`], [])
+        ).resolves.toBeUndefined();
+        const recipients = [`ops@${punycodeDomain}`];
+        const result = await caller.organizations.settings.updateMinimumBalanceAlert({
+          organizationId: testOrganization.id,
+          enabled: true,
+          minimum_balance: 100,
+          minimum_balance_alert_email: recipients,
+        });
+        expect(result.settings.minimum_balance_alert_email).toEqual(recipients);
+        await expect(
+          caller.organizations.settings.updateMinimumBalanceAlert({
+            organizationId: testOrganization.id,
+            enabled: true,
+            minimum_balance: 100,
+            minimum_balance_alert_email: ['ops@unrelated.test'],
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.domain, unicodeDomain));
+        await mutateOrganizationSettings(testOrganization.id, () => ({}));
       }
     });
 

@@ -40,6 +40,7 @@ import {
   mergeFirstPageRows,
   reconcileChatRows,
   renameChat,
+  summaryOfChat,
 } from './store';
 
 /**
@@ -66,7 +67,7 @@ export function useChatPlace(): ChatPlace | null {
 }
 
 const listKey = (scope: string) => ['chats', scope] as const;
-const chatSummaryKey = (scope: string, sessionId: string) =>
+const summaryKey = (scope: string, sessionId: string) =>
   ['chat-summary', scope, sessionId] as const;
 
 type FirstPage = {
@@ -314,10 +315,11 @@ export function useChatList(place: ChatPlace | null): ChatList {
 
   const remove = useCallback(
     async (sessionId: string) => {
+      const db = await encryptedDatabase();
       const current = snapshotOf(sessionId).sessionId;
       await releaseChat(current);
       await forgetQuestions(current);
-      deleteChat(await encryptedDatabase(), current);
+      deleteChat(db, current);
       setLoaded(previous => {
         if (previous.scope !== scope) {
           return previous;
@@ -330,14 +332,16 @@ export function useChatList(place: ChatPlace | null): ChatList {
         return reconciled.changed ? { ...previous, rows: reconciled.rows } : previous;
       });
       notifyChatsChanged([current]);
+      await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
     },
-    [scope]
+    [client, scope]
   );
 
   const rename = useCallback(
     async (sessionId: string, title: string) => {
+      const db = await encryptedDatabase();
       const current = snapshotOf(sessionId).sessionId;
-      renameChat(await encryptedDatabase(), current, title);
+      renameChat(db, current, title);
       setLoaded(previous => {
         if (previous.scope !== scope) {
           return previous;
@@ -352,8 +356,12 @@ export function useChatList(place: ChatPlace | null): ChatList {
         return changed ? { ...previous, rows } : previous;
       });
       notifyChatsChanged([sessionId, current]);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
+        client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
+      ]);
     },
-    [scope]
+    [client, scope]
   );
 
   return {
@@ -374,25 +382,34 @@ export function useChatList(place: ChatPlace | null): ChatList {
   };
 }
 
-/** The conversation header's own summary, read for one session rather than a page. */
-type ChatHeader = {
+/** One chat's row, as the chat screen reads it. */
+export type ChatSummaryState = {
   readonly summary: ChatSummary | null;
-  readonly rename: (title: string) => Promise<void>;
+  readonly rename: (sessionId: string, title: string) => Promise<void>;
 };
 
-export function useChatSummary(place: ChatPlace | null, sessionId: string): ChatHeader {
+/**
+ * One chat's summary, keyed by scope and session id.
+ *
+ * A chat screen needs only the row of the chat it is showing. Reading it
+ * through the session lookup keeps a turn transition from rereading every chat
+ * in the scope and rebuilding a map of them. The pending first question still
+ * stands in for the title when the stored row has no name yet.
+ */
+export function useChatSummary(place: ChatPlace | null, sessionId: string): ChatSummaryState {
   const scope = place?.chatScope ?? null;
   const client = useQueryClient();
-  const query = useQuery<ChatPageItem | null>({
-    queryKey: chatSummaryKey(scope ?? '', sessionId),
+  const query = useQuery<ChatSummary | null>({
+    queryKey: summaryKey(scope ?? '', sessionId),
     enabled: place !== null && sessionId !== '',
+    // The summary is read from the device's database, so no connection is needed.
     networkMode: 'always',
     queryFn: async () => {
       if (place === null || sessionId === '') {
         return null;
       }
       await prepareChats(place);
-      const summary = chatSummaryOf(await encryptedDatabase(), place.chatScope, sessionId);
+      const summary = summaryOfChat(await encryptedDatabase(), place.chatScope, sessionId);
       if (summary === null) {
         return null;
       }
@@ -400,7 +417,9 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
       return titled ?? null;
     },
   });
-
+  // The chat's rows and derived title move with the same transitions that tell
+  // the chat list: a new chat, a working/idle turn, a failed first question, a
+  // model-switch session move, or a rename.
   useEffect(
     () =>
       watchChats(changed => {
@@ -408,35 +427,39 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
           return;
         }
         if (changed.length === 0 || changed.includes(sessionId)) {
-          void client.invalidateQueries({ queryKey: chatSummaryKey(scope, sessionId) });
+          void client.invalidateQueries({ queryKey: summaryKey(scope, sessionId) });
         }
       }),
     [client, scope, sessionId]
   );
 
   const rename = useCallback(
-    async (title: string) => {
-      if (scope === null) {
-        return;
-      }
-      const current = snapshotOf(sessionId).sessionId;
-      renameChat(await encryptedDatabase(), current, title);
+    async (targetSessionId: string, title: string) => {
+      const db = await encryptedDatabase();
+      const current = snapshotOf(targetSessionId).sessionId;
+      renameChat(db, current, title);
       const update = (keySessionId: string) => {
-        client.setQueryData<ChatPageItem | null>(chatSummaryKey(scope, keySessionId), held => {
+        client.setQueryData<ChatSummary | null>(summaryKey(scope ?? '', keySessionId), held => {
           if (held === undefined || held === null) {
             return held;
           }
           return { ...held, title };
         });
       };
-      update(sessionId);
+      update(targetSessionId);
       update(current);
-      notifyChatsChanged([sessionId, current]);
+      notifyChatsChanged([targetSessionId, current]);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
+        client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
+      ]);
     },
-    [client, scope, sessionId]
+    [client, scope]
   );
-
-  return { summary: query.data ?? null, rename };
+  return {
+    summary: query.data ?? null,
+    rename,
+  };
 }
 
 /**

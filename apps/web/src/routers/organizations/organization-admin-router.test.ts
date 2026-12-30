@@ -1,4 +1,9 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationsRouter } from './organization-router';
 import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -88,6 +93,10 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+
+const testRouter = createTRPCRouter({ organizations: organizationsRouter });
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
@@ -4174,8 +4183,14 @@ describe('organization admin router', () => {
             /order by/i.test(query.text) &&
             /\blimit\b/i.test(query.text)
         );
-        const isCountQuery = (query: CapturedQuery) =>
+        const isDirectCountQuery = (query: CapturedQuery) =>
           /^select count\(\*\) from "organizations"/i.test(query.text);
+        const isGroupedCountQuery = (query: CapturedQuery) =>
+          /^select count\(\*\) from \(select "organizations"\."id" from "organizations"/i.test(
+            query.text
+          );
+        const isCountQuery = (query: CapturedQuery) =>
+          isDirectCountQuery(query) || isGroupedCountQuery(query);
         expect(mainQueries.length).toBeGreaterThanOrEqual(5);
 
         const fromClauseOf = (query: CapturedQuery) => {
@@ -4251,16 +4266,17 @@ describe('organization admin router', () => {
 
         const subscriptionCountWithoutMembershipsQuery = captured.find(
           query =>
-            isCountQuery(query) &&
+            isDirectCountQuery(query) &&
             query.text.includes('"latest_subscriptions"') &&
             !query.text.includes('"organization_memberships"') &&
             !query.text.includes('"organization_kilo_pass_agreements"')
         );
         expect(subscriptionCountWithoutMembershipsQuery).toBeDefined();
+        expect(isGroupedCountQuery(subscriptionCountQuery!)).toBe(true);
 
         const membershipCountWithoutSubscriptionQuery = captured.find(
           query =>
-            isCountQuery(query) &&
+            isGroupedCountQuery(query) &&
             query.text.includes('"organization_memberships"') &&
             !query.text.includes('"latest_subscriptions"') &&
             !query.text.includes('"organization_kilo_pass_agreements"')
@@ -4269,7 +4285,7 @@ describe('organization admin router', () => {
 
         const simpleCountQuery = captured.find(
           query =>
-            isCountQuery(query) &&
+            isDirectCountQuery(query) &&
             !query.text.includes('"latest_subscriptions"') &&
             !query.text.includes('"organization_kilo_pass_agreements"') &&
             !query.text.includes('"organization_memberships"')

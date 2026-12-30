@@ -322,6 +322,37 @@ export async function getInstallationByGuildId(
 }
 
 /**
+ * Narrow sibling of `getInstallationByGuildId` selecting only the fields that
+ * decide whether a connection can act. Inbound gateway events check active
+ * status before any visible side effect, then the bot loads the full row when
+ * it processes the message, so this read avoids detoasting wide JSONB/array
+ * columns just to decide whether to proceed.
+ */
+export async function getInstallationStatusByGuildId(
+  guildId: string
+): Promise<Pick<PlatformIntegration, 'integration_status' | 'suspended_at'> | null> {
+  const [integration] = await db
+    .select({
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.DISCORD),
+        recordsDiscordGuildCondition(guildId)
+      )
+    )
+    .orderBy(
+      sql`${platform_integrations.platform_installation_id} IS NULL`,
+      platform_integrations.id
+    )
+    .limit(1);
+
+  return integration || null;
+}
+
+/**
  * Whether any connection row records `guildId`. A release leaves a server that
  * a connection recorded after the move alone, so the removal never takes the
  * bot out of a server the connection state still points at.

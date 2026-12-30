@@ -25,7 +25,9 @@ const reanimated = vi.hoisted(() => ({
 }));
 const reveal = vi.hoisted(() => ({
   scrollFocusedInputAboveKeyboard:
-    vi.fn<(options: { occlusionRef: { current: number } }) => void>(),
+    vi.fn<
+      (options: { offsetRef: { current: number }; occlusionRef: { current: number } }) => void
+    >(),
 }));
 const insets = vi.hoisted(() => ({ sideStyle: undefined as Record<string, unknown> | undefined }));
 
@@ -144,6 +146,15 @@ function callOnLayout(scroll: TestRenderer.ReactTestInstance, width: number, hei
   onLayout?.(layoutEvent(width, height));
 }
 
+type ScrollOffsetEvent = { nativeEvent: { contentOffset: { y: number } } };
+
+function callOnScroll(scroll: TestRenderer.ReactTestInstance, event: ScrollOffsetEvent): void {
+  const onScroll = scroll.props.onScroll as ((event: ScrollOffsetEvent) => void) | undefined;
+  act(() => {
+    onScroll?.(event);
+  });
+}
+
 /**
  * Ends a keyboard transition the way the provider does: the shared height has
  * landed and every JS transition listener is told once. Per-frame moves only
@@ -223,6 +234,49 @@ describe('DetailScreenScrollView refresh band placement', () => {
     }
     const scroll = renderer.root.findByType('Animated.ScrollView' as ElementType);
     expect(scroll.children[0]).toMatchObject({ type: 'FirstBlock' });
+  });
+});
+
+describe('DetailScreenScrollView scroll handler attachment', () => {
+  it('leaves onScroll unset on default screens', () => {
+    platform.OS = 'android';
+    const scroll = mountScroll();
+    expect(scroll.props.onScroll).toBeUndefined();
+  });
+
+  it('attaches onScroll when the caller supplies a handler and forwards the event', () => {
+    const onScroll = vi.fn<(event: { nativeEvent: { contentOffset: { y: number } } }) => void>();
+    const scroll = mountScroll({ onScroll });
+    expect(scroll.props.onScroll).toBeTypeOf('function');
+    const event = { nativeEvent: { contentOffset: { y: 120 } } };
+    callOnScroll(scroll, event);
+    expect(onScroll).toHaveBeenCalledWith(event);
+  });
+
+  it('attaches onScroll for iOS native insets without a caller handler and records the offset for the reveal', () => {
+    vi.useFakeTimers();
+    platform.OS = 'ios';
+    const scroll = mountScroll({ automaticallyAdjustKeyboardInsets: true });
+    expect(scroll.props.onScroll).toBeTypeOf('function');
+
+    const event = { nativeEvent: { contentOffset: { y: 240 } } };
+    callOnScroll(scroll, event);
+
+    act(() => {
+      settleKeyboard(320);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(reveal.scrollFocusedInputAboveKeyboard).toHaveBeenCalledTimes(1);
+    const options = reveal.scrollFocusedInputAboveKeyboard.mock.calls[0]?.[0];
+    expect(options?.offsetRef.current).toBe(240);
+  });
+
+  it('leaves onScroll unset on Android even when native keyboard insets are requested', () => {
+    platform.OS = 'android';
+    const scroll = mountScroll({ automaticallyAdjustKeyboardInsets: true });
+    expect(scroll.props.onScroll).toBeUndefined();
   });
 });
 

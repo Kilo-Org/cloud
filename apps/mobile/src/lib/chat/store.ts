@@ -119,7 +119,7 @@ type ChatPageRows = {
 };
 
 /**
- * The list columns, newest first.
+ * The columns of a chat row, shared by the list and the single-chat read.
  *
  * The title is the name the person gave the chat, else the first thing they
  * said, read as a subquery rather than by loading every turn of every
@@ -168,8 +168,8 @@ const NEXT_PAGE = `${SUMMARY_SELECT}
   limit ?
 `;
 
-const ONE_SUMMARY = `${SUMMARY_SELECT}
-  where chats.scope = ? and chats.session_id = ?
+const SUMMARY = `${SUMMARY_SELECT}
+  where chats.session_id = ? and chats.scope = ?
   limit 1
 `;
 
@@ -234,8 +234,26 @@ export function chatSummaryOf(
   scope: string,
   sessionId: string
 ): ChatPageItem | null {
-  const [row] = db.getAllSync<SummaryRow>(ONE_SUMMARY, [scope, sessionId]);
+  const [row] = db.getAllSync<SummaryRow>(SUMMARY, [sessionId, scope]);
   return row === undefined ? null : summaryOfRow(row);
+}
+
+/**
+ * One chat's row, in the same shape the list draws, read through the chats
+ * session lookup and the parts session index. Missing sessions and chats in
+ * another scope answer null rather than another chat's row.
+ */
+export function summaryOfChat(
+  db: ChatDatabase,
+  scope: string,
+  sessionId: string
+): ChatSummary | null {
+  const summary = chatSummaryOf(db, scope, sessionId);
+  if (summary === null) {
+    return null;
+  }
+  const { cursor: _cursor, ...row } = summary;
+  return row;
 }
 
 /**

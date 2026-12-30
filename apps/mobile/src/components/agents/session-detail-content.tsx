@@ -2442,6 +2442,13 @@ export function SessionDetailContent({
     contextInfo === undefined &&
     terminalError === null &&
     !isSessionChromePending;
+  const handleOpenContextSheet = useCallback(() => {
+    setOpenContextSheetIdentity({
+      sessionId,
+      providerID: contextInfo?.providerID,
+      modelID: contextInfo?.modelID,
+    });
+  }, [sessionId, contextInfo?.providerID, contextInfo?.modelID]);
   const headerRight = (
     // The pill leads and the Follow control takes the trailing edge. The pill
     // reserves the width of both readings, so a session that starts reporting
@@ -2465,17 +2472,7 @@ export function SessionDetailContent({
         // transcript is still loading and after a failed open. A state that
         // hides the control locks the user out of the settings behind it; the
         // one state with neither settings nor usage to open is excluded above.
-        onPress={
-          contextPillHasNothingToReport
-            ? undefined
-            : () => {
-                setOpenContextSheetIdentity({
-                  sessionId,
-                  providerID: contextInfo?.providerID,
-                  modelID: contextInfo?.modelID,
-                });
-              }
-        }
+        onPress={contextPillHasNothingToReport ? undefined : handleOpenContextSheet}
       />
       <SessionFollowButton sessionId={sessionId} />
     </View>
@@ -3183,7 +3180,7 @@ export function SessionDetailContent({
                 visible={sheetMountState.visible}
                 info={sheetMountState.info}
                 sessionId={sessionId}
-                cloudAgentSessionId={cloudAgentSessionId}
+                cloudAgentSessionId={sessionDataLoaded ? cloudAgentSessionId : undefined}
                 organizationId={organizationId}
                 anchorMessageId={anchor ?? resumeAnchor}
                 sessionTitle={rename.title}

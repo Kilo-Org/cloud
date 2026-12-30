@@ -8,8 +8,12 @@ import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
 import { useBrowserPathname } from '@/hooks/useBrowserPathname';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
-import { isSidebarFooterRoute } from './sidebar-footer-routes';
 import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
+import {
+  getDefaultWorkspaceOrganization,
+  resolveActiveWorkspaceOrganization,
+  shouldUseDefaultOrganizationForFooterRoute,
+} from './workspace-selection';
 
 export function MobileWorkspaceIndicator({
   initialOrganizationId = null,
@@ -43,14 +47,15 @@ export function MobileWorkspaceIndicator({
   const personalAccountDisabled = Boolean(user?.personal_account_disabled);
   // Mirror AppSidebar: on footer routes, users with a disabled personal account
   // stay in their default organization's sidebar even without an org URL segment.
-  const defaultOrganizationForFooterRoute =
-    personalAccountDisabled && !currentOrganizationId && isSidebarFooterRoute(pathname)
-      ? organizations[0]
-      : undefined;
-  const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
+  const defaultOrganizationForFooterRoute = shouldUseDefaultOrganizationForFooterRoute({
+    currentOrganizationId,
+    personalAccountDisabled,
+    pathname,
+  })
+    ? getDefaultWorkspaceOrganization(organizations)
+    : undefined;
   const currentOrg =
-    inheritedChildren.find(org => org.organizationId === currentOrganizationId) ??
-    organizations.find(org => org.organizationId === currentOrganizationId) ??
+    resolveActiveWorkspaceOrganization(organizations, currentOrganizationId) ??
     defaultOrganizationForFooterRoute;
   const isOrganizationWorkspace = currentOrganizationId !== null || currentOrg !== undefined;
   const label =

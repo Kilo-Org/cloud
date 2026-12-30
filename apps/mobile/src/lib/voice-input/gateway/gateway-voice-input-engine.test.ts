@@ -374,11 +374,70 @@ describe('createGatewayVoiceInputEngine', () => {
     expect(harness.deleteRecording).toHaveBeenCalledWith('file:///recordings/recording.m4a');
   });
 
-  it('emits client error and end when recording prep fails', async () => {
+  it('terminalizes with a client error when the organization read rejects', async () => {
+    const harness = buildEngine({
+      readOrganizationId: async () => {
+        throw new Error('organization store unavailable');
+      },
+    });
+
+    await startAndStop(harness);
+    await vi.waitFor(() => {
+      expect(harness.events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'error',
+        'end',
+      ]);
+    });
+    const errorPayload = harness.events[2]?.payload as VoiceInputNativeEvent['error'];
+    expect(errorPayload.error).toBe('client');
+    expect(harness.upload).not.toHaveBeenCalled();
+  });
+
+  it('aborts credential resolution without error when the session ends while reads are pending', async () => {
+    const authTokenResolvers: ((token: string | null) => void)[] = [];
+    const readModelId = vi.fn(async () => ({ id: 'whisper-large-v3', name: 'Whisper Large v3' }));
+    const readAuthToken = vi.fn(
+      () =>
+        new Promise<string | null>(resolve => {
+          authTokenResolvers.push(resolve);
+        })
+    );
+    const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-1');
+    const harness = buildEngine({
+      readModelId,
+      readAuthToken,
+      readOrganizationId,
+    });
+
+    await startAndStop(harness);
+    await vi.waitFor(() => {
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
+      expect(harness.events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+    });
+
+    harness.engine.abort();
+    authTokenResolvers[0]?.('token-1');
+    await vi.waitFor(() => {
+      expect(harness.events.map(entry => entry.event)).toEqual(['start', 'transcribing', 'end']);
+      expect(harness.deleteRecording).toHaveBeenCalledWith('file:///recordings/recording.m4a');
+    });
+    expect(harness.upload).not.toHaveBeenCalled();
+  });
+
+  it('emits client error and end when recording prep fails without reading credentials', async () => {
+    const readModelId = vi.fn(async () => ({ id: 'whisper-large-v3', name: 'Whisper Large v3' }));
+    const readAuthToken = vi.fn(async (): Promise<string | null> => 'token-1');
+    const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-1');
     const { engine, events } = buildEngine({
       setAudioMode: async () => {
         throw new Error('audio mode refused');
       },
+      readModelId,
+      readAuthToken,
+      readOrganizationId,
     });
 
     engine.start(START_OPTIONS);
@@ -387,6 +446,62 @@ describe('createGatewayVoiceInputEngine', () => {
     });
     const errorPayload = events[0]?.payload as VoiceInputNativeEvent['error'];
     expect(errorPayload.error).toBe('client');
+    await drain();
+    expect(readModelId).not.toHaveBeenCalled();
+    expect(readAuthToken).not.toHaveBeenCalled();
+    expect(readOrganizationId).not.toHaveBeenCalled();
+  });
+
+  it('warms credentials once capture starts and reuses them for the upload', async () => {
+    const modelRead: { resolve?: (model: { id: string; name: string }) => void } = {};
+    const readModelId = vi.fn(
+      () =>
+        new Promise<{ id: string; name: string }>(resolve => {
+          modelRead.resolve = resolve;
+        })
+    );
+    const readAuthToken = vi.fn(async (): Promise<string | null> => 'token-2');
+    const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-2');
+    const harness = buildEngine({
+      readModelId,
+      readAuthToken,
+      readOrganizationId,
+    });
+
+    harness.engine.start(START_OPTIONS);
+    await vi.waitFor(() => {
+      expect(harness.recorder.record).toHaveBeenCalledTimes(1);
+    });
+    // Recording is live but nothing has stopped or rotated yet: all three
+    // credential reads are already warming in parallel, and no upload has begun.
+    await vi.waitFor(() => {
+      expect(readModelId).toHaveBeenCalledTimes(1);
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
+    });
+    expect(harness.upload).not.toHaveBeenCalled();
+    expect(harness.events.map(entry => entry.event)).toEqual(['start']);
+
+    modelRead.resolve?.({ id: 'whisper-large-v3', name: 'Whisper Large v3' });
+    harness.engine.stop();
+    await vi.waitFor(() => {
+      expect(harness.upload).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(() => {
+      expect(harness.events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'end',
+      ]);
+    });
+    expect(readModelId).toHaveBeenCalledTimes(1);
+    expect(readAuthToken).toHaveBeenCalledTimes(1);
+    expect(readOrganizationId).toHaveBeenCalledTimes(1);
+    const input = harness.upload.mock.calls[0]?.[0];
+    expect(input?.model).toEqual({ id: 'whisper-large-v3', name: 'Whisper Large v3' });
+    expect(input?.authToken).toBe('token-2');
+    expect(input?.organizationId).toBe('org-2');
   });
 
   it('abort during upload emits end with no result and aborts the upload signal', async () => {
@@ -1445,9 +1560,11 @@ describe('progressive segment rotation', () => {
       await settle();
       await vi.advanceTimersByTimeAsync(30);
       await settle();
-      // The first upload is blocked on the shared model read.
+      // The first upload launches all three independent reads together while
+      // the shared model read is still pending.
       expect(readModelId).toHaveBeenCalledTimes(1);
-      expect(readAuthToken).not.toHaveBeenCalled();
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
       expect(pending).toHaveLength(0);
 
       engine.stop();
@@ -1455,7 +1572,8 @@ describe('progressive segment rotation', () => {
       // The second segment joins the same in-flight credential resolution
       // instead of issuing another read.
       expect(readModelId).toHaveBeenCalledTimes(1);
-      expect(readAuthToken).not.toHaveBeenCalled();
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
       expect(pending).toHaveLength(0);
 
       modelRead.resolve?.({ id: 'whisper-large-v3', name: 'Whisper Large v3' });

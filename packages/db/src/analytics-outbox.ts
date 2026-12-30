@@ -29,7 +29,7 @@
  * between send and mark, deduplicated by PostHog on the deterministic
  * `event_uuid` where supported.
  */
-import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
+import { and, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
 import {
@@ -76,6 +76,9 @@ export const EXPIRED_UNSETTLED_OUTCOME_CODE = 'expired_unsettled';
 
 /** Maximum number of terminal rows deleted per status in one retention pass. */
 export const OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
+
+/** Maximum number of stale `sending` rows reclaimed in one pass by default. */
+export const OUTBOX_RECLAIM_LIMIT = 100;
 
 // ----- result types -----------------------------------------------------------
 
@@ -305,19 +308,26 @@ export async function markOutboxFailed(
  * Reclaims `sending` rows whose claim is older than
  * `OUTBOX_STALE_SENDING_WINDOW_MS`: they return to `pending` and become due
  * again. Covers the crash window where a drainer died after claiming.
+ * Reclaims at most `limit` rows, oldest claim first, skipping rows locked by a
+ * concurrent drainer.
  */
 export async function reclaimStaleSendingEvents(
-  database: LedgerDatabase
+  database: LedgerDatabase,
+  limit: number = OUTBOX_RECLAIM_LIMIT
 ): Promise<AnalyticsEventOutboxRow[]> {
+  const boundedLimit = Math.max(1, Math.floor(limit));
   return database
     .update(analytics_event_outbox)
     .set({ status: 'pending', claimed_at: null })
-    .where(
-      and(
-        eq(analytics_event_outbox.status, 'sending'),
-        staleSendingClaimSql(analytics_event_outbox.claimed_at, OUTBOX_STALE_SENDING_WINDOW_MS)
-      )
-    )
+    .where(sql`${analytics_event_outbox.id} IN (
+      SELECT ${analytics_event_outbox.id}
+      FROM ${analytics_event_outbox}
+      WHERE ${analytics_event_outbox.status} = 'sending'
+        AND ${staleSendingClaimSql(analytics_event_outbox.claimed_at, OUTBOX_STALE_SENDING_WINDOW_MS)}
+      ORDER BY ${analytics_event_outbox.claimed_at} ASC, ${analytics_event_outbox.id} ASC
+      LIMIT ${boundedLimit}
+      FOR UPDATE SKIP LOCKED
+    )`)
     .returning();
 }
 

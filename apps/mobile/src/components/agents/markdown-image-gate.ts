@@ -24,6 +24,24 @@ export type MarkdownImageRef = {
   inLink: boolean;
 };
 
+// Discovery attaches each real image's source offset without widening the
+// public image shape. The gate uses it to tell a real image from literal
+// copies without probing the whole value per occurrence; a reference without
+// an offset keeps the bounded probe fallback.
+const IMAGE_SOURCE_OFFSET = Symbol('markdownImageSourceOffset');
+
+type PositionedMarkdownImageRef = MarkdownImageRef & {
+  [IMAGE_SOURCE_OFFSET]?: number;
+};
+
+function imageSourceOffset(image: MarkdownImageRef): number | undefined {
+  return (image as PositionedMarkdownImageRef)[IMAGE_SOURCE_OFFSET];
+}
+
+function setImageSourceOffset(image: MarkdownImageRef, offset: number): void {
+  Object.defineProperty(image, IMAGE_SOURCE_OFFSET, { value: offset, enumerable: false });
+}
+
 /** Bounded module-level cache for whole-value image discovery. */
 export const MARKDOWN_IMAGE_CACHE_MAX_ENTRIES = 64;
 export const MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS = 500_000;
@@ -93,7 +111,12 @@ export function findMarkdownImages(value: string): MarkdownImageRef[] {
   if (cached !== undefined) {
     return [...cached];
   }
-  const images = value.includes('![') ? collectImages(marked.lexer(value, { gfm: true })) : [];
+  let images: MarkdownImageRef[] = [];
+  if (value.includes('![')) {
+    const tokens = marked.lexer(value, { gfm: true });
+    const offsets = collectImageTokenOffsets(value, tokens);
+    images = collectImagesFromTokens(tokens, imageOffsetCursor(offsets));
+  }
   cacheMarkdownImages(value, images);
   return [...images];
 }
@@ -220,9 +243,10 @@ function imagesSnapshotFromTokens(
   tokens: TokensList,
   hasCarriageReturn: boolean
 ): MarkdownImagesDiscovery {
+  const imageOffsets = collectImageTokenOffsets(value, tokens);
   const hasDefinition = tokensHaveDefinitions(tokens);
   if (hasDefinition || hasCarriageReturn) {
-    const images = collectImagesFromTokens(tokens);
+    const images = collectImagesFromTokens(tokens, imageOffsetCursor(imageOffsets));
     return {
       images,
       snapshot: {
@@ -242,7 +266,7 @@ function imagesSnapshotFromTokens(
   const tailStart = tiledTailStart(value, committed, 0);
   if (tailStart === null) {
     // Tokens did not tile the source as expected; fall back to a full tail.
-    const images = collectImagesFromTokens(tokens);
+    const images = collectImagesFromTokens(tokens, imageOffsetCursor(imageOffsets));
     return {
       images,
       snapshot: {
@@ -257,8 +281,9 @@ function imagesSnapshotFromTokens(
     };
   }
   const tail = tokens.slice(boundary);
-  const committedImages = collectImagesFromTokens(committed);
-  const tailImages = collectImagesFromTokens(tail);
+  const offsetCursor = imageOffsetCursor(imageOffsets);
+  const committedImages = collectImagesFromTokens(committed, offsetCursor);
+  const tailImages = collectImagesFromTokens(tail, offsetCursor);
   const headImages = committedImages;
   const images = [...headImages, ...tailImages];
   return {
@@ -340,8 +365,10 @@ export function findMarkdownImagesIncremental(
         const tailStart = tiledTailStart(value, committed, previous.tailStart);
         if (tailStart !== null) {
           const tail = tokens.slice(boundary);
-          const committedImages = collectImagesFromTokens(committed);
-          const tailImages = collectImagesFromTokens(tail);
+          const imageOffsets = collectImageTokenOffsets(suffix, tokens, previous.tailStart);
+          const offsetCursor = imageOffsetCursor(imageOffsets);
+          const committedImages = collectImagesFromTokens(committed, offsetCursor);
+          const tailImages = collectImagesFromTokens(tail, offsetCursor);
           const headImages = [...previous.headImages, ...committedImages];
           const images = [...headImages, ...tailImages];
           return incrementalImageResult(images, {
@@ -484,6 +511,9 @@ export function htmlImagesToMarkdown(value: string): string {
     const isCode = copies.get(tag) === use.inOrder.length && use.inOrder[index] === false;
     return isCode ? tag : markdownForHtmlImage(tag);
   });
+  if (!/<img\b/i.test(rewritten)) {
+    return rewritten;
+  }
   return [...htmlImageTagUses(rewritten).values()].some(use => use.hasHtml)
     ? rewritten.replaceAll(/<(?=img\b)/gi, '&lt;')
     : rewritten;
@@ -536,12 +566,137 @@ function tokensHaveDefinitions(tokens: TokensList): boolean {
   return tokens.some(token => token.type === 'def');
 }
 
-function collectImagesFromTokens(tokens: readonly Token[]): MarkdownImageRef[] {
+type ImageOffsetCursor = {
+  positions: Map<string, number[]>;
+  used: Map<string, number>;
+};
+
+function imageOffsetCursor(positions: Map<string, number[]> | null): ImageOffsetCursor | undefined {
+  return positions === null ? undefined : { positions, used: new Map() };
+}
+
+type TokenSourceSlice = { text: string; offset: number };
+
+/**
+ * Walks the token tree in source order, locating each token's raw slice in its
+ * parent's raw slice. Every image token then carries its exact source offset,
+ * so the gate can tell real images from literal copies without probing the
+ * document once per occurrence. Returns null when the tree does not expose a
+ * source slice it can map (for example, a multiline quoted image whose raw
+ * drops the quote markers), leaving the bounded probe fallback intact.
+ */
+type ImageOffsetWalk = {
+  slice: TokenSourceSlice;
+  cursor: { at: number };
+  offsets: Map<string, number[]>;
+  contiguous: boolean;
+};
+
+function collectImageTokenOffsetsFromSiblings(
+  tokens: readonly Token[],
+  walk: ImageOffsetWalk
+): boolean {
+  const { slice: parent, cursor, offsets, contiguous } = walk;
+  for (const token of tokens) {
+    const raw = token.raw;
+    let found = cursor.at;
+    if (raw.length > 0) {
+      if (contiguous) {
+        found = parent.text.startsWith(raw, cursor.at) ? cursor.at : -1;
+      } else {
+        found = parent.text.indexOf(raw, cursor.at);
+      }
+      if (found === -1) {
+        return false;
+      }
+      cursor.at = found + raw.length;
+    }
+    const slice: TokenSourceSlice = { text: raw, offset: parent.offset + found };
+    if (token.type === 'image') {
+      const positions = offsets.get(raw) ?? [];
+      positions.push(slice.offset);
+      offsets.set(raw, positions);
+    }
+    if (
+      !collectImageTokenOffsetsFromChildren(token, {
+        slice,
+        cursor: { at: 0 },
+        offsets,
+        contiguous: false,
+      })
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function collectImageTokenOffsetsFromChildren(token: Token, walk: ImageOffsetWalk): boolean {
+  if (token.type === 'list') {
+    return collectImageTokenOffsetsFromSiblings((token as Tokens.List).items, walk);
+  }
+  if (token.type === 'table') {
+    const table = token as Tokens.Table;
+    for (const cell of table.header) {
+      if (!collectImageTokenOffsetsFromSiblings(cell.tokens, walk)) {
+        return false;
+      }
+    }
+    for (const row of table.rows) {
+      for (const cell of row) {
+        if (!collectImageTokenOffsetsFromSiblings(cell.tokens, walk)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  const childTokens = (token as { tokens?: Token[] }).tokens;
+  if (Array.isArray(childTokens)) {
+    return collectImageTokenOffsetsFromSiblings(childTokens, walk);
+  }
+  return true;
+}
+
+function collectImageTokenOffsets(
+  value: string,
+  tokens: readonly Token[],
+  baseOffset = 0
+): Map<string, number[]> | null {
+  const offsets = new Map<string, number[]>();
+  if (!value.includes('![')) {
+    return offsets;
+  }
+  const mapped = collectImageTokenOffsetsFromSiblings(tokens, {
+    slice: { text: value, offset: baseOffset },
+    cursor: { at: 0 },
+    offsets,
+    contiguous: true,
+  });
+  return mapped ? offsets : null;
+}
+
+function collectImagesFromTokens(
+  tokens: readonly Token[],
+  offsetCursor?: ImageOffsetCursor
+): MarkdownImageRef[] {
   const images: MarkdownImageRef[] = [];
   walkTokenTree(tokens, (token, inLink) => {
     if (token.type === 'image') {
       const image = token as Tokens.Image;
-      images.push({ href: image.href, alt: image.text, raw: image.raw, inLink });
+      const ref: MarkdownImageRef = { href: image.href, alt: image.text, raw: image.raw, inLink };
+      if (offsetCursor !== undefined) {
+        const positions = offsetCursor.positions.get(image.raw);
+        const index = offsetCursor.used.get(image.raw) ?? 0;
+        const offset = positions?.[index];
+        if (offset !== undefined) {
+          setImageSourceOffset(ref, offset);
+        }
+        if (positions !== undefined) {
+          offsetCursor.used.set(image.raw, index + 1);
+        }
+      }
+      images.push(ref);
     }
   });
   return images;
@@ -620,6 +775,66 @@ function gatedImageMarkdown(image: MarkdownImageRef, t: TFunction): string {
  */
 const MAX_IMAGE_PROBES = 8;
 
+/** The complete original image discovery, for the exact source value it names. */
+type MarkdownImageDiscovery = {
+  value: string;
+  images: readonly MarkdownImageRef[];
+};
+
+type MarkdownImageVerificationState = {
+  sourceValue: string;
+  candidate: string;
+  result: string;
+  snapshot: MarkdownImagesSnapshot;
+  blocked: readonly MarkdownImageRef[];
+};
+
+/**
+ * Per-message holder for streaming verification. The mounted markdown view
+ * owns one and drops it when it unmounts; the module keeps no streaming state.
+ */
+export type MarkdownImageGateVerification = {
+  previous?: MarkdownImageVerificationState;
+};
+
+type MarkdownImageGateOptions = {
+  /** The caller's complete discovery of `value`, when it belongs to that value. */
+  discovery?: MarkdownImageDiscovery;
+  /** Local streaming state this call may reuse and update. */
+  verification?: MarkdownImageGateVerification;
+};
+
+function sameBlockedImages(
+  previous: readonly MarkdownImageRef[],
+  current: readonly MarkdownImageRef[]
+): boolean {
+  if (previous.length !== current.length) {
+    return false;
+  }
+  for (let index = 0; index < previous.length; index += 1) {
+    const before = previous[index];
+    const after = current[index];
+    if (
+      before !== after &&
+      (before === undefined ||
+        after === undefined ||
+        before.raw !== after.raw ||
+        before.href !== after.href ||
+        before.alt !== after.alt ||
+        before.inLink !== after.inLink)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function originalImageHrefs(value: string, options?: MarkdownImageGateOptions): Set<string> {
+  const discovery = options?.discovery;
+  const images = discovery?.value === value ? discovery.images : collectImages(lexMarkdown(value));
+  return new Set(images.map(image => image.href));
+}
+
 /**
  * The rewrite, once no blocked image is left in it. An image `marked` spells
  * differently from the source (a decoded escape in its URL) survives a textual
@@ -628,29 +843,85 @@ const MAX_IMAGE_PROBES = 8;
  * also written out as text, since a replacement can reshape a URL into a new
  * fetchable one.
  */
+// eslint-disable-next-line max-params -- mirrors the gate's value, rewrite, blocked-image and local-state inputs
 function withoutBlockedImages(
   value: string,
   rewritten: string,
-  blocked: readonly MarkdownImageRef[]
+  blocked: readonly MarkdownImageRef[],
+  options?: MarkdownImageGateOptions
 ): string {
+  const verification = options?.verification;
   if (!rewritten.includes('![')) {
+    if (verification !== undefined) {
+      verification.previous = undefined;
+    }
     return rewritten;
   }
-  const hrefs = new Set(blocked.map(image => image.href));
-  const remaining = collectImages(marked.lexer(rewritten, { gfm: true }));
-  if (remaining.some(image => hrefs.has(image.href))) {
+  const previous = verification?.previous;
+  const reuse =
+    previous !== undefined &&
+    previous.result === previous.candidate &&
+    value.length > previous.sourceValue.length &&
+    value.startsWith(previous.sourceValue) &&
+    rewritten.length > previous.candidate.length &&
+    rewritten.startsWith(previous.candidate) &&
+    !previous.snapshot.hasDefinition &&
+    !previous.snapshot.hasCarriageReturn &&
+    !value.includes('\r', previous.sourceValue.length) &&
+    !rewritten.includes('\r', previous.candidate.length) &&
+    sameBlockedImages(previous.blocked, blocked);
+  const discovery = reuse
+    ? findMarkdownImagesIncremental(rewritten, previous.snapshot)
+    : findMarkdownImagesIncremental(rewritten);
+  const remaining = discovery.images;
+  const escape = (): string => {
+    if (verification !== undefined) {
+      verification.previous = undefined;
+    }
     return rewritten.replaceAll('![', String.raw`!\[`);
+  };
+  const hrefs = new Set(blocked.map(image => image.href));
+  if (remaining.some(image => hrefs.has(image.href))) {
+    return escape();
   }
   const needsAllowCheck = remaining.some(image => !image.href.startsWith(IMAGE_LOAD_SCHEME));
   if (needsAllowCheck) {
-    const allowed = new Set(collectImages(lexMarkdown(value)).map(image => image.href));
+    const allowed = originalImageHrefs(value, options);
     if (
       remaining.some(image => !image.href.startsWith(IMAGE_LOAD_SCHEME) && !allowed.has(image.href))
     ) {
-      return rewritten.replaceAll('![', String.raw`!\[`);
+      return escape();
     }
   }
+  if (verification !== undefined) {
+    verification.previous = {
+      sourceValue: value,
+      candidate: rewritten,
+      result: rewritten,
+      snapshot: discovery.snapshot,
+      blocked,
+    };
+  }
   return rewritten;
+}
+
+function positionsMatchOccurrences(all: readonly number[], positions: readonly number[]): boolean {
+  let index = 0;
+  let previous = -1;
+  for (const at of positions) {
+    if (at <= previous) {
+      return false;
+    }
+    while (index < all.length && (all[index] ?? -1) < at) {
+      index += 1;
+    }
+    if (all[index] !== at) {
+      return false;
+    }
+    previous = at;
+    index += 1;
+  }
+  return true;
 }
 
 /**
@@ -661,46 +932,75 @@ function withoutBlockedImages(
  * probe budget lasts. If a copy cannot be located, every copy is rewritten and
  * its URL is replaced so it still never loads.
  */
+// eslint-disable-next-line max-params -- preserves the public gate API with optional per-message verification state
 export function gateMarkdownImages(
   value: string,
   blocked: readonly MarkdownImageRef[],
-  t: TFunction
+  t: TFunction,
+  options?: MarkdownImageGateOptions
 ): string {
   if (blocked.length === 0) {
+    if (options?.verification !== undefined) {
+      options.verification.previous = undefined;
+    }
     return value;
   }
-  const byRaw = new Map<string, { image: MarkdownImageRef; count: number }>();
+  const byRaw = new Map<
+    string,
+    { image: MarkdownImageRef; count: number; positions: number[]; positioned: boolean }
+  >();
   for (const image of blocked) {
     const entry = byRaw.get(image.raw);
+    const offset = imageSourceOffset(image);
     // A linked copy wins: plain text is safe both inside and outside a link.
-    byRaw.set(image.raw, {
-      image: entry && !image.inLink ? entry.image : image,
-      count: (entry?.count ?? 0) + 1,
-    });
+    if (entry === undefined) {
+      byRaw.set(image.raw, {
+        image,
+        count: 1,
+        positions: offset === undefined ? [] : [offset],
+        positioned: offset !== undefined,
+      });
+    } else {
+      entry.image = !image.inLink ? entry.image : image;
+      entry.count += 1;
+      if (entry.positioned && offset !== undefined) {
+        entry.positions.push(offset);
+      } else {
+        entry.positioned = false;
+      }
+    }
   }
   const edits: { start: number; end: number; text: string }[] = [];
   const unfoundHrefs: string[] = [];
   const buckets = locateOccurrences(value, [...byRaw.keys()]);
   let probesLeft = MAX_IMAGE_PROBES;
-  for (const [raw, { image, count }] of byRaw) {
+  for (const [raw, { image, count, positions, positioned }] of byRaw) {
     const all = occurrences(buckets.get(raw) ?? [], raw.length);
     // With no more copies than images every copy is an image. Otherwise, while
-    // the budget lasts, tell images from literal text with the lexer: swapping
-    // a copy's `!` for a letter turns a real image into a link and changes
-    // nothing else, so the image count drops only for a real copy. The probe
-    // lexes uncached so it never evicts real values from the parse cache.
-    // Without budget every copy is rewritten, which is safe.
-    const probe = all.length > count && all.length <= probesLeft;
-    if (probe) {
+    // the budget lasts, tell images from literal text: a real image's discovery
+    // offset identifies it directly, and without one the bounded lexer probe
+    // swaps the copy's `!` for a letter (which turns a real image into a link
+    // and changes nothing else, so the image count drops only for a real copy).
+    // The probe lexes uncached so it never evicts real values from the parse
+    // cache. Without budget every copy is rewritten, as before.
+    const withinProbeWindow = all.length > count && all.length <= probesLeft;
+    const known =
+      withinProbeWindow &&
+      positioned &&
+      positions.length === count &&
+      positionsMatchOccurrences(all, positions);
+    const probe = withinProbeWindow && !known;
+    let images = all;
+    if (known) {
+      images = positions;
+    } else if (probe) {
       probesLeft -= all.length;
+      images = all.filter(at => {
+        const probed = `${value.slice(0, at)}x${value.slice(at + 1)}`;
+        const left = collectImages(marked.lexer(probed, { gfm: true }));
+        return left.filter(other => other.raw === raw).length < count;
+      });
     }
-    const images = probe
-      ? all.filter(at => {
-          const probed = `${value.slice(0, at)}x${value.slice(at + 1)}`;
-          const left = collectImages(marked.lexer(probed, { gfm: true }));
-          return left.filter(other => other.raw === raw).length < count;
-        })
-      : all;
     const located = images.length >= count;
     if (!located) {
       unfoundHrefs.push(image.href);
@@ -724,12 +1024,12 @@ export function gateMarkdownImages(
   // One href can go unfound many times; its first appearance decides its place.
   const hrefs = [...new Set(unfoundHrefs)];
   if (hrefs.length === 0) {
-    return withoutBlockedImages(value, rewritten, blocked);
+    return withoutBlockedImages(value, rewritten, blocked, options);
   }
   if (hrefsRewriteIndependently(hrefs)) {
     const onePass = substituteImageLoadLinks(rewritten, hrefs);
     if (onePass !== null) {
-      return withoutBlockedImages(value, onePass, blocked);
+      return withoutBlockedImages(value, onePass, blocked, options);
     }
   }
   // The guarded path keeps one pass per report, duplicates included: an href
@@ -738,5 +1038,5 @@ export function gateMarkdownImages(
   for (const href of unfoundHrefs) {
     rewritten = rewritten.replaceAll(href, IMAGE_LOAD_SCHEME);
   }
-  return withoutBlockedImages(value, rewritten, blocked);
+  return withoutBlockedImages(value, rewritten, blocked, options);
 }

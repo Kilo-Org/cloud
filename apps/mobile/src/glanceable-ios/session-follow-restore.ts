@@ -72,11 +72,12 @@ export async function restoreFollowedSessionCards(
     return;
   }
   // The record snapshot comes before the stored-account read: a Follow that
-  // lands during the scope await (the keychain read yields) enqueues its
-  // write after this snapshot, so the prune below keeps it, while a restore
-  // from a surface it read before the snapshot cannot resurrect a record.
-  const records = await cardScopes.readSessionCardScopes();
-  const stored = await readScope();
+  // lands during either await (the keychain read yields) enqueues its write
+  // after this snapshot, so the prune below keeps it, while a restore from a
+  // surface it read before the snapshot cannot resurrect a record. Both reads
+  // are independent, so start them together and await them concurrently.
+  const recordsRead = cardScopes.readSessionCardScopes();
+  const [records, stored] = await Promise.all([recordsRead, readScope()]);
   if (stored.kind === 'unreadable') {
     // A keychain that cannot answer says nothing about the stored account, so
     // it may not cost a card: the next foreground reads it again.

@@ -17,6 +17,7 @@ import {
   type StoredChatBackend,
   waitForChatBackends,
 } from './backend-store';
+import type * as NativeToolSchema from './native-tool-schema';
 import type * as TitleModule from './title';
 
 /**
@@ -52,6 +53,18 @@ vi.mock('./title', async importOriginal => {
     clearDerivedChatTextCache: () => {
       derivedLabelCacheClear();
       actual.clearDerivedChatTextCache();
+    },
+  };
+});
+
+const omittedToolsSpy = vi.hoisted(() => vi.fn());
+vi.mock('./native-tool-schema', async importOriginal => {
+  const actual = await importOriginal<typeof NativeToolSchema>();
+  return {
+    ...actual,
+    omittedTools: (...args: Parameters<typeof actual.omittedTools>) => {
+      omittedToolsSpy(...args);
+      return actual.omittedTools(...args);
     },
   };
 });
@@ -110,13 +123,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     encryptedKv.delete(`${scope}:${key}`);
     return Promise.resolve();
   },
-  listEntries: (scope: string) => {
-    const prefix = `${scope}:`;
-    return Promise.resolve(
-      [...encryptedKv.keys()]
-        .filter(full => full.startsWith(prefix))
-        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
-    );
+  removeKeyPrefix: (scope: string, prefix: string) => {
+    const fullPrefix = `${scope}:${prefix}`;
+    for (const key of encryptedKv.keys()) {
+      if (key.startsWith(fullPrefix)) {
+        encryptedKv.delete(key);
+      }
+    }
+    return Promise.resolve();
   },
 }));
 
@@ -160,6 +174,8 @@ const { ensureKiloMcp, forgetKiloMcp, kiloMcpState, kiloMcpTools, mcpEnabledFor,
 const { forgetCallResults, mcpCallResultOf, rememberCallResult } =
   await import('./remote-mcp-call-results');
 const { clearNativeToolSchemaCache, nativeRequest } = await import('./native-request');
+const { clearNativeToolOmissionCache, omittedToolsCached } =
+  await import('./native-tool-omission-cache');
 const {
   clearChatsForSignOut,
   forgetMcpState,
@@ -281,6 +297,8 @@ beforeEach(() => {
   forgetChatPlaces();
   forgetCallResults();
   clearNativeToolSchemaCache();
+  clearNativeToolOmissionCache();
+  omittedToolsSpy.mockClear();
   encryptedKv.clear();
   secureStore.disk.clear();
   secureStore.deleteGates.clear();
@@ -448,6 +466,20 @@ describe('the centralized MCP teardown', () => {
     expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
     expect(secureStore.disk.has(SETTINGS_TOOLS_ENABLED_KEY)).toBe(false);
     expect(secureStore.disk.has(CHAT_BACKENDS_KEY)).toBe(false);
+  });
+
+  it.each([
+    ['sign-out', () => clearChatsForSignOut('user-1')],
+    ['account switch', releaseChatsForAccountSwitch],
+  ] as const)('clears the tool omission cache on %s', async (_boundary, clear) => {
+    omittedToolsCached([schemaTool]);
+    omittedToolsCached([schemaTool]);
+    expect(omittedToolsSpy).toHaveBeenCalledTimes(1);
+
+    await clear();
+
+    omittedToolsCached([schemaTool]);
+    expect(omittedToolsSpy).toHaveBeenCalledTimes(2);
   });
 
   it.each([

@@ -2,19 +2,28 @@ import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/
 import { createElement, type ElementType, type ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 
 import { BriefingListScreen } from './briefing-list-screen';
 
 const requests = vi.hoisted(() => ({
-  list: vi.fn<() => Promise<{ reports: unknown[]; nextCursor: null }>>(),
+  list: vi.fn<
+    (context?: { pageParam?: unknown }) => Promise<{
+      reports: unknown[];
+      nextCursor: string | null;
+    }>
+  >(),
   push: vi.fn(),
 }));
 const filters = vi.hoisted(() => ({ history: false }));
 const preferences = vi.hoisted(() => ({ enabled: false }));
 const network = vi.hoisted(() => ({ offline: false }));
 const routeFocus = vi.hoisted(() => ({ focused: true }));
-const queryKey = ['briefing-list'];
+// The path filter is the bare path prefix, while the infinite query entry is
+// keyed by its input and type, as tRPC's query options produce them.
+const pathKey = ['briefing-list'];
+const queryKey = [...pathKey, { input: undefined, type: 'infinite' }];
 // Mounted tests run without a DOM, so TanStack Query treats this project as a
 // server and never schedules refetch intervals unless a suite opts out.
 const isServerAtImport = environmentManager.isServer();
@@ -22,11 +31,19 @@ const isServerAtImport = environmentManager.isServer();
 vi.mock('@shopify/flash-list', () => ({
   FlashList: ({
     ListEmptyComponent,
+    ListFooterComponent,
     ...props
   }: {
     data: readonly unknown[];
     ListEmptyComponent: ReactElement;
-  }) => createElement('FlashList', props, props.data.length === 0 ? ListEmptyComponent : null),
+    ListFooterComponent?: ReactElement;
+  }) =>
+    createElement(
+      'FlashList',
+      props,
+      props.data.length === 0 ? ListEmptyComponent : null,
+      ListFooterComponent
+    ),
 }));
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
@@ -92,12 +109,13 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
       list: {
-        pathFilter: () => ({ queryKey }),
-        infiniteQueryOptions: () => ({
-          queryKey: ['briefing-list'],
+        pathFilter: () => ({ queryKey: pathKey }),
+        infiniteQueryOptions: (_input: unknown, options: Record<string, unknown> = {}) => ({
+          queryKey,
           queryFn: requests.list,
           initialPageParam: undefined,
           getNextPageParam: () => undefined,
+          ...options,
         }),
       },
     },
@@ -184,6 +202,7 @@ afterEach(() => {
   client = undefined;
   requests.list.mockReset();
   requests.push.mockReset();
+  vi.mocked(announcingToast.error).mockReset();
   filters.history = false;
   preferences.enabled = false;
   network.offline = false;
@@ -231,6 +250,144 @@ it('does not poll stale multi-page briefings and refreshes only page one on focu
   await vi.waitFor(() => {
     expect(requests.list).toHaveBeenCalledTimes(1);
   });
+});
+
+it('refreshes only page one on pull with a deep retained list and keeps the rows until it arrives', async () => {
+  const page = { reports: [report], nextCursor: null };
+  const pull = Promise.withResolvers<typeof page>();
+  requests.list.mockReturnValueOnce(pull.promise);
+  vi.useFakeTimers();
+  const queryClient = createClient();
+  queryClient.setQueryData(queryKey, {
+    pages: [
+      { reports: [report], nextCursor: 'cursor-2' },
+      { reports: [{ ...report, id: 'report-2' }], nextCursor: 'cursor-3' },
+      { reports: [{ ...report, id: 'report-3' }], nextCursor: null },
+    ],
+    pageParams: [undefined, 'cursor-2', 'cursor-3'],
+  });
+  act(() => {
+    renderer = TestRenderer.create(screenElement(queryClient));
+  });
+  const mounted = renderer;
+  if (!mounted) {
+    throw new Error('Briefing list did not mount');
+  }
+  const list = () => mounted.root.findByType('FlashList' as ElementType);
+  act(() => {
+    (list().props.onRefresh as () => void)();
+  });
+  await vi.waitFor(() => {
+    expect(requests.list).toHaveBeenCalledTimes(1);
+  });
+  expect(requests.list.mock.calls[0]?.[0]).toMatchObject({ pageParam: undefined });
+  // Retained rows stay on screen until page one arrives.
+  expect(list().props.data as unknown[]).toHaveLength(3);
+  await act(async () => {
+    pull.resolve(page);
+    await pull.promise;
+  });
+  await vi.waitFor(() => {
+    expect(list().props.refreshing).toBe(false);
+  });
+});
+
+it('reports a failed pull on the list entry keyed by its input while keeping retained rows', async () => {
+  requests.list.mockRejectedValueOnce(new Error('offline'));
+  vi.useFakeTimers();
+  const queryClient = createClient();
+  queryClient.setQueryData(queryKey, {
+    pages: [
+      { reports: [report], nextCursor: 'cursor-2' },
+      { reports: [{ ...report, id: 'report-2' }], nextCursor: null },
+    ],
+    pageParams: [undefined, 'cursor-2'],
+  });
+  act(() => {
+    renderer = TestRenderer.create(screenElement(queryClient));
+  });
+  const mounted = renderer;
+  if (!mounted) {
+    throw new Error('Briefing list did not mount');
+  }
+  const list = () => mounted.root.findByType('FlashList' as ElementType);
+  act(() => {
+    (list().props.onRefresh as () => void)();
+  });
+  await vi.waitFor(() => {
+    expect(announcingToast.error).toHaveBeenCalledWith('common.couldNotRefresh');
+  });
+  expect(requests.list).toHaveBeenCalledTimes(1);
+  expect(list().props.data as unknown[]).toHaveLength(2);
+  await vi.waitFor(() => {
+    expect(list().props.refreshing).toBe(false);
+  });
+});
+
+it('stops loading next pages at the retention bound without dropping the newest page', async () => {
+  let pageCount = 0;
+  requests.list.mockImplementation(() => {
+    pageCount += 1;
+    return Promise.resolve({
+      reports: [{ ...report, id: `report-${pageCount}` }],
+      nextCursor: 'more',
+    });
+  });
+  const mounted = mountBriefingsLive();
+  const list = () => mounted.root.findByType('FlashList' as ElementType);
+  await vi.waitFor(() => {
+    expect(list().props.data as unknown[]).toHaveLength(1);
+  });
+  for (let page = 2; page <= 5; page += 1) {
+    act(() => {
+      (list().props.onEndReached as () => void)();
+    });
+    // eslint-disable-next-line no-await-in-loop -- each trigger waits for the previous page to land.
+    await vi.waitFor(() => {
+      expect(list().props.data as unknown[]).toHaveLength(page);
+    });
+  }
+  // At the bound, onEndReached must not request another page.
+  act(() => {
+    (list().props.onEndReached as () => void)();
+  });
+  await act(async () => {
+    await new Promise<void>(resolve => {
+      setTimeout(() => {
+        resolve();
+      }, 10);
+    });
+  });
+  expect(requests.list).toHaveBeenCalledTimes(5);
+  const data = list().props.data as { id: string }[];
+  expect(data).toHaveLength(5);
+  expect(data[0]?.id).toBe('report-1');
+  const texts = mounted.root
+    .findAllByType('Text' as ElementType)
+    .map(node => String(node.props.children));
+  expect(texts).toContain('agentBriefing.capped');
+});
+
+it('does not claim a capped list when the final page has no cursor', () => {
+  const queryClient = createClient();
+  queryClient.setQueryData(queryKey, {
+    pages: Array.from({ length: 5 }, (_, index) => ({
+      reports: [{ ...report, id: `report-${index}` }],
+      nextCursor: index === 4 ? null : `cursor-${index + 1}`,
+    })),
+    pageParams: [undefined, 'cursor-1', 'cursor-2', 'cursor-3', 'cursor-4'],
+  });
+  act(() => {
+    renderer = TestRenderer.create(screenElement(queryClient));
+  });
+  const mounted = renderer;
+  if (!mounted) {
+    throw new Error('Briefing list did not mount');
+  }
+  const texts = mounted.root
+    .findAllByType('Text' as ElementType)
+    .map(node => String(node.props.children));
+  expect(texts).not.toContain('agentBriefing.capped');
 });
 
 it('keeps background updates silent and shows progress only for a pull until it finishes', async () => {

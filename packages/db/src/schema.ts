@@ -4490,6 +4490,9 @@ export const referral_code_usages = pgTable(
   },
   table => [
     index('IDX_referral_code_usages_redeeming_kilo_user_id').on(table.redeeming_kilo_user_id),
+    index('IDX_referral_code_usages_referring_created_id')
+      .on(table.referring_kilo_user_id, table.created_at, table.id)
+      .concurrently(),
     unique('UQ_referral_code_usages_redeeming_user_id_code').on(
       table.redeeming_kilo_user_id,
       table.referring_kilo_user_id
@@ -9086,6 +9089,14 @@ export const cli_sessions_v2 = pgTable(
         table.session_id
       )
       .concurrently(),
+    // Supports clearing stored briefing excerpts for a user's personal
+    // (`organization_id IS NULL`) and organization scopes without scanning
+    // every session and heap-filtering on `briefing_excerpt`. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_briefing_excerpt')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.briefing_excerpt} IS NOT NULL`)
+      .concurrently(),
     // Mirror of the index above for `orderBy: 'created_at'`. Every list and
     // search query filters on kilo_user_id first, so a bare created_at index
     // makes the planner walk the global created_at order and discard other
@@ -11433,6 +11444,14 @@ export const security_audit_log = pgTable(
         sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
         table.id
       )
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_org_created_id')
+      .on(table.owned_by_organization_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_created_id')
+      .on(table.owned_by_user_id, table.created_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
   ]

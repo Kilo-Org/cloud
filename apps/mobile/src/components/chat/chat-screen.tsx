@@ -414,7 +414,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
             initialValue={summary?.title ?? ''}
             canRename={summary !== null}
             onRename={async name => {
-              await rename(name);
+              await rename(state.sessionId, name);
             }}
           />
         }

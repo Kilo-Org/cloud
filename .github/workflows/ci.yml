@@ -4180,6 +4180,22 @@ jobs:
       bin_30: ${{ steps.packed_run.outputs.bin_30 }}
       bin_31: ${{ steps.packed_run.outputs.bin_31 }}
       bin_32: ${{ steps.packed_run.outputs.bin_32 }}
+      bin_33: ${{ steps.packed_run.outputs.bin_33 }}
+      bin_34: ${{ steps.packed_run.outputs.bin_34 }}
+      bin_35: ${{ steps.packed_run.outputs.bin_35 }}
+      bin_36: ${{ steps.packed_run.outputs.bin_36 }}
+      bin_37: ${{ steps.packed_run.outputs.bin_37 }}
+      bin_38: ${{ steps.packed_run.outputs.bin_38 }}
+      bin_39: ${{ steps.packed_run.outputs.bin_39 }}
+      bin_40: ${{ steps.packed_run.outputs.bin_40 }}
+      bin_41: ${{ steps.packed_run.outputs.bin_41 }}
+      bin_42: ${{ steps.packed_run.outputs.bin_42 }}
+      bin_43: ${{ steps.packed_run.outputs.bin_43 }}
+      bin_44: ${{ steps.packed_run.outputs.bin_44 }}
+      bin_45: ${{ steps.packed_run.outputs.bin_45 }}
+      bin_46: ${{ steps.packed_run.outputs.bin_46 }}
+      bin_47: ${{ steps.packed_run.outputs.bin_47 }}
+      bin_48: ${{ steps.packed_run.outputs.bin_48 }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.workspace.bin && 30 || 15 }}
     env:

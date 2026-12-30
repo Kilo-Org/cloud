@@ -1231,7 +1231,8 @@ function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   return [...ids];
 }
 
-const TASK_CONTENT_READ_CONCURRENCY = 4;
+export const TASK_CONTENT_READ_CONCURRENCY = 4;
+export const TASK_CONTENT_REUSE_FAILURE_BUDGET = 4;
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -1240,16 +1241,27 @@ async function mapWithConcurrency<T, R>(
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
   const worker = async () => {
-    while (nextIndex < items.length) {
+    while (!failed) {
       const index = nextIndex++;
+      if (index >= items.length) return;
       const item = items[index];
       if (item === undefined) return;
-      results[index] = await run(item, index);
+      try {
+        results[index] = await run(item, index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+      }
     }
   };
   const workerCount = Math.min(concurrency, items.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (failed) throw firstError;
   return results;
 }
 
@@ -1284,23 +1296,28 @@ async function loadReadyTaskContentTextsBestEffort(
   const uniqueIds = [...new Set(contentIds)];
   if (uniqueIds.length === 0) return new Map();
   const versions = await loadReadyTaskContentRows(db, ownerId, uniqueIds);
-  const entries = await mapWithConcurrency(
-    versions,
-    TASK_CONTENT_READ_CONCURRENCY,
-    async version => {
+  const entriesById = new Map<string, string>();
+  let nextIndex = 0;
+  let failures = 0;
+  let aborted = false;
+  const worker = async () => {
+    while (!aborted) {
+      const index = nextIndex++;
+      if (index >= versions.length) return;
+      const version = versions[index];
+      if (!version) return;
       try {
         const stream = await store.get(version.objectKey);
-        if (!stream) return null;
-        return [version.id, await new Response(stream).text()] as const;
+        if (!stream) continue;
+        entriesById.set(version.id, await new Response(stream).text());
       } catch {
-        return null;
+        failures += 1;
+        if (failures >= TASK_CONTENT_REUSE_FAILURE_BUDGET) aborted = true;
       }
     }
-  );
-  const entriesById = new Map<string, string>();
-  for (const entry of entries) {
-    if (entry) entriesById.set(entry[0], entry[1]);
-  }
+  };
+  const workerCount = Math.min(TASK_CONTENT_READ_CONCURRENCY, versions.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return entriesById;
 }
 

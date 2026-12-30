@@ -12,6 +12,7 @@ export class KFactoryContentUnavailableError extends Error {
 
 export const KFACTORY_CONTENT_INSERT_BATCH_SIZE = 500;
 export const KFACTORY_CONTENT_UPLOAD_CONCURRENCY = 4;
+export const KFACTORY_CONTENT_CLEANUP_CONCURRENCY = 4;
 
 function chunkContentRows<T>(rows: readonly T[]): T[][] {
   const batches: T[][] = [];
@@ -49,7 +50,8 @@ export async function stageKFactoryContent(
 async function uploadStagedTexts(
   store: KFactoryBlobStore,
   staged: ReadonlyArray<{ id: string; objectKey: string }>,
-  texts: readonly string[]
+  texts: readonly string[],
+  attempted: Array<{ id: string; objectKey: string }>
 ): Promise<void> {
   let nextIndex = 0;
   let failed = false;
@@ -61,6 +63,7 @@ async function uploadStagedTexts(
       const row = staged[index];
       if (!row) return;
       try {
+        attempted.push(row);
         await store.put(row.objectKey, texts[index] ?? '');
       } catch (error) {
         if (!failed) {
@@ -83,6 +86,7 @@ export async function stageKFactoryContentBatch(
 ): Promise<string[]> {
   if (texts.length === 0) return [];
   const staged: Array<{ id: string; objectKey: string }> = [];
+  const attempted: Array<{ id: string; objectKey: string }> = [];
   try {
     for (let start = 0; start < texts.length; start += KFACTORY_CONTENT_INSERT_BATCH_SIZE) {
       const count = Math.min(KFACTORY_CONTENT_INSERT_BATCH_SIZE, texts.length - start);
@@ -92,14 +96,15 @@ export async function stageKFactoryContentBatch(
         .values(rows.map(row => ({ id: row.id, ownerId, objectKey: row.objectKey })));
       staged.push(...rows);
     }
-    await uploadStagedTexts(store, staged, texts);
+    await uploadStagedTexts(store, staged, texts, attempted);
     return staged.map(row => row.id);
   } catch (error) {
     await discardPendingKFactoryContent(
       db,
       store,
       ownerId,
-      staged.map(row => row.id)
+      staged.map(row => row.id),
+      { objectKeysToDelete: new Set(attempted.map(row => row.objectKey)) }
     );
     throw error;
   }
@@ -109,7 +114,8 @@ export async function discardPendingKFactoryContent(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
-  versionIds: readonly string[]
+  versionIds: readonly string[],
+  options?: { objectKeysToDelete?: ReadonlySet<string> }
 ): Promise<number> {
   if (versionIds.length === 0) return 0;
   let claimedRows: Array<{ id: string; objectKey: string }>;
@@ -131,23 +137,36 @@ export async function discardPendingKFactoryContent(
   }
 
   let discarded = 0;
-  for (const row of claimedRows) {
-    try {
-      await store.delete(row.objectKey);
-      await db
-        .delete(contentVersions)
-        .where(
-          and(
-            eq(contentVersions.id, row.id),
-            eq(contentVersions.ownerId, ownerId),
-            eq(contentVersions.state, 'abandoned')
-          )
-        );
-      discarded += 1;
-    } catch {
-      console.warn('KFactory staged content cleanup delayed');
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < claimedRows.length) {
+      const index = nextIndex++;
+      const row = claimedRows[index];
+      if (!row) return;
+      try {
+        if (
+          options?.objectKeysToDelete === undefined ||
+          options.objectKeysToDelete.has(row.objectKey)
+        ) {
+          await store.delete(row.objectKey);
+        }
+        await db
+          .delete(contentVersions)
+          .where(
+            and(
+              eq(contentVersions.id, row.id),
+              eq(contentVersions.ownerId, ownerId),
+              eq(contentVersions.state, 'abandoned')
+            )
+          );
+        discarded += 1;
+      } catch {
+        console.warn('KFactory staged content cleanup delayed');
+      }
     }
-  }
+  };
+  const workerCount = Math.min(KFACTORY_CONTENT_CLEANUP_CONCURRENCY, claimedRows.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return discarded;
 }
 

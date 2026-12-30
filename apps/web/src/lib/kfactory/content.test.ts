@@ -5,6 +5,8 @@ import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import {
   assertKFactoryContentReadyBatch,
+  discardPendingKFactoryContent,
+  KFACTORY_CONTENT_CLEANUP_CONCURRENCY,
   KFACTORY_CONTENT_INSERT_BATCH_SIZE,
   KFACTORY_CONTENT_UPLOAD_CONCURRENCY,
   KFactoryContentUnavailableError,
@@ -229,6 +231,8 @@ describe('KFactory content staging and publication', () => {
   it('waits for started uploads and cleans every staged object and pending row after partial failure', async () => {
     const ownerId = `owner-${randomUUID()}`;
     const objects = new Map<string, string>();
+    const attemptedKeys = new Set<string>();
+    let deletedUnattemptedKey = false;
     const texts = ['bad upload', 'slow upload', 'third upload', 'fourth upload', 'fifth upload'];
     let releaseSlow: () => void = () => undefined;
     const slowGate = new Promise<void>(resolve => {
@@ -242,6 +246,7 @@ describe('KFactory content staging and publication', () => {
     let slowSettled = false;
     const store: KFactoryBlobStore = {
       put: async (key, text) => {
+        attemptedKeys.add(key);
         if (text === 'slow upload') {
           markSlowStarted();
           await slowGate;
@@ -257,6 +262,7 @@ describe('KFactory content staging and publication', () => {
         return text === undefined ? null : new Response(text).body;
       },
       delete: async key => {
+        if (!attemptedKeys.has(key)) deletedUnattemptedKey = true;
         if (!slowSettled && objects.has(key)) deletedWhileSlowPending = true;
         objects.delete(key);
       },
@@ -276,9 +282,39 @@ describe('KFactory content staging and publication', () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe('Upload failed');
     expect(deletedWhileSlowPending).toBe(false);
+    expect(deletedUnattemptedKey).toBe(false);
     expect(objects.size).toBe(0);
     const rows = await pendingRows(db, ownerId);
     expect(rows).toEqual([]);
+  });
+
+  it('bounds concurrent cleanup work to the configured limit', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const base = memoryStore();
+    let active = 0;
+    let peak = 0;
+    let deletes = 0;
+    const store: KFactoryBlobStore = {
+      ...base.store,
+      delete: async key => {
+        deletes += 1;
+        active += 1;
+        peak = Math.max(peak, active);
+        await Promise.resolve();
+        active -= 1;
+        base.objects.delete(key);
+      },
+    };
+    const texts = Array.from(
+      { length: KFACTORY_CONTENT_CLEANUP_CONCURRENCY * 2 + 1 },
+      (_, index) => `discard ${index}`
+    );
+    const ids = await stageKFactoryContentBatch(db, store, ownerId, texts);
+    const discarded = await discardPendingKFactoryContent(db, store, ownerId, ids);
+    expect(discarded).toBe(texts.length);
+    expect(deletes).toBe(texts.length);
+    expect(peak).toBe(KFACTORY_CONTENT_CLEANUP_CONCURRENCY);
+    expect(await pendingRows(db, ownerId)).toEqual([]);
   });
 
   it('keeps rows abandoned when cleanup deletion partially fails after an upload failure', async () => {
@@ -372,6 +408,13 @@ describe('KFactory content staging and publication', () => {
       'foreign pending',
     ]);
     if (!pendingId || !foreignId) throw new Error('Expected staged content ids');
+    await db.transaction(tx =>
+      publishKFactoryContentBatch(countOperations(tx, counts), otherOwnerId, [foreignId])
+    );
+    const foreignRows = await db.transaction(tx =>
+      assertKFactoryContentReadyBatch(tx, otherOwnerId, [foreignId])
+    );
+    expect(foreignRows).toEqual([{ id: foreignId, objectKey: `content/${foreignId}` }]);
     const readyId = singleId;
     const publishFailureCounts: OperationCounts = {
       inserts: 0,
@@ -402,6 +445,9 @@ describe('KFactory content staging and publication', () => {
     await expect(
       db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [foreignId]))
     ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
+    await expect(
+      db.transaction(tx => assertKFactoryContentReadyBatch(tx, otherOwnerId, [foreignId]))
+    ).resolves.toEqual([{ id: foreignId, objectKey: `content/${foreignId}` }]);
     await expect(
       db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [readyId, pendingId]))
     ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);

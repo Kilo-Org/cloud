@@ -13,10 +13,8 @@ export {
   isTerminalToolDetailError,
   shouldRetryToolDetail,
   toolDetailQueryKey,
-  toolDetailSessionQueryFilter,
   type ToolDetailScope,
   type ToolDetailState,
-  type ToolDetailView,
 } from '@kilocode/cloud-agent-sdk/tool-part-detail-state';
 
 /**

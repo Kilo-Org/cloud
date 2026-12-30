@@ -81,7 +81,12 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       }
     }
 
-    private fun armAlarm(context: Context, action: String, deadline: Long, generation: String) {
+    private fun armAlarm(
+      context: Context,
+      action: String,
+      deadline: Long,
+      generation: String
+    ): Boolean {
       val intent = Intent(context, ActiveAgentsDeadlineReceiver::class.java)
         .setAction(action)
         .putExtra(DEADLINE, deadline)
@@ -93,9 +98,10 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       alarms.cancel(operation)
       if (deadline <= System.currentTimeMillis()) {
         operation.cancel()
-        return
+        return false
       }
       alarmWhileIdle(alarms, deadline, operation)
+      return true
     }
 
     private fun cancelAlarm(context: Context, action: String) {
@@ -124,10 +130,12 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         .putString("$action-$GENERATION", generation)
       if (snapshot != null) editor.putString(SNAPSHOT, snapshot)
       val now = System.currentTimeMillis()
-      val scheduledRedraws = redrawTimes
-        ?.filter { it > now && (deadline <= 0 || it < deadline) }
-        ?.sorted()
-        ?.distinct()
+      val suppliedRedraws = redrawTimes?.sorted()?.distinct()
+      // A boundary that elapsed between the JS computation and this coalesced
+      // write still represents a visible transition: trigger one redraw for it
+      // instead of dropping it until the next stored boundary.
+      val elapsedRedraw = suppliedRedraws?.any { it <= now } == true
+      val scheduledRedraws = suppliedRedraws?.filter { it > now }
       if (scheduledRedraws != null) {
         if (scheduledRedraws.isEmpty()) {
           editor.remove(WIDGET_REDRAW)
@@ -147,14 +155,29 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
         return
       }
-      armAlarm(context, action, deadline, generation)
+      if (!armAlarm(context, action, deadline, generation) && deadline > 0) {
+        // The deadline elapsed between persistence and arming: consume it now
+        // instead of leaving an orphaned past deadline with no alarm.
+        expire(context, Intent(context, ActiveAgentsDeadlineReceiver::class.java)
+          .setAction(action)
+          .putExtra(DEADLINE, deadline)
+          .putExtra(GENERATION, generation))
+      }
       if (scheduledRedraws != null) {
         val redrawDeadline = preferences.getLong(WIDGET_REDRAW, 0)
         val redrawGeneration = preferences.getString("$WIDGET_REDRAW-$GENERATION", null)
         if (redrawDeadline > 0 && redrawGeneration != null) {
-          armAlarm(context, WIDGET_REDRAW, redrawDeadline, redrawGeneration)
+          if (!armAlarm(context, WIDGET_REDRAW, redrawDeadline, redrawGeneration)) {
+            redraw(context, Intent(WIDGET_REDRAW)
+              .putExtra(DEADLINE, redrawDeadline)
+              .putExtra(GENERATION, redrawGeneration))
+            return
+          }
         } else {
           cancelAlarm(context, WIDGET_REDRAW)
+        }
+        if (elapsedRedraw) {
+          triggerWidgetRedraw(context)
         }
       }
     }
@@ -196,17 +219,12 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       ) return
 
       // A refused consume is logged, not thrown: the deadline then still reads as
-      // expired, and the next delivery or restore retries it.
+      // expired, and the next delivery or restore retries it. The retained Home
+      // widget keeps changing copy after activity expiry, so its local redraw
+      // list and alarm outlive the activity deadline.
       if (!preferences.edit()
           .remove(action)
           .remove("$action-$GENERATION")
-          .apply {
-            if (action == WIDGET) {
-              remove(WIDGET_REDRAW)
-              remove("$WIDGET_REDRAW-$GENERATION")
-              remove(REDRAW_TIMES)
-            }
-          }
           .commit()) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")
         return
@@ -216,7 +234,6 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         notifications.cancel(NOTIFICATION_ID)
         return
       }
-      cancelAlarm(context, WIDGET_REDRAW)
       triggerWidgetRedraw(context)
     }
 
@@ -230,18 +247,18 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         generation != intent.getStringExtra(GENERATION)
       ) return
       val now = System.currentTimeMillis()
-      if (deadline > now) {
-        armAlarm(context, WIDGET_REDRAW, deadline, generation)
+      if (deadline > now && armAlarm(context, WIDGET_REDRAW, deadline, generation)) {
         return
       }
-      val remaining = parseTimes(preferences.getString(REDRAW_TIMES, null)).filter { it > now }
+      val remaining = parseTimes(preferences.getString(REDRAW_TIMES, null))
+        .filter { it > System.currentTimeMillis() }
       val next = remaining.firstOrNull()
       val nextGeneration = if (next == null) null else UUID.randomUUID().toString()
       val editor = preferences.edit()
       if (next != null && nextGeneration != null) {
         editor.putLong(WIDGET_REDRAW, next)
           .putString("$WIDGET_REDRAW-$GENERATION", nextGeneration)
-          .putString(REDRAW_TIMES, JSONArray(remaining).toString())
+          .putString(REDRAW_TIMES, remaining.joinToString(",", "[", "]"))
       } else {
         editor.remove(WIDGET_REDRAW)
           .remove("$WIDGET_REDRAW-$GENERATION")
@@ -252,7 +269,12 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         return
       }
       if (next != null && nextGeneration != null) {
-        armAlarm(context, WIDGET_REDRAW, next, nextGeneration)
+        if (!armAlarm(context, WIDGET_REDRAW, next, nextGeneration)) {
+          redraw(context, Intent(WIDGET_REDRAW)
+            .putExtra(DEADLINE, next)
+            .putExtra(GENERATION, nextGeneration))
+          return
+        }
       }
       triggerWidgetRedraw(context)
     }

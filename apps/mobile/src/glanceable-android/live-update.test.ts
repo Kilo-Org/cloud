@@ -3,9 +3,16 @@ import {
   type GlanceableSessionRow,
   type GlanceableSnapshotStatusOverride,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 
+import {
+  _flushHomeWidgetMirrorForTests,
+  _resetHomeWidgetDataForTests,
+  _setHomeWidgetStoreForTests,
+  rememberHomeWidgetData,
+} from '@/lib/glanceable/home-widget-data';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 
 import { type LiveUpdateCard } from './live-update';
@@ -37,6 +44,11 @@ const {
 
 const NOW = 1_750_000_000_000;
 
+const homeStore = {
+  getItemAsync: vi.fn().mockResolvedValue(null),
+  setItemAsync: vi.fn().mockResolvedValue(undefined),
+};
+
 function snapshot(
   overrides: {
     status?: GlanceableSnapshotStatusOverride;
@@ -55,6 +67,10 @@ function snapshot(
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  _resetHomeWidgetDataForTests();
+  _setHomeWidgetStoreForTests(homeStore);
+  homeStore.getItemAsync.mockClear();
+  homeStore.setItemAsync.mockClear();
   mocks.native.isPromotionCapable.mockReturnValue(true);
   mocks.native.start.mockClear();
   mocks.native.update.mockClear();
@@ -64,7 +80,9 @@ beforeEach(() => {
   mocks.native.getWidgetSnapshot.mockReturnValue(null);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await _flushHomeWidgetMirrorForTests();
+  _setHomeWidgetStoreForTests(null);
   vi.useRealTimers();
 });
 
@@ -196,7 +214,39 @@ describe('live-update widget snapshot handoff', () => {
     );
     expect(mocks.native.setWidgetSnapshot).not.toHaveBeenCalled();
     expect(lastRedrawTimes()).toContain(NOW + 30 * 60_000);
-    expect(lastRedrawTimes().every(at => at > NOW && at < Date.parse(happy.expiresAt))).toBe(true);
+    expect(lastRedrawTimes().every(at => at > NOW)).toBe(true);
+    expect(lastRedrawTimes()).not.toContain(Date.parse(happy.expiresAt));
+  });
+
+  it('keeps local redraw boundaries after the snapshot expiry for retained Home copy', () => {
+    const wakeAt = new Date(NOW + 9 * 60 * 60_000).toISOString();
+    const scheduled = snapshot({ sessions: [{ status: 'scheduled', scheduledAt: wakeAt }] });
+
+    setWidgetSnapshot(scheduled);
+
+    const times = lastRedrawTimes();
+    expect(times).toContain(NOW + 9 * 60 * 60_000);
+    expect(times).toContain(NOW + 9 * 60 * 60_000 + 15 * 60_000);
+    expect(times).not.toContain(Date.parse(scheduled.expiresAt));
+  });
+
+  it('keeps retained Home boundaries on an already-expired snapshot', () => {
+    const accepted = snapshot();
+    rememberHomeWidgetData({
+      snapshot: accepted,
+      details: emptyHomeWidgetDetails(),
+    });
+    const expiredAt = Date.parse(accepted.expiresAt) + 1;
+    vi.setSystemTime(expiredAt);
+
+    setWidgetSnapshot(accepted);
+
+    expect(mocks.native.setWidgetSnapshotWithRedraw).toHaveBeenCalledWith(
+      JSON.stringify(accepted),
+      0,
+      expect.any(String)
+    );
+    expect(lastRedrawTimes().some(at => at > expiredAt)).toBe(true);
   });
 
   it('includes the wake and retry boundaries for a scheduled snapshot', () => {
@@ -239,15 +289,18 @@ describe('live-update widget snapshot handoff', () => {
 
   it('drops an expired eligible snapshot deadline before handing it to Android', () => {
     const happy = snapshot();
-    vi.setSystemTime(NOW + 28_800_001);
+    const expiredAt = NOW + 28_800_001;
+    vi.setSystemTime(expiredAt);
 
     setWidgetSnapshot(happy);
 
     expect(mocks.native.setWidgetSnapshotWithRedraw).toHaveBeenCalledWith(
       JSON.stringify(happy),
       0,
-      '[]'
+      expect.any(String)
     );
+    expect(lastRedrawTimes().length).toBeGreaterThan(0);
+    expect(lastRedrawTimes().every(at => at > expiredAt)).toBe(true);
   });
 
   it('falls back to the two-argument native write on an older Android build', () => {

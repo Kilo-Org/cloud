@@ -173,8 +173,9 @@ let lastWrittenWidgetSnapshot: GlanceableAgentsSnapshot | null = null;
 
 /**
  * Local instants where the placed widget's copy changes without new data. The
- * native expiry already redraws at `expiresAt`, so only earlier boundaries are
- * handed over; an empty surface still needs its quiet stale boundary.
+ * native expiry already redraws at `expiresAt`, so that instant is left to the
+ * expiry alarm; later boundaries still matter because the Home widget retains
+ * its counts and dynamic wake/footer copy past activity expiry.
  */
 function widgetRedrawTimes(
   snapshot: GlanceableAgentsSnapshot,
@@ -182,12 +183,6 @@ function widgetRedrawTimes(
   now: number
 ): number[] {
   if (isTerminalGlanceableStatus(snapshot.status)) {
-    return [];
-  }
-  const activeExpiry =
-    (snapshot.status === 'happy' || snapshot.status === 'stale') &&
-    parseTimestamp(snapshot.expiresAt).getTime() > now;
-  if ((snapshot.status === 'happy' || snapshot.status === 'stale') && !activeExpiry) {
     return [];
   }
   const homeData = getHomeWidgetDataForSnapshot(snapshot);
@@ -200,7 +195,7 @@ function widgetRedrawTimes(
     return [];
   }
   return widgetRedrawBoundaries(snapshot, homeData, now).filter(
-    at => expiresAt <= 0 || at < expiresAt
+    at => expiresAt <= 0 || at !== expiresAt
   );
 }
 

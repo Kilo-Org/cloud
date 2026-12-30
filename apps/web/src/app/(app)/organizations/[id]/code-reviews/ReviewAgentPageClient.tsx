@@ -27,13 +27,14 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
 import {
-  parseBitbucketView,
-  parseReviewAgentPlatform,
-  parseReviewAgentTab,
+  parseReviewAgentReturnTo,
+  parseReviewAgentUrlState,
   REVIEW_AGENT_TABS,
+  writeReviewAgentUrlState,
   type BitbucketView,
   type ReviewAgentPlatform,
   type ReviewAgentTab,
+  type ReviewAgentUrlState,
 } from './review-agent-url-state';
 import {
   CODE_REVIEW_COUNCIL_FLAG,
@@ -70,23 +71,32 @@ export function ReviewAgentPageClient({
   initialBitbucketView = 'config',
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
-  const [selectedPlatform, setSelectedPlatform] = useState<ReviewAgentPlatform>(initialPlatform);
-  const [selectedTab, setSelectedTab] = useState<ReviewAgentTab>(initialTab);
-  const [bitbucketView, setBitbucketView] = useState<BitbucketView>(initialBitbucketView);
+  const [urlState, setUrlState] = useState<ReviewAgentUrlState>(() => ({
+    platform: initialPlatform,
+    tab: initialTab,
+    bitbucketView: initialBitbucketView,
+    returnTo,
+  }));
+  const {
+    platform: selectedPlatform,
+    tab: selectedTab,
+    bitbucketView,
+    returnTo: activeReturnTo,
+  } = urlState;
 
   useEffect(() => {
-    setSelectedPlatform(initialPlatform);
-    setSelectedTab(initialTab);
-    setBitbucketView(initialBitbucketView);
-  }, [initialPlatform, initialTab, initialBitbucketView]);
+    setUrlState({
+      platform: initialPlatform,
+      tab: initialTab,
+      bitbucketView: initialBitbucketView,
+      returnTo,
+    });
+  }, [initialPlatform, initialTab, initialBitbucketView, returnTo]);
 
   useEffect(() => {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
-      const platform = parseReviewAgentPlatform(params.get('platform'));
-      setSelectedPlatform(platform);
-      setSelectedTab(parseReviewAgentTab(platform, params.get('tab')));
-      setBitbucketView(parseBitbucketView(params.get('view')));
+      setUrlState(parseReviewAgentUrlState(name => params.get(name)));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -113,7 +123,10 @@ export function ReviewAgentPageClient({
   const conversionFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_MD_CONVERSION_FLAG);
   const conversionUiEnabled = localCodeReviewDevelopmentEnabled || !!conversionFlagEnabled;
 
-  const syncUrl = (params: URLSearchParams) => {
+  const commitUrlState = (nextState: ReviewAgentUrlState) => {
+    setUrlState(nextState);
+    const params = new URLSearchParams(window.location.search);
+    writeReviewAgentUrlState(params, nextState);
     const queryString = params.toString();
     const url = `/organizations/${organizationId}/code-reviews${queryString ? `?${queryString}` : ''}`;
     try {
@@ -123,18 +136,20 @@ export function ReviewAgentPageClient({
     }
   };
 
+  const currentReturnTo = () => {
+    const params = new URLSearchParams(window.location.search);
+    return params.has('returnTo')
+      ? parseReviewAgentReturnTo(params.get('returnTo'))
+      : activeReturnTo;
+  };
+
   const handlePlatformChange = (platform: ReviewAgentPlatform) => {
-    setSelectedPlatform(platform);
-    setSelectedTab('config');
-    setBitbucketView('config');
-    const params = new URLSearchParams();
-    if (platform !== 'github') {
-      params.set('platform', platform);
-    }
-    if (returnTo) {
-      params.set('returnTo', returnTo);
-    }
-    syncUrl(params);
+    commitUrlState({
+      platform,
+      tab: 'config',
+      bitbucketView: 'config',
+      returnTo: currentReturnTo(),
+    });
   };
 
   const handleTabChange = (tab: string) => {
@@ -142,29 +157,24 @@ export function ReviewAgentPageClient({
     if (!validTabs.includes(tab as ReviewAgentTab)) {
       return;
     }
-    setSelectedTab(tab as ReviewAgentTab);
-    const params = new URLSearchParams();
-    if (selectedPlatform !== 'github') {
-      params.set('platform', selectedPlatform);
-    }
-    if (tab !== 'config') {
-      params.set('tab', tab);
-    }
-    if (returnTo) {
-      params.set('returnTo', returnTo);
-    }
-    syncUrl(params);
+    commitUrlState({
+      platform: selectedPlatform,
+      tab: tab as ReviewAgentTab,
+      bitbucketView,
+      returnTo: currentReturnTo(),
+    });
   };
 
   const handleBitbucketViewChange = (view: string) => {
     if (view !== 'config' && view !== 'jobs') {
       return;
     }
-    setBitbucketView(view);
-    const params = new URLSearchParams({ platform: 'bitbucket' });
-    if (view === 'jobs') params.set('view', 'jobs');
-    if (returnTo) params.set('returnTo', returnTo);
-    syncUrl(params);
+    commitUrlState({
+      platform: 'bitbucket',
+      tab: 'config',
+      bitbucketView: view,
+      returnTo: currentReturnTo(),
+    });
   };
 
   // Fetch GitHub App installation status for the platform tab badge and GitHub content.
@@ -203,11 +213,11 @@ export function ReviewAgentPageClient({
   const isGitLabConnected = gitlabStatusData?.connected ?? false;
   const canUseGitHubJobs = isGitHubAppInstalled || localCodeReviewDevelopmentEnabled;
   const canUseGitLabJobs = isGitLabConnected || localCodeReviewDevelopmentEnabled;
-  const returnPath = returnTo
-    ? `${returnTo}${returnTo.includes('?') ? '&' : '?'}code_reviewer_return=true`
+  const returnPath = activeReturnTo
+    ? `${activeReturnTo}${activeReturnTo.includes('?') ? '&' : '?'}code_reviewer_return=true`
     : null;
-  const githubIntegrationPath = returnTo
-    ? `/organizations/${organizationId}/integrations/github?${new URLSearchParams({ returnTo })}`
+  const githubIntegrationPath = activeReturnTo
+    ? `/organizations/${organizationId}/integrations/github?${new URLSearchParams({ returnTo: activeReturnTo })}`
     : `/organizations/${organizationId}/integrations/github`;
   const isBitbucketConnected = bitbucketReadinessData?.connected ?? false;
   const isBitbucketReady = bitbucketReadinessData?.ready ?? false;

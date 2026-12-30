@@ -594,6 +594,7 @@ export function useRepositoryBranches(
       return listing;
     },
     enabled: isEnabled,
+    staleTime: NEW_SESSION_REPOS_STALE_TIME_MS,
   });
 
   const errorCode = branchQuery.isError

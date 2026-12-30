@@ -46,12 +46,20 @@ function firstOpenerBefore(search: OpenSearch, opener: string): number {
   return positions.first;
 }
 
-function latestOpenerBefore(search: OpenSearch, opener: string): number {
-  const positions = search.openers.get(opener);
-  if (positions === undefined || positions.lastPos >= search.previousLength) {
-    return -1;
+function latestSquareOpenerBefore(search: CloserSearch): number {
+  const positions = search.openers.get('[');
+  if (
+    positions !== undefined &&
+    positions.lastPos < search.index &&
+    positions.lastPos < search.previousLength
+  ) {
+    return positions.lastPos;
   }
-  return positions.lastPos;
+  // The last indexed `[` can sit inside the link destination after the closing
+  // `]`. Resolve the opener from the label itself instead of reusing tokens
+  // from a destination bracket that cannot open the link.
+  const match = findMatchingBracketOpen(search.text, search.index, { ...SQUARE, minIndex: 0 });
+  return match !== null && match.offset < search.previousLength ? match.offset : -1;
 }
 
 function fallbackOpenerBefore(search: CloserSearch): number {
@@ -113,7 +121,7 @@ function findSquareOpenerOffset(search: CloserSearch): number {
     if (search.char !== ')') {
       return -1;
     }
-    return resolveFarOpener(search, '[', latestOpenerBefore(search, '['));
+    return resolveFarOpener(search, '[', latestSquareOpenerBefore(search));
   }
   if (!square.unmatched) {
     const first = firstOpenerBefore(search, '[');

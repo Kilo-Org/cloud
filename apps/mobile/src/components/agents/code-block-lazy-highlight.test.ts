@@ -389,6 +389,8 @@ describe('chunkCodeLines streamed fence extension', () => {
       `[${'a'.repeat(300)}](/x)`,
       `[${'a'.repeat(300)} ] **b** c](/x)`,
       `[${'a'.repeat(300)} \\] **b** c](/x)`,
+      `[${'a'.repeat(300)} **b**](/foo[bar)`,
+      `[x](/x) [${'a'.repeat(300)} **b**](/foo[bar)`,
     ];
 
     for (const source of sources) {

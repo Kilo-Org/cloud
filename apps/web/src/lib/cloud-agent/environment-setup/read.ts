@@ -403,10 +403,11 @@ export async function setupRunBySessionWithToken(
   const { run, runToken } = parseFullRunRow(row);
   const draftId = environmentIdOf(run, 'draft');
   const targetId = environmentIdOf(run, 'target');
-  const [environments, environmentTokens] = await Promise.all([
-    readEnvironments([draftId, targetId], owner),
-    readEnvironmentTokens([draftId, targetId], owner),
-  ]);
+  // Read the environment token first so it can never be newer than the
+  // environment payload returned below; a concurrent update then makes the
+  // compact poll observe a newer token and trigger a fresh full read.
+  const environmentTokens = await readEnvironmentTokens([draftId, targetId], owner);
+  const environments = await readEnvironments([draftId, targetId], owner);
   const compactToken = compactTokenForRow(
     {
       id: run.id,

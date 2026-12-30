@@ -625,10 +625,12 @@ describe('environment setup run read hooks', () => {
     });
     await flush();
     expect(rpcCalls).toEqual(['getBySessionCompact', 'getBySession']);
+    expect(displayed).toEqual(initialRun);
     const settledRenders = renders;
     await flush();
     expect(renders).toBe(settledRenders);
     expect(rpcCalls).toEqual(['getBySessionCompact', 'getBySession']);
+    expect(displayed).toEqual(initialRun);
 
     await act(async () => {
       resolveFallback?.({ ...initialRun, status: 'verifying', compactToken: 'token-2' });
@@ -669,10 +671,12 @@ describe('environment setup run read hooks', () => {
     });
     await flush();
     expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
+    expect(displayed).toEqual([initialRun]);
     const settledRenders = renders;
     await flush();
     expect(renders).toBe(settledRenders);
     expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
+    expect(displayed).toEqual([initialRun]);
 
     await act(async () => {
       resolveFallback?.([{ ...initialRun, status: 'verifying', compactToken: 'token-2' }]);

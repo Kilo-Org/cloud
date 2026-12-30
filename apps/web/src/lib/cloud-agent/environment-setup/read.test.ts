@@ -427,16 +427,22 @@ it('propagates errors from batched name reads', async () => {
   });
 });
 
-it('reads a session run with its compact token in one run query and parallel environment reads', async () => {
-  mockGetEnvironments.mockResolvedValue(
-    new Map([[draftEnvironmentId, environmentResponse(draftEnvironmentId, 'Draft One')]])
-  );
+it('reads a session run with its compact token before the environment payload', async () => {
+  let environmentSelectsBeforePayload = -1;
+  mockGetEnvironments.mockImplementation(async () => {
+    environmentSelectsBeforePayload = dbSelectCalls.filter(
+      call => call.table === 'environments'
+    ).length;
+    return new Map([[draftEnvironmentId, environmentResponse(draftEnvironmentId, 'Draft One')]]);
+  });
   dbSelectResults = {
     runs: [{ ...runFixture(), runToken: 'run-token' }],
     environments: [{ id: draftEnvironmentId, token: 'draft-token' }],
   };
 
   const response = await setupRunBySessionWithToken(sessionId, owner);
+
+  expect(environmentSelectsBeforePayload).toBe(1);
 
   expect(response).toMatchObject({
     id: 'run-1',

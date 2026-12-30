@@ -1,4 +1,5 @@
 import { stepUpRequirementFromError } from '@/components/admin/step-up/step-up-error';
+import { TRANSIENT_TRPC_CODES } from '@/lib/trpc/query-error';
 
 /** Connected-account reads retry a transient failure up to this many times. */
 export const ACCOUNT_QUERY_MAX_RETRIES = 3;
@@ -12,15 +13,6 @@ type ErrorData = {
   retryable?: unknown;
   clientError?: { retryable?: unknown } | null;
 };
-
-const TRANSIENT_TRPC_CODES = new Set([
-  'TIMEOUT',
-  'TOO_MANY_REQUESTS',
-  'INTERNAL_SERVER_ERROR',
-  'BAD_GATEWAY',
-  'SERVICE_UNAVAILABLE',
-  'GATEWAY_TIMEOUT',
-]);
 
 function errorData(error: unknown): ErrorData | null {
   if (typeof error !== 'object' || error === null || !('data' in error)) return null;

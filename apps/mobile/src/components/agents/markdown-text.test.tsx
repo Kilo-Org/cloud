@@ -863,6 +863,45 @@ describe('MarkdownText markdown links and images', () => {
     });
     expect(markdownSources(renderer)).toEqual([value]);
   });
+
+  it('keeps streaming image verification local across appends and trust changes', async () => {
+    vi.mocked(isMarkdownImageLoadAllowed).mockImplementation((uri: string) =>
+      uri.startsWith('https://good.example/')
+    );
+    const publish = async (
+      renderer: TestRenderer.ReactTestRenderer,
+      value: string
+    ): Promise<string> => {
+      await act(async () => {
+        await Promise.resolve();
+        renderer.update(<MarkdownText value={value} />);
+      });
+      return markdownSources(renderer)[0] ?? '';
+    };
+    const initial = '![ok](https://good.example/ok.png)\n\n![bad](https://evil.example/x.png)';
+    const renderer = await mount(<MarkdownText value={initial} />);
+    expect(markdownSources(renderer)[0] ?? '').toContain('https://good.example/ok.png');
+    expect(markdownSources(renderer)[0] ?? '').not.toContain('https://evil.example/x.png');
+
+    const streamed = `${initial}\n\nMore streamed text.`;
+    const appended = await publish(renderer, streamed);
+    expect(appended).toContain('https://good.example/ok.png');
+    expect(appended).not.toContain('https://evil.example/x.png');
+
+    const replaced = '![other](https://other.example/y.png)';
+    const replacedMarkdown = await publish(renderer, replaced);
+    expect(replacedMarkdown).not.toContain('https://other.example/y.png');
+    expect(replacedMarkdown).toContain('kilo-image-load:');
+
+    vi.mocked(isMarkdownImageLoadAllowed).mockReturnValue(true);
+    await act(async () => {
+      await Promise.resolve();
+      for (const listener of markdownImageLoadListeners) {
+        listener();
+      }
+    });
+    expect(markdownSources(renderer)).toEqual([replaced]);
+  });
 });
 
 describe('MarkdownText HTML converted to markdown', () => {

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull-forespørselen ble endret, så denne gjennomgangen ble erstattet.",
       "cancelReasonCancelled": "Denne gjennomgangen ble kansellert.",
       "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt.",
-      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen."
+      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen.",
+      "selectAttempt": "Velg forsøk",
+      "attemptNumber": "Forsøk {{number}}"
     },
     "reviewMemory": {
       "title": "Gjennomgangsminne",

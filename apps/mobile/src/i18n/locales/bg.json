@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Заявката за изтегляне в Bitbucket беше променена, затова този преглед беше заменен.",
       "cancelReasonCancelled": "Този преглед беше отменен.",
       "cancelReasonInterrupted": "Този преглед беше прекъснат.",
-      "gitlabCredentialRejected": "GitLab отхвърли свързаните идентификационни данни при подготовката на този преглед."
+      "gitlabCredentialRejected": "GitLab отхвърли свързаните идентификационни данни при подготовката на този преглед.",
+      "selectAttempt": "Избери опит",
+      "attemptNumber": "Опит {{number}}"
     },
     "reviewMemory": {
       "title": "Памет от прегледите",

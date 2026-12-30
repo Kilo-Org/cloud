@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "O pull request de Bitbucket cambiou, polo que esta revisión foi substituída.",
       "cancelReasonCancelled": "Esta revisión foi cancelada.",
       "cancelReasonInterrupted": "Esta revisión foi interrompida.",
-      "gitlabCredentialRejected": "GitLab rexeitou a credencial conectada ao preparar esta revisión."
+      "gitlabCredentialRejected": "GitLab rexeitou a credencial conectada ao preparar esta revisión.",
+      "selectAttempt": "Seleccionar intento",
+      "attemptNumber": "Intento {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria das revisións",

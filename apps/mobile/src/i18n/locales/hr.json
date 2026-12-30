@@ -1414,7 +1414,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request na Bitbucketu se promijenio, pa je ovaj pregled zamijenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
       "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
-      "gitlabCredentialRejected": "GitLab je odbio povezanu vjerodajnicu tijekom pripreme ovog pregleda."
+      "gitlabCredentialRejected": "GitLab je odbio povezanu vjerodajnicu tijekom pripreme ovog pregleda.",
+      "selectAttempt": "Odaberi pokušaj",
+      "attemptNumber": "Pokušaj {{number}}"
     },
     "reviewMemory": {
       "title": "Memorija pregleda",

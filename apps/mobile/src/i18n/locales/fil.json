@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Nagbago ang pull request sa Bitbucket, kaya napalitan ang pagsusuring ito.",
       "cancelReasonCancelled": "Kinansela ang pagsusuring ito.",
       "cancelReasonInterrupted": "Naputol ang pagsusuring ito.",
-      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito."
+      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito.",
+      "selectAttempt": "Pumili ng pagtatangka",
+      "attemptNumber": "Pagtatangka {{number}}"
     },
     "reviewMemory": {
       "title": "Memorya ng pagsusuri",

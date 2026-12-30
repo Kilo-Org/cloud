@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ਪੁੱਲ ਰਿਕੁਐਸਟ ਬਦਲ ਗਈ, ਇਸ ਲਈ ਇਹ ਸਮੀਖਿਆ ਬਦਲ ਦਿੱਤੀ ਗਈ।",
       "cancelReasonCancelled": "ਇਹ ਸਮੀਖਿਆ ਰੱਦ ਕਰ ਦਿੱਤੀ ਗਈ।",
       "cancelReasonInterrupted": "ਇਹ ਸਮੀਖਿਆ ਵਿਚਕਾਰ ਰੁਕ ਗਈ।",
-      "gitlabCredentialRejected": "ਇਸ ਸਮੀਖਿਆ ਦੀ ਤਿਆਰੀ ਕਰਦੇ ਸਮੇਂ GitLab ਨੇ ਜੁੜੀ ਕ੍ਰੈਡੈਂਸ਼ਲ ਨੂੰ ਅਸਵੀਕਾਰ ਕਰ ਦਿੱਤਾ।"
+      "gitlabCredentialRejected": "ਇਸ ਸਮੀਖਿਆ ਦੀ ਤਿਆਰੀ ਕਰਦੇ ਸਮੇਂ GitLab ਨੇ ਜੁੜੀ ਕ੍ਰੈਡੈਂਸ਼ਲ ਨੂੰ ਅਸਵੀਕਾਰ ਕਰ ਦਿੱਤਾ।",
+      "selectAttempt": "ਕੋਸ਼ਿਸ਼ ਚੁਣੋ",
+      "attemptNumber": "ਕੋਸ਼ਿਸ਼ {{number}}"
     },
     "reviewMemory": {
       "title": "ਸਮੀਖਿਆ ਦੀ ਯਾਦਦਾਸ਼ਤ",

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल विनंती बदलल्यामुळे हे पुनरावलोकन त्याच्या जागी बदलण्यात आले.",
       "cancelReasonCancelled": "हे पुनरावलोकन रद्द करण्यात आले.",
       "cancelReasonInterrupted": "हे पुनरावलोकन मध्येच थांबवण्यात आले.",
-      "gitlabCredentialRejected": "हे पुनरावलोकन तयार करताना GitLab ने जोडलेले क्रेडेन्शियल नाकारले."
+      "gitlabCredentialRejected": "हे पुनरावलोकन तयार करताना GitLab ने जोडलेले क्रेडेन्शियल नाकारले.",
+      "selectAttempt": "प्रयत्न निवडा",
+      "attemptNumber": "प्रयत्न {{number}}"
     },
     "reviewMemory": {
       "title": "पुनरावलोकन मेमरी",

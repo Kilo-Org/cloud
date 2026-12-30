@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "pull requestی Bitbucket گۆڕا، بۆیە ئەم پێداچوونەوەیە گۆڕدرا.",
       "cancelReasonCancelled": "ئەم پێداچوونەوەیە هەڵوەشێنرایەوە.",
       "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا.",
-      "gitlabCredentialRejected": "GitLab بڕوانامەی پەیوەستکراوی ڕەتکردەوە لە کاتی ئامادەکردنی ئەم پێداچوونەوەیە."
+      "gitlabCredentialRejected": "GitLab بڕوانامەی پەیوەستکراوی ڕەتکردەوە لە کاتی ئامادەکردنی ئەم پێداچوونەوەیە.",
+      "selectAttempt": "هەوڵ هەڵبژێرە",
+      "attemptNumber": "هەوڵی {{number}}"
     },
     "reviewMemory": {
       "title": "بیرگەی پێداچوونەوە",

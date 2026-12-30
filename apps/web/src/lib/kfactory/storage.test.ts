@@ -80,6 +80,7 @@ import {
   idempotencyRecords,
   instructionVersions,
 } from './schema';
+import { resetKFactoryStorageReadinessForTests } from './runtime';
 import { createKFactoryTask } from './tasks';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION, type KFactoryWorkflowDefinition } from './workflows';
 import {
@@ -93,6 +94,10 @@ jest.mock('./database', () => ({
   ...jest.requireActual('./database'),
   openKFactoryDatabase: jest.fn(),
 }));
+
+beforeEach(() => {
+  resetKFactoryStorageReadinessForTests();
+});
 
 function personalWorkspace(userId: string) {
   return `user:${userId}`;
@@ -929,6 +934,7 @@ describe('KFactory storage with real PostgreSQL', () => {
 
   it('admits only current permitted device-session bearer tokens and revokes immediately', async () => {
     const { store } = memoryStore();
+    const blobCallsBefore = jest.mocked(kfactoryBlobStore).mock.calls.length;
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       FACTORY_DATABASE_URL: databaseName,
@@ -976,6 +982,7 @@ describe('KFactory storage with real PostgreSQL', () => {
         },
         credential: 'bearer',
       });
+      expect(jest.mocked(kfactoryBlobStore).mock.calls.length).toBe(blobCallsBefore + 1);
 
       for (const denied of [legacyToken, unmarkedOwnerToken, delegatedToken]) {
         const admission = await admitKFactoryApiRequest(apiRequest(denied));

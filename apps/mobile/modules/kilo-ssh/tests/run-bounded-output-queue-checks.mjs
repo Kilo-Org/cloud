@@ -1410,6 +1410,25 @@ function deliveredBytes(delivered) {
   assert.equal(resetQueue.completed.length, 1);
 }
 
+// Drain completion still fires when the same drain also delivers a close signal.
+{
+  const { queue, scheduled, completed, closes } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+  });
+  queue.enqueue(bytesOf('first'));
+  queue.enqueueClose(0, null);
+  scheduled.shift()();
+  assert.deepEqual(closes, [[0, null]]);
+  assert.equal(completed.length, 1, 'close with data must still notify drain completion');
+  queue.enqueue(bytesOf('second'));
+  queue.enqueueClose(0, null);
+  scheduled.shift()();
+  assert.equal(closes.length, 2);
+  assert.equal(completed.length, 2, 'duplicate close with data must notify drain completion');
+  assert.equal(scheduled.length, 0);
+}
+
 // Reset during the first segment of a multi-segment drain drops the second segment.
 {
   let resetOnce = false;

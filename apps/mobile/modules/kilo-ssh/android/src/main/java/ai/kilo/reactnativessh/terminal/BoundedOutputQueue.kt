@@ -182,7 +182,8 @@ internal class BoundedOutputQueue(
         val close = finishDrain(token)
         if (close != null) {
           deliverClosed(close.exitStatus, close.error)
-        } else if (deliveredAny) {
+        }
+        if (deliveredAny) {
           notifyDrainComplete()
         }
         return

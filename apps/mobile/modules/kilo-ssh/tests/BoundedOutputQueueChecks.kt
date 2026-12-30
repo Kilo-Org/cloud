@@ -222,23 +222,46 @@ private fun checkDrainCompleteNotifiesOncePerDrain() {
   var completions = 0
   val queue =
     BoundedOutputQueue(
-      maxPendingBytes = 1024,
-      maxDrainBytes = 64,
+      maxPendingBytes = 1024 * 1024,
+      maxDrainBytes = 64 * 1024,
       scheduleDrain = { scheduled.addLast(it) },
       deliverData = { _, _, _ -> deliveries.add(false) },
       deliverClosed = { _, _ -> },
       deliverContinuation = { _, _, _ -> deliveries.add(true) },
       deliverDrainComplete = { completions++ },
     )
-  for (i in 0 until 4) {
-    queue.enqueue(ByteArray(16) { (i + it).toByte() })
+  for (i in 0 until 16) {
+    queue.enqueue(ByteArray(4096) { (i + it).toByte() })
   }
   scheduled.removeFirst().invoke()
-  expect(deliveries.size == 4, "all segments must be delivered in one drain")
+  expect(deliveries.size == 16, "all segments must be delivered in one drain")
   expect(deliveries.first().not(), "first segment must use primary callback")
   expect(deliveries.drop(1).all { it }, "later segments must use continuation callback")
   expect(completions == 1, "segments in one drain must complete once")
   expect(scheduled.isEmpty(), "single drain must not reschedule")
+}
+
+private fun checkDrainCompleteNotifiesAfterCloseWithData() {
+  val scheduled = ArrayDeque<() -> Unit>()
+  var completions = 0
+  val queue =
+    BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ -> },
+      deliverClosed = { _, _ -> },
+      deliverDrainComplete = { completions++ },
+    )
+  queue.enqueue(bytesOf("first"))
+  queue.enqueueClose(0, null)
+  scheduled.removeFirst().invoke()
+  expect(completions == 1, "drain complete must fire when a close is delivered with data")
+  queue.enqueue(bytesOf("second"))
+  queue.enqueueClose(0, null)
+  scheduled.removeFirst().invoke()
+  expect(completions == 2, "drain complete must still fire after a duplicate close")
+  expect(scheduled.isEmpty(), "duplicate close drain must not reschedule")
 }
 
 private fun checkResetDropsSecondSegment() {
@@ -349,6 +372,7 @@ fun main() {
   checkLogicalDrainContinuationUsesSingleBudget()
   checkFragmentedDrainUsesSingleCallback()
   checkDrainCompleteNotifiesOncePerDrain()
+  checkDrainCompleteNotifiesAfterCloseWithData()
   checkResetDropsSecondSegment()
   checkResetDropsClose()
   checkResetGenerationAndReentrancy()

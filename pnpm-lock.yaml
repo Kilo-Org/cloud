@@ -1338,8 +1338,8 @@ importers:
         specifier: 1.1.1
         version: 1.1.1(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       croner:
-        specifier: 10.0.1
-        version: 10.0.1
+        specifier: 11.1.0
+        version: 11.1.0
       csv-parse:
         specifier: 7.0.2
         version: 7.0.2
@@ -14857,6 +14857,10 @@ packages:
 
   croner@10.0.1:
     resolution: {integrity: sha512-ixNtAJndqh173VQ4KodSdJEI6nuioBWI0V1ITNKhZZsO0pEMoDxz539T4FTTbSZ/xIOSuDnzxLVRqBVSvPNE2g==}
+    engines: {node: '>=18.0'}
+
+  croner@11.1.0:
+    resolution: {integrity: sha512-M22AqGQpnUb35pzV2lu0VNH4M0DzUrcqzkI71K8u6OtbVmkIWH4Jkb+2jwqi1kAooaNezm5AbErJizspj6k4qw==}
     engines: {node: '>=18.0'}
 
   cross-spawn@7.1.1:
@@ -33544,6 +33548,8 @@ snapshots:
   create-require@1.1.1: {}
 
   croner@10.0.1: {}
+
+  croner@11.1.0: {}
 
   cross-spawn@7.1.1:
     dependencies:

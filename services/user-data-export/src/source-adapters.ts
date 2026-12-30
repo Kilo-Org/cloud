@@ -658,6 +658,92 @@ const cloudAgentFeedbackQueries = subjectPageQueries({
 });
 
 /**
+ * Cloud Agent workspace folders, exported in both subject variants and scoped by the
+ * single owner column. The owner columns are omitted from the emitted fields.
+ *
+ * The cursor compares and orders on `id::text` so it works whether the warehouse column
+ * is `uuid` or `text`.
+ */
+const CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  name: warehouseText,
+  color: warehouseText,
+  position: warehouseIntegerText,
+  kind: warehouseText,
+  smart_preset: warehouseText,
+  sort_mode: warehouseText,
+  manual_worktree_order: warehouseTextArray,
+  created_at: value => isoTimestamp(value, 'created_at'),
+  updated_at: value => isoTimestamp(value, 'updated_at'),
+};
+
+const CLOUD_AGENT_WORKSPACE_FOLDERS_COLUMNS = [
+  'id',
+  ...Object.keys(CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS),
+];
+
+function cloudAgentWorkspaceFoldersPageQuery(
+  scope: keyof typeof SCOPE_COLUMNS
+): SourceQueryDefinition {
+  const columns = CLOUD_AGENT_WORKSPACE_FOLDERS_COLUMNS.join(', ');
+  return {
+    query: `SELECT ${columns}
+FROM cloud_agent_workspace_folders
+WHERE ${SCOPE_COLUMNS[scope]} = $1
+  AND ($2::text IS NULL OR id::text > $2::text)
+ORDER BY id::text
+LIMIT $3`,
+    scope: ownerScopePredicate(scope),
+    table: 'cloud_agent_workspace_folders',
+    columns: CLOUD_AGENT_WORKSPACE_FOLDERS_COLUMNS,
+  };
+}
+
+const cloudAgentWorkspaceFolderQueries: Record<ExportSubject['type'], SourceQueryDefinition> = {
+  user: cloudAgentWorkspaceFoldersPageQuery('user'),
+  organization: cloudAgentWorkspaceFoldersPageQuery('organization'),
+};
+
+/**
+ * Cloud Agent worktree metadata, exported in both subject variants. The owner columns
+ * and internal deletion/runtime bookkeeping columns are omitted from the emitted fields.
+ * Cursor pagination uses `worktree_id` so a page boundary never splits a workspace.
+ */
+const CLOUD_AGENT_WORKTREES_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  version: warehouseIntegerText,
+  folder_id: warehouseText,
+  parent_worktree_id: warehouseText,
+  base_branch: warehouseText,
+  base_sha: warehouseText,
+  git_url: warehouseText,
+  git_branch: warehouseText,
+  sidebar_position: warehouseText,
+  name: warehouseText,
+  closed_session_ids: warehouseTextArray,
+  tab_order: warehouseTextArray,
+  last_activity_at: value => nullableTimestamp(value, 'last_activity_at'),
+  created_at: value => isoTimestamp(value, 'created_at'),
+  updated_at: value => isoTimestamp(value, 'updated_at'),
+  deletion_started_at: value => nullableTimestamp(value, 'deletion_started_at'),
+  deletion_completed_at: value => nullableTimestamp(value, 'deletion_completed_at'),
+  deleted_session_ids: warehouseTextArray,
+  session_manifest: jsonValue,
+};
+
+const CLOUD_AGENT_WORKTREES_COLUMNS = ['worktree_id', ...Object.keys(CLOUD_AGENT_WORKTREES_FIELDS)];
+
+const cloudAgentWorktreeQueries = compositeTextQueries({
+  table: 'cloud_agent_worktrees',
+  columns: CLOUD_AGENT_WORKTREES_COLUMNS,
+  keyColumns: ['worktree_id'],
+});
+
+/**
  * Free-form feedback submitted directly by a person, including its arbitrary
  * context JSON. User-only: the table has no organization column. See
  * `USER_ONLY_SOURCES`.
@@ -1822,6 +1908,12 @@ const USER_FEEDBACK_PAGE_SIZE = 10;
 const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 
 /**
+ * Worktree rows carry a `session_manifest` array that can grow with the workspace's
+ * session count, so keep the page bounded to protect the Worker memory budget.
+ */
+const CLOUD_AGENT_WORKTREES_PAGE_SIZE = 500;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -2171,6 +2263,20 @@ export const SOURCE_MANIFEST = {
     queries: [
       ['cloudAgentFeedbackUserQuery', cloudAgentFeedbackQueries.user],
       ['cloudAgentFeedbackOrgQuery', cloudAgentFeedbackQueries.organization],
+    ],
+  },
+  cloud_agent_workspace_folders: {
+    warehouseTable: 'cloud_agent_workspace_folders',
+    queries: [
+      ['cloudAgentWorkspaceFolderUserQuery', cloudAgentWorkspaceFolderQueries.user],
+      ['cloudAgentWorkspaceFolderOrgQuery', cloudAgentWorkspaceFolderQueries.organization],
+    ],
+  },
+  cloud_agent_worktrees: {
+    warehouseTable: 'cloud_agent_worktrees',
+    queries: [
+      ['cloudAgentWorktreeUserQuery', cloudAgentWorktreeQueries.user],
+      ['cloudAgentWorktreeOrgQuery', cloudAgentWorktreeQueries.organization],
     ],
   },
   user_feedback: {
@@ -2680,6 +2786,65 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           records: rows.flatMap(row =>
             row.fields.map(({ field, value }) => ({
               source: 'cloud_agent_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('cloud_agent_workspace_folders'),
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(
+          cloudAgentWorkspaceFolderQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(CLOUD_AGENT_WORKSPACE_FOLDERS_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'cloud_agent_workspace_folders',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('cloud_agent_worktrees'),
+      pageSize: CLOUD_AGENT_WORKTREES_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(
+          cloudAgentWorktreeQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.worktree_id, 'worktree_id'),
+            fields: Object.entries(CLOUD_AGENT_WORKTREES_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'cloud_agent_worktrees',
               id: row.id,
               field,
               value,

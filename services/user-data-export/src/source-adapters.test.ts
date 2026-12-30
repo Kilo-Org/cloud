@@ -504,6 +504,8 @@ describe('warehouse availability probe', () => {
       'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'cloud_agent_workspace_folders',
+      'cloud_agent_worktrees',
       'user_feedback',
       'app_reported_messages',
       'system_prompt_prefix',
@@ -581,6 +583,8 @@ describe('source adapters', () => {
       'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'cloud_agent_workspace_folders',
+      'cloud_agent_worktrees',
       'user_feedback',
       'app_reported_messages',
       'system_prompt_prefix',
@@ -1125,6 +1129,197 @@ describe('source adapters', () => {
     expect(warehouseCalls[0]?.text).not.toContain('WHERE kilo_user_id');
     expect(warehouseCalls[0]?.values).toEqual(['org-1', 'feedback-1', 1]);
     expect(page?.nextCursor).toEqual({ key: ['feedback-2'] });
+  });
+
+  it('exports workspace folders for both subjects and omits owners', async () => {
+    const folderId = '00000000-0000-4000-8000-000000000001';
+    const row = {
+      id: folderId,
+      name: 'Synthetic folder canary',
+      color: 'blue',
+      position: 2,
+      kind: 'manual',
+      smart_preset: null,
+      sort_mode: 'manual',
+      manual_worktree_order: ['wt-b', 'wt-a'],
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-02T00:00:00.000Z',
+      kilo_user_id: 'owner-user',
+      organization_id: 'org-1',
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_workspace_folders');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['00000000-0000-4000-8000-000000000000'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]).toEqual({
+      text: expect.stringContaining('FROM cloud_agent_workspace_folders'),
+      values: ['owner-user', '00000000-0000-4000-8000-000000000000', 1],
+    });
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[1]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[1]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 1]);
+
+    for (const page of [userPage, orgPage]) {
+      expect(page?.records).toEqual([
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'name',
+          value: 'Synthetic folder canary',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'color',
+          value: 'blue',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'position',
+          value: '2',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'kind',
+          value: 'manual',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'smart_preset',
+          value: null,
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'sort_mode',
+          value: 'manual',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'manual_worktree_order',
+          value: '["wt-b","wt-a"]',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'created_at',
+          value: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          source: 'cloud_agent_workspace_folders',
+          id: folderId,
+          field: 'updated_at',
+          value: '2026-01-02T00:00:00.000Z',
+        },
+      ]);
+      expect(page?.nextCursor).toEqual({ key: [folderId] });
+      const fields = page?.records.map(record => record.field) ?? [];
+      expect(fields).not.toContain('kilo_user_id');
+      expect(fields).not.toContain('organization_id');
+    }
+  });
+
+  it('exports worktrees for both subjects and omits owners and internal columns', async () => {
+    const row = {
+      worktree_id: 'wt-b',
+      version: 2,
+      folder_id: '00000000-0000-4000-8000-000000000001',
+      parent_worktree_id: 'wt-root',
+      base_branch: 'main',
+      base_sha: 'abc123',
+      git_url: 'https://example.test/repo',
+      git_branch: 'feature/x',
+      sidebar_position: '3',
+      name: 'Synthetic worktree canary',
+      closed_session_ids: ['session-closed'],
+      tab_order: ['session-b', 'session-a'],
+      last_activity_at: '2026-01-03T00:00:00.000Z',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-02T00:00:00.000Z',
+      deletion_started_at: null,
+      deletion_completed_at: null,
+      deleted_session_ids: ['session-deleted'],
+      session_manifest: [{ session_id: 'session-1', order: 1 }],
+      runtime_locations: { internal: 'must not export' },
+      deletion_manifest: { internal: 'must not export' },
+      deletion_sole_root_session_id: 'session-root',
+      kilo_user_id: 'owner-user',
+      organization_id: 'org-1',
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_worktrees');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['wt-a'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(adapter.pageSize).toBe(500);
+    expect(warehouseCalls[0]).toEqual({
+      text: expect.stringContaining('FROM cloud_agent_worktrees'),
+      values: ['owner-user', 'wt-a', 1],
+    });
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('worktree_id');
+    expect(warehouseCalls[0]?.text).not.toContain('runtime_locations');
+    expect(warehouseCalls[0]?.text).not.toContain('deletion_manifest');
+    expect(warehouseCalls[0]?.text).not.toContain('deletion_sole_root_session_id');
+    expect(warehouseCalls[1]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[1]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 1]);
+
+    for (const page of [userPage, orgPage]) {
+      expect(page?.nextCursor).toEqual({ key: ['wt-b'] });
+      const byField = new Map(page?.records.map(record => [record.field, record.value]));
+      expect(byField.get('version')).toBe('2');
+      expect(byField.get('folder_id')).toBe('00000000-0000-4000-8000-000000000001');
+      expect(byField.get('parent_worktree_id')).toBe('wt-root');
+      expect(byField.get('base_branch')).toBe('main');
+      expect(byField.get('base_sha')).toBe('abc123');
+      expect(byField.get('git_url')).toBe('https://example.test/repo');
+      expect(byField.get('git_branch')).toBe('feature/x');
+      expect(byField.get('sidebar_position')).toBe('3');
+      expect(byField.get('name')).toBe('Synthetic worktree canary');
+      expect(byField.get('closed_session_ids')).toBe('["session-closed"]');
+      expect(byField.get('tab_order')).toBe('["session-b","session-a"]');
+      expect(byField.get('last_activity_at')).toBe('2026-01-03T00:00:00.000Z');
+      expect(byField.get('created_at')).toBe('2026-01-01T00:00:00.000Z');
+      expect(byField.get('updated_at')).toBe('2026-01-02T00:00:00.000Z');
+      expect(byField.get('deletion_started_at')).toBeNull();
+      expect(byField.get('deletion_completed_at')).toBeNull();
+      expect(byField.get('deleted_session_ids')).toBe('["session-deleted"]');
+      expect(byField.get('session_manifest')).toBe('[{"session_id":"session-1","order":1}]');
+      for (const omitted of [
+        'kilo_user_id',
+        'organization_id',
+        'runtime_locations',
+        'deletion_manifest',
+        'deletion_sole_root_session_id',
+      ]) {
+        expect(byField.has(omitted)).toBe(false);
+      }
+    }
   });
 
   it('feeds a cli session cursor back as both position bounds', async () => {

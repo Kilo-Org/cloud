@@ -1678,6 +1678,157 @@ describe('api request log export telemetry', () => {
   });
 });
 
+describe('cloud agent workspace export telemetry', () => {
+  it('streams workspace records while keeping canary PII out of logs and spans', async () => {
+    const canaryFolderName = 'CANARY_WORKSPACE_FOLDER_NAME';
+    const canaryWorktreeName = 'CANARY_WORKSPACE_WORKTREE_NAME';
+    const canarySessionId = 'CANARY_WORKSPACE_SESSION_ID';
+    const canaryError = 'CANARY_WORKSPACE_QUERY_ERROR';
+    const canaryMarkers = [canaryFolderName, canaryWorktreeName, canarySessionId];
+
+    const warehouseQuery: ReplicaQuery = async text => {
+      if (text.includes('\nFROM cloud_agent_workspace_folders')) {
+        return [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: canaryFolderName,
+            color: 'default',
+            position: 0,
+            kind: 'manual',
+            smart_preset: null,
+            sort_mode: 'manual',
+            manual_worktree_order: ['wt-canary-1'],
+            created_at: '2026-01-01T00:00:00.000Z',
+            updated_at: '2026-01-02T00:00:00.000Z',
+          },
+        ];
+      }
+      if (text.includes('\nFROM cloud_agent_worktrees')) {
+        return [
+          {
+            worktree_id: 'wt-canary-1',
+            version: 2,
+            folder_id: '00000000-0000-4000-8000-000000000001',
+            parent_worktree_id: null,
+            base_branch: 'main',
+            base_sha: null,
+            git_url: 'https://example.test/repo',
+            git_branch: 'main',
+            sidebar_position: null,
+            name: canaryWorktreeName,
+            closed_session_ids: [],
+            tab_order: [],
+            last_activity_at: null,
+            created_at: '2026-01-01T00:00:00.000Z',
+            updated_at: '2026-01-02T00:00:00.000Z',
+            deletion_started_at: null,
+            deletion_completed_at: null,
+            deleted_session_ids: [],
+            session_manifest: [{ session_id: canarySessionId, title: 'Synthetic session' }],
+          },
+        ];
+      }
+      return [];
+    };
+    const workspaceAdapters = createSourceAdapters({ warehouseQuery }).filter(
+      adapter =>
+        adapter.name === 'cloud_agent_workspace_folders' || adapter.name === 'cloud_agent_worktrees'
+    );
+    expect(workspaceAdapters).toHaveLength(2);
+
+    const orgQueries: string[] = [];
+    const orgAdapters = createSourceAdapters({
+      warehouseQuery: async text => {
+        orgQueries.push(text);
+        return [];
+      },
+    }).filter(
+      adapter =>
+        adapter.name === 'cloud_agent_workspace_folders' || adapter.name === 'cloud_agent_worktrees'
+    );
+    for (const adapter of orgAdapters) {
+      await adapter.readPage?.({
+        subject: { type: 'organization', organizationId: 'org-1' },
+        snapshotAt: '2026-01-01T00:00:00.000000Z',
+        cursor: null,
+        limit: 1,
+      });
+    }
+    expect(orgQueries).toHaveLength(2);
+    for (const text of orgQueries) {
+      expect(text).toContain('WHERE organization_id = $1');
+      expect(text).not.toContain('WHERE kilo_user_id');
+    }
+
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    const spanImplementation = (name: string, callback: (span: unknown) => unknown): unknown =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      });
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(
+      spanImplementation as unknown as typeof tracing.enterSpan
+    );
+
+    const chunks: Uint8Array[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+    const adapters: SourceAdapter[] = [
+      ...workspaceAdapters,
+      {
+        name: 'cloud_agent_workspace_failing_source',
+        readPage: async () => {
+          throw new Error(`query failure carrying ${canaryError}`);
+        },
+      },
+    ];
+
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-workspace',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    for (const marker of canaryMarkers) {
+      expect(exportFile).toContain(marker);
+    }
+    for (const field of ['name', 'manual_worktree_order', 'session_manifest', 'version']) {
+      expect(exportFile).toContain(`"field":"${field}"`);
+    }
+    expect(result.failedSources).toEqual(['cloud_agent_workspace_failing_source']);
+
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of [...canaryMarkers, canaryError]) {
+      expect(telemetry).not.toContain(marker);
+    }
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+});
+
 describe('dispatchReadyNotifications', () => {
   const pending = { pendingNotifications: async () => [{ id: 'export-1' }, { id: 'export-2' }] };
   const sts = (minted: unknown[]) => ({

@@ -184,12 +184,26 @@
  *
  *      One entry, following the same rule as 5, 8, 10, 11 and 12: 14 has shipped, so the
  *      shape change gets its own version rather than extending a released one.
+ *  16  two new dual-scope sources for Cloud Agent workspaces:
+ *        `cloud_agent_workspace_folders`
+ *                                 workspace folder metadata (`name`, `color`,
+ *                                 `position`, `kind`, `smart_preset`, `sort_mode`,
+ *                                 `manual_worktree_order` and timestamps), scoped to the
+ *                                 exporting person or organization
+ *        `cloud_agent_worktrees`  workspace worktree metadata (`version`, folder and
+ *                                 parent links, branch and repository fields, ordering,
+ *                                 activity and deletion timestamps, session id lists and
+ *                                 `session_manifest`), scoped to the exporting person or
+ *                                 organization. Owner columns and internal runtime and
+ *                                 deletion bookkeeping columns are omitted
+ *
+ *      One entry for the two, because they ship in the same change and 15 has shipped.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 15;
+export const EXPORT_FILE_SCHEMA_VERSION = 16;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

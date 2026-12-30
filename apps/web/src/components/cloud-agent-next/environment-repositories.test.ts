@@ -19,15 +19,15 @@ const bitbucket = {
 
 describe('environment repository list', () => {
   it.each([
-    'https://gitlab.com/Group/Tool.git',
-    'https://gitlab.example.com/gitlab/Group/Tool.git',
-  ])('preserves GitLab project case without the instance prefix: %s', cloneUrl => {
+    ['https://gitlab.com/Group/Tool.git', 'Group/Tool'],
+    ['https://gitlab.example.com/gitlab/Group/Tool.git', 'gitlab/Group/Tool'],
+  ])('preserves the GitLab project path from the clone URL: %s', (cloneUrl, projectPath) => {
     const entry = {
       platform: 'gitlab' as const,
       repoFullName: 'group/tool',
       gitlabCloneUrl: cloneUrl,
     };
-    const repository = { platform: 'gitlab', projectPath: 'Group/Tool' };
+    const repository = { platform: 'gitlab', projectPath };
     expect(entryToRepository(entry)).toEqual(repository);
     expect(repositoriesForEnvironment({ repositories: [entry] })).toEqual([repository]);
     expect(
@@ -102,6 +102,13 @@ describe('environment repository list', () => {
         platform: 'gitlab',
         repoFullName: 'sub/project',
         gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+      })
+    ).toEqual({ platform: 'gitlab', projectPath: 'group/sub/project' });
+    expect(
+      entryToRepository({
+        platform: 'gitlab',
+        repoFullName: 'sub/project',
+        gitlabCloneUrl: 'https://gitlab.example.com/group/sub/project.git',
       })
     ).toEqual({ platform: 'gitlab', projectPath: 'group/sub/project' });
     // A stale name with more segments still prefers the clone URL's path.

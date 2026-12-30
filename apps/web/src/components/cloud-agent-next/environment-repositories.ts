@@ -48,37 +48,16 @@ export function gitlabProjectPath(
     return repoFullName;
   }
 
-  const canonicalName = canonicalRepoFullName(repoFullName);
-  const segments = clonePath.split('/');
-  const nameSegments = canonicalName.split('/');
-  const suffix =
-    segments.length >= nameSegments.length ? segments.slice(-nameSegments.length).join('/') : null;
-  const matchesSavedName = suffix !== null && canonicalRepoFullName(suffix) === canonicalName;
   const host = gitlabCloneUrlHost(trimmed);
   if (host !== null && gitlabSaaSInstance(host)) {
     const parsed = parseGitLabCloneUrl(trimmed);
     return parsed.success ? parsed.projectPath : clonePath;
   }
-  // Self-hosted clone URLs may include the instance base path. Strip it only
-  // when the saved name canonically matches the path suffix; otherwise prefer
-  // the clone URL path rather than slicing by a possibly stale name.
-  const basePath =
-    matchesSavedName && segments.length > nameSegments.length
-      ? segments.slice(0, -nameSegments.length).join('/')
-      : '';
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol === 'https:' && url.username === '' && url.password === '') {
-      const instanceUrl = basePath === '' ? url.origin : `${url.origin}/${basePath}`;
-      const parsed = parseGitLabCloneUrl(trimmed, instanceUrl);
-      if (parsed.success) {
-        return parsed.projectPath;
-      }
-    }
-  } catch {
-    // Fall through to the path-based fallback for non-URL clone strings.
-  }
-  return matchesSavedName ? (suffix ?? clonePath) : clonePath;
+  // A self-hosted clone URL may include an instance base path that cannot be
+  // distinguished from a leading namespace without the configured instance
+  // URL. Prefer the full clone URL path so a stale saved name never drops
+  // namespace segments.
+  return clonePath;
 }
 
 /** A stored V2 repository as the create and update inputs take it. */

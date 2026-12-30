@@ -13,11 +13,14 @@ import { nativeAvailabilityFailure, nativeModelFailure } from './native-model-er
 import { cancelNative, openProvider, type Provider } from './native-round-slot';
 import { estimatedTokens, inputTokensOf } from './native-model-usage';
 import {
+  matchingToolRoundInputTokens,
   nativeRequest,
   type NativeRequest,
+  nativeRequestAccounting,
   type NativeToolCall,
   type NativeToolResult,
   resultsOf,
+  withRequestAccounting,
 } from './native-request';
 
 export { IMAGE_NOT_SENT } from './native-request';
@@ -37,12 +40,23 @@ export type NativeAvailability = {
   readonly maxImages?: number;
   /** True when the module runs the harness tool loop. Absent means text only. */
   readonly tools?: boolean;
+  /** True when the module accepts request accounting identity on resumed tool results. */
+  readonly accounting?: boolean;
 };
 
 export type NativeModelEvent =
   | { readonly id: string; readonly kind: 'delta'; readonly text: string }
-  /** The model asked for tools. The generation waits until `resume` answers every call. */
-  | { readonly id: string; readonly kind: 'toolCalls'; readonly calls: readonly NativeToolCall[] }
+  /**
+   * The model asked for tools. The generation waits until `resume` answers every call.
+   * `inputTokens` is present only when the native budget describes this exact request input.
+   */
+  | {
+      readonly id: string;
+      readonly kind: 'toolCalls';
+      readonly calls: readonly NativeToolCall[];
+      readonly inputTokens?: number;
+      readonly inputKey?: string;
+    }
   | {
       readonly id: string;
       readonly kind: 'done';
@@ -134,6 +148,8 @@ function answer(
     // waits for the failed attempt to settle before a fresh one starts.
     let state: 'running' | 'retrying' | 'finishing' | 'waiting' | 'over' = 'running';
     let output = '';
+    let accountingKey: string | undefined = undefined;
+    const currentAccountingKey = (): string => (accountingKey ??= nativeRequestAccounting(native));
     // A resumed generation already ran its tool calls, and a new one cannot continue from them.
     let retries = resumption === undefined ? 1 : 0;
     const fail = (reason: string | undefined) => {
@@ -177,7 +193,7 @@ function answer(
       Queue.endUnsafe(queue);
     };
     // The round ends here; the native generation waits for the next round's results.
-    const pause = async (calls: readonly NativeToolCall[]) => {
+    const pause = async (calls: readonly NativeToolCall[], reportedInputTokens?: number) => {
       state = 'waiting';
       // Published before the stream ends, so the results round finds it.
       provider.loop = {
@@ -198,7 +214,7 @@ function answer(
         }))
       );
       const usage: ModelUsage = {
-        inputTokens: await inputTokensOf(bridge, availability, native),
+        inputTokens: reportedInputTokens ?? (await inputTokensOf(bridge, availability, native)),
         outputTokens: estimatedTokens(output),
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
@@ -240,7 +256,12 @@ function answer(
         output += event.text;
         Queue.offerUnsafe(queue, { kind: 'delta', text: event.text });
       } else if (event.kind === 'toolCalls') {
-        void (offersTools ? pause(event.calls) : refuse(event.calls));
+        const reported = matchingToolRoundInputTokens(
+          event,
+          currentAccountingKey,
+          resumption !== undefined
+        );
+        void (offersTools ? pause(event.calls, reported) : refuse(event.calls));
       } else if (event.kind === 'error') {
         failOrRetry(event.reason);
       } else {
@@ -272,7 +293,11 @@ function answer(
         await cancelNative(bridge, held.id);
       }
       if (resumption !== undefined) {
-        await bridge.resume?.(resumption.id, resumption.results).catch(rejected);
+        const resumedResults =
+          availability.accounting === true
+            ? withRequestAccounting(resumption.results, currentAccountingKey())
+            : resumption.results;
+        await bridge.resume?.(resumption.id, resumedResults).catch(rejected);
         return;
       }
       // Results with no generation waiting for them: the round they answer is gone.

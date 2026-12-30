@@ -1687,6 +1687,47 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Ekki tókst að fjarlægja stjórnaða vefhookið sjálfkrafa; eyddu því í GitLab eða samstilltu vefhookana aftur.",
+      "followUp": "Lagaðu aðgang eða verkefnastillingar í GitLab, veldu þau aftur og vistaðu.",
+      "toast_other": "Kóðarýni er virkjuð; {{count}} geymslur voru gerðar óvirkar. Skoðaðu upplýsingarnar hér fyrir neðan.",
+      "title_other": "Slökkt var á {{count}} geymslum þegar Kóðarýni var virkjuð",
+      "description_one": "Kóðarýni er virkjuð fyrir aðrar geymslur sem þú valdir. Ekki tókst að setja upp geymsluna hér fyrir neðan og hún var fjarlægð úr valinu þínu:",
+      "description_other": "Kóðarýni er virkjuð fyrir aðrar geymslur sem þú valdir. Ekki tókst að setja upp geymslurnar hér fyrir neðan og þær voru fjarlægðar úr valinu þínu:",
+      "toast_one": "Kóðarýni virkjuð; slökkt var á {{count}} geymslu. Skoðaðu upplýsingarnar hér að neðan.",
+      "title_one": "Slökkt var á {{count}} geymslu við virkjun Kóðarýni"
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefið Kilo notar sérstakt reikniafl fyrir yfirferð.",
+      "kiloDefaultDescription": "Sérstakt reikniafl fyrir yfirferð",
+      "rowTitle": "Úthlutun",
+      "rowLabel": "Reikniafl: {{value}}",
+      "savedUnavailable": "Vistuð reikniaflsúthlutun er ekki tiltæk. Veldu sjálfgefna Kilo-úthlutun eða annan valkost.",
+      "loadFailed": "Ekki tókst að sækja valkosti fyrir reikniafl.",
+      "reason": {
+        "kiloHosted": "Stærðir gáma í hýsingu Kilo eru ekki tiltækar fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-úthlutun.",
+        "unsupportedProvider": "Þessi reikniaflsveitandi er ekki tiltækur fyrir kóðarýni. Veldu sjálfgefið Kilo eða studda BYOC-úthlutun.",
+        "disabled": "Val á reikniafli er ekki virkt fyrir þessi samtök.",
+        "notOffered": "Þessi reikniaflsúthlutun er ekki lengur í boði."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valið reikniafl er ekki tiltækt",
+      "fallbackDefaultReason": "Valin úthlutun reikniafls er ekki tiltæk.",
+      "fallbackRunsOnDefault": "Kóðarýni fer fram á sjálfgefnu reikniafli Kilo.",
+      "byocTitle": "Kóðarýni notar reikniafl í þínu skýi",
+      "byocDescription": "Hver kóðarýni keyrir á {{compute}}. Skýjaveitandinn þinn leggur gjald fyrir það reikniafl á reikninginn þinn; Kilo-einingar ná aðeins yfir líkansnotkun.",
+      "errorTitle": "Verð fyrir Cloud Agent er ekki tiltækt",
+      "errorDescription": "Kóðarýni nota Cloud Agents. Ekki tókst að staðfesta gjaldtöku reikniafls fyrir þennan reikning.",
+      "policyTitle": "Reikniafl fyrir kóðarýni",
+      "policyIncluded": "Innifalið",
+      "policyRollout": "Engin gjaldtaka (innleiðing)",
+      "policyUnavailable": "Ekki tiltækt fyrir kóðarýni",
+      "paidTitle": "Kóðarýni nota gjaldskylda Cloud Agents",
+      "paidDescription": "Hver kóðarýni notar reikniafl Cloud Agent, sem er gjaldskyld auðlind.",
+      "paidUsage": "Notkun reikniafls: {{rate}}. Kostnaður vegna reikniafls er gjaldfærður á Kilo-einingarnar þínar, aðskilið frá líkansnotkun.",
+      "priceUnavailable": "Verð ekki tiltækt"
     }
   },
   "securityAgent": {
@@ -5081,7 +5122,8 @@
     "metadataFailureProvider": "villa hjá þjónustuveitanda",
     "metadataFailureTool": "villa í verkfæri",
     "metadataStopped": "Síðasta umferð var stöðvuð",
-    "metadataFailureOther": "ótilgreind villa"
+    "metadataFailureOther": "ótilgreind villa",
+    "capped": "Nýjustu yfirlitin eru sýnd."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ekki tókst að opna þessa leitarniðurstöðu"
@@ -5247,6 +5289,7 @@
     "triggers": {
       "title": "Kveikjur og vefkrókar",
       "subtitle": "Gera keyrslur Cloud Agent sjálfvirkar úr vefkrókarkalli eða á áætlun.",
+      "capped": "Nýjustu kveikjurnar eru sýndar.",
       "new": "Ný kveikja",
       "create": "Búðu til kveikju",
       "emptyTitle": "Engar kveikjur ennþá",
@@ -5327,7 +5370,15 @@
       },
       "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
       "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
-      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur."
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur.",
+      "sandboxHelp": "Sjálfvirkt notar sjálfgefnar stillingar geymslu og stofnunar fyrir Cloud Agent. Val á sandkassa getur haft áhrif á gjöld fyrir reikniafl.",
+      "sandboxLoading": "Hleður sandkassavalkostum...",
+      "sandboxLoadFailed": "Ekki tókst að hlaða sandkassavalkostum. Reyndu aftur til að breyta sandkassanum, eða veldu Sjálfvirkt.",
+      "sandboxUnavailableSaved": "Vistaði sandkassinn er ekki lengur í boði. Hann helst nema þú veljir annan sandkassa eða Sjálfvirkt.",
+      "sandboxUnavailableSelected": "Valdi sandkassinn er ekki tiltækur. Veldu annan sandkassa eða Sjálfvirkt.",
+      "sandboxRetry": "Reyndu aftur að hlaða sandkassavalkostum",
+      "sandboxDedicatedLegacy": "Sérstakur staðall (eldri)",
+      "sandboxUnavailableSuffix": "(ekki tiltækur)"
     }
   },
   "sessionShare": {
@@ -5456,7 +5507,28 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "enableNewModels": "Virkja ný líkön sjálfgefið",
+    "enableNewModelsNote": "Meðlimir geta notað ný líkön um leið og virkur veitandi býður þau upp á.",
+    "disableNewModelsNote": "Ný líkön haldast óvirk þar til stjórnandi virkjar þau í flipanum Líkön. Hvert nýtt líkan er skráð í endurskoðunarskrána.",
+    "newModelsAutoTierRefusal": "Skiptu út hverju Sjálfvirku þrepi samtaka sem er notað sem leið eða varaleið áður en slökkt er á nýjum líkönum sjálfgefið.",
+    "providersFilteredEmpty": "Engir veitendur passa við þessar síur.",
+    "providerFiltersTitle": "Síur veitenda",
+    "providerFiltersOpen": "Síur",
+    "providerFilterNoTraining": "Engin þjálfun",
+    "providerFilterZdr": "Engin varðveisla gagna (ZDR)",
+    "providerFilterReported": "Tilkynnt",
+    "providerFilterNotGuaranteed": "Ekki tryggt",
+    "providerFilterLocation": "Höfuðstöðvar",
+    "providerFilterLocationEmpty": "Engar upplýsingar um höfuðstöðvar eru tiltækar.",
+    "providerFilterChipNoTraining": "Engin þjálfun: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Staðsetning: {{value}}",
+    "providerFilterRemove": "Fjarlægja {{filter}}",
+    "providerMetadataError": "Ekki tókst að hlaða upplýsingum um veitanda.",
+    "providerMetadataErrorDescription": "Reyndu aftur til að sjá stefnuskilmerki og síur fyrir höfuðstöðvar.",
+    "providerBadgeSafetyOnly": "Aðeins öryggi",
+    "providerBadgeByokRequired": "Krefst BYOK"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",
@@ -5489,7 +5561,14 @@
     "billingDateRenewsAt": "Endurnýjast",
     "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
     "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
-    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar.",
+    "cancelDialogTitle": "Hætta við {{plan}}?",
+    "cancelDialogMessage": "{{plan}} áskriftin þín verður virk til og með {{date}}. Þá stöðvast innheimta, Kilo eyðir uppsetta {{provider}}-lyklinum ef þú hefur ekki skipt honum út, og afturkallar skírteinið sem var gefið út fyrir þessa áskrift.",
+    "cancelAtPeriodEnd": "Aflýsa í lok tímabils",
+    "keepSubscription": "Halda áskriftinni",
+    "cancelled": "Áskrift að Kóðunaráætlun verður aflýst í lok tímabils",
+    "detailEmptyTitle": "Áskrift fannst ekki",
+    "detailEmptyDescription": "Þessi áskrift að kóðunaráætlun er ekki lengur tiltæk."
   },
   "ssh": {
     "title": "SSH",

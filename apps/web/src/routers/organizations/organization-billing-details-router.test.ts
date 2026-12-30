@@ -7,7 +7,15 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { organizationBillingDetailsRouter } from './organization-billing-details-router';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ billingDetails: organizationBillingDetailsRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {

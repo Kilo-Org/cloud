@@ -2150,7 +2150,7 @@ To inspect:
 
 ```bash
 pnpm dev          # wrangler dev (port 8814)
-pnpm typecheck    # tsgo --noEmit
+pnpm typecheck    # tsrs --noEmit
 pnpm lint
 pnpm test         # vitest run
 pnpm smoke:scheduler # real SQLite + heterogeneous child-process work; no model endpoint

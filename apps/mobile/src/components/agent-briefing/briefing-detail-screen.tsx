@@ -1,10 +1,11 @@
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
+import { FlashList } from '@shopify/flash-list';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { type TFunction } from 'i18next';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { BriefingScorecard } from './briefing-card';
 import { BriefingMetadataRows } from './briefing-metadata-rows';
@@ -39,7 +40,6 @@ import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { parseParam } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
-import { cn } from '@/lib/utils';
 
 const SOURCE_LABEL_KEYS = {
   activity: 'agentBriefing.sourceActivity',
@@ -152,6 +152,7 @@ export function BriefingDetailScreen() {
     accessDenied: briefingAccessDenied(query.error),
     missing,
   });
+  const hasActivity = report !== undefined && briefingHasActivity(report.scorecard);
 
   return (
     <View className="flex-1 bg-background">
@@ -184,99 +185,104 @@ export function BriefingDetailScreen() {
         />
       )}
       {phase === 'ready' && report && (
-        <ScrollView
-          automaticallyAdjustKeyboardInsets
-          contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-12')}
-        >
-          <Section>
-            <View className="gap-1">
-              <Text variant="heading">
-                {report.context.organizationId === null
-                  ? t('common.personal')
-                  : report.context.name}
-              </Text>
-              <BriefingPeriodLabel report={report} />
-              {offline || query.isError ? (
-                <Text variant="caption">
-                  {t(offline ? 'agentBriefing.offline' : 'agentBriefing.cached')}
-                </Text>
-              ) : null}
-            </View>
-          </Section>
-          <Section>
-            <Card>
-              <BriefingScorecard report={report} />
-            </Card>
-            <Text variant="caption">{t('agentBriefing.snapshotHint')}</Text>
-            {report.truncated ? (
-              <Text variant="caption">{t('agentBriefing.snapshotTruncated')}</Text>
-            ) : null}
-            {!briefingHasActivity(report.scorecard) ? (
-              <Text variant="muted">{t('agentBriefing.quietSnapshot')}</Text>
-            ) : null}
-          </Section>
-          {!briefingHasActivity(report.scorecard) ? null : (
-            <>
-              <BriefingSummary report={report} />
-              <BriefingSessionList report={report} />
-              <Section label={t('agentBriefing.sources')}>
-                {report.sources.map(source => {
-                  // A stored row of a non-activity kind still carries an old
-                  // server-composed English title; the kind label replaces it.
-                  const label =
-                    source.kind === 'activity'
-                      ? (source.title ?? t(SOURCE_LABEL_KEYS.activity))
-                      : t(SOURCE_LABEL_KEYS[source.kind]);
-                  return (
-                    <Pressable
-                      key={source.id}
-                      accessibilityRole="link"
-                      className="active:opacity-70"
-                      onPress={() => {
-                        const href = briefingSourceHref(report, source);
-                        if (href === null) {
-                          void openExternalUrl(source.url, { label });
-                          return;
-                        }
-                        router.push(href);
-                      }}
-                    >
-                      <Card>
-                        <Text>{label}</Text>
-                        <BriefingSourceDetail source={source} t={t} language={locale} />
-                        <Text variant="caption">
-                          {formatBriefingTimestamp(source.occurredAt, locale, report.timezone).text}
-                        </Text>
-                      </Card>
-                    </Pressable>
-                  );
-                })}
+        <FlashList
+          data={hasActivity ? report.sources : []}
+          keyExtractor={source => source.id}
+          ListHeaderComponent={
+            <View className="gap-6 px-4 pt-3 pb-3">
+              <Section>
+                <View className="gap-1">
+                  <Text variant="heading">
+                    {report.context.organizationId === null
+                      ? t('common.personal')
+                      : report.context.name}
+                  </Text>
+                  <BriefingPeriodLabel report={report} />
+                  {offline || query.isError ? (
+                    <Text variant="caption">
+                      {t(offline ? 'agentBriefing.offline' : 'agentBriefing.cached')}
+                    </Text>
+                  ) : null}
+                </View>
               </Section>
-            </>
-          )}
-          {/* The report's actions end its body: inline, never pinned above the
-              content they belong to. */}
-          <Section>
-            <Button
-              variant="outline"
-              disabled={!dismissals.isSuccess}
-              onPress={() => {
-                dismissals.dismiss(report);
-                router.back();
-              }}
-            >
-              <Text>{t('agentBriefing.dismiss')}</Text>
-            </Button>
-            <Button
-              variant="ghost"
-              onPress={() => {
-                router.push(`${BRIEFING_PATH}/settings` as Href);
-              }}
-            >
-              <Text>{t('agentBriefing.settings')}</Text>
-            </Button>
-          </Section>
-        </ScrollView>
+              <Section>
+                <Card>
+                  <BriefingScorecard report={report} />
+                </Card>
+                <Text variant="caption">{t('agentBriefing.snapshotHint')}</Text>
+                {report.truncated ? (
+                  <Text variant="caption">{t('agentBriefing.snapshotTruncated')}</Text>
+                ) : null}
+                {!hasActivity ? (
+                  <Text variant="muted">{t('agentBriefing.quietSnapshot')}</Text>
+                ) : null}
+              </Section>
+              {!hasActivity ? null : (
+                <>
+                  <BriefingSummary report={report} />
+                  <BriefingSessionList report={report} />
+                  <Section label={t('agentBriefing.sources')}>{null}</Section>
+                </>
+              )}
+            </View>
+          }
+          renderItem={({ item: source }) => {
+            // A stored row of a non-activity kind still carries an old
+            // server-composed English title; the kind label replaces it.
+            const label =
+              source.kind === 'activity'
+                ? (source.title ?? t(SOURCE_LABEL_KEYS.activity))
+                : t(SOURCE_LABEL_KEYS[source.kind]);
+            return (
+              <Pressable
+                accessibilityRole="link"
+                className="mx-4 mb-3 active:opacity-70"
+                onPress={() => {
+                  const href = briefingSourceHref(report, source);
+                  if (href === null) {
+                    void openExternalUrl(source.url, { label });
+                    return;
+                  }
+                  router.push(href);
+                }}
+              >
+                <Card>
+                  <Text>{label}</Text>
+                  <BriefingSourceDetail source={source} t={t} language={locale} />
+                  <Text variant="caption">
+                    {formatBriefingTimestamp(source.occurredAt, locale, report.timezone).text}
+                  </Text>
+                </Card>
+              </Pressable>
+            );
+          }}
+          // The report's actions end its body: inline, never pinned above the
+          // content they belong to.
+          ListFooterComponent={
+            <View className="mt-3 px-4 pb-12">
+              <Section>
+                <Button
+                  variant="outline"
+                  disabled={!dismissals.isSuccess}
+                  onPress={() => {
+                    dismissals.dismiss(report);
+                    router.back();
+                  }}
+                >
+                  <Text>{t('agentBriefing.dismiss')}</Text>
+                </Button>
+                <Button
+                  variant="ghost"
+                  onPress={() => {
+                    router.push(`${BRIEFING_PATH}/settings` as Href);
+                  }}
+                >
+                  <Text>{t('agentBriefing.settings')}</Text>
+                </Button>
+              </Section>
+            </View>
+          }
+        />
       )}
     </View>
   );

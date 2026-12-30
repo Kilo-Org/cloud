@@ -1685,14 +1685,70 @@ const personalKiloPassProcedure = baseProcedure.use(({ ctx, next }) => {
   return next();
 });
 
-export async function resolveKiloPassStateForQuery(
-  ctx: Pick<TRPCContext, 'user' | 'preloadedKiloPassState'>
+type KiloPassStateQueryContext = Pick<
+  TRPCContext,
+  'user' | 'preloadedKiloPassState' | 'requestCache'
+>;
+
+type KiloPassStateRead = {
+  userId: string;
+  promise: Promise<KiloPassSubscriptionState | null>;
+};
+
+const inFlightKiloPassState = new WeakMap<
+  object,
+  KiloPassStateRead | Map<string, KiloPassStateRead>
+>();
+
+/**
+ * Coalesces concurrent Kilo Pass state reads within one request so tRPC procedures in the same
+ * batch share a single query. Keys on the request-scoped `requestCache` object, which survives the
+ * per-procedure context copies middleware `next({ ctx })` shallow-merges create. Entries are
+ * removed as soon as the promise settles, so sequential calls always observe fresh database state.
+ */
+export function resolveKiloPassStateForQuery(
+  ctx: KiloPassStateQueryContext
 ): Promise<KiloPassSubscriptionState | null> {
   const preloaded = ctx.preloadedKiloPassState;
   if (preloaded && preloaded.userId === ctx.user.id) {
-    return preloaded.state;
+    return Promise.resolve(preloaded.state);
   }
-  return getKiloPassStateForUser(db, ctx.user.id);
+
+  const userId = ctx.user.id;
+  const cacheKey = ctx.requestCache ?? ctx;
+  const cached = inFlightKiloPassState.get(cacheKey);
+  let existing: KiloPassStateRead | undefined;
+  if (cached instanceof Map) {
+    existing = cached.get(userId);
+  } else if (cached?.userId === userId) {
+    existing = cached;
+  }
+  if (existing) return existing.promise;
+
+  const promise = getKiloPassStateForUser(db, userId);
+  const entry: KiloPassStateRead = { userId, promise };
+  const cleanup = () => {
+    const current = inFlightKiloPassState.get(cacheKey);
+    if (current === entry) {
+      inFlightKiloPassState.delete(cacheKey);
+    } else if (current instanceof Map && current.get(userId) === entry) {
+      current.delete(userId);
+    }
+  };
+  promise.then(cleanup, cleanup);
+
+  if (!cached) {
+    inFlightKiloPassState.set(cacheKey, entry);
+  } else if (cached instanceof Map) {
+    cached.set(userId, entry);
+  } else {
+    const byUserId = new Map<string, KiloPassStateRead>([
+      [cached.userId, cached],
+      [userId, entry],
+    ]);
+    inFlightKiloPassState.set(cacheKey, byUserId);
+  }
+  return promise;
 }
 
 async function getAverageMonthlyUsageLast3MonthsUsd(params: {

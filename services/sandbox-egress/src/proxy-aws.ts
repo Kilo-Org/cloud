@@ -185,6 +185,49 @@ async function ssmErrorCode(response: Response) {
   return body.success ? body.data.__type.split('#').pop() : undefined;
 }
 
+type SsmTarget = { region: string; role: InstanceRole; fetch?: AwsFetch };
+
+async function callSsm(
+  target: SsmTarget,
+  action: string,
+  body: object,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const client = createAwsClient({
+    region: target.region,
+    service: 'ssm',
+    credentials: await target.role.credentials(),
+    fetch: target.fetch,
+    readErrorCode: ssmErrorCode,
+  });
+  const response = await client.request(`https://ssm.${target.region}.amazonaws.com/`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-amz-json-1.1',
+      'x-amz-target': `AmazonSSM.${action}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return JSON.parse(await readAwsResponse(response, 65_536)) as unknown;
+}
+
+async function readSsmParameter(
+  target: SsmTarget,
+  name: string,
+  signal?: AbortSignal
+): Promise<string | undefined> {
+  try {
+    const parsed = z
+      .object({ Parameter: z.object({ Value: z.string() }) })
+      .parse(await callSsm(target, 'GetParameter', { Name: name, WithDecryption: true }, signal));
+    return parsed.Parameter.Value;
+  } catch (error) {
+    if (error instanceof AwsRequestError && error.code === 'ParameterNotFound') return undefined;
+    throw error;
+  }
+}
+
 function invalidCloudFormationError(): never {
   throw new AwsRequestError(422, 'InvalidCloudFormationError');
 }
@@ -220,13 +263,13 @@ export function createProxyAws(input: {
   const secretFlights = new Map<string, SecretFlight>();
   const { region, accountId } = input.identity;
   const bucket = awsBucketSchema.parse(input.bucket);
+  const ssmTarget = { region, role: input.role, fetch: input.fetch };
   const client = async (service: string) =>
     createAwsClient({
       region,
       service,
       credentials: await input.role.credentials(),
       fetch: input.fetch,
-      readErrorCode: service === 'ssm' ? ssmErrorCode : undefined,
     });
   const objectUrl = (kind: 'launch' | 'stopped', grant: AwsStackProxyGrant) =>
     `https://${bucket}.s3.${region}.amazonaws.com/${awsEc2HostObjectKey({
@@ -236,29 +279,17 @@ export function createProxyAws(input: {
       instanceId: grant.instanceId,
       allocationId: grant.allocationId,
     })}`;
-  async function ssm(action: string, body: object, signal?: AbortSignal) {
-    const response = await (
-      await client('ssm')
-    ).request(`https://ssm.${region}.amazonaws.com/`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/x-amz-json-1.1',
-        'x-amz-target': 'AmazonSSM.' + action,
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
-    return JSON.parse(await readAwsResponse(response, 65_536)) as unknown;
-  }
-
   async function fetchSecret(name: string, signal: AbortSignal): Promise<string> {
-    const answer = await ssm('GetParameter', { Name: name, WithDecryption: true }, signal).catch(
-      (error: unknown) => {
-        throw new SecretReadError(
-          !(error instanceof AwsRequestError && FINAL_SECRET_ERRORS.has(error.code))
-        );
-      }
-    );
+    const answer = await callSsm(
+      ssmTarget,
+      'GetParameter',
+      { Name: name, WithDecryption: true },
+      signal
+    ).catch((error: unknown) => {
+      throw new SecretReadError(
+        !(error instanceof AwsRequestError && FINAL_SECRET_ERRORS.has(error.code))
+      );
+    });
     const parsed = z
       .object({ Parameter: z.object({ Value: z.string().min(1).max(8192) }) })
       .safeParse(answer);
@@ -371,21 +402,12 @@ export function createProxyAws(input: {
       return awaitSecretFlight(name, flight, signal);
     },
     async readParameter(name: string): Promise<string | undefined> {
-      try {
-        const parsed = z
-          .object({ Parameter: z.object({ Value: z.string() }) })
-          .parse(await ssm('GetParameter', { Name: name, WithDecryption: true }));
-        return parsed.Parameter.Value;
-      } catch (error) {
-        if (error instanceof AwsRequestError && error.code === 'ParameterNotFound')
-          return undefined;
-        throw error;
-      }
+      return readSsmParameter(ssmTarget, name);
     },
     /** Returns false when another writer created the parameter first. */
     async createParameter(name: string, value: string, keyId: string): Promise<boolean> {
       try {
-        await ssm('PutParameter', {
+        await callSsm(ssmTarget, 'PutParameter', {
           Name: name,
           Value: value,
           Type: 'SecureString',
@@ -456,6 +478,7 @@ export function createProxyControlAws(input: {
   fetch?: AwsFetch;
 }): ProxyControlAws {
   const { region } = input.identity;
+  const ssmTarget = { region, role: input.role, fetch: input.fetch };
   async function ec2Query(
     action: string,
     parameters: Record<string, string>,
@@ -579,32 +602,7 @@ export function createProxyControlAws(input: {
       await response.body?.cancel();
     },
     async readParameter(name, signal) {
-      const client = createAwsClient({
-        region,
-        service: 'ssm',
-        credentials: await input.role.credentials(),
-        fetch: input.fetch,
-        readErrorCode: ssmErrorCode,
-      });
-      try {
-        const response = await client.request(`https://ssm.${region}.amazonaws.com/`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/x-amz-json-1.1',
-            'x-amz-target': 'AmazonSSM.GetParameter',
-          },
-          body: JSON.stringify({ Name: name, WithDecryption: true }),
-          signal,
-        });
-        const parsed = z
-          .object({ Parameter: z.object({ Value: z.string() }) })
-          .parse(JSON.parse(await readAwsResponse(response, 65_536)));
-        return parsed.Parameter.Value;
-      } catch (error) {
-        if (error instanceof AwsRequestError && error.code === 'ParameterNotFound')
-          return undefined;
-        throw error;
-      }
+      return readSsmParameter(ssmTarget, name, signal);
     },
   };
 }

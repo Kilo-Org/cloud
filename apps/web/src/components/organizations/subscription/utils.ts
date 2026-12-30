@@ -27,13 +27,8 @@ export function findPaidSeatItem(
   items: Stripe.SubscriptionItem[],
   paidSeatItemId?: string | null
 ): Stripe.SubscriptionItem | undefined {
-  if (paidSeatItemId) {
-    const bound = items.find(
-      item => item.id === paidSeatItemId && (item.price?.unit_amount ?? 0) > 0
-    );
-    if (bound) return bound;
-  }
-  return items.find(item => (item.price?.unit_amount ?? 0) > 0);
+  if (!paidSeatItemId) return undefined;
+  return items.find(item => item.id === paidSeatItemId && (item.price?.unit_amount ?? 0) > 0);
 }
 
 /**

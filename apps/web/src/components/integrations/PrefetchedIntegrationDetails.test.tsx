@@ -1,5 +1,6 @@
 import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const AUTH_RESPONSE = { user: { id: 'user-1' }, authFailedResponse: null };
@@ -17,7 +18,7 @@ const mockGetGitLabInstallation = jest.fn<(signal?: AbortSignal) => Promise<unkn
 const mockGitHubIntegrationDetails = jest.fn((_props: unknown) => null);
 const mockGitLabIntegrationDetails = jest.fn((_props: unknown) => null);
 
-type QueryInput = { organizationId: string } | undefined;
+type QueryInput = { organizationId?: string; includeRepositoriesPreview?: boolean } | undefined;
 type QueryOptionsInput = { trpc?: { abortOnUnmount?: boolean } } | undefined;
 
 const mockGitHubGetInstallationOptions = jest.fn(
@@ -131,9 +132,10 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockGitHubGetInstallationOptions).toHaveBeenCalledTimes(1);
-    expect(mockGitHubGetInstallationOptions).toHaveBeenCalledWith(undefined, {
-      trpc: { abortOnUnmount: true },
-    });
+    expect(mockGitHubGetInstallationOptions).toHaveBeenCalledWith(
+      { includeRepositoriesPreview: true },
+      { trpc: { abortOnUnmount: true } }
+    );
     expect(mockListOrganizationInstallationsOptions).not.toHaveBeenCalled();
     expect(mockGetGitHubInstallation).toHaveBeenCalledTimes(1);
     expect(hydratedQueryData(node, ['githubApps', 'getInstallation', 'personal'])).toEqual(
@@ -203,7 +205,7 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
 
     expect(mockGitHubGetInstallationOptions).toHaveBeenCalledTimes(1);
     expect(mockGitHubGetInstallationOptions).toHaveBeenCalledWith(
-      { organizationId: ORG_ID },
+      { organizationId: ORG_ID, includeRepositoriesPreview: true },
       { trpc: { abortOnUnmount: true } }
     );
     expect(mockListOrganizationInstallationsOptions).not.toHaveBeenCalled();
@@ -230,6 +232,24 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
     expect(
       collectElements(node).some(element => element.type === mockGitHubIntegrationDetails)
     ).toBe(true);
+  });
+
+  it('does not report expected auth refusals during prefetch', async () => {
+    const PrefetchedGitHubIntegrationDetails = await loadGitHubHelper();
+
+    for (const code of ['UNAUTHORIZED', 'FORBIDDEN'] as const) {
+      mockCreateTRPCContext.mockRejectedValueOnce(new TRPCError({ code }));
+      const node = await PrefetchedGitHubIntegrationDetails({ organizationId: ORG_ID });
+      expect(
+        hydratedQueryData(node, [
+          'githubApps',
+          'listOrganizationInstallations',
+          { organizationId: ORG_ID },
+        ])
+      ).toBeUndefined();
+    }
+
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('aborts the in-flight query and renders without data on timeout', async () => {

@@ -125,10 +125,6 @@ jest.mock('@/hooks/useLocalStorage', () => ({
   useLocalStorage: () => ['flat', jest.fn()],
 }));
 
-jest.mock('@/hooks/useResizableSidebar', () => ({
-  useResizableSidebar: () => ({ width: 448, startDrag: jest.fn() }),
-}));
-
 jest.mock('@/components/ui/button', () => {
   const react = jest.requireActual<typeof React>('react');
   return {
@@ -235,6 +231,7 @@ function installDom() {
   if (!container) throw new Error('linkedom root missing');
   return {
     container,
+    document,
     window,
     cleanup: () => {
       for (const [name, descriptor] of previous) {
@@ -703,6 +700,87 @@ describe('WorktreeChangesButton', () => {
 
     expect(dom.container.querySelector('[data-file-pane-path]')).toBeNull();
     expect(dom.container.textContent).toContain('No changed files.');
+  });
+
+  it('previews sidebar drag width via CSS variable without re-rendering memoized subtrees', async () => {
+    mockReadChanges.mockResolvedValue(
+      savedFiles(['src/a.ts', 'src/b.ts'], 1, new Date().toISOString())
+    );
+    let commits = 0;
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(
+            React.Profiler,
+            { id: 'worktree-changes-view', onRender: () => commits++ },
+            createElement(WorktreeChangesView, {
+              userId,
+              cloudAgentSessionId,
+              open: true,
+            })
+          )
+        )
+      )
+    );
+    await settle();
+
+    const separator = dom.container.querySelector<HTMLElement>('[role="separator"]');
+    const sidebar = separator?.previousElementSibling as HTMLElement;
+    expect(separator?.getAttribute('aria-orientation')).toBe('vertical');
+    expect(separator?.getAttribute('aria-label')).toBe('Resize file list');
+    expect(sidebar.style.getPropertyValue('--worktree-list-width')).toBe('448px');
+
+    const commitsBeforeDrag = commits;
+    const paneRendersBeforeDrag = mockFilePaneRenders.length;
+    const dispatch = (target: EventTarget, type: string, clientX: number) => {
+      const event = new dom.window.Event(type, { bubbles: true });
+      Object.defineProperty(event, 'clientX', { value: clientX });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+    };
+
+    dispatch(separator!, 'mousedown', 200);
+    dispatch(dom.document, 'mousemove', 260);
+    dispatch(dom.document, 'mousemove', 320);
+
+    expect(sidebar.style.getPropertyValue('--worktree-list-width')).toBe('568px');
+    expect(commits).toBe(commitsBeforeDrag);
+    expect(mockFilePaneRenders.length).toBe(paneRendersBeforeDrag);
+
+    dispatch(dom.document, 'mouseup', 320);
+
+    expect(commits).toBeGreaterThan(commitsBeforeDrag);
+    expect(sidebar.style.getPropertyValue('--worktree-list-width')).toBe('568px');
+    expect(mockFilePaneRenders.length).toBe(paneRendersBeforeDrag);
+  });
+
+  it('updates memoized file list when comment counts change', async () => {
+    mockReadChanges.mockResolvedValue(
+      savedFiles(['src/a.ts', 'src/b.ts'], 1, new Date().toISOString())
+    );
+    renderView(true);
+    await settle();
+    expect(dom.container.querySelector('[aria-label="2 comments"]')).toBeNull();
+
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(WorktreeChangesView, {
+            userId,
+            cloudAgentSessionId,
+            open: true,
+            commentCounts: new Map([['src/a.ts', 2]]),
+          })
+        )
+      )
+    );
+
+    expect(dom.container.querySelector('[aria-label="2 comments"]')).not.toBeNull();
   });
 
   it('renders resolved fallbacks without writing the clamped mode back on mount', async () => {

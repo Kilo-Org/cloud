@@ -58,6 +58,12 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
           queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
         }),
         queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+        }),
       ]);
       toast.success('Advanced policies saved');
     },

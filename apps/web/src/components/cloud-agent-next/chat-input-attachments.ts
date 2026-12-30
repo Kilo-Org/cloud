@@ -6,15 +6,37 @@ type SubmissionAttachment = {
   r2Key?: string;
 };
 
+export function isSubmittableAttachment<T extends { status: string; r2Key?: string }>(
+  attachment: T
+): attachment is T & { status: 'complete'; r2Key: string } {
+  return attachment.status === 'complete' && Boolean(attachment.r2Key);
+}
+
 export function acceptedSubmissionAttachmentIdsToRemove(
   submittedAttachments: SubmissionAttachment[],
   accepted: boolean
 ): string[] {
   if (!accepted) return [];
 
-  return submittedAttachments
-    .filter(attachment => attachment.status === 'complete' && Boolean(attachment.r2Key))
-    .map(attachment => attachment.id);
+  return submittedAttachments.filter(isSubmittableAttachment).map(attachment => attachment.id);
+}
+
+export type ParsedSlashCommand = {
+  command: string;
+  args: string;
+};
+
+export function parseSlashCommand(
+  message: string,
+  slashCommands: readonly Pick<SlashCommand, 'trigger'>[]
+): ParsedSlashCommand | null {
+  const slashMatch = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(message.trim());
+  if (!slashMatch) return null;
+
+  const [, command, rawArgs] = slashMatch;
+  if (!slashCommands.some(entry => entry.trigger === command)) return null;
+
+  return { command, args: rawArgs?.trim() ?? '' };
 }
 
 export function getChatInputPresentationCommands(
@@ -49,6 +71,5 @@ export function shouldRejectAttachedSlashCommand(
   if (!hasAttachments) return false;
   if (isWorktreeChatCommand) return true;
 
-  const slashMatch = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(message.trim());
-  return Boolean(slashMatch && slashCommands.some(command => command.trigger === slashMatch[1]));
+  return parseSlashCommand(message, slashCommands) !== null;
 }

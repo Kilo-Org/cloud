@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  watch,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,9 +22,11 @@ import {
   CLOUD_AGENT_DEFAULT_PART_SECONDS,
   CLOUD_AGENT_FULL_PARTS,
   CLOUD_AGENT_FULL_ROWS,
+  CLOUD_AGENT_PACK_TARGET_SECONDS,
   CLOUD_AGENT_PART_SECONDS,
   CLOUD_AGENT_ROW_CAP_SECONDS,
   CLOUD_AGENT_UNIT_PARTS,
+  CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS,
   cloudAgentPartSeconds,
   cloudAgentRowSeconds,
   isValidCloudAgentParts,
@@ -34,48 +37,67 @@ import {
 import { evaluateFilters } from './match-path-filters.mjs';
 
 const fullRows = [
-  'unit-1+unit-7',
-  'unit-2+unit-3+unit-8',
-  'unit-4+unit-6',
+  'unit-1',
+  'unit-2',
+  'unit-3',
+  'unit-4',
   'unit-5',
+  'unit-6',
+  'unit-7',
+  'unit-8',
   'workers-1',
-  'workers-2+workers-44',
+  'workers-2',
   'workers-3',
-  'workers-4+workers-12',
-  'workers-5+workers-9',
+  'workers-4',
+  'workers-5',
   'workers-6',
-  'workers-7+workers-36',
+  'workers-7',
   'workers-8',
-  'workers-10+workers-40',
+  'workers-9',
+  'workers-10',
   'workers-11',
+  'workers-12',
   'workers-13',
-  'workers-14+workers-31',
+  'workers-14',
   'workers-15',
-  'workers-16+workers-43',
+  'workers-16',
   'workers-17',
-  'workers-18+workers-29',
+  'workers-18',
   'workers-19',
   'workers-20',
   'workers-21',
-  'workers-22+workers-34',
-  'workers-23+workers-24',
+  'workers-22',
+  'workers-23',
+  'workers-24',
   'workers-25',
-  'workers-26+workers-48',
+  'workers-26',
   'workers-27',
-  'workers-28+workers-46',
+  'workers-28',
+  'workers-29',
   'workers-30',
+  'workers-31',
   'workers-32',
-  'workers-33+workers-38',
+  'workers-33',
+  'workers-34',
   'workers-35',
+  'workers-36',
   'workers-37',
+  'workers-38',
   'workers-39',
-  'workers-41+workers-42',
+  'workers-40',
+  'workers-41',
+  'workers-42',
+  'workers-43',
+  'workers-44',
   'workers-45',
+  'workers-46',
   'workers-47',
+  'workers-48',
   'wrapper-process',
-  'wrapper-other-1+wrapper-other-3+wrapper-other-5',
-  'wrapper-other-2+wrapper-other-4',
-  'wrapper-other-6+wrapper-other-7+wrapper-other-8',
+  'wrapper-other-1+wrapper-other-8',
+  'wrapper-other-2+wrapper-other-6',
+  'wrapper-other-3+wrapper-other-4',
+  'wrapper-other-5+wrapper-other-7',
   'other',
   'other-pg-1',
   'other-pg-2',
@@ -83,13 +105,16 @@ const fullRows = [
 ];
 const logicalPartsFromRows = rows => rows.flatMap(row => row.split(/[+|]/));
 
+const cloudAgentLanesExpression =
+  "${{ vars.CI_PACK_AGENT_LANES == 'on' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) }}";
+
 function expectedRows(parts) {
   if (parts.length === CLOUD_AGENT_FULL_PARTS.length) return fullRows;
   if (
     parts.length === CLOUD_AGENT_UNIT_PARTS.length &&
     parts.every(part => part.startsWith('unit-'))
   ) {
-    return ['unit-1+unit-7', 'unit-2+unit-3+unit-8', 'unit-4+unit-6', 'unit-5'];
+    return CLOUD_AGENT_UNIT_PARTS.filter(part => parts.includes(part));
   }
   return [...parts];
 }
@@ -454,7 +479,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 46 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 65 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -665,7 +690,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
     if (/^\$\{\{\s*steps\.pr_labels\.outputs\.labels\s*\}\}$/.test(expression)) {
       return JSON.stringify(labels);
     }
-    if (/^\$\{\{\s*vars\.CI_PACK_AGENT_LANES == 'on'\s*\}\}$/.test(expression)) {
+    if (expression === cloudAgentLanesExpression) {
       return 'false';
     }
     throw new Error(`unsupported planner env expression: ${expression}`);
@@ -867,12 +892,7 @@ test('ci:full pull request label selects every Agent part', () => {
     labels: ['ci:full'],
   });
   assert.deepEqual(mergeGroup.parts, [...CLOUD_AGENT_UNIT_PARTS]);
-  assert.deepEqual(mergeGroup.rows, [
-    'unit-1+unit-7',
-    'unit-2+unit-3+unit-8',
-    'unit-4+unit-6',
-    'unit-5',
-  ]);
+  assert.deepEqual(mergeGroup.rows, [...CLOUD_AGENT_UNIT_PARTS]);
 
   const push = selectionFor({
     changedFiles: ['apps/web/src/lib/example.ts'],
@@ -1105,7 +1125,7 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 46);
+  assert.equal(fullRows.length, 65);
   assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 69);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
@@ -1119,7 +1139,7 @@ test('full expansion is unchanged', () => {
   assert.equal(runner.env.CLOUD_AGENT_LANES_ACTIVE, "${{ startsWith(runner.name, 'kwf-spot-') }}");
   const plannerStep = workflow.jobs.changes.steps.find(step => step.id === 'cloud_agent');
   assert.ok(plannerStep, 'planner step exists');
-  assert.equal(plannerStep.env.CLOUD_AGENT_LANES, "${{ vars.CI_PACK_AGENT_LANES == 'on' }}");
+  assert.equal(plannerStep.env.CLOUD_AGENT_LANES, cloudAgentLanesExpression);
   assert.equal(
     runner.env.TARGETED_FILES,
     '${{ needs.changes.outputs.cloud_agent_next_targeted_files }}'
@@ -1165,6 +1185,10 @@ test('full expansion is unchanged', () => {
 test('planner row validator rejects non-arrays, malformed rows, and duplicate logical parts', () => {
   assert.equal(isValidCloudAgentRows([]), true);
   assert.equal(isValidCloudAgentRows(['workers-2+workers-44', 'unit-1']), true);
+  assert.equal(
+    isValidCloudAgentRows(['workers-47|workers-42', 'workers-2+workers-44|workers-21']),
+    true
+  );
   assert.equal(isValidCloudAgentRows(['unit-2+unit-3+unit-8', 'other-pg-3', 'other']), true);
   for (const input of [
     '',
@@ -1191,6 +1215,11 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     ['workers-2+workers-44', 'workers-2'],
     ['workers-2+workers-44', 'workers-44'],
     ['workers-2+workers-44', 'workers-44+workers-48'],
+    ['workers-47|workers-42', 'workers-47'],
+    ['workers-47|workers-42', 'workers-42'],
+    ['workers-47|workers-42', 'workers-42|workers-21'],
+    ['workers-2+workers-44|workers-47', 'workers-44'],
+    ['workers-2+workers-44|workers-47', 'workers-47'],
   ]) {
     assert.equal(
       isValidCloudAgentRows(input),
@@ -1217,7 +1246,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 46 physical rows for 69 logical obligations', () => {
+test('cloud-agent-next full plan exposes 65 physical rows for 69 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1226,8 +1255,8 @@ test('cloud-agent-next full plan exposes 46 physical rows for 69 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 46);
-  assert.deepEqual(new Set(plan.rows).size, 46);
+  assert.equal(plan.rows.length, 65);
+  assert.deepEqual(new Set(plan.rows).size, 65);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
   assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 69);
 });
@@ -1243,7 +1272,10 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
       ['workers-4', 'workers-1', 'workers-3'],
       ['workers-1', 'workers-3', 'workers-4'],
     ],
-    [['unit-1', 'unit-2', 'unit-5'], ['unit-1+unit-2+unit-5']],
+    [
+      ['unit-1', 'unit-2', 'unit-5'],
+      ['unit-1', 'unit-2', 'unit-5'],
+    ],
     [
       ['unit-targeted', 'wrapper-targeted'],
       ['unit-targeted', 'wrapper-targeted'],
@@ -1275,7 +1307,128 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
   }
 });
 
-test('full planner CLI emits 46 physical rows covering 69 logical obligations', () => {
+test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects laned rows only for pull_request and merge_group', () => {
+  const parseOutputs = stdout =>
+    Object.fromEntries(
+      stdout
+        .trim()
+        .split('\n')
+        .map(line => {
+          const index = line.indexOf('=');
+          return [line.slice(0, index), line.slice(index + 1)];
+        })
+    );
+  const run = (args, overrides = {}) =>
+    spawnSync(process.execPath, [plannerScript, ...args], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv(overrides),
+    });
+
+  const absent = run([], {
+    CLOUD_AGENT_LANES: undefined,
+    CLOUD_AGENT_OWN: 'true',
+  });
+  assert.equal(absent.status, 0, absent.stderr);
+  const absentRows = JSON.parse(parseOutputs(absent.stdout).rows);
+  assert.deepEqual(absentRows, fullRows);
+  assert.ok(absentRows.every(row => !row.includes('|')));
+
+  for (const args of [[], ['--full']]) {
+    for (const value of ['', 'TRUE', 'FALSE', 'yes', 'on', '1', '0', ' true ', 'false ']) {
+      const result = run(args, {
+        CLOUD_AGENT_LANES: value,
+        CLOUD_AGENT_OWN: 'true',
+      });
+      const label = JSON.stringify({ args, value });
+      assert.notEqual(result.status, 0, label);
+      assert.match(result.stderr, /CLOUD_AGENT_LANES/, label);
+    }
+  }
+
+  const falseResult = run([], {
+    CLOUD_AGENT_LANES: 'false',
+    CLOUD_AGENT_OWN: 'true',
+  });
+  assert.equal(falseResult.status, 0, falseResult.stderr);
+  const falseRows = JSON.parse(parseOutputs(falseResult.stdout).rows);
+  assert.deepEqual(falseRows, fullRows);
+  assert.ok(falseRows.every(row => !row.includes('|')));
+
+  for (const scenario of [
+    {
+      label: 'pull_request',
+      overrides: {
+        GITHUB_EVENT_NAME: 'pull_request',
+        CLOUD_AGENT_OWN: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+    {
+      label: 'merge_group',
+      overrides: {
+        GITHUB_EVENT_NAME: 'merge_group',
+        CLOUD_AGENT_NEXT_CHANGED: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+  ]) {
+    const result = run([], scenario.overrides);
+    assert.equal(result.status, 0, `${scenario.label}: ${result.stderr}`);
+    const outputs = parseOutputs(result.stdout);
+    const parts = JSON.parse(outputs.parts);
+    const rows = JSON.parse(outputs.rows);
+    assert.deepEqual(parts, [...CLOUD_AGENT_FULL_PARTS], scenario.label);
+    assert.equal(isValidCloudAgentRows(rows), true, scenario.label);
+    assert.deepEqual(
+      rows,
+      packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true }),
+      scenario.label
+    );
+    assert.ok(
+      rows.some(row => row.includes('|')),
+      scenario.label
+    );
+    assert.ok(rows.length < fullRows.length, scenario.label);
+    assert.deepEqual(
+      [...logicalPartsFromRows(rows)].sort(),
+      [...CLOUD_AGENT_FULL_PARTS].sort(),
+      scenario.label
+    );
+  }
+
+  for (const scenario of [
+    {
+      label: 'push',
+      args: [],
+      overrides: {
+        GITHUB_EVENT_NAME: 'push',
+        CLOUD_AGENT_NEXT_CHANGED: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+    {
+      label: 'full',
+      args: ['--full'],
+      overrides: {
+        GITHUB_EVENT_NAME: 'pull_request',
+        CLOUD_AGENT_OWN: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+  ]) {
+    const result = run(scenario.args, scenario.overrides);
+    assert.equal(result.status, 0, `${scenario.label}: ${result.stderr}`);
+    const rows = JSON.parse(parseOutputs(result.stdout).rows);
+    assert.deepEqual(rows, fullRows, scenario.label);
+    assert.ok(
+      rows.every(row => !row.includes('|')),
+      scenario.label
+    );
+  }
+});
+
+test('full planner CLI emits 65 physical rows covering 69 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1297,9 +1450,9 @@ test('full planner CLI emits 46 physical rows covering 69 logical obligations', 
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
   assert.equal(parts.length, 69);
-  assert.equal(rows.length, 46);
+  assert.equal(rows.length, 65);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 46);
+  assert.equal(new Set(rows).size, 65);
   const logical = logicalPartsFromRows(rows);
   assert.equal(logical.length, 69);
   assert.equal(new Set(logical).size, 69);
@@ -1337,28 +1490,60 @@ test('duration packing covers each part once within the cap and its family', () 
     assert.ok(rows.length <= parts.length, 'packing never exceeds single rows');
     assert.equal(isValidCloudAgentRows(rows), true);
     for (const row of rows) {
-      const members = row.split('+');
+      const members = row.split(/[+|]/);
       if (members.length > 1) {
-        assert.ok(
-          cloudAgentRowSeconds(row) <= CLOUD_AGENT_ROW_CAP_SECONDS,
-          `${row} stays within the cap`
-        );
         const families = new Set(
           members.map(part => /^(unit|workers|wrapper-other)-\d+$/.exec(part)?.[1])
         );
         assert.equal(families.size, 1, `${row} stays inside one family`);
         assert.ok(!families.has(undefined), `${row} members are numeric shards`);
+        const target = families.has('wrapper-other')
+          ? CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS
+          : CLOUD_AGENT_PACK_TARGET_SECONDS;
+        assert.ok(
+          cloudAgentRowSeconds(row) <= target,
+          `${row} stays within its family pairing target`
+        );
       }
     }
   }
 
   assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
-  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 75);
+  // The pairing target bounds multi-part rows; the longest single part
+  // (workers-47, 66s) runs alone and sets the full-plan ceiling.
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 66);
+  assert.ok(
+    fullRows.every(row => {
+      const members = row.split('+');
+      if (members.length === 1) return true;
+      const target = row.startsWith('wrapper-other-')
+        ? CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS
+        : CLOUD_AGENT_PACK_TARGET_SECONDS;
+      return cloudAgentRowSeconds(row) <= target;
+    }),
+    'every multi-part row stays within its family pairing target'
+  );
   assert.ok(
     fullRows.every(row => !row.startsWith('other-pg-') || !row.includes('+')),
     'the Postgres parts keep their own service rows'
   );
   assert.equal(cloudAgentRowSeconds('workers-1+workers-2'), Number.POSITIVE_INFINITY);
+});
+
+test('wrapper-other packs into four rows under its 50s target', () => {
+  assert.equal(CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS, 50);
+  assert.equal(CLOUD_AGENT_PACK_TARGET_SECONDS, 22);
+  const wrapperParts = CLOUD_AGENT_FULL_PARTS.filter(part => part.startsWith('wrapper-other-'));
+  const rows = packCloudAgentParts(wrapperParts);
+  assert.ok(rows.length <= 4, `wrapper-other rows ${rows.length} <= 4`);
+  assert.equal(rows.length, 4);
+  for (const row of rows) {
+    assert.ok(
+      cloudAgentRowSeconds(row) <= CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS,
+      `${row} stays at or under the wrapper-other target`
+    );
+  }
+  assert.deepEqual([...logicalPartsFromRows(rows)].sort(), [...wrapperParts].sort());
 });
 
 test('laned packing partitions worker shards into two capped lanes', () => {
@@ -1376,9 +1561,14 @@ test('laned packing partitions worker shards into two capped lanes', () => {
     `laned rows ${rows.length} < sequential ${fullRows.length}`
   );
   for (const row of rows) {
+    const lanes = row.split('|');
+    const capped = lanes.filter(lane => lane.split('+').length > 1);
+    const target = row.startsWith('wrapper-other-')
+      ? CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS
+      : CLOUD_AGENT_PACK_TARGET_SECONDS;
     assert.ok(
-      cloudAgentRowSeconds(row) <= CLOUD_AGENT_ROW_CAP_SECONDS,
-      `${row} longest lane within cap`
+      capped.length === 0 || cloudAgentRowSeconds(row) <= target,
+      `${row} longest multi-part lane within its family pairing target`
     );
     if (row.includes('|'))
       assert.ok(
@@ -1537,6 +1727,247 @@ test('a lane that exits 0 without a result line fails the job', async t => {
   assert.match(result.stderr, /missing terminal results/);
 });
 
+function multiPartLanedRunnerFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-multipart-laned-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/bin/sh',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
+      'echo $$ > "$STUB_DIR/pid-$shard"',
+      'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
+      'case "$shard" in 2) other=12 ;; 12) other=2 ;; *) other="" ;; esac',
+      'if [ -n "$other" ]; then n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; fi',
+      'sleep "${STUB_SLEEP:-0.2}"',
+      'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
+      '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  const summary = join(dir, 'summary.md');
+  const row = 'workers-2+workers-44|workers-12+workers-42';
+  const env = extra => ({
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    ROW: row,
+    CLOUD_AGENT_LANES_ACTIVE: 'true',
+    RUNNER_TEMP: dir,
+    GITHUB_STEP_SUMMARY: summary,
+    STUB_DIR: dir,
+    ...extra,
+  });
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const log = shard => {
+    const lines = readFileSync(join(dir, `log-${shard}`), 'utf8')
+      .trim()
+      .split('\n');
+    const start = lines.find(line => line.startsWith('start '));
+    const end = lines.find(line => line.startsWith('end '));
+    assert.ok(start && end, `shard ${shard} must log start and end`);
+    return {
+      start: Number(/^start (\d+)/.exec(start)[1]),
+      end: Number(/^end (\d+)/.exec(end)[1]),
+      suffix: /suffix=(\S*)/.exec(start)[1],
+      tmpdir: /tmpdir=(\S*)/.exec(start)[1],
+    };
+  };
+  const summaryResultLines = () =>
+    readFileSync(summary, 'utf8')
+      .split('\n')
+      .filter(line => line.startsWith('| cloud-agent-next '));
+  return { dir, summary, row, env, script, repoRoot, log, summaryResultLines };
+}
+
+test('laned runner runs multi-part lanes concurrently and sequentially', async t => {
+  const f = multiPartLanedRunnerFixture(t);
+  assert.equal(isValidCloudAgentRows([f.row]), true);
+  assert.equal(cloudAgentRowSeconds(f.row), CLOUD_AGENT_ROW_CAP_SECONDS);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({}),
+    timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const shard2 = f.log(2);
+  const shard44 = f.log(44);
+  const shard12 = f.log(12);
+  const shard42 = f.log(42);
+  assert.ok(
+    shard2.start < shard12.end && shard12.start < shard2.end,
+    'the two lanes overlapped in time'
+  );
+  assert.ok(shard2.end <= shard44.start, 'lane 0 parts ran sequentially');
+  assert.ok(shard12.end <= shard42.start, 'lane 1 parts ran sequentially');
+  assert.equal(shard2.suffix, shard44.suffix, 'lane 0 shares one vite cache suffix');
+  assert.equal(shard12.suffix, shard42.suffix, 'lane 1 shares one vite cache suffix');
+  assert.notEqual(shard2.suffix, shard12.suffix, 'the two lanes have distinct vite cache suffixes');
+  assert.equal(shard2.tmpdir, shard44.tmpdir, 'lane 0 shares one scratch dir');
+  assert.equal(shard12.tmpdir, shard42.tmpdir, 'lane 1 shares one scratch dir');
+  assert.notEqual(shard2.tmpdir, shard12.tmpdir, 'the two lanes have distinct scratch dirs');
+  const resultLines = f.summaryResultLines();
+  assert.equal(resultLines.length, 4);
+  const escapedRow = f.row.replace('|', '\\|');
+  for (const part of ['workers-2', 'workers-44', 'workers-12', 'workers-42']) {
+    const matches = resultLines.filter(line => line.includes(`| \`${part}\` |`));
+    assert.equal(matches.length, 1, part);
+    assert.ok(matches[0].startsWith(`| cloud-agent-next (${escapedRow}) |`), part);
+    assert.ok(matches[0].endsWith(`| \`${part}\` | passed |`), part);
+  }
+  assert.doesNotMatch(result.stderr, /missing terminal results/);
+});
+
+function sequentialRunnerFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-sequential-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/bin/sh',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
+      'echo "start $(date +%s%N) suffix=${CLOUD_AGENT_VITE_CACHE_SUFFIX}" >> "$STUB_DIR/log-$shard"',
+      'sleep "${STUB_SLEEP:-0.1}"',
+      'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const env = extra => {
+    const value = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: dir,
+    };
+    delete value.CLOUD_AGENT_LANES_ACTIVE;
+    delete value.CLOUD_AGENT_VITE_CACHE_SUFFIX;
+    delete value.CLOUD_AGENT_ROW_DISPLAY;
+    return { ...value, ...extra };
+  };
+  const log = (stubDir, shard) => {
+    const lines = readFileSync(join(stubDir, `log-${shard}`), 'utf8')
+      .trim()
+      .split('\n');
+    const start = lines.find(line => line.startsWith('start '));
+    const end = lines.find(line => line.startsWith('end '));
+    assert.ok(start && end, `shard ${shard} must log start and end`);
+    return {
+      start: BigInt(/^start (\d+)/.exec(start)[1]),
+      end: BigInt(/^end (\d+)/.exec(end)[1]),
+      suffix: /suffix=(\S*)/.exec(start)[1],
+    };
+  };
+  return { dir, script, repoRoot, env, log };
+}
+
+test('laned rows run sequentially when lanes are inactive', async t => {
+  const f = sequentialRunnerFixture(t);
+  const cases = [
+    {
+      row: 'workers-1|workers-2',
+      lanes: undefined,
+      shards: ['1', '2'],
+    },
+    {
+      row: 'workers-2+workers-44|workers-12+workers-42',
+      lanes: 'false',
+      shards: ['2', '44', '12', '42'],
+    },
+  ];
+  for (const [index, testCase] of cases.entries()) {
+    const stubDir = join(f.dir, `stub-${index}`);
+    mkdirSync(stubDir, { recursive: true });
+    const summaryPath = join(f.dir, `summary-${index}.md`);
+    const env = f.env({
+      ROW: testCase.row,
+      STUB_DIR: stubDir,
+      GITHUB_STEP_SUMMARY: summaryPath,
+      ...(testCase.lanes === undefined ? {} : { CLOUD_AGENT_LANES_ACTIVE: testCase.lanes }),
+    });
+    const result = spawnSync('bash', [f.script], {
+      cwd: f.repoRoot,
+      encoding: 'utf8',
+      env,
+      timeout: 15000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const logs = testCase.shards.map(shard => f.log(stubDir, shard));
+    assert.deepEqual(
+      logs
+        .map((entry, index) => ({ entry, shard: testCase.shards[index] }))
+        .sort((a, b) =>
+          a.entry.start < b.entry.start ? -1 : a.entry.start > b.entry.start ? 1 : 0
+        )
+        .map(({ shard }) => shard),
+      testCase.shards,
+      `${testCase.row} must run logical parts in declared order`
+    );
+    for (let i = 0; i + 1 < logs.length; i += 1) {
+      assert.ok(
+        logs[i].end <= logs[i + 1].start,
+        `${testCase.row} parts ${testCase.shards[i]} and ${testCase.shards[i + 1]} overlapped`
+      );
+    }
+    for (const [partIndex, shard] of testCase.shards.entries()) {
+      assert.equal(logs[partIndex].suffix, '', `${testCase.row} must not set a lane cache suffix`);
+    }
+    assert.deepEqual(
+      readdirSync(f.dir).filter(name => /^cloud-agent-lane-.*\.summary$/.test(name)),
+      [],
+      'sequential execution must not create lane summary files'
+    );
+    const escapedRow = testCase.row.replaceAll('|', '\\|');
+    assert.deepEqual(readFileSync(summaryPath, 'utf8').trimEnd().split('\n'), [
+      '| Physical job | Logical part | Result |',
+      '| --- | --- | --- |',
+      ...testCase.shards.map(
+        shard => `| cloud-agent-next (${escapedRow}) | \`workers-${shard}\` | passed |`
+      ),
+    ]);
+  }
+});
+
+test('a failing first part in a multi-part lane still runs the remaining parts', async t => {
+  const f = multiPartLanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ STUB_FAIL_SHARD: '2', STUB_SLEEP: '0.1' }),
+    timeout: 15000,
+  });
+  assert.notEqual(result.status, 0);
+  const shard2 = f.log(2);
+  const shard44 = f.log(44);
+  const shard12 = f.log(12);
+  const shard42 = f.log(42);
+  assert.ok(shard2.end <= shard44.start, 'lane 0 continued to its second part sequentially');
+  assert.ok(shard12.end <= shard42.start, 'lane 1 ran its parts sequentially');
+  const resultLines = f.summaryResultLines();
+  assert.equal(resultLines.length, 4);
+  const expected = {
+    'workers-2': 'failed (exit 3)',
+    'workers-44': 'passed',
+    'workers-12': 'passed',
+    'workers-42': 'passed',
+  };
+  for (const [part, status] of Object.entries(expected)) {
+    const matches = resultLines.filter(line => line.includes(`| \`${part}\` |`));
+    assert.equal(matches.length, 1, part);
+    assert.ok(matches[0].endsWith(`| \`${part}\` | ${status} |`), part);
+  }
+  assert.doesNotMatch(result.stderr, /missing terminal results/);
+});
+
 test('laned rows sort by their lowest canonical part', () => {
   const rows = packCloudAgentParts(
     ['workers-47', 'workers-21', 'workers-25', 'workers-32', 'workers-1'],
@@ -1609,6 +2040,153 @@ test('laned runner terminates both process groups on cancellation', async t => {
   assert.match(summary, /`workers-2` \| cancelled \(SIGTERM\)/);
 });
 
+test('partial lane completion keeps one result row per logical part on cancellation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-partial-lane-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/bin/sh',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
+      'echo $$ > "$STUB_DIR/pid-$shard"',
+      'echo "start $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
+      'if [ "$shard" = "1" ]; then echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"; exit 0; fi',
+      'sleep 30',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  let stubPid;
+  let child;
+  t.after(() => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    let pid = stubPid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      try {
+        pid = Number(readFileSync(join(dir, 'pid-2'), 'utf8').trim());
+      } catch {
+        /* not started */
+      }
+    }
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const summary = join(dir, 'summary.md');
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    ROW: 'workers-1|workers-2',
+    CLOUD_AGENT_LANES_ACTIVE: 'true',
+    RUNNER_TEMP: dir,
+    GITHUB_STEP_SUMMARY: summary,
+    STUB_DIR: dir,
+  };
+  delete env.CLOUD_AGENT_ROW_DISPLAY;
+  delete env.CLOUD_AGENT_VITE_CACHE_SUFFIX;
+  child = spawn('bash', [script], {
+    cwd: repoRoot,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  child.stdout.resume();
+  const exited = new Promise(resolve => child.on('close', resolve));
+  await new Promise((resolve, reject) => {
+    let watcher;
+    let done = false;
+    const finish = (error, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      watcher?.close();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const check = () => {
+      if (done) return;
+      try {
+        const laneSummaries = readdirSync(dir).filter(name =>
+          /^cloud-agent-lane-\d+-0\.summary$/.test(name)
+        );
+        if (laneSummaries.length !== 1) return;
+        if (readFileSync(join(dir, laneSummaries[0]), 'utf8').includes('`workers-1` | passed'))
+          finish();
+      } catch (error) {
+        if (error?.code === 'ENOENT') return;
+        finish(error);
+      }
+    };
+    const timer = setTimeout(
+      () => finish(new Error('lane 0 never recorded its passed result')),
+      15000
+    );
+    watcher = watch(dir, check);
+    exited.then(code =>
+      finish(new Error(`runner exited ${code} before lane 0 recorded its result`))
+    );
+    check();
+  });
+  stubPid = await waitForStubPid(dir, 2);
+  child.kill('SIGTERM');
+  let timer;
+  const code = await Promise.race([
+    exited,
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), 15000);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (code !== 143) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* already gone */
+    }
+  }
+  assert.equal(code, 143, stderr);
+  assert.throws(() => process.kill(stubPid, 0), /ESRCH/, `lane 2 stub ${stubPid} is gone`);
+  const summaryLines = readFileSync(summary, 'utf8').trimEnd().split('\n');
+  assert.equal(
+    summaryLines.filter(line => line === '| Physical job | Logical part | Result |').length,
+    1,
+    'summary header must be emitted once'
+  );
+  const resultLines = summaryLines.filter(line => line.startsWith('| cloud-agent-next '));
+  assert.equal(resultLines.length, 2);
+  assert.deepEqual(resultLines, [
+    '| cloud-agent-next (workers-1\\|workers-2) | `workers-1` | passed |',
+    '| cloud-agent-next (workers-1\\|workers-2) | `workers-2` | cancelled (SIGTERM) |',
+  ]);
+  assert.ok(
+    !resultLines.some(line => line.includes('`workers-1` | cancelled')),
+    'completed lane must not get a duplicate cancelled row'
+  );
+});
+
 test('a second signal during cancellation still merges lane summaries', async t => {
   const f = lanedRunnerFixture(t);
   const child = spawn('bash', [f.script], {
@@ -1669,4 +2247,66 @@ test('lanes apply only to pull requests and merge groups, never to full mode', (
     const plan = planCloudAgentParts(args);
     assert.deepEqual(plan.rows, fullRows, JSON.stringify(args));
   }
+});
+
+test('targeted selections honor lanes only on pull requests and merge groups', () => {
+  const targetedParts = ['workers-21', 'workers-47'];
+  const targetedFiles = ['services/cloud-agent-next/src/example.test.ts'];
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const laned = planCloudAgentParts({
+      eventName,
+      own: true,
+      targetedParts,
+      targetedFiles,
+      laned: true,
+    });
+    assert.deepEqual(laned.rows, ['workers-47|workers-21'], eventName);
+    assert.deepEqual(laned.parts, targetedParts, eventName);
+    assert.deepEqual(laned.targetedFiles, targetedFiles, eventName);
+    assert.equal(laned.targetedFromTestOnly, false, eventName);
+
+    const sequential = planCloudAgentParts({
+      eventName,
+      own: true,
+      targetedParts,
+      targetedFiles,
+      laned: false,
+    });
+    assert.deepEqual(sequential.rows, ['workers-21', 'workers-47'], eventName);
+    assert.deepEqual(sequential.parts, targetedParts, eventName);
+    assert.deepEqual(sequential.targetedFiles, targetedFiles, eventName);
+    assert.equal(sequential.targetedFromTestOnly, false, eventName);
+  }
+
+  const push = planCloudAgentParts({
+    eventName: 'push',
+    targetedParts,
+    targetedFiles,
+    laned: true,
+  });
+  assert.deepEqual(push.rows, ['workers-21', 'workers-47']);
+  assert.deepEqual(push.parts, targetedParts);
+  assert.deepEqual(push.targetedFiles, targetedFiles);
+  assert.equal(push.targetedFromTestOnly, false);
+
+  const lanedFullRows = packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true });
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const fallback = planCloudAgentParts({
+      eventName,
+      own: true,
+      targetedParts: ['not-a-part'],
+      laned: true,
+    });
+    assert.deepEqual(fallback.rows, lanedFullRows, eventName);
+    assert.deepEqual(fallback.parts, [...CLOUD_AGENT_FULL_PARTS], eventName);
+    assert.equal(fallback.targetedFromTestOnly, false, eventName);
+  }
+  const pushFallback = planCloudAgentParts({
+    eventName: 'push',
+    targetedParts: ['not-a-part'],
+    laned: true,
+  });
+  assert.deepEqual(pushFallback.rows, fullRows);
+  assert.deepEqual(pushFallback.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.equal(pushFallback.targetedFromTestOnly, false);
 });

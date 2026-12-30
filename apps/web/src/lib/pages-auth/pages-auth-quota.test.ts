@@ -3,10 +3,12 @@ import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  loadPagesAuthQuotaSignals,
+  loadHasActiveKiloPass,
+  paidOrganizationIdsFromProfileRows,
   PAGES_KILO_PASS_PAGE_LIMIT,
   PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT,
   resolvePagesAuthPageLimit,
+  type ProfileOrganizationEntitlementRow,
 } from './pages-auth-quota';
 
 jest.mock('@kilocode/web-shared/lib/kilo-pass/state', () => ({
@@ -21,16 +23,7 @@ const mockedGetKiloPassStateForUser = jest.mocked(getKiloPassStateForUser);
 const mockedWarnExceptInTest = jest.mocked(warnExceptInTest);
 
 const NOW = new Date('2026-06-01T12:00:00.000Z');
-
-function fakeDbReturning(rows: unknown[] | Error): DrizzleConnection {
-  const where =
-    rows instanceof Error ? jest.fn().mockRejectedValue(rows) : jest.fn().mockResolvedValue(rows);
-  const leftJoin = jest.fn().mockReturnValue({ where });
-  const innerJoin = jest.fn().mockReturnValue({ leftJoin });
-  const from = jest.fn().mockReturnValue({ innerJoin });
-  const select = jest.fn().mockReturnValue({ from });
-  return { select } as unknown as DrizzleConnection;
-}
+const FROM_DB = {} as DrizzleConnection;
 
 function requiredSsoPolicy(organizationId: string): EffectiveOrganizationSsoPolicy {
   return {
@@ -44,6 +37,25 @@ function requiredSsoPolicy(organizationId: string): EffectiveOrganizationSsoPoli
 
 function notRequiredSsoPolicy(organizationId: string): EffectiveOrganizationSsoPolicy {
   return { status: 'not_required', organizationId };
+}
+
+function profileRow(
+  organizationId: string,
+  overrides: {
+    billingEntitlement?: ProfileOrganizationEntitlementRow['billingEntitlement'];
+    latestSeatPurchaseStatus?: string | null;
+  } = {}
+): ProfileOrganizationEntitlementRow {
+  return {
+    organization: { id: organizationId },
+    billingEntitlement: overrides.billingEntitlement ?? {
+      created_at: '2026-05-25T00:00:00.000Z',
+      free_trial_end_at: null,
+      require_seats: true,
+      settings: {},
+    },
+    latestSeatPurchaseStatus: overrides.latestSeatPurchaseStatus ?? null,
+  };
 }
 
 beforeEach(() => {
@@ -128,15 +140,14 @@ describe('resolvePagesAuthPageLimit', () => {
   });
 });
 
-describe('loadPagesAuthQuotaSignals', () => {
+describe('loadHasActiveKiloPass', () => {
   test.each(['active', 'trialing', 'past_due', 'paused'] as const)(
     'treats Kilo Pass status %s as active',
     async status => {
       mockedGetKiloPassStateForUser.mockResolvedValueOnce({ status } as never);
-      const signals = await loadPagesAuthQuotaSignals('user-1', fakeDbReturning([]), NOW);
 
-      expect(signals.hasActiveKiloPass).toBe(true);
-      expect(signals.paidOrganizationIds.size).toBe(0);
+      await expect(loadHasActiveKiloPass('user-1', FROM_DB)).resolves.toBe(true);
+      expect(mockedGetKiloPassStateForUser).toHaveBeenCalledWith(FROM_DB, 'user-1');
     }
   );
 
@@ -144,106 +155,58 @@ describe('loadPagesAuthQuotaSignals', () => {
     'treats ended Kilo Pass status %s as inactive',
     async status => {
       mockedGetKiloPassStateForUser.mockResolvedValueOnce({ status } as never);
-      const signals = await loadPagesAuthQuotaSignals('user-1', fakeDbReturning([]), NOW);
 
-      expect(signals.hasActiveKiloPass).toBe(false);
+      await expect(loadHasActiveKiloPass('user-1', FROM_DB)).resolves.toBe(false);
     }
   );
 
   test('treats a user with no Kilo Pass subscription as inactive', async () => {
     mockedGetKiloPassStateForUser.mockResolvedValueOnce(null);
-    const signals = await loadPagesAuthQuotaSignals('user-1', fakeDbReturning([]), NOW);
 
-    expect(signals.hasActiveKiloPass).toBe(false);
+    await expect(loadHasActiveKiloPass('user-1', FROM_DB)).resolves.toBe(false);
   });
 
-  test('classifies paid, trial-bypass, and free-trial organizations from billing entitlements', async () => {
-    mockedGetKiloPassStateForUser.mockResolvedValueOnce(null);
-    const fromDb = fakeDbReturning([
-      {
-        organizationId: 'Org-Paid-Active',
-        billingOrganizationId: 'Org-Paid-Active',
-        billingCreatedAt: '2026-05-25T00:00:00.000Z',
-        billingFreeTrialEndAt: null,
-        billingRequireSeats: true,
-        billingSettings: {},
-        latestSeatPurchaseStatus: 'active',
-      },
-      {
-        organizationId: 'Org-Bypass-No-Seats',
-        billingOrganizationId: 'Org-Bypass-No-Seats',
-        billingCreatedAt: '2026-05-25T00:00:00.000Z',
-        billingFreeTrialEndAt: null,
-        billingRequireSeats: false,
-        billingSettings: {},
-        latestSeatPurchaseStatus: null,
-      },
-      {
-        organizationId: 'Org-Free-Trial',
-        billingOrganizationId: 'Org-Free-Trial',
-        billingCreatedAt: '2026-05-25T00:00:00.000Z',
-        billingFreeTrialEndAt: null,
-        billingRequireSeats: true,
-        billingSettings: {},
-        latestSeatPurchaseStatus: null,
-      },
-      {
-        organizationId: 'Org-Canceled-Seats',
-        billingOrganizationId: 'Org-Canceled-Seats',
-        billingCreatedAt: '2026-05-25T00:00:00.000Z',
-        billingFreeTrialEndAt: null,
-        billingRequireSeats: true,
-        billingSettings: {},
-        latestSeatPurchaseStatus: 'canceled',
-      },
-      {
-        organizationId: 'Org-Deleted-Parent',
-        billingOrganizationId: null,
-        billingCreatedAt: null,
-        billingFreeTrialEndAt: null,
-        billingRequireSeats: null,
-        billingSettings: null,
-        latestSeatPurchaseStatus: null,
-      },
-    ]);
-
-    const signals = await loadPagesAuthQuotaSignals('user-1', fromDb, NOW);
-
-    expect([...signals.paidOrganizationIds].sort()).toEqual([
-      'org-bypass-no-seats',
-      'org-paid-active',
-    ]);
-  });
-
-  test('fails open when Kilo Pass lookup throws, preserving paid organization signals', async () => {
+  test('fails open and logs when the Kilo Pass lookup throws', async () => {
     mockedGetKiloPassStateForUser.mockRejectedValueOnce(new Error('db timeout'));
-    const fromDb = fakeDbReturning([
-      {
-        organizationId: 'org-paid',
-        billingOrganizationId: 'org-paid',
-        billingCreatedAt: '2026-05-25T00:00:00.000Z',
-        billingFreeTrialEndAt: null,
-        billingRequireSeats: true,
-        billingSettings: {},
-        latestSeatPurchaseStatus: 'active',
-      },
-    ]);
 
-    const signals = await loadPagesAuthQuotaSignals('user-1', fromDb, NOW);
-
-    expect(signals.hasActiveKiloPass).toBe(false);
-    expect(signals.paidOrganizationIds.has('org-paid')).toBe(true);
+    await expect(loadHasActiveKiloPass('user-1', FROM_DB)).resolves.toBe(false);
     expect(mockedWarnExceptInTest).toHaveBeenCalledTimes(1);
   });
+});
 
-  test('fails open when organization entitlement lookup throws, preserving Kilo Pass signal', async () => {
-    mockedGetKiloPassStateForUser.mockResolvedValueOnce({ status: 'active' } as never);
-    const fromDb = fakeDbReturning(new Error('connection reset'));
+describe('paidOrganizationIdsFromProfileRows', () => {
+  test('classifies paid, trial-bypass, and free-trial organizations from billing entitlements', () => {
+    const rows: ProfileOrganizationEntitlementRow[] = [
+      profileRow('Org-Paid-Active', { latestSeatPurchaseStatus: 'active' }),
+      profileRow('Org-Bypass-No-Seats', {
+        billingEntitlement: {
+          created_at: '2026-05-25T00:00:00.000Z',
+          free_trial_end_at: null,
+          require_seats: false,
+          settings: undefined,
+        },
+        latestSeatPurchaseStatus: null,
+      }),
+      profileRow('Org-Free-Trial', { latestSeatPurchaseStatus: null }),
+      profileRow('Org-Canceled-Seats', { latestSeatPurchaseStatus: 'canceled' }),
+      profileRow('Org-Deleted-Parent', {
+        billingEntitlement: null,
+        latestSeatPurchaseStatus: null,
+      }),
+    ];
 
-    const signals = await loadPagesAuthQuotaSignals('user-1', fromDb, NOW);
+    const paidIds = paidOrganizationIdsFromProfileRows(rows, NOW);
 
-    expect(signals.hasActiveKiloPass).toBe(true);
-    expect(signals.paidOrganizationIds.size).toBe(0);
-    expect(mockedWarnExceptInTest).toHaveBeenCalledTimes(1);
+    expect([...paidIds].sort()).toEqual(['org-bypass-no-seats', 'org-paid-active']);
+  });
+
+  test('evaluates access-block filtering and paid status at the same timestamp', () => {
+    const rows = [profileRow('Org-Paid', { latestSeatPurchaseStatus: 'active' })];
+
+    expect(paidOrganizationIdsFromProfileRows(rows, NOW).has('org-paid')).toBe(true);
+  });
+
+  test('returns an empty set for no rows', () => {
+    expect(paidOrganizationIdsFromProfileRows([], NOW).size).toBe(0);
   });
 });

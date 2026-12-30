@@ -215,8 +215,8 @@ class KiloSystemSearchModule : Module() {
   // wipe cannot interleave and leave the ledger disagreeing with AppSearch.
   private val indexLock = Any()
 
-  // Bounded cache of the parsed ledger; explicitly invalidated on apply, clear,
-  // and `OnDestroy`.
+  // Bounded cache of the parsed ledger; updated in place on apply and
+  // explicitly invalidated on clear, failure, and `OnDestroy`.
   private val ledgerCache = FingerprintLedgerCache(
     maxEntries = FINGERPRINT_CACHE_MAX_ENTRIES,
     ttlMs = FINGERPRINT_CACHE_TTL_MS,
@@ -330,8 +330,8 @@ class KiloSystemSearchModule : Module() {
         documents.forEach { updated.put(it.id, it.fingerprint) }
         removeIds.forEach { updated.remove(it) }
         persistLedger(preferences, updated)
+        ledgerCache.put(updated.snapshot())
       }
-      ledgerCache.invalidate()
     }
   }
 

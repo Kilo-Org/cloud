@@ -517,6 +517,7 @@ function customRouterStatusContext(router: CustomRouterDefinition): CustomRouter
 type CustomRouterStatusSnapshot = {
   variants: Map<string, CustomRouterVariantStatus[]>;
   pausedBenchmark: CustomRouterStatusResponse['pausedBenchmark'];
+  activeBenchmark: CustomRouterStatusResponse['activeBenchmark'];
 };
 
 function statusSnapshotFromResponse(
@@ -525,6 +526,7 @@ function statusSnapshotFromResponse(
   return {
     variants: new Map(response.entries.map(entry => [entry.key, entry.variants])),
     pausedBenchmark: response.pausedBenchmark,
+    activeBenchmark: response.activeBenchmark,
   };
 }
 
@@ -649,6 +651,9 @@ function toSummaryFromStatuses(
     ...(statuses?.pausedBenchmark === undefined
       ? {}
       : { pausedBenchmark: statuses.pausedBenchmark }),
+    ...(statuses?.activeBenchmark === undefined
+      ? {}
+      : { activeBenchmark: statuses.activeBenchmark }),
   };
 }
 

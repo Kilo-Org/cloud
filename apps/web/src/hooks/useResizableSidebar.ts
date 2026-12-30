@@ -1,11 +1,26 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, type RefObject } from 'react';
 import { safeLocalStorage } from '@/lib/localStorage';
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
-export function useResizableSidebar(initialWidth = 220, min = 140, max = 500, storageKey?: string) {
+export interface ResizableSidebarDragPreview {
+  ref: RefObject<HTMLElement | null>;
+  property: string;
+  unit?: string;
+}
+
+export function useResizableSidebar(
+  initialWidth = 220,
+  min = 140,
+  max = 500,
+  storageKey?: string,
+  dragPreview?: ResizableSidebarDragPreview
+) {
   const [width, setWidth] = useState(initialWidth);
   const dragRef = useRef<{ startX: number; startWidth: number; width: number } | null>(null);
+  const previewRef = dragPreview?.ref;
+  const previewProperty = dragPreview?.property;
+  const previewUnit = dragPreview?.unit ?? 'px';
 
   useEffect(() => {
     if (!storageKey) return;
@@ -26,7 +41,11 @@ export function useResizableSidebar(initialWidth = 220, min = 140, max = 500, st
         max
       );
       dragRef.current.width = next;
-      setWidth(next);
+      if (previewRef && previewProperty) {
+        previewRef.current?.style.setProperty(previewProperty, `${next}${previewUnit}`);
+      } else {
+        setWidth(next);
+      }
     };
     const handleMouseUp = () => {
       if (!dragRef.current) return;
@@ -34,6 +53,7 @@ export function useResizableSidebar(initialWidth = 220, min = 140, max = 500, st
       dragRef.current = null;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
+      if (previewRef && previewProperty) setWidth(draggedWidth);
       if (storageKey) safeLocalStorage.setItem(storageKey, String(draggedWidth));
     };
     document.addEventListener('mousemove', handleMouseMove);
@@ -45,7 +65,7 @@ export function useResizableSidebar(initialWidth = 220, min = 140, max = 500, st
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [min, max, storageKey]);
+  }, [min, max, storageKey, previewRef, previewProperty, previewUnit]);
 
   const startDrag = useCallback(
     (e: React.MouseEvent) => {

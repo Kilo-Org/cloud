@@ -3,6 +3,8 @@
 // is the one exit a sighted or screen-reader user can rely on, in every state
 // (loading, error, empty, list). Android Back and the scrim stay armed through
 // `enablePanDownToClose`, which the sheet wrapper hardcodes.
+import { QueryClientProvider } from '@tanstack/react-query';
+import type * as TanStackQuery from '@tanstack/react-query';
 import { createContext, createElement, type ReactNode } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -24,14 +26,22 @@ type StoredSessionRow = {
 const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ cliSessions: StoredSessionRow[] }>>());
 const onClose = vi.hoisted(() => vi.fn<() => void>());
 const onLink = vi.hoisted(() => vi.fn<(sessionId: string) => void>());
+const sheetWork = vi.hoisted(() => ({ observerCalls: 0, fetchCalls: 0 }));
 
 type Mounted = RenderWithProvidersResult;
 
 vi.mock('react-native', () => ({
+  BackHandler: {
+    addEventListener: () => ({ remove: () => undefined }),
+  },
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   View: 'View',
+}));
+vi.mock('@expo/ui/community/bottom-sheet', () => ({
+  BottomSheet: (props: { children?: ReactNode }) =>
+    createElement('BottomSheet', props, props.children),
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -45,11 +55,6 @@ vi.mock('@/components/ui/text', () => ({
   // not loadable under the react-native mock above.
   TextClassContext: createContext(''),
 }));
-vi.mock('@/components/ui/sheet', () => ({
-  // Pass every prop through so the suite can read the gesture contract the
-  // wrapper's consumer sets.
-  Sheet: (props: { children: ReactNode }) => createElement('Sheet', props, props.children),
-}));
 // The row copy helpers reach native-backed storage and the intl cache; the
 // close control does not depend on either, so they stay trivial here.
 vi.mock('@/components/agents/session-detail-rename-state', () => ({
@@ -61,13 +66,27 @@ vi.mock('@kilocode/app-shared/git-url-project', () => ({
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
 }));
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = (await importOriginal()) as typeof TanStackQuery;
+  const { useEffect } = await import('react');
+  const useInfiniteQuery = (...args: unknown[]) => {
+    useEffect(() => {
+      sheetWork.observerCalls += 1;
+    }, []);
+    return (actual.useInfiniteQuery as (...inner: unknown[]) => unknown)(...args);
+  };
+  return { ...actual, useInfiniteQuery: useInfiniteQuery as typeof actual.useInfiniteQuery };
+});
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
       list: {
         infiniteQueryOptions: () => ({
           queryKey: ['stored-sessions'],
-          queryFn: fetchSessions,
+          queryFn: () => {
+            sheetWork.fetchCalls += 1;
+            return fetchSessions();
+          },
           // TanStack v5 refuses an infinite query without an initial page param.
           initialPageParam: null,
           getNextPageParam: () => undefined,
@@ -99,7 +118,7 @@ function closeControl(mounted: Mounted): ControlProps | undefined {
 }
 
 function sheetProps(mounted: Mounted) {
-  return mounted.renderer.root.find(node => (node.type as string) === 'Sheet').props as {
+  return mounted.renderer.root.find(node => (node.type as string) === 'BottomSheet').props as {
     dismissGestures?: boolean;
   };
 }
@@ -111,18 +130,37 @@ function bodyText(mounted: Mounted): string {
     .join('\n');
 }
 
-async function mountSheet(gitUrl: string | null = null) {
-  const mounted = await renderWithProviders(
-    createElement(TodoLinkSessionSheet, {
-      visible: true,
-      todo: { id: 'todo-1', sessions: [] },
-      list: { organizationId: 'org-1', gitUrl },
-      onLink,
-      onClose,
-    })
-  );
+function sheetElement(visible: boolean, gitUrl: string | null) {
+  return createElement(TodoLinkSessionSheet, {
+    visible,
+    todo: { id: 'todo-1', sessions: [] },
+    list: { organizationId: 'org-1', gitUrl },
+    onLink,
+    onClose,
+  });
+}
+
+async function mountSheet(gitUrl: string | null = null, visible = true) {
+  const mounted = await renderWithProviders(sheetElement(visible, gitUrl));
   onTestFinished(mounted.unmount);
   return mounted;
+}
+
+async function updateSheetVisible(
+  mounted: Mounted,
+  visible: boolean,
+  gitUrl: string | null = null
+) {
+  await act(async () => {
+    mounted.renderer.update(
+      createElement(
+        QueryClientProvider,
+        { client: mounted.queryClient },
+        sheetElement(visible, gitUrl)
+      )
+    );
+    await Promise.resolve();
+  });
 }
 
 beforeEach(() => {
@@ -130,6 +168,8 @@ beforeEach(() => {
   onClose.mockReset();
   onLink.mockReset();
   fetchSessions.mockReset();
+  sheetWork.observerCalls = 0;
+  sheetWork.fetchCalls = 0;
 });
 
 describe('TodoLinkSessionSheet', () => {
@@ -184,6 +224,46 @@ describe('TodoLinkSessionSheet', () => {
       close?.onPress?.();
     });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('mounts the query and rows only while presented and keeps them through dismissal', async () => {
+    fetchSessions.mockResolvedValue({
+      cliSessions: [{ session_id: 'session-1', title: 'Refactor the parser', git_url: null }],
+    });
+    const mounted = await mountSheet(null, false);
+
+    expect(sheetWork.observerCalls).toBe(0);
+    expect(sheetWork.fetchCalls).toBe(0);
+    expect(bodyText(mounted)).not.toContain('Refactor the parser');
+    expect(
+      mounted.renderer.root.findAll(node => (node.type as string) === 'BottomSheet')
+    ).toHaveLength(0);
+
+    await updateSheetVisible(mounted, true);
+    await waitFor(() => bodyText(mounted).includes('Refactor the parser'));
+    expect(sheetWork.observerCalls).toBe(1);
+    expect(sheetWork.fetchCalls).toBe(1);
+
+    await updateSheetVisible(mounted, false);
+    // The presentation is still dismissing, so its content stays available.
+    expect(bodyText(mounted)).toContain('Refactor the parser');
+    expect(sheetWork.observerCalls).toBe(1);
+
+    const bottomSheet = mounted.renderer.root.find(node => (node.type as string) === 'BottomSheet');
+    await act(async () => {
+      (bottomSheet.props as { onDismiss?: () => void }).onDismiss?.();
+      await Promise.resolve();
+    });
+    await waitFor(
+      () =>
+        mounted.renderer.root.findAll(node => (node.type as string) === 'BottomSheet').length === 0
+    );
+    expect(bodyText(mounted)).not.toContain('Refactor the parser');
+    expect(sheetWork.observerCalls).toBe(1);
+
+    await updateSheetVisible(mounted, true);
+    await waitFor(() => bodyText(mounted).includes('Refactor the parser'));
+    expect(sheetWork.observerCalls).toBe(2);
   });
 
   it('turns off the native drag dismissal, because the body scrolls', async () => {

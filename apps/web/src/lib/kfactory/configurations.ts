@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  assertKFactoryContentReady,
+  assertKFactoryContentReadyBatch,
   discardPendingKFactoryContent,
-  publishKFactoryContent,
+  publishKFactoryContentBatch,
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryBlobStore } from './blob-store';
@@ -310,7 +310,7 @@ export async function createKFactoryConfiguration(
       write: async tx => {
         const configurationId = randomUUID();
         const revisionId = randomUUID();
-        await publishKFactoryContent(tx, input.ownerId, promptContentId);
+        await publishKFactoryContentBatch(tx, input.ownerId, [promptContentId]);
         const [configuration] = await tx
           .insert(configurations)
           .values({
@@ -527,12 +527,8 @@ export async function reviseKFactoryConfiguration(
           .returning(summaryColumns);
         if (!updated) throw new KFactoryConfigurationStaleError();
 
-        for (const contentId of newContentIds) {
-          await publishKFactoryContent(tx, input.ownerId, contentId);
-        }
-        for (const contentId of reusedContentIds) {
-          await assertKFactoryContentReady(tx, input.ownerId, contentId);
-        }
+        await publishKFactoryContentBatch(tx, input.ownerId, newContentIds);
+        await assertKFactoryContentReadyBatch(tx, input.ownerId, reusedContentIds);
         await tx.insert(configurationRevisions).values({
           id: revisionId,
           configurationId: input.configurationId,

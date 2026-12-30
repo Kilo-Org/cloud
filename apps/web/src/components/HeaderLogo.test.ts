@@ -55,10 +55,29 @@ jest.mock('motion/react', () => {
   };
 });
 
-jest.mock('@/components/AnimatedKiloLogo', () => ({
-  __esModule: true,
-  default: () => createElement('span', { 'data-testid': 'animated-kilo-logo' }),
-}));
+jest.mock('@/components/AnimatedKiloLogo', () => {
+  let activeInstances = 0;
+  let totalMounts = 0;
+  const AnimatedKiloLogo = () => {
+    React.useEffect(() => {
+      activeInstances += 1;
+      totalMounts += 1;
+      return () => {
+        activeInstances -= 1;
+      };
+    }, []);
+    return createElement('span', { 'data-testid': 'animated-kilo-logo' });
+  };
+  return {
+    __esModule: true,
+    default: AnimatedKiloLogo,
+    __getWorkCounts: () => ({ activeInstances, totalMounts }),
+    __resetWorkCounts: () => {
+      activeInstances = 0;
+      totalMounts = 0;
+    },
+  };
+});
 
 jest.mock('@/components/KiloLogo', () => ({
   __esModule: true,
@@ -66,6 +85,18 @@ jest.mock('@/components/KiloLogo', () => ({
 }));
 
 const HeaderLogo = require('./HeaderLogo').default as typeof HeaderLogoModule.default;
+const getAnimatedLogoWorkCounts = () =>
+  (
+    require('@/components/AnimatedKiloLogo') as {
+      __getWorkCounts: () => { activeInstances: number; totalMounts: number };
+    }
+  ).__getWorkCounts();
+const resetAnimatedLogoWorkCounts = () =>
+  (
+    require('@/components/AnimatedKiloLogo') as {
+      __resetWorkCounts: () => void;
+    }
+  ).__resetWorkCounts();
 
 type LinkedomModule = {
   parseHTML: (
@@ -138,17 +169,19 @@ describe('HeaderLogo', () => {
       cleanup = undefined;
     });
 
-    it('mounts the animated logo on first hover and keeps it mounted after hover ends', async () => {
+    it('mounts the animated logo on hover and unmounts it after hover ends', async () => {
       const dom = installDom();
       container = dom.container;
       cleanup = dom.cleanup;
       root = createRoot(container);
+      resetAnimatedLogoWorkCounts();
 
       await act(async () => {
         root?.render(createElement(HeaderLogo, { href: '/' }));
       });
 
       expect(container.querySelector('[data-testid="animated-kilo-logo"]')).toBeNull();
+      expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 0, totalMounts: 0 });
 
       const hoverTarget = container.firstElementChild;
       if (!hoverTarget) throw new Error('Header logo container missing');
@@ -164,12 +197,43 @@ describe('HeaderLogo', () => {
       const animate = JSON.parse(animatedLayer?.getAttribute('data-animate') ?? '{}');
       expect(initial).toEqual({ opacity: 0 });
       expect(animate).toMatchObject({ opacity: 1 });
+      expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 1, totalMounts: 1 });
 
       await act(async () => {
         hoverTarget.dispatchEvent(new Event('mouseout', { bubbles: true }));
       });
 
-      expect(container.querySelector('[data-testid="animated-kilo-logo"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="animated-kilo-logo"]')).toBeNull();
+      expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 0, totalMounts: 1 });
+    });
+
+    it('does not keep an animated logo instance alive across repeated hover cycles', async () => {
+      const dom = installDom();
+      container = dom.container;
+      cleanup = dom.cleanup;
+      root = createRoot(container);
+      resetAnimatedLogoWorkCounts();
+
+      await act(async () => {
+        root?.render(createElement(HeaderLogo, { href: '/' }));
+      });
+
+      const hoverTarget = container.firstElementChild;
+      if (!hoverTarget) throw new Error('Header logo container missing');
+
+      const cycles = 5;
+      for (let cycle = 0; cycle < cycles; cycle += 1) {
+        await act(async () => {
+          hoverTarget.dispatchEvent(new Event('mouseover', { bubbles: true }));
+        });
+        expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 1, totalMounts: cycle + 1 });
+
+        await act(async () => {
+          hoverTarget.dispatchEvent(new Event('mouseout', { bubbles: true }));
+        });
+        expect(container.querySelector('[data-testid="animated-kilo-logo"]')).toBeNull();
+        expect(getAnimatedLogoWorkCounts()).toEqual({ activeInstances: 0, totalMounts: cycle + 1 });
+      }
     });
   });
 });

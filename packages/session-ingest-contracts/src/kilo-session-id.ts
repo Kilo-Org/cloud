@@ -38,7 +38,10 @@ export const KILO_SESSION_ID_PATTERN = new RegExp(
  * not rest on this shape: a read is allowed only for a row the caller owns, with
  * a current organization membership pass where the row is organization-scoped.
  */
-export const storedSessionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,255}$/);
+export const STORED_SESSION_ID_MAX_LENGTH = 255;
+export const storedSessionIdSchema = z
+  .string()
+  .regex(new RegExp(`^[A-Za-z0-9_-]{1,${STORED_SESSION_ID_MAX_LENGTH}}$`));
 
 /**
  * A session id proposed by a client so it can show the session before the server

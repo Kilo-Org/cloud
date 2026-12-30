@@ -327,3 +327,100 @@ export function hasBlockingDetector(
     id => detectorChoice(detectors[id]) === 'block'
   );
 }
+
+export type EnkryptGuardrailsConfigIdentity = {
+  enabled: boolean;
+  group_id?: string | null;
+  detectors: unknown;
+};
+
+function isPiiGroupsPath(path: readonly string[]): boolean {
+  return path.length === 3 && path[0] === 'detectors' && path[1] === 'pii' && path[2] === 'groups';
+}
+
+function normalizeConfigKeyValue(value: unknown, path: readonly string[]): unknown {
+  if (Array.isArray(value)) {
+    const items: unknown[] = [];
+    for (const item of value) {
+      items.push(normalizeConfigKeyValue(item, path));
+    }
+    if (isPiiGroupsPath(path)) {
+      return [...items].sort((left, right) => String(left).localeCompare(String(right)));
+    }
+    return items;
+  }
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
+    const normalized: Record<string, unknown> = {};
+    for (const [key, entry] of entries) {
+      normalized[key] =
+        key === 'group_id' ? entry || null : normalizeConfigKeyValue(entry, [...path, key]);
+    }
+    return normalized;
+  }
+  return value;
+}
+
+/**
+ * Identifies a guardrails configuration by content; PostgreSQL `jsonb` does not preserve key
+ * order, and the order of PII group selections is immaterial.
+ */
+export function enkryptGuardrailsConfigKey(config: EnkryptGuardrailsConfigIdentity): string {
+  return JSON.stringify(normalizeConfigKeyValue(config, []));
+}
+
+function enkryptPiiGroupsEqual(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  const matched = new Array<boolean>(b.length).fill(false);
+  for (const item of a) {
+    let found = false;
+    for (let index = 0; index < b.length; index += 1) {
+      if (!matched[index] && b[index] === item) {
+        matched[index] = true;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+function configValuesEqual(a: unknown, b: unknown, path: readonly string[]): boolean {
+  if (a === b) return true;
+  if (path[path.length - 1] === 'group_id') {
+    return (a ?? '') === (b ?? '');
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    if (isPiiGroupsPath(path)) return enkryptPiiGroupsEqual(a, b);
+    for (let index = 0; index < a.length; index += 1) {
+      if (!configValuesEqual(a[index], b[index], path)) return false;
+    }
+    return true;
+  }
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    const aRecord = a as Record<string, unknown>;
+    const bRecord = b as Record<string, unknown>;
+    const aKeys = Object.keys(aRecord);
+    if (aKeys.length !== Object.keys(bRecord).length) return false;
+    for (const key of aKeys) {
+      if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+      if (!configValuesEqual(aRecord[key], bRecord[key], [...path, key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Structural equality for guardrails configurations: treats `group_id` null and empty string as
+ * equivalent, compares PII groups order-independently, and compares every other field generically
+ * so new detector or policy rule fields are covered without enumeration.
+ */
+export function enkryptGuardrailsConfigsEqual(
+  a: EnkryptGuardrailsConfigIdentity,
+  b: EnkryptGuardrailsConfigIdentity
+): boolean {
+  return configValuesEqual(a, b, []);
+}

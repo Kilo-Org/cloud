@@ -41,12 +41,12 @@ catalog:
   '@trpc/server': 11.19.0
   '@trpc/tanstack-react-query': 11.19.0
   # The vitest transform `@ttsc/unplugin` peers the `ttsc` compiler at its own
-  # release line: the lock records `ttsc: ^0.36.4`, so both entries move
+  # release line: the lock records `ttsc: ^0.40.3`, so both entries move
   # together in one change.
-  '@ttsc/unplugin': 0.36.4
+  '@ttsc/unplugin': 0.40.3
   '@types/jsonwebtoken': 9.0.10
   '@types/node': 24.12.4
-  '@typescript/native-preview': 7.0.0-dev.20260707.2
+  tsrs: 7.1.0
   # Blacksmith Selective Execution Vitest plugin (pure-Node pilot suites).
   '@useblacksmith/vitest': 0.8.8
   # The Vercel function's own OIDC token for STS: apps/web reads it through the
@@ -65,7 +65,7 @@ catalog:
   # overrides note there requires one reviewed version per literal: the catalog
   # pin is that one place, so both readers take it from here.
   form-data: 4.0.6
-  google-auth-library: 10.6.2
+  google-auth-library: 11.4.1
   hono: 4.13.16
   jose: 6.2.17
   # Named by the root and apps/web manifests and by the `overrides` entry
@@ -83,12 +83,12 @@ catalog:
   stripe: 23.0.0
   tsx: 4.23.15
   # The compiler `@ttsc/unplugin` above peers; it moves with that entry.
-  ttsc: 0.36.4
+  ttsc: 0.40.3
   # TypeScript 7 is the native compiler and ships no compiler JS API. The
-  # workspace typechecks with the @typescript/native-preview `tsgo` binary, so
-  # this entry is what `tsc`, `next build` and the bundlers load. The one tool
-  # that still reads the API (rollup-plugin-dts) gets a compatibility package of
-  # its own instead of a second pin here.
+  # workspace typechecks with the `tsrs` binary, so this entry is what `tsc`,
+  # `next build` and the bundlers load. The one tool that still reads the API
+  # (rollup-plugin-dts) gets a compatibility package of its own instead of a
+  # second pin here.
   typescript: 7.0.2
   ulid: 3.0.2
   # Named in both the web-shared manifest and the `overrides` block below, and
@@ -149,19 +149,6 @@ minimumReleaseAgeExclude:
   # expo-build-properties, not directly through expo-dev-client, and released
   # with the same SDK, so it moves in that same install.
   - '@expo/schema-utils'
-  # The workspace typechecks with this native compiler preview's `tsgo` binary.
-  # Each dev build publishes its seven platform packages as optionalDependencies
-  # at that same exact version, so the set can only move together. Exempt by name
-  # rather than per version, so each bump does not have to add eight entries
-  # naming the new build.
-  - '@typescript/native-preview'
-  - '@typescript/native-preview-darwin-arm64'
-  - '@typescript/native-preview-darwin-x64'
-  - '@typescript/native-preview-linux-arm'
-  - '@typescript/native-preview-linux-arm64'
-  - '@typescript/native-preview-linux-x64'
-  - '@typescript/native-preview-win32-arm64'
-  - '@typescript/native-preview-win32-x64'
   # Anthropic adds new parameters regularly and we can't really wait for them to stabilize
   - '@ai-sdk/anthropic'
   - '@anthropic-ai/sdk'
@@ -242,7 +229,7 @@ overrides:
   diff: 8.0.3
   fflate@^0.4.8: 0.4.9
   fflate@^0.8.2: 0.8.3
-  vite: '>=8.1.6 <8.2.0'
+  vite: 8.4.4
   form-data: 'catalog:'
   follow-redirects: 1.16.2
   ws@^7: 7.5.15
@@ -358,7 +345,7 @@ overrides:
   '@opentelemetry/core': 2.8.0
   body-parser: 2.4.0
   js-yaml: 'catalog:'
-  linkify-it: 5.0.2
+  linkify-it: 6.1.0
   protobufjs: 7.6.5
   sharp: 0.35.5
   # 7.5.24 fixes GHSA-ph3c-p786-j4rp. The other open tar advisories are fixed

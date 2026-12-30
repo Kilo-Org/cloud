@@ -1,4 +1,6 @@
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import {
+  CODING_PLAN_INVENTORY_STATUS_ORDER,
   CODING_PLAN_OPERATIONS_QUERY_KEYS,
   CODING_PLAN_MUTATION_REFRESH_TARGETS,
   canSubmitExtensionDays,
@@ -9,6 +11,7 @@ import {
   getExtendSubscriptionDialogCopy,
   getInventoryReplacementCompleteToast,
   getInventoryReplacementDialogCopy,
+  getInventoryStatusColumns,
   getPlanPerformanceRows,
   getReduceInventoryCompleteToast,
   getReduceInventoryDialogCopy,
@@ -307,6 +310,46 @@ describe('aggregate insight helpers', () => {
         waitlistIntents: 0,
         currentWaitersJoinedInRange: 0,
       },
+    ]);
+  });
+});
+
+describe('CODING_PLAN_INVENTORY_STATUS_ORDER', () => {
+  it('includes every credential status exactly once in the canonical display order', () => {
+    expect(CODING_PLAN_INVENTORY_STATUS_ORDER).toEqual([
+      CodingPlanCredentialStatus.Assigned,
+      CodingPlanCredentialStatus.Available,
+      CodingPlanCredentialStatus.RevocationPending,
+      CodingPlanCredentialStatus.RevocationFailed,
+      CodingPlanCredentialStatus.Revoked,
+    ]);
+    expect(new Set(CODING_PLAN_INVENTORY_STATUS_ORDER).size).toBe(
+      Object.values(CodingPlanCredentialStatus).length
+    );
+    expect([...CODING_PLAN_INVENTORY_STATUS_ORDER].sort()).toEqual(
+      Object.values(CodingPlanCredentialStatus).sort()
+    );
+  });
+});
+
+describe('getInventoryStatusColumns', () => {
+  it('orders known statuses canonically and appends sorted unknown statuses', () => {
+    expect(
+      getInventoryStatusColumns([
+        CodingPlanCredentialStatus.Revoked,
+        'zeta_status',
+        CodingPlanCredentialStatus.Available,
+        'alpha_status',
+        CodingPlanCredentialStatus.Assigned,
+        CodingPlanCredentialStatus.RevocationFailed,
+      ])
+    ).toEqual([
+      CodingPlanCredentialStatus.Assigned,
+      CodingPlanCredentialStatus.Available,
+      CodingPlanCredentialStatus.RevocationFailed,
+      CodingPlanCredentialStatus.Revoked,
+      'alpha_status',
+      'zeta_status',
     ]);
   });
 });

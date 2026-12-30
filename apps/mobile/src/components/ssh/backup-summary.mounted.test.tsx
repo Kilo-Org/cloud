@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { SshBackupOutcome } from '@/components/ssh/backup-summary';
+import {
+  MAX_VISIBLE_CONFLICTS_PER_COLLECTION,
+  SshBackupConflicts,
+  SshBackupOutcome,
+} from '@/components/ssh/backup-summary';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
@@ -91,14 +95,18 @@ afterEach(() => {
   mounted = null;
 });
 
-function renderOutcome() {
+function render(element: React.ReactElement) {
   act(() => {
-    mounted = TestRenderer.create(<SshBackupOutcome plan={plan()} />);
+    mounted = TestRenderer.create(element);
   });
   if (mounted === null) {
-    throw new Error('Outcome did not mount');
+    throw new Error('Component did not mount');
   }
   return mounted;
+}
+
+function renderOutcome() {
+  return render(<SshBackupOutcome plan={plan()} />);
 }
 
 function textContent(node: ReactTestInstance): string {
@@ -111,7 +119,7 @@ function renderedTexts(renderer: ReactTestRenderer): string[] {
   return renderer.root.findAllByType('Text').map(node => textContent(node));
 }
 
-it('previews the exact added known hosts, forwards and snippets before import', () => {
+it('reports only the outcome counts, leaving detailed additions to SshBackupAdditions', () => {
   const renderer = renderOutcome();
   expect(renderedTexts(renderer)).toEqual([
     'ssh.backup.outcomeTitle',
@@ -119,19 +127,39 @@ it('previews the exact added known hosts, forwards and snippets before import', 
     '5',
     'ssh.backup.toSkip',
     '0',
+  ]);
+});
+
+it('bounds mounted conflict labels while each collection header keeps its full total', () => {
+  const conflicts: SshBackupPlan['conflicts'] = [];
+  for (let index = 0; index < MAX_VISIBLE_CONFLICTS_PER_COLLECTION + 5; index += 1) {
+    conflicts.push({ collection: 'knownHosts', label: `known-${index}` });
+  }
+  conflicts.push(
+    { collection: 'snippets', label: 'snippet-0' },
+    { collection: 'snippets', label: 'snippet-1' },
+    { collection: 'snippets', label: 'snippet-2' }
+  );
+  const renderer = render(
+    <SshBackupConflicts
+      plan={{ incoming: plan().incoming, additions: plan().additions, conflicts }}
+    />
+  );
+  const expectedKnown = Array.from(
+    { length: MAX_VISIBLE_CONFLICTS_PER_COLLECTION },
+    (_, index) => `known-${index}`
+  );
+  expect(renderedTexts(renderer)).toEqual([
+    'ssh.backup.mergeStrategy',
+    'ssh.backup.mergeDescription',
+    'ssh.backup.conflicts',
     'ssh.knownHosts.title',
-    'target.test:2222',
-    'SHA256:backup-fingerprint',
-    'ssh-ed25519',
-    'ssh.forwards.title',
-    'forward-label',
-    'target-host · ssh.forwards.localLine · ssh.forwards.autoStartShort',
+    String(MAX_VISIBLE_CONFLICTS_PER_COLLECTION + 5),
+    ...expectedKnown,
     'ssh.backup.counts.snippets',
-    'local-snippet-label',
-    'target-host',
-    'local-command',
-    'global-snippet-label',
-    'ssh.snippets.everyHost',
-    'global-command',
+    '3',
+    'snippet-0',
+    'snippet-1',
+    'snippet-2',
   ]);
 });

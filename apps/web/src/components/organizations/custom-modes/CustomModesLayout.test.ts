@@ -136,7 +136,10 @@ let mockOrganizationAutoFeatureEnabled = false;
 let mockOrganizationData:
   | {
       plan: 'teams' | 'enterprise';
-      settings: { default_model?: string; org_auto_model?: { routes: Record<string, string> } };
+      settings: {
+        default_model?: string;
+        org_auto_model?: { routes: Record<string, string>; fallback_model: string };
+      };
     }
   | undefined;
 let CustomModesLayout: typeof CustomModesLayoutComponent;
@@ -337,9 +340,99 @@ describe('CustomModesLayout', () => {
       createElement(CustomModesLayout, { organizationId: 'org-1', role: 'owner' })
     );
 
-    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1');
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', {
+      initialData: undefined,
+      initialDataUpdatedAt: undefined,
+    });
     expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
     expect(html).toContain('Built-in Modes');
+  });
+
+  it('seeds the organization summary query from initialOrganization and keeps it enabled', () => {
+    mockOrganizationAutoFeatureEnabled = true;
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+    const initialOrganization = {
+      id: 'org-1',
+      name: 'Acme Org',
+      plan: 'teams' as const,
+      settings: {
+        default_model: 'kilo-auto/org',
+        org_auto_model: {
+          routes: { architect: 'anthropic/claude-sonnet-4' },
+          fallback_model: 'anthropic/claude-sonnet-4',
+        },
+      },
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(CustomModesLayout, {
+        organizationId: 'org-1',
+        role: 'owner',
+        initialOrganization,
+      })
+    );
+
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', {
+      initialData: initialOrganization,
+      initialDataUpdatedAt: expect.any(Number),
+    });
+    expect(html).toContain('Saved Organization Auto route (inactive)');
+    expect(html).not.toContain('Organization Auto route<');
+  });
+
+  it('prefers fresh summary data over initialOrganization', () => {
+    mockOrganizationAutoFeatureEnabled = true;
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+    mockUseOrganizationSummary.mockReturnValue({
+      data: {
+        plan: 'enterprise',
+        settings: {
+          default_model: 'kilo-auto/org',
+          org_auto_model: {
+            routes: { architect: 'fresh/model' },
+            fallback_model: 'fresh/model',
+          },
+        },
+      },
+    });
+    const initialOrganization = {
+      id: 'org-1',
+      name: 'Acme Org',
+      plan: 'enterprise' as const,
+      settings: {
+        default_model: 'kilo-auto/org',
+        org_auto_model: {
+          routes: { architect: 'stale/model' },
+          fallback_model: 'stale/model',
+        },
+      },
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(CustomModesLayout, {
+        organizationId: 'org-1',
+        role: 'owner',
+        initialOrganization,
+      })
+    );
+
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', {
+      initialData: initialOrganization,
+      initialDataUpdatedAt: expect.any(Number),
+    });
+    expect(html).toContain('Organization Auto route<');
+    expect(html).toContain('fresh/model');
+    expect(html).not.toContain('stale/model');
   });
 
   it('queries organization modes unbatched with bounded transient retries', () => {
@@ -375,7 +468,10 @@ describe('CustomModesLayout', () => {
       plan: 'teams',
       settings: {
         default_model: 'kilo-auto/org',
-        org_auto_model: { routes: { [modeSlug]: 'anthropic/claude-sonnet-4' } },
+        org_auto_model: {
+          routes: { [modeSlug]: 'anthropic/claude-sonnet-4' },
+          fallback_model: 'anthropic/claude-sonnet-4',
+        },
       },
     };
     mockUseOrganizationSummary.mockReturnValue({ data: mockOrganizationData });

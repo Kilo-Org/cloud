@@ -366,6 +366,17 @@ describe('completed callback continuation', () => {
     expect(jest.mocked(runBotAgent).mock.calls[0]?.[0].prompt).toContain('x'.repeat(12_000));
   });
 
+  test('treats an unknown callback status as a failed session with the raw status recorded', async () => {
+    addSession();
+    await deliver({ status: 'running' });
+    expect(mockMarkTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'failed',
+        errorMessage: 'Unknown callback status: running',
+      })
+    );
+  });
+
   test('continues an old payload without any summary or activity', async () => {
     addSession();
     await deliver({});

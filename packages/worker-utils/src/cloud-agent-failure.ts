@@ -641,6 +641,17 @@ export const CallbackTextTruncationSchema = z
 
 export type CallbackTextTruncation = z.infer<typeof CallbackTextTruncationSchema>;
 
+export const EXECUTION_CALLBACK_TERMINAL_STATUSES = ['completed', 'failed', 'interrupted'] as const;
+
+export const ExecutionCallbackStatusSchema = z.enum(EXECUTION_CALLBACK_TERMINAL_STATUSES);
+export type ExecutionCallbackStatus = z.infer<typeof ExecutionCallbackStatusSchema>;
+
+export function parseExecutionCallbackStatus(status: string): ExecutionCallbackStatus {
+  return status === 'completed' || status === 'interrupted' ? status : 'failed';
+}
+
+export const EXECUTION_CALLBACK_TEXT_MAX_LENGTH = 12_000;
+
 const ModelNotFoundRuntimeDiagnosticsSchema = z.object({
   requestedModel: z.string(),
   availableModelCount: z.number().int().nonnegative(),
@@ -656,7 +667,7 @@ export const ExecutionCallbackPayloadSchema = z.object({
   executionId: z.string().optional(),
   /** Message ID correlated with this execution. */
   messageId: z.string().optional(),
-  status: z.enum(['completed', 'failed', 'interrupted']),
+  status: ExecutionCallbackStatusSchema,
   errorMessage: z.string().optional(),
   failure: CloudAgentCallbackFailureSchema,
   modelNotFoundRuntimeDiagnostics: ModelNotFoundRuntimeDiagnosticsSchema.optional(),
@@ -672,9 +683,9 @@ export const ExecutionCallbackPayloadSchema = z.object({
    * Concatenated text of the latest assistant message at the time of callback.
    * Undefined when no assistant message has been recorded yet.
    */
-  lastAssistantMessageText: z.string().optional(),
+  lastAssistantMessageText: z.string().optional().catch(undefined),
   /** Partial chronological activity, at most 12,000 JS chars: assistant text and tool names/statuses only. */
-  recentActivity: z.string().optional(),
+  recentActivity: z.string().max(EXECUTION_CALLBACK_TEXT_MAX_LENGTH).optional().catch(undefined),
   /** Present when lastAssistantMessageText was omitted to fit the callback queue. */
   lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
   /**

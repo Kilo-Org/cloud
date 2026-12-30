@@ -42,18 +42,18 @@ import {
 } from '@/lib/bot/callback-lookups';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
-import { ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  EXECUTION_CALLBACK_TEXT_MAX_LENGTH,
+  ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema,
+  parseExecutionCallbackStatus,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
-const MAX_CALLBACK_TEXT_LENGTH = 12_000;
 const ExecutionCallbackPayloadSchema = SharedExecutionCallbackPayloadSchema.extend({
   sessionId: z.string().optional(),
   status: z.string().min(1),
-  lastAssistantMessageText: z.string().optional().catch(undefined),
-  recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
 });
 type ExecutionCallbackPayload = z.infer<typeof ExecutionCallbackPayloadSchema>;
-type TerminalCallbackStatus = 'completed' | 'failed' | 'interrupted';
 const MISSING_FINAL_SUMMARY = 'missing-final-summary';
 
 async function getBotRequest(botRequestId: string) {
@@ -68,10 +68,6 @@ async function getBotRequest(botRequestId: string) {
 
 function logCallback(message: string, extra?: Record<string, unknown>) {
   console.log('[BotSessionCallback]', message, extra ?? {});
-}
-
-function parseTerminalCallbackStatus(status: string): TerminalCallbackStatus {
-  return status === 'completed' || status === 'interrupted' ? status : 'failed';
 }
 
 async function completeBotRequest(params: { botRequestId: string; responseTimeMs: number }) {
@@ -253,7 +249,7 @@ function formatCloudAgentResultForPrompt(
   // in the notice must not push the bounded activity past the truncation limit.
   const finalMessage = result.missingSummary
     ? result.finalMessage
-    : truncate(result.finalMessage, MAX_CALLBACK_TEXT_LENGTH);
+    : truncate(result.finalMessage, EXECUTION_CALLBACK_TEXT_MAX_LENGTH);
   const resultTag = PROMPT_CONTEXT_TAGS.cloudAgentResult;
   return `${label}:\n<cloud_agent_session>\n${formatCloudAgentSessionMetadata(result.session)}\n</cloud_agent_session>\n<${resultTag}>${escapeClosingTag(resultTag, finalMessage)}</${resultTag}>`;
 }
@@ -622,7 +618,7 @@ export async function POST(
       return NextResponse.json({ success: true, message: 'Untracked callback ignored' });
     }
 
-    const childSessionStatus = parseTerminalCallbackStatus(payload.status);
+    const childSessionStatus = parseExecutionCallbackStatus(payload.status);
 
     if (requestRow.status === 'completed' || requestRow.status === 'error') {
       logCallback('Ignoring callback because bot request already finalized', {

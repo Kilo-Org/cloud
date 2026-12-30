@@ -11,11 +11,13 @@ import {
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureReasonSchema,
   ExecutionCallbackPayloadSchema,
+  ExecutionCallbackStatusSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
   CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
   isWorkspaceFailureSubtype,
+  parseExecutionCallbackStatus,
   userVisibleFailureMessage,
   WORKSPACE_FAILURE_SUBTYPES,
   type CloudAgentAdmissionFailureCode,
@@ -179,6 +181,44 @@ describe('ExecutionCallbackPayloadSchema', () => {
         status: 'running',
       }).success
     ).toBe(false);
+  });
+
+  it('drops malformed optional text and over-limit activity while accepting the bound', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      status: 'completed',
+      lastAssistantMessageText: 7,
+      recentActivity: 'x'.repeat(12_001),
+    });
+    expect(parsed.lastAssistantMessageText).toBeUndefined();
+    expect(parsed.recentActivity).toBeUndefined();
+
+    const atBound = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      status: 'completed',
+      recentActivity: 'x'.repeat(12_000),
+    });
+    expect(atBound.recentActivity).toHaveLength(12_000);
+  });
+});
+
+describe('ExecutionCallbackStatusSchema', () => {
+  it.each(['completed', 'failed', 'interrupted'] as const)('accepts %s', status => {
+    expect(ExecutionCallbackStatusSchema.parse(status)).toBe(status);
+  });
+
+  it('rejects unsupported statuses', () => {
+    expect(ExecutionCallbackStatusSchema.safeParse('running').success).toBe(false);
+  });
+
+  it('maps arbitrary statuses to failed except completed and interrupted', () => {
+    expect(parseExecutionCallbackStatus('completed')).toBe('completed');
+    expect(parseExecutionCallbackStatus('interrupted')).toBe('interrupted');
+    expect(parseExecutionCallbackStatus('failed')).toBe('failed');
+    expect(parseExecutionCallbackStatus('running')).toBe('failed');
+    expect(parseExecutionCallbackStatus('unknown')).toBe('failed');
   });
 });
 

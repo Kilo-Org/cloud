@@ -4,6 +4,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
+  enrichment_data,
   kilo_pass_subscriptions,
   kilocode_users,
   internal_read_proxy_revocations,
@@ -2175,5 +2176,133 @@ describe('superadmin credential-reset protection', () => {
       where: eq(kilocode_users.id, target.id),
     });
     expect(unchanged?.web_session_pepper).toBe('before-concurrent-promotion');
+  });
+});
+
+describe('admin.enrichmentData.upsert', () => {
+  test('inserts omitted fields as null with timestamps', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const result = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      github_enrichment_data: { login: 'octocat' },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data.user_id).toBe(user.id);
+    expect(result.data.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(result.data.linkedin_enrichment_data).toBeNull();
+    expect(result.data.clay_enrichment_data).toBeNull();
+    expect(result.data.created_at).toEqual(expect.any(String));
+    expect(result.data.updated_at).toEqual(expect.any(String));
+  });
+
+  test('partially updates fields, clears explicit nulls, preserves id/created_at, and refreshes updated_at', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const initial = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      github_enrichment_data: { login: 'octocat' },
+      linkedin_enrichment_data: { headline: 'engineer' },
+      clay_enrichment_data: { company: 'acme' },
+    });
+
+    await db
+      .update(enrichment_data)
+      .set({
+        created_at: '2000-01-01T00:00:00.000Z',
+        updated_at: '2000-01-01T00:00:00.000Z',
+      })
+      .where(eq(enrichment_data.user_id, user.id));
+
+    const updated = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      linkedin_enrichment_data: null,
+    });
+
+    expect(updated.data.id).toBe(initial.data.id);
+    expect(new Date(updated.data.created_at).getTime()).toBe(
+      new Date('2000-01-01T00:00:00.000Z').getTime()
+    );
+    expect(updated.data.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(updated.data.linkedin_enrichment_data).toBeNull();
+    expect(updated.data.clay_enrichment_data).toEqual({ company: 'acme' });
+    expect(new Date(updated.data.updated_at).getTime()).toBeGreaterThan(
+      new Date('2000-01-01T00:00:00.000Z').getTime()
+    );
+  });
+
+  test('all-omitted update still executes and refreshes updated_at', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const initial = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      github_enrichment_data: { login: 'octocat' },
+      clay_enrichment_data: { company: 'acme' },
+    });
+    await db
+      .update(enrichment_data)
+      .set({ updated_at: '2000-01-01T00:00:00.000Z' })
+      .where(eq(enrichment_data.user_id, user.id));
+
+    const updated = await caller.admin.enrichmentData.upsert({ user_id: user.id });
+
+    expect(updated.data.id).toBe(initial.data.id);
+    expect(updated.data.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(updated.data.linkedin_enrichment_data).toBeNull();
+    expect(updated.data.clay_enrichment_data).toEqual({ company: 'acme' });
+    expect(new Date(updated.data.updated_at).getTime()).toBeGreaterThan(
+      new Date('2000-01-01T00:00:00.000Z').getTime()
+    );
+  });
+
+  test('maps a nonexistent user foreign-key violation to NOT_FOUND', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.enrichmentData.upsert({
+        user_id: crypto.randomUUID(),
+        github_enrichment_data: { login: 'ghost' },
+      })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'User not found',
+    });
+  });
+
+  test('concurrent first-time upserts with disjoint fields both succeed and merge', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const [first, second] = await Promise.all([
+      caller.admin.enrichmentData.upsert({
+        user_id: user.id,
+        github_enrichment_data: { login: 'octocat' },
+      }),
+      caller.admin.enrichmentData.upsert({
+        user_id: user.id,
+        linkedin_enrichment_data: { headline: 'engineer' },
+      }),
+    ]);
+
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+
+    const rows = await db
+      .select()
+      .from(enrichment_data)
+      .where(eq(enrichment_data.user_id, user.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(rows[0]?.linkedin_enrichment_data).toEqual({ headline: 'engineer' });
+    expect(rows[0]?.clay_enrichment_data).toBeNull();
   });
 });

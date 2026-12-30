@@ -11,9 +11,11 @@ import {
   GITHUB_APP_TOKEN_MAX_REPOSITORIES,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
+  GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_BARE_REPOSITORY_NAME_REGEX,
   GITHUB_RELAY_AUTHORIZATION_HEADER,
   GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   GithubAppTokenRequestSchema,
   GithubInstallationReplySchema,
   GithubRelayedInstallationReplySchema,
@@ -243,15 +245,72 @@ describe('GitHub relay wire contracts', () => {
     ).toBe(true);
     expect(
       GithubAppTokenRequestSchema.safeParse({
-        repositories: ['a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH + 1)],
+        repositories: [`Kilo-Org/${'a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH)}`],
+      }).success
+    ).toBe(true);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: [`Kilo-Org/${'a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH + 1)}`],
+      }).success
+    ).toBe(false);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: [
+          `${'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH)}/${'a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH)}`,
+        ],
+      }).success
+    ).toBe(true);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: [
+          `${'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH + 1)}/${'a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH)}`,
+        ],
       }).success
     ).toBe(false);
     expect(
       GithubAppTokenRequestSchema.safeParse({
         repositories: Array.from(
-          { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
-          (_, index) => `repo-${index}`
+          { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES },
+          (_, index) => `Kilo-Org/repo-${index}`
         ),
+      }).success
+    ).toBe(true);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: Array.from(
+          { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
+          (_, index) => `Kilo-Org/repo-${index}`
+        ),
+      }).success
+    ).toBe(false);
+  });
+
+  it('exposes a request body bound that admits the largest owner-qualified contract payload', () => {
+    const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+    const repositories = Array.from(
+      { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES },
+      (_, index) => `${owner}/${`${index}`.padStart(GITHUB_REPOSITORY_NAME_MAX_LENGTH, 'a')}`
+    );
+    const permissions = Object.fromEntries(
+      [...GITHUB_APP_PERMISSION_NAMES]
+        .sort((left, right) => right.length - left.length)
+        .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS)
+        .map(name => [name, 'write'])
+    );
+    const payload = JSON.stringify({ repositories, permissions });
+    expect(new TextEncoder().encode(payload).byteLength).toBe(
+      GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES
+    );
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories,
+        permissions,
+      }).success
+    ).toBe(true);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: [...repositories, `${owner}/extra`],
+        permissions,
       }).success
     ).toBe(false);
   });

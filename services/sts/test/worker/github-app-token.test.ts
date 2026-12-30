@@ -1,8 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  GITHUB_APP_PERMISSION_NAMES,
+  GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   GithubAppTokenResultSchema,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
@@ -16,6 +21,7 @@ import { appTokenAuditCaller } from '../../src/ci-serve';
 import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
+  GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
@@ -668,6 +674,24 @@ async function mint(
 function issued(result: GithubAppTokenResult): Extract<GithubAppTokenResult, { status: 'ok' }> {
   if (result.status !== 'ok') throw new Error(`expected a token, got ${JSON.stringify(result)}`);
   return result;
+}
+
+function maxContractRequestBody(): {
+  repositories: string[];
+  permissions: Record<string, 'write'>;
+} {
+  const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+  const repositories = Array.from(
+    { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES },
+    (_, index) => `${owner}/${`${index}`.padStart(GITHUB_REPOSITORY_NAME_MAX_LENGTH, 'a')}`
+  );
+  const permissions = Object.fromEntries(
+    [...GITHUB_APP_PERMISSION_NAMES]
+      .sort((left, right) => right.length - left.length)
+      .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS)
+      .map(name => [name, 'write'] as const)
+  );
+  return { repositories, permissions };
 }
 
 type Event = {
@@ -3097,6 +3121,16 @@ dynamic:
     expect(remaining).toEqual({ cursor: undefined, sealed: 0, backoff: undefined });
   });
 
+  it('admits the largest valid contract request body up to the grant check', async () => {
+    const installed = fake();
+    const body = JSON.stringify(maxContractRequestBody());
+    expect(new TextEncoder().encode(body).byteLength).toBe(GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES);
+    const { status, result } = await mint(JOB_CLAIMS, body);
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls.filter(call => call.method === 'POST')).toEqual([]);
+  });
+
   it('narrows repositories and permissions to a subset', async () => {
     const installed = fake();
     const { status, result } = await mint(
@@ -3710,6 +3744,69 @@ dynamic:
     const logs = JSON.stringify(error.mock.calls);
     expect(logs).toContain('"revoked":false');
     expect(logs).not.toContain('is revoked');
+  });
+
+  it('admits a direct mint request at the contract repository limit', async () => {
+    fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const atLimit = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant,
+      permissions: grant.permissions,
+      repositories: Array.from(
+        { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES },
+        (_, index) => `Kilo-Org/repo-${index}`
+      ),
+      requestedAt: Date.now(),
+    });
+    expect(atLimit).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('refuses a direct mint request above the contract repository limit', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const policyIdentityDigest = await fixtureIdentityDigest(
+      authority.policies,
+      config.environment,
+      'ci-app-token'
+    );
+    await runInDurableObject(getGithubAppTokenStub(env, config), async (_instance, state) => {
+      await expect(
+        new GithubAppTokenDO(state, env).mint({
+          environment: config.environment,
+          policyIdentityDigest,
+          caller: {
+            workload: 'ci-app-token',
+            identity: 'github',
+            channel: 'http',
+            run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+          },
+          grant,
+          permissions: grant.permissions,
+          repositories: Array.from(
+            { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
+            (_, index) => `Kilo-Org/repo-${index}`
+          ),
+          requestedAt: Date.now(),
+        })
+      ).rejects.toThrow();
+    });
+    expect(installed.calls).toEqual([]);
   });
 
   it('refuses a grant repository outside the installation owner, even by direct call', async () => {
@@ -5810,6 +5907,35 @@ describe('route', () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ status: 'invalid_request' });
+    expect(installed.calls).toEqual([]);
+  });
+
+  it('refuses more repositories than the contract allows before any object call', async () => {
+    const installed = fake();
+    const response = await post(
+      JSON.stringify({
+        repositories: Array.from(
+          { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
+          (_, index) => `Kilo-Org/repo-${index}`
+        ),
+        permissions: { contents: 'read' },
+      }),
+      await signToken(github, JOB_CLAIMS)
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ status: 'invalid_request' });
+    expect(installed.calls).toEqual([]);
+  });
+
+  it('admits a body at the derived request limit and refuses one byte over with 413', async () => {
+    const installed = fake();
+    const token = await signToken(github, JOB_CLAIMS);
+    const atLimit = await post('x'.repeat(GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES), token);
+    expect(atLimit.status).toBe(400);
+    expect(await atLimit.json()).toEqual({ status: 'invalid_request' });
+    const overLimit = await post('x'.repeat(GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES + 1), token);
+    expect(overLimit.status).toBe(413);
+    expect(await overLimit.json()).toEqual({ status: 'invalid_request' });
     expect(installed.calls).toEqual([]);
   });
 });

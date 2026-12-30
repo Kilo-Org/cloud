@@ -1,5 +1,8 @@
 import {
   GITHUB_APP_PERMISSION_NAMES,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   type GithubAppPermissionLevel,
   type GithubAppPermissionName,
@@ -17,6 +20,7 @@ import {
   CI_META_JANITOR_BUNDLE_EXCEPTION,
   FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS,
   GITHUB_APP_TOKEN_GRANT,
+  JobWorkflowRefSchema,
   KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
   KWF_PUBLISHER_PERMISSION_CAPS,
   KWF_PUBLISHER_WRITE_PERMISSIONS,
@@ -104,6 +108,34 @@ describe('github-app-token grant schema', () => {
     ]) {
       expect(all.has(name)).toBe(true);
     }
+  });
+
+  it('bounds grant repositories by the contract count and GitHub owner/name limits', () => {
+    const fields = (repositories: string[]): string => `    installation: kilo-maintainer
+    repositories: [${repositories.join(', ')}]
+    permissions: { contents: read }
+    maxPerHour: 4`;
+    const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+    const name = 'b'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH);
+    const repositories = (count: number, repositoryName = name): string[] =>
+      Array.from(
+        { length: count },
+        (_, index) => `${owner}/${`${index}`.padStart(repositoryName.length, repositoryName)}`
+      );
+    expect(schemaFails(fields(repositories(GITHUB_APP_TOKEN_MAX_REPOSITORIES)))).toBe(false);
+    expect(schemaFails(fields(repositories(GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1)))).toBe(true);
+    expect(schemaFails(fields(repositories(1, `${name}b`)))).toBe(true);
+    expect(schemaFails(fields([`${owner}a/${name}`]))).toBe(true);
+  });
+
+  it('bounds jobWorkflowRefs owner and repository names by the contract limits', () => {
+    const workflow = (owner: string, repository: string): string =>
+      `${owner}/${repository}/.github/workflows/publish.yml@refs/heads/main`;
+    const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+    const repository = 'b'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH);
+    expect(JobWorkflowRefSchema.safeParse(workflow(owner, repository)).success).toBe(true);
+    expect(JobWorkflowRefSchema.safeParse(workflow(`${owner}a`, repository)).success).toBe(false);
+    expect(JobWorkflowRefSchema.safeParse(workflow(owner, `${repository}b`)).success).toBe(false);
   });
 
   it('loads an explicit repository and permission list on a main-only production job', () => {

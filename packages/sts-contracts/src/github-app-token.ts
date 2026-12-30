@@ -285,10 +285,6 @@ const GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES = JSON.stringify({
   repositories: [],
   permissions: {},
 }).length;
-const GITHUB_APP_TOKEN_MINT_BODY_MAX_REPOSITORY_BYTES =
-  GITHUB_APP_TOKEN_MAX_REPOSITORIES *
-    JSON.stringify('x'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH)).length +
-  (GITHUB_APP_TOKEN_MAX_REPOSITORIES - 1);
 const GITHUB_APP_TOKEN_MAX_PERMISSION_LEVEL_BYTES = Math.max(
   ...GITHUB_APP_PERMISSION_LEVELS.map(level => JSON.stringify(level).length)
 );
@@ -303,11 +299,26 @@ const GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES =
   ) +
   (GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES.length - 1);
 
+function maxContractMintBodyBytes(maxRepositoryNameLength: number): number {
+  const repositoryBytes =
+    GITHUB_APP_TOKEN_MAX_REPOSITORIES * JSON.stringify('x'.repeat(maxRepositoryNameLength)).length +
+    (GITHUB_APP_TOKEN_MAX_REPOSITORIES - 1);
+  return (
+    GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES +
+    repositoryBytes +
+    GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES
+  );
+}
+
 /** Maximum compact JSON size of a contract mint body with bare repository names. */
-export const GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES =
-  GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES +
-  GITHUB_APP_TOKEN_MINT_BODY_MAX_REPOSITORY_BYTES +
-  GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES;
+export const GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES = maxContractMintBodyBytes(
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH
+);
+
+/** Maximum compact JSON size of a contract request body with owner-qualified repository names. */
+export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = maxContractMintBodyBytes(
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH + 1 + GITHUB_REPOSITORY_NAME_MAX_LENGTH
+);
 
 const GITHUB_ACCESS_TOKEN_VALUE = /^[A-Za-z0-9._~+/-]+=*$/;
 const GITHUB_ACCESS_TOKEN_MAX_LENGTH = 2048;

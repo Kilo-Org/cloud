@@ -1,6 +1,20 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import '../lib/load-env';
+
 import process from 'node:process';
+import { desc, eq } from 'drizzle-orm';
+import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
+import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
+import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
+import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
+import { KiloPassCadence, KiloPassIssuanceSource } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  applyPendingKiloPassReferralBonusForIssuance,
+  createOrGetIssuanceHeader,
+  issueBaseCreditsForIssuance,
+} from '@kilocode/web-shared/lib/kilo-pass/issuance';
+import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
+import { kilo_pass_issuances, kilocode_users } from '@kilocode/db/schema';
 
 type ScriptOptions = {
   email: string;
@@ -8,25 +22,6 @@ type ScriptOptions = {
   invoiceId: string;
   includeBaseCredits: boolean;
 };
-
-function loadLocalEnv(): void {
-  for (const envPath of [
-    resolve(process.cwd(), '../../.env.local'),
-    resolve(process.cwd(), '.env.local'),
-  ]) {
-    if (existsSync(envPath)) {
-      process.loadEnvFile(envPath);
-      break;
-    }
-  }
-
-  Object.assign(process.env, { NODE_ENV: 'development' });
-  process.env.IS_IN_AUTOMATED_TEST ??= 'true';
-  process.env.POSTGRES_CONNECT_TIMEOUT ??= '30000';
-  process.env.POSTGRES_SCRIPT_URL ??= process.env.POSTGRES_URL;
-  process.env.NEXT_PUBLIC_KILO_CHAT_URL ??= 'http://localhost:8788';
-  process.env.NEXT_PUBLIC_EVENT_SERVICE_URL ??= 'http://localhost:8789';
-}
 
 function printUsage(): void {
   console.log(`Usage:
@@ -70,47 +65,6 @@ function assertIssueMonth(issueMonth: string): void {
 }
 
 async function main(): Promise<void> {
-  loadLocalEnv();
-
-  const [
-    drizzleOrm,
-    balanceCache,
-    drizzle,
-    constants,
-    dayjsModule,
-    enums,
-    issuance,
-    issueMonthModule,
-    state,
-    schema,
-  ] = await Promise.all([
-    import('drizzle-orm'),
-    import('@kilocode/web-shared/lib/balanceCache'),
-    import('@kilocode/web-shared/lib/drizzle'),
-    import('@kilocode/web-shared/lib/kilo-pass/constants'),
-    import('@kilocode/web-shared/lib/kilo-pass/dayjs'),
-    import('@kilocode/web-shared/lib/kilo-pass/enums'),
-    import('@kilocode/web-shared/lib/kilo-pass/issuance'),
-    import('@kilocode/web-shared/lib/kilo-pass/issue-month'),
-    import('@kilocode/web-shared/lib/kilo-pass/state'),
-    import('@kilocode/db/schema'),
-  ]);
-
-  const { eq, desc } = drizzleOrm;
-  const { forceImmediateExpirationRecomputation } = balanceCache;
-  const { db, closeAllDrizzleConnections } = drizzle;
-  const { KILO_PASS_TIER_CONFIG } = constants;
-  const { dayjs } = dayjsModule;
-  const { KiloPassCadence, KiloPassIssuanceSource } = enums;
-  const {
-    applyPendingKiloPassReferralBonusForIssuance,
-    createOrGetIssuanceHeader,
-    issueBaseCreditsForIssuance,
-  } = issuance;
-  const { computeIssueMonth } = issueMonthModule;
-  const { getKiloPassStateForUser } = state;
-  const { kilo_pass_issuances, kilocode_users } = schema;
-
   try {
     const options = parseArgs(process.argv.slice(2));
     const user = await db.query.kilocode_users.findFirst({

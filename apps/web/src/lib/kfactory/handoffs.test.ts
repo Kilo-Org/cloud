@@ -67,6 +67,70 @@ function memoryStore(options: { failPutText?: string } = {}) {
   return { objects, store };
 }
 
+function createWorkTracker(pool: pg.Pool, store: KFactoryBlobStore) {
+  type QueryFn = (...args: unknown[]) => unknown;
+  const mutablePool = pool as unknown as { query: QueryFn };
+  const originalQuery = mutablePool.query;
+  const originalGet = store.get.bind(store);
+  let tracking = false;
+  let active = 0;
+  let maxActive = 0;
+  let queries = 0;
+  let blobReads = 0;
+
+  mutablePool.query = function (...args: unknown[]) {
+    if (!tracking) return originalQuery.apply(pool, args);
+    queries += 1;
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    try {
+      const result = originalQuery.apply(pool, args);
+      return Promise.resolve(result).finally(() => {
+        active -= 1;
+      });
+    } catch (error) {
+      active -= 1;
+      throw error;
+    }
+  };
+
+  const trackedStore: KFactoryBlobStore = {
+    put: (key, text) => store.put(key, text),
+    delete: key => store.delete(key),
+    get: async key => {
+      if (!tracking) return originalGet(key);
+      blobReads += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        return await originalGet(key);
+      } finally {
+        active -= 1;
+      }
+    },
+  };
+
+  return {
+    store: trackedStore,
+    restore() {
+      mutablePool.query = originalQuery;
+    },
+    async measure<T>(fn: () => Promise<T>) {
+      queries = 0;
+      blobReads = 0;
+      active = 0;
+      maxActive = 0;
+      tracking = true;
+      try {
+        const result = await fn();
+        return { result, queries, blobReads, maxActive };
+      } finally {
+        tracking = false;
+      }
+    },
+  };
+}
+
 async function createConfigurationPin(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
@@ -802,6 +866,84 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
       input: { producerUnitId: 'A', documentRevisionId: documentV2RevisionId },
     });
     expect(publishRetired.status).toBe('document_retired');
+  });
+
+  it('batches content metadata reads and overlaps independent handoff reads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `work-count-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+    ]);
+    const document = await createDocument(db, store, ownerId, task.id, {
+      name: 'work-count.md',
+      role: 'contract',
+      content: 'work-count content bytes',
+    });
+    const publication = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: document.currentRevision.id },
+    });
+    if (publication.status !== 'applied') throw new Error('Expected applied publication');
+    const accepted = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publication.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    if (accepted.status !== 'applied') throw new Error('Expected applied acceptance');
+    const handoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'work-count summary',
+        notes: 'work-count notes',
+        outputPublicationIds: [publication.response.id],
+      },
+    });
+    if (handoff.status !== 'applied') throw new Error('Expected applied handoff');
+
+    if (!pool) throw new Error('Expected handoff test PostgreSQL pool');
+    const tracker = createWorkTracker(pool, store);
+    try {
+      const detail = await tracker.measure(() =>
+        getKFactoryHandoff(db, tracker.store, ownerId, task.id, handoff.response.id)
+      );
+      expect(detail.result?.currentRevision.summary).toBe('work-count summary');
+      expect(detail.result?.currentRevision.notes).toBe('work-count notes');
+      expect(detail.result?.currentRevision.outputs.map(output => output.id)).toEqual([
+        publication.response.id,
+      ]);
+      expect(detail.queries).toBe(6);
+      expect(detail.blobReads).toBe(2);
+      expect(detail.maxActive).toBeGreaterThan(1);
+
+      const revision = await tracker.measure(() =>
+        getKFactoryHandoffRevision(
+          db,
+          tracker.store,
+          ownerId,
+          task.id,
+          handoff.response.id,
+          handoff.response.currentRevision.id
+        )
+      );
+      expect(revision.result?.summary).toBe('work-count summary');
+      expect(revision.result?.notes).toBe('work-count notes');
+      expect(revision.result?.outputs.map(output => output.id)).toEqual([publication.response.id]);
+      expect(revision.queries).toBe(5);
+      expect(revision.blobReads).toBe(2);
+      expect(revision.maxActive).toBeGreaterThan(1);
+    } finally {
+      tracker.restore();
+    }
   });
 
   it('denies wrong producer, foreign task, foreign owner and unverified attempts', async () => {

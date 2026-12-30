@@ -148,18 +148,35 @@ export async function readKFactoryContent(
   ownerId: string,
   versionId: string
 ) {
-  const [version] = await db
-    .select({ key: contentVersions.objectKey })
+  const [stream] = await readKFactoryContents(db, store, ownerId, [versionId]);
+  return stream ?? null;
+}
+
+export async function readKFactoryContents(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  versionIds: readonly string[]
+): Promise<Array<ReadableStream<Uint8Array> | null>> {
+  if (versionIds.length === 0) return [];
+  const uniqueIds = [...new Set(versionIds)];
+  const rows = await db
+    .select({ id: contentVersions.id, key: contentVersions.objectKey })
     .from(contentVersions)
     .where(
       and(
-        eq(contentVersions.id, versionId),
         eq(contentVersions.ownerId, ownerId),
+        inArray(contentVersions.id, uniqueIds),
         eq(contentVersions.state, 'ready')
       )
-    )
-    .limit(1);
-  return version ? store.get(version.key) : null;
+    );
+  const keyById = new Map(rows.map(row => [row.id, row.key]));
+  return Promise.all(
+    versionIds.map(versionId => {
+      const key = keyById.get(versionId);
+      return key === undefined ? Promise.resolve(null) : store.get(key);
+    })
+  );
 }
 
 export async function cleanAbandonedKFactoryContent(

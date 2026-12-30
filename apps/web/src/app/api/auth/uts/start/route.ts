@@ -412,9 +412,14 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         return rateLimitedResponse();
       }
       const state = pending.state;
+      // Registering this request's JA4 is independent of the browser-authority write below and
+      // is fail-open: start it now so the STS mint and UTS POST overlap the DB round-trip.
       if (recover) {
         operation = 'recover_authority';
-        const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+        const [recovered] = await Promise.all([
+          recoverBrowserAuthority(selected, cookieHeader, secure, state),
+          registerSignupJa4(request, pending.location, setup),
+        ]);
         if (recovered === undefined) {
           return browserProblemResponse({
             status: 503,
@@ -432,21 +437,27 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         expiryCookies = recovered.setCookies;
       } else if (freshBinding) {
         operation = 'create_binding';
-        const created = await createBrowserBindingWithContinuation(secure, state, 600);
+        const [created] = await Promise.all([
+          createBrowserBindingWithContinuation(secure, state, 600),
+          registerSignupJa4(request, pending.location, setup),
+        ]);
         expiryCookies = [...expiryCookies, created.cookie];
       } else {
         operation = 'store_continuation';
         // Entered only on the established-authority condition above, so the row is present.
         if (authority === undefined) throw new Error('Browser authority is unavailable');
-        const stored = await storeBrowserContinuation(
-          state,
-          authority,
-          {
-            kind: 'uts_start',
-            ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-          },
-          600
-        );
+        const [stored] = await Promise.all([
+          storeBrowserContinuation(
+            state,
+            authority,
+            {
+              kind: 'uts_start',
+              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+            },
+            600
+          ),
+          registerSignupJa4(request, pending.location, setup),
+        ]);
         if (stored === false) {
           return rateLimitedResponse();
         }
@@ -471,8 +482,5 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       appOrigin: setup.appOrigin,
     });
   }
-  // The one admitted redirect to UTS (the recovery branch included, its location unchanged):
-  // register this request's JA4 for its transaction, fail-open, before the handoff or 303.
-  await registerSignupJa4(request, started.location, setup);
   return succeed(started.location, [started.setCookie, ...expiryCookies]);
 }

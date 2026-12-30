@@ -5,10 +5,12 @@ import {
   createBrowserBindingWithContinuation,
   readBrowserAuthority,
   recoverBrowserAuthority,
+  staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
+import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { GET, POST } from './route';
 
@@ -38,6 +40,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 jest.mock('@/lib/auth/uts-browser-start-rate-limit', () => ({
   isUtsBrowserStartRateLimited: jest.fn(async () => false),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/signup-ja4', () => ({
+  registerSignupJa4: jest.fn(async () => undefined),
 }));
 
 const APP = 'https://app.example.test';
@@ -108,7 +113,9 @@ beforeEach(() => {
     state: { status: 'signed_out' },
   } as Awaited<ReturnType<typeof getBrowserSessionStateWithAuthority>>);
   jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValue(false);
+  jest.mocked(staleBrowserAuthorityCookies).mockReturnValue([]);
   jest.mocked(startBrowserSignIn).mockReturnValue(pending);
+  jest.mocked(registerSignupJa4).mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -249,4 +256,95 @@ test('normal non-throwing 503 and 429 answers do not report errors', async () =>
   expect((await start('POST')).status).toBe(503);
   expect(errorEvents(errorSpy)).toEqual([]);
   expect(captureException).not.toHaveBeenCalled();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 20; index++) await Promise.resolve();
+}
+
+test('overlaps JA4 registration with the binding write', async () => {
+  const write = deferred<{ cookie: string }>();
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(createBrowserBindingWithContinuation).mockReturnValue(write.promise);
+
+  const responsePromise = start('GET');
+  await flushMicrotasks();
+
+  expect(registerSignupJa4).toHaveBeenCalledTimes(1);
+  expect(registerSignupJa4).toHaveBeenCalledWith(
+    expect.any(NextRequest),
+    pending.location,
+    expect.objectContaining({ appOrigin: APP })
+  );
+  expect(createBrowserBindingWithContinuation).toHaveBeenCalledTimes(1);
+
+  write.resolve({ cookie: 'kilo-web-binding=test; Path=/' });
+  expect((await responsePromise).status).toBe(303);
+});
+
+test('overlaps JA4 registration with the continuation write', async () => {
+  const write = deferred<boolean>();
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
+  jest.mocked(storeBrowserContinuation).mockReturnValue(write.promise);
+
+  const responsePromise = start('GET');
+  await flushMicrotasks();
+
+  expect(registerSignupJa4).toHaveBeenCalledTimes(1);
+  expect(registerSignupJa4).toHaveBeenCalledWith(
+    expect.any(NextRequest),
+    pending.location,
+    expect.objectContaining({ appOrigin: APP })
+  );
+  expect(storeBrowserContinuation).toHaveBeenCalledTimes(1);
+
+  write.resolve(true);
+  expect((await responsePromise).status).toBe(303);
+});
+
+test('overlaps JA4 registration with the recovery write', async () => {
+  const write = deferred<{ authority: BrowserAuthority; setCookies: readonly string[] }>();
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'recoverable',
+    authority,
+    retirement: 'expired',
+  });
+  jest.mocked(recoverBrowserAuthority).mockReturnValue(write.promise);
+
+  const responsePromise = start('POST');
+  await flushMicrotasks();
+
+  expect(registerSignupJa4).toHaveBeenCalledTimes(1);
+  expect(registerSignupJa4).toHaveBeenCalledWith(
+    expect.any(NextRequest),
+    pending.location,
+    expect.objectContaining({ appOrigin: APP })
+  );
+  expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
+
+  write.resolve({ authority, setCookies: [] });
+  expect((await responsePromise).status).toBe(200);
+});
+
+test('skips JA4 registration on a 503 unavailable start and a 429 rate limit', async () => {
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unbound' });
+  jest.mocked(startBrowserSignIn).mockReturnValueOnce(null as never);
+  expect((await start()).status).toBe(503);
+  expect(registerSignupJa4).not.toHaveBeenCalled();
+
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unbound' });
+  jest.mocked(startBrowserSignIn).mockReturnValueOnce(pending);
+  jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValueOnce(true);
+  expect((await start()).status).toBe(429);
+  expect(registerSignupJa4).not.toHaveBeenCalled();
 });

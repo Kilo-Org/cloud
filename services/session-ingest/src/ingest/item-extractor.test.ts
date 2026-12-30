@@ -216,3 +216,157 @@ describe('createItemExtractor nesting depth limit', () => {
     expect(ext.isComplete()).toBe(false);
   });
 });
+
+describe('createItemExtractor exact byte lexer bounds', () => {
+  it('recovers exact item boundaries after escaped surrogate pairs and lone surrogates', () => {
+    const firstItem = '{"type":"first","data":{"text":"\\ud83d\\ude00 and \\ud83d"}}';
+    const thirdItem = '{"type":"third","data":{"ok":true}}';
+    const oversized = JSON.stringify({
+      type: 'big',
+      data: { content: 'x'.repeat(MAX_SINGLE_ITEM_BYTES + 64 * 1024) },
+    });
+    const payload = `{"data":[${firstItem},${oversized},${thirdItem}]}`;
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+
+    writePayload(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(1);
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toHaveLength(2);
+    expect(ext.pending[0]).toEqual({
+      type: 'first',
+      data: { text: expect.stringContaining('😀') },
+    });
+    expect(ext.pending[1]).toEqual(JSON.parse(thirdItem));
+    expect(ext.isComplete()).toBe(true);
+  });
+
+  it('skips oversized strings containing escaped quotes, multi-byte UTF-8, and nested braces', () => {
+    const bigContent = `${'x'.repeat(MAX_SINGLE_ITEM_BYTES)}"quoted" {} \n 🚀 ${'y'.repeat(4 * 1024)}`;
+    const payload = JSON.stringify({
+      data: [
+        { type: 'big', data: { content: bigContent } },
+        { type: 'small', data: { ok: true } },
+      ],
+    });
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+
+    writePayload(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(1);
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'small', data: { ok: true } }]);
+    expect(ext.isComplete()).toBe(true);
+  });
+
+  it('skips an oversized bare string item mid-token and recovers its sibling', () => {
+    const bigString = 'z'.repeat(MAX_SINGLE_ITEM_BYTES + 64 * 1024);
+    const payload = `{"data":["${bigString}",{"type":"small"}]}`;
+    const bytes = encoder.encode(payload);
+    const closingQuoteOffset = encoder.encode(
+      payload.slice(0, payload.indexOf(bigString) + bigString.length)
+    ).byteLength;
+    const partialBytes = MAX_SINGLE_ITEM_BYTES + 5 * CHUNK_BYTES;
+    expect(partialBytes).toBeLessThan(closingQuoteOffset);
+
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    }
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([]);
+
+    for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    }
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'small' }]);
+    expect(ext.isComplete()).toBe(true);
+  });
+
+  it('skips an oversized string inside a nested-array item mid-token and recovers its sibling', () => {
+    const bigString = 'w'.repeat(MAX_SINGLE_ITEM_BYTES + 64 * 1024);
+    const payload = `{"data":[["${bigString}"],{"type":"small"}]}`;
+    const bytes = encoder.encode(payload);
+    const closingQuoteOffset = encoder.encode(
+      payload.slice(0, payload.indexOf(bigString) + bigString.length)
+    ).byteLength;
+    const partialBytes = MAX_SINGLE_ITEM_BYTES + 5 * CHUNK_BYTES;
+    expect(partialBytes).toBeLessThan(closingQuoteOffset);
+
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    }
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(0);
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([]);
+
+    for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    }
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(0);
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'small' }]);
+    expect(ext.isComplete()).toBe(true);
+  });
+
+  it('fails closed before an oversized root-level string token closes', () => {
+    const bigString = 'q'.repeat(MAX_SINGLE_ITEM_BYTES + 32 * 1024);
+    const payload = `{"x":"${bigString}","data":[{"type":"small"}]}`;
+    const bytes = encoder.encode(payload);
+    const closingQuoteOffset = encoder.encode(
+      payload.slice(0, payload.indexOf(bigString) + bigString.length)
+    ).byteLength;
+    const partialBytes = MAX_SINGLE_ITEM_BYTES + 5 * CHUNK_BYTES;
+    expect(partialBytes).toBeLessThan(closingQuoteOffset);
+
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    }
+
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
+    expect(ext.isComplete()).toBe(false);
+
+    for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    }
+    ext.tokenizer.end();
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
+  });
+});

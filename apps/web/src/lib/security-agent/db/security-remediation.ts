@@ -213,6 +213,8 @@ export async function getLatestRemediationSummaries(
   return summaries;
 }
 
+const REMEDIATION_ATTEMPT_HISTORY_LIMIT = 50;
+
 export async function getRemediationAttemptHistory(
   findingId: string
 ): Promise<RemediationAttemptSummary[]> {
@@ -220,7 +222,8 @@ export async function getRemediationAttemptHistory(
     .select(REMEDIATION_ATTEMPT_SUMMARY_COLUMNS)
     .from(security_remediation_attempts)
     .where(eq(security_remediation_attempts.finding_id, findingId))
-    .orderBy(desc(security_remediation_attempts.attempt_number));
+    .orderBy(desc(security_remediation_attempts.attempt_number))
+    .limit(REMEDIATION_ATTEMPT_HISTORY_LIMIT);
 
   return attempts.flatMap(attempt => {
     const serialized = serializeAttempt(attempt);

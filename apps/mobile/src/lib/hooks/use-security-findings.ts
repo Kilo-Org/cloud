@@ -1,11 +1,12 @@
 import {
+  getEffectiveRemediationStatus,
   getNextSecurityFindingsOffset,
   isActiveAnalysisStatus,
   isActiveRemediationStatus,
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 
 import {
   invalidateSecurityQueryScopes,
@@ -147,6 +148,12 @@ export function useRetrySecurityAnalysis(scope: string, findingId: string) {
 
 const ANALYSIS_POLL_INTERVAL_MS = 3000;
 
+type FindingStatusSnapshot = {
+  status: string;
+  analysisStatus: string | null;
+  remediationStatus: string | null;
+};
+
 // Poll only while there's something in flight: analysis still running, or a
 // remediation attempt still active. Mirrors FindingDetailDialog.tsx's
 // pollWhileActive and use-code-reviews.ts's refetchInterval convention.
@@ -160,29 +167,107 @@ function isSecurityAnalysisActive(data: SecurityAnalysis | undefined): boolean {
   return data.remediationAttempts.some(attempt => isActiveRemediationStatus(attempt.status));
 }
 
+function findingStatusesMatch(left: FindingStatusSnapshot, right: FindingStatusSnapshot): boolean {
+  return (
+    left.status === right.status &&
+    (left.analysisStatus ?? null) === (right.analysisStatus ?? null) &&
+    (left.remediationStatus ?? null) === (right.remediationStatus ?? null)
+  );
+}
+
+function shouldPollFindingStatusSnapshot(
+  snapshot: Pick<FindingStatusSnapshot, 'analysisStatus' | 'remediationStatus'> | undefined,
+  statusUpdatedAt: number | undefined,
+  analysisUpdatedAt: number
+): boolean {
+  // Before the first status response the full analysis is the only signal that
+  // a run is active. A terminal snapshot stops the poll only when it is newer
+  // than the full analysis, so a cached terminal status cannot silence a new
+  // run that just made the analysis active again.
+  if (!snapshot) {
+    return true;
+  }
+  return (
+    isActiveAnalysisStatus(snapshot.analysisStatus) ||
+    isActiveRemediationStatus(snapshot.remediationStatus) ||
+    (statusUpdatedAt ?? 0) < analysisUpdatedAt
+  );
+}
+
 /**
  * The finding's analysis. Pass `enabled: false` while no surface reads it: the
- * query polls every `ANALYSIS_POLL_INTERVAL_MS` while a run is active, so an
- * idle tab must not keep it awake.
+ * full analysis is not polled; a lightweight status check polls every
+ * `ANALYSIS_POLL_INTERVAL_MS` while a run is active, and the full analysis is
+ * refetched only when a status field changes, so an idle tab stays asleep.
  */
 export function useSecurityAnalysis(scope: string, findingId: string, enabled = true) {
   const trpc = useTRPC();
-  const personal = useQuery({
+  const isPersonal = isPersonalSecurityScope(scope);
+  const personalAnalysis = useQuery({
     ...trpc.securityAgent.getAnalysis.queryOptions({ findingId }),
-    enabled: enabled && isPersonalSecurityScope(scope),
-    refetchInterval: query =>
-      isSecurityAnalysisActive(query.state.data) ? ANALYSIS_POLL_INTERVAL_MS : false,
+    enabled: enabled && isPersonal,
   });
-  const organization = useQuery({
+  const organizationAnalysis = useQuery({
     ...trpc.organizations.securityAgent.getAnalysis.queryOptions({
       organizationId: scope,
       findingId,
     }),
-    enabled: enabled && !isPersonalSecurityScope(scope),
-    refetchInterval: query =>
-      isSecurityAnalysisActive(query.state.data) ? ANALYSIS_POLL_INTERVAL_MS : false,
+    enabled: enabled && !isPersonal,
   });
-  return isPersonalSecurityScope(scope) ? personal : organization;
+  const analysis = isPersonal ? personalAnalysis : organizationAnalysis;
+  const analysisActive = isSecurityAnalysisActive(analysis.data);
+  const analysisUpdatedAt = analysis.dataUpdatedAt;
+
+  const personalStatus = useQuery({
+    ...trpc.securityAgent.getFindingStatuses.queryOptions({ findingIds: [findingId] }),
+    enabled: enabled && isPersonal && analysisActive,
+    refetchInterval: query =>
+      shouldPollFindingStatusSnapshot(
+        query.state.data?.[0],
+        query.state.dataUpdatedAt,
+        analysisUpdatedAt
+      )
+        ? ANALYSIS_POLL_INTERVAL_MS
+        : false,
+  });
+  const organizationStatus = useQuery({
+    ...trpc.organizations.securityAgent.getFindingStatuses.queryOptions({
+      organizationId: scope,
+      findingIds: [findingId],
+    }),
+    enabled: enabled && !isPersonal && analysisActive,
+    refetchInterval: query =>
+      shouldPollFindingStatusSnapshot(
+        query.state.data?.[0],
+        query.state.dataUpdatedAt,
+        analysisUpdatedAt
+      )
+        ? ANALYSIS_POLL_INTERVAL_MS
+        : false,
+  });
+  const statusQuery = isPersonal ? personalStatus : organizationStatus;
+  const statusSnapshot = statusQuery.data?.[0];
+  const analysisSnapshot = analysis.data
+    ? {
+        status: analysis.data.findingState.status,
+        analysisStatus: analysis.data.status,
+        remediationStatus: getEffectiveRemediationStatus(analysis.data.remediationSummary),
+      }
+    : null;
+  const statusChanged =
+    statusSnapshot !== undefined &&
+    analysisSnapshot !== null &&
+    !findingStatusesMatch(statusSnapshot, analysisSnapshot);
+  const statusUpdatedAt = statusQuery.dataUpdatedAt;
+  const refetchAnalysis = analysis.refetch;
+
+  useEffect(() => {
+    if (statusChanged) {
+      void refetchAnalysis();
+    }
+  }, [statusChanged, statusUpdatedAt, refetchAnalysis]);
+
+  return analysis;
 }
 
 // No hook-level onError toast: dismiss-finding-screen.tsx is the sole caller

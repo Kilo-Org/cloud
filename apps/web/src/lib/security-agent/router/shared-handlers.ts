@@ -109,7 +109,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
   ListFindingsInputSchema,
@@ -937,8 +937,12 @@ type RemediationTimelineEvent = {
   occurredAt: string;
 };
 
+const REMEDIATION_TIMELINE_LIMIT = 100;
+
 async function getRemediationTimeline(findingId: string): Promise<RemediationTimelineEvent[]> {
   const effectiveAt = sql<string>`COALESCE(${security_audit_log.occurred_at}, ${security_audit_log.created_at})`;
+  // Read the bounded newest window, then restore chronological order for the
+  // timeline consumer.
   const rows = await db
     .select({
       action: security_audit_log.action,
@@ -951,9 +955,10 @@ async function getRemediationTimeline(findingId: string): Promise<RemediationTim
         inArray(security_audit_log.action, [...REMEDIATION_TIMELINE_ACTIONS])
       )
     )
-    .orderBy(asc(effectiveAt));
+    .orderBy(desc(effectiveAt))
+    .limit(REMEDIATION_TIMELINE_LIMIT);
 
-  return rows.map(row => ({
+  return rows.reverse().map(row => ({
     action: row.action,
     occurredAt: new Date(row.occurredAt).toISOString(),
   }));

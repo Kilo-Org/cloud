@@ -21,12 +21,20 @@ let getLatestRemediationSummaries: typeof remediationDbModule.getLatestRemediati
 let getRemediationAttemptHistory: typeof remediationDbModule.getRemediationAttemptHistory;
 let decorateFindingsWithRemediation: typeof remediationDbModule.decorateFindingsWithRemediation;
 
-function createSelectChain(rows: unknown[], onGroupBy?: (...args: unknown[]) => void) {
+function createSelectChain(
+  rows: unknown[],
+  onGroupBy?: (...args: unknown[]) => void,
+  onLimit?: (value: unknown) => void
+) {
   const chain = {
     from: () => chain,
     leftJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
+    limit: (value: unknown) => {
+      onLimit?.(value);
+      return chain;
+    },
     groupBy: (...args: unknown[]) => {
       onGroupBy?.(...args);
       return chain;
@@ -307,6 +315,17 @@ describe('getLatestRemediationSummaries', () => {
 });
 
 describe('getRemediationAttemptHistory', () => {
+  it('bounds the descending history to the most recent 50 attempts', async () => {
+    const limits: unknown[] = [];
+    mockSelect.mockReturnValue(
+      createSelectChain([makeAttemptRow()], undefined, value => limits.push(value))
+    );
+
+    await getRemediationAttemptHistory('finding-1');
+
+    expect(limits).toEqual([50]);
+  });
+
   it('selects only the columns consumed by serialization', async () => {
     mockSelect.mockReturnValue(createSelectChain([makeAttemptRow()]));
 

@@ -9885,7 +9885,7 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   );
   assert.equal(markerRestore['continue-on-error'], true);
   assert.deepEqual(markerRestore.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
     'lookup-only': true,
   });
@@ -9908,7 +9908,7 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   assert.equal(postQueueRecheck.if, "github.event_name == 'workflow_run'");
   assert.equal(postQueueRecheck['continue-on-error'], true);
   assert.deepEqual(postQueueRecheck.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
     'lookup-only': true,
   });
@@ -9920,11 +9920,12 @@ test('runtime publication skips all STS work when no runtime input changed', () 
     assert.equal(guarded.if, skipGuard);
   }
   assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(markerWrite.run, /marker_dir="\/tmp\/cloud-agent-runtime-published"/);
   assert.match(markerWrite.run, /printf '1'/);
   assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
   assert.equal(markerSave['continue-on-error'], true);
   assert.deepEqual(markerSave.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
   });
   assert.ok(publishSteps.indexOf(markerWrite) > publishIndex);

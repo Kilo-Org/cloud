@@ -59,11 +59,14 @@ export function useSecurityAgentConfig(scope: string): UseQueryResult<SecurityAg
 export function useSecurityAgentRepositories(scope: string) {
   const trpc = useTRPC();
   const personal = useQuery({
-    ...trpc.securityAgent.getRepositories.queryOptions(),
+    ...trpc.securityAgent.getRepositories.queryOptions({ includeDependabotAlerts: false }),
     enabled: isPersonalSecurityScope(scope),
   });
   const organization = useQuery({
-    ...trpc.organizations.securityAgent.getRepositories.queryOptions({ organizationId: scope }),
+    ...trpc.organizations.securityAgent.getRepositories.queryOptions({
+      organizationId: scope,
+      includeDependabotAlerts: false,
+    }),
     enabled: !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;

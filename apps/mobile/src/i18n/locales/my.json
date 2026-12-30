@@ -1362,7 +1362,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket အတွက် Code Reviewer ကို ပိတ်ထားသောကြောင့် ဤစစ်ဆေးမှုကို ပယ်ဖျက်လိုက်ပါသည်။ ၎င်းကို ပြန်လည်ဖွင့်ပြီးနောက် စစ်ဆေးမှုကို ထပ်မံလုပ်ဆောင်ပါ။",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ၏ pull request ပြောင်းလဲသွားသောကြောင့် ဤစစ်ဆေးမှုကို အစားထိုးလိုက်ပါသည်။",
       "cancelReasonCancelled": "ဤစစ်ဆေးမှုကို ပယ်ဖျက်လိုက်ပါသည်။",
-      "cancelReasonInterrupted": "ဤစစ်ဆေးမှုကို အလယ်တွင် ရပ်တန့်လိုက်ပါသည်။"
+      "cancelReasonInterrupted": "ဤစစ်ဆေးမှုကို အလယ်တွင် ရပ်တန့်လိုက်ပါသည်။",
+      "gitlabCredentialRejected": "ဤစစ်ဆေးမှုကို ပြင်ဆင်နေစဉ် GitLab က ချိတ်ဆက်ထားသော အထောက်အထားကို ငြင်းပယ်ခဲ့သည်။"
     },
     "reviewMemory": {
       "title": "စစ်ဆေးမှု မှတ်ဉာဏ်",

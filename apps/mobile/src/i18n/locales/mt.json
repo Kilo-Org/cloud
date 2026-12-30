@@ -1469,7 +1469,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ġie mitfi għal Bitbucket, għalhekk din ir-reviżjoni ġiet ikkanċellata. Attivah mill-ġdid, imbagħad erġa' ħaddem ir-reviżjoni.",
       "cancelReasonBitbucketPullRequestChanged": "Il-pull request ta' Bitbucket nbidlet, għalhekk din ir-reviżjoni ġiet sostitwita.",
       "cancelReasonCancelled": "Din ir-reviżjoni ġiet ikkanċellata.",
-      "cancelReasonInterrupted": "Din ir-reviżjoni ġiet interrotta."
+      "cancelReasonInterrupted": "Din ir-reviżjoni ġiet interrotta.",
+      "gitlabCredentialRejected": "GitLab irrifjuta l-kredenzjali konnessa waqt il-preparazzjoni ta' din ir-reviżjoni."
     },
     "reviewMemory": {
       "title": "Memorja tar-reviżjonijiet",

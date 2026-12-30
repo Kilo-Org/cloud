@@ -162,7 +162,7 @@ describe('gitlabRouter.getInstallation', () => {
       accountId: 'account-1',
       accountLogin: 'group',
       instanceUrl: 'https://gitlab.example.com',
-      authType: 'pat',
+      authType: 'oauth',
       repositoryCount: 12,
     });
     expect(result.installation?.repositories?.map(repo => repo.id)).toEqual([

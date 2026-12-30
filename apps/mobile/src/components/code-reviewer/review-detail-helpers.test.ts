@@ -7,6 +7,7 @@ import {
   findingsEmptyCopyKey,
   flattenCouncilFindings,
   gateThresholdLabel,
+  isRejectedGitLabCredentialError,
   reviewFailureCopy,
   selectRetryAction,
   severityLabelKey,
@@ -101,6 +102,31 @@ describe('reviewFailureCopy', () => {
       message: i18n.t('codeReviewer.reviewDetail.reviewFailed'),
       namesRecovery: false,
     });
+  });
+
+  it.each([
+    'GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.',
+  ])('recognizes a rejected GitLab credential message: %s', message => {
+    expect(isRejectedGitLabCredentialError(message)).toBe(true);
+    expect(reviewFailureCopy(i18n.t, message, 'upstream_error')).toEqual({
+      message: i18n.t('codeReviewer.reviewDetail.gitlabCredentialRejected'),
+      namesRecovery: true,
+    });
+  });
+
+  it.each([
+    null,
+    undefined,
+    '',
+    'GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+    'GitLab rejected the connected credential while preparing this review of org/repo.',
+    'Dispatch failed: some other error',
+  ])('does not recognize an unrelated message: %s', message => {
+    expect(isRejectedGitLabCredentialError(message)).toBe(false);
   });
 
   it('localizes the known service-unreachable dispatch message', () => {

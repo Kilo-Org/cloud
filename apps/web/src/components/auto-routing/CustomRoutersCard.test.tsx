@@ -13,6 +13,7 @@ const mockModelsState: {
   data: Array<{ id: string; alias_target?: string }>;
 } = { data: [] };
 const mockWarningState: { aliasTargets?: ReadonlyMap<string, string> } = {};
+const mockModelSelectorEnabled: Array<boolean | undefined> = [];
 const mockQueries: Array<{
   queryKey?: unknown;
   refetchInterval?: (current: {
@@ -82,11 +83,14 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({
-    data: { data: mockModelsState.data },
-    isLoading: false,
-    error: null,
-  }),
+  useModelSelectorList: (_organizationId: string | undefined, enabled?: boolean) => {
+    mockModelSelectorEnabled.push(enabled);
+    return {
+      data: { data: mockModelsState.data },
+      isLoading: false,
+      error: null,
+    };
+  },
 }));
 
 jest.mock('./PoolBenchmarkButton', () => ({
@@ -263,7 +267,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
     }
   });
 
-  it('passes catalog-derived alias targets to benchmark warnings', async () => {
+  it('passes catalog-derived alias targets to benchmark warnings for an older Worker', async () => {
     const router = routerWith();
     router.entries = [
       {
@@ -279,6 +283,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       { id: 'vendor/model-3' },
     ];
     mockWarningState.aliasTargets = undefined;
+    mockModelSelectorEnabled.length = 0;
     const dom = installDom();
     let root: Root | undefined;
     try {
@@ -293,12 +298,68 @@ describe('CustomRoutersCard paused benchmark status', () => {
         await Promise.resolve();
       });
 
+      expect(mockModelSelectorEnabled).toEqual([true]);
       expect(mockWarningState.aliasTargets).toEqual(
         new Map([['~vendor/model-latest', 'vendor/model-3']])
       );
     } finally {
       mockModelsState.data = [];
       mockWarningState.aliasTargets = undefined;
+      mockModelSelectorEnabled.length = 0;
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('uses a status-resolved alias target without loading the model catalog', async () => {
+    const router = routerWith();
+    router.entries = [
+      {
+        key: 'gateway:~vendor/model-latest',
+        entry: { kind: 'gateway', model: '~vendor/model-latest' },
+        needsClientEval: false,
+        aliasTarget: 'vendor/model-4',
+        servingPin: { model: 'vendor/model-2', pinnedAt: '2026-11-19T00:00:00.000Z' },
+        variants: [
+          {
+            variant: null,
+            status: 'ready',
+            failureReason: null,
+            linked: false,
+            servingModel: 'vendor/model-2',
+          },
+        ],
+      },
+    ];
+    mockListState.routers = [router];
+    mockModelsState.data = [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }];
+    mockWarningState.aliasTargets = undefined;
+    mockModelSelectorEnabled.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      expect(mockModelSelectorEnabled).toEqual([false]);
+      expect(dom.container.textContent).toContain('Active on old target');
+      expect(dom.container.textContent).toContain('vendor/model-4');
+      expect((mockWarningState.aliasTargets as ReadonlyMap<string, string> | undefined)?.size).toBe(
+        0
+      );
+    } finally {
+      mockListState.routers = [];
+      mockModelsState.data = [];
+      mockWarningState.aliasTargets = undefined;
+      mockModelSelectorEnabled.length = 0;
       if (root) act(() => root?.unmount());
       dom.cleanup();
     }
@@ -370,10 +431,20 @@ describe('CustomRoutersCard paused benchmark status', () => {
         ],
       };
       const otherScope = { ...running, scope: 'org' as const };
+      const paused = {
+        ...running,
+        pausedBenchmark: { reason: 'insufficient funds', pausedModels: ['vendor/b'] },
+      };
+      const empty = {
+        ...routerWith(),
+        entries: [{ ...idle.entries[0]!, variants: [] }],
+      };
 
       expect(intervalFor([idle])).toBe(false);
       expect(intervalFor([running])).toBe(15_000);
       expect(intervalFor([otherScope])).toBe(false);
+      expect(intervalFor([paused])).toBe(false);
+      expect(intervalFor([empty])).toBe(false);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();

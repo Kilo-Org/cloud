@@ -305,8 +305,11 @@ export function useAgentProfileMutations(
       trpc.agentProfiles.updateSkill.mutationOptions({
         ...callbacks,
         onSuccess: (_data, { profileId }) => {
-          invalidateSection('skills', profileId);
-          invalidateSummary(profileId);
+          invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+            section: 'skills',
+            profileId,
+            organizationId,
+          });
         },
       }),
       organizationId

@@ -88,21 +88,28 @@ const kwfMainEventsFastRunner = fallback =>
   `\${{ ${kwfCanonicalMainEventsGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
 const kwfMergeGroupFastRunner = fallback =>
   `\${{ ${kwfMergeGroupGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMainEventsColdSpotGuard =
+  "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'";
+const kwfColdSpotRunners = new Set([
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-4vcpu' || (${kwfFallbacks[0]}) }}`,
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-8vcpu' || (${kwfFallbacks[2]}) }}`,
+]);
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
 const x64Fallback = kwfFallbacks[3];
 const canonicalKwfRunner = runner =>
   typeof runner === 'string' &&
-  kwfFallbacks.some(fallback => {
-    const allowed = [
-      kwfMixedRunner('fast', fallback),
-      kwfMixedRunner('warm', fallback),
-      kwfMainEventsFastRunner(fallback),
-      kwfMergeGroupFastRunner(fallback),
-    ];
-    return allowed.includes(runner);
-  });
+  (kwfColdSpotRunners.has(runner) ||
+    kwfFallbacks.some(fallback => {
+      const allowed = [
+        kwfMixedRunner('fast', fallback),
+        kwfMixedRunner('warm', fallback),
+        kwfMainEventsFastRunner(fallback),
+        kwfMergeGroupFastRunner(fallback),
+      ];
+      return allowed.includes(runner);
+    }));
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -5136,7 +5143,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', 'ubuntu-latest'],
+    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
     ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
@@ -9832,9 +9839,9 @@ test('runtime publication serializes publish-sts without queueing read-only admi
 
 test('runtime publication skips all STS work when no runtime input changed', () => {
   const admit = runtimePublish.jobs.admit;
-  // Both admit (KWF x86_64 fast pool) and publish-sts (GitHub-hosted x86_64) share the x86_64 cache partition.
+  // Both admit (KWF x86_64 fast pool) and publish-sts (Blacksmith x86_64) share the x86_64 cache partition.
   assert.equal(admit['runs-on'], kwfMainEventsFastRunner(defaultFallback));
-  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'ubuntu-latest');
+  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
   assert.deepEqual(admit.outputs, {
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
     needed: '${{ steps.catalog.outputs.needed }}',
@@ -9878,7 +9885,7 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   );
   assert.equal(markerRestore['continue-on-error'], true);
   assert.deepEqual(markerRestore.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
     'lookup-only': true,
   });
@@ -9901,7 +9908,7 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   assert.equal(postQueueRecheck.if, "github.event_name == 'workflow_run'");
   assert.equal(postQueueRecheck['continue-on-error'], true);
   assert.deepEqual(postQueueRecheck.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
     'lookup-only': true,
   });
@@ -9913,11 +9920,12 @@ test('runtime publication skips all STS work when no runtime input changed', () 
     assert.equal(guarded.if, skipGuard);
   }
   assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(markerWrite.run, /marker_dir="\/tmp\/cloud-agent-runtime-published"/);
   assert.match(markerWrite.run, /printf '1'/);
   assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
   assert.equal(markerSave['continue-on-error'], true);
   assert.deepEqual(markerSave.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
   });
   assert.ok(publishSteps.indexOf(markerWrite) > publishIndex);
@@ -9969,8 +9977,11 @@ test('runtime publication keeps the environment, admission and exact-SHA contrac
   const publish = runtimePublish.jobs['publish-sts'];
   // publish-runtime.ts and prepare-runtime-deploy.ts both run linux/amd64 containers without
   // QEMU, so pin both jobs to native x86_64 runners.
-  assert.equal(publish['runs-on'], 'ubuntu-latest');
-  assert.equal(workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'], 'ubuntu-latest');
+  assert.equal(publish['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
+  assert.equal(
+    workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
+    'blacksmith-4vcpu-ubuntu-2404'
+  );
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');
   assert.equal(publish.needs, 'admit');

@@ -1903,11 +1903,13 @@ export const kiloPassRouter = createTRPCRouter({
   getAverageMonthlyUsageLast3Months: personalKiloPassProcedure
     .output(GetAverageMonthlyUsageLast3MonthsOutputSchema)
     .query(async ({ ctx }) => {
-      const averageMonthlyUsageUsd = await getAverageMonthlyUsageLast3MonthsUsd({
-        userId: ctx.user.id,
-        route: 'kiloPass.getAverageMonthlyUsageLast3Months',
-        omitErrorMessage: ctx.userBearerFamily === 'uts',
-      });
+      const averageMonthlyUsageUsd = await withUsageReadDeadline(() =>
+        getAverageMonthlyUsageLast3MonthsUsd({
+          userId: ctx.user.id,
+          route: 'kiloPass.getAverageMonthlyUsageLast3Months',
+          omitErrorMessage: ctx.userBearerFamily === 'uts',
+        })
+      );
       return { averageMonthlyUsageUsd };
     }),
 

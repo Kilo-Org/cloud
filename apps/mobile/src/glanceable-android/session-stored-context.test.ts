@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
@@ -35,6 +38,7 @@ function answers(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  _resetWidgetStoreClassCacheForTests();
   mocks.getItemAsync.mockReset();
   mocks.hasStoredMobileGrant.mockReset();
   _setStoredContextReaderForTests(null);

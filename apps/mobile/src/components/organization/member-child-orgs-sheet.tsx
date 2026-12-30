@@ -285,7 +285,8 @@ export function MemberChildOrgsSheet({ memberId }: Readonly<{ memberId: string }
   const { t } = useTranslation();
   const closeSheet = usePopOnce();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const orgWithMembers = useOrgWithMembers(organizationId);
+  const canManageBilling = isMoneyRole(role);
+  const orgWithMembers = useOrgWithMembers(organizationId, canManageBilling);
   const mutations = useOrganizationMutations(organizationId ?? '');
   const title = t('organization.memberChildOrgs.title');
   const members: OrgMember[] = orgWithMembers.data?.members ?? [];
@@ -294,7 +295,7 @@ export function MemberChildOrgsSheet({ memberId }: Readonly<{ memberId: string }
       isActiveOrgMember(candidate) && candidate.id === memberId
   );
 
-  if (isResolving || (organizationId != null && orgWithMembers.isPending)) {
+  if (isResolving || (organizationId != null && canManageBilling && orgWithMembers.isPending)) {
     return <MemberChildOrgsView title={title} phase={{ kind: 'loading' }} onCancel={closeSheet} />;
   }
 
@@ -302,7 +303,7 @@ export function MemberChildOrgsSheet({ memberId }: Readonly<{ memberId: string }
     return <OrganizationBoundary />;
   }
 
-  if (!isMoneyRole(role)) {
+  if (!canManageBilling) {
     return (
       <MemberChildOrgsView
         title={title}

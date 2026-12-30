@@ -487,23 +487,28 @@ type AccountWideOrganizationSso = {
   policies: Map<string, EffectiveOrganizationSsoPolicy>;
 };
 
+type PreloadedSsoOutcome =
+  | { ok: true; value: AccountWideOrganizationSso }
+  | { ok: false; error: unknown };
+
+type PreloadedSso = {
+  promise: Promise<PreloadedSsoOutcome>;
+  /** The settled outcome, if the speculative read has already completed. */
+  peek: () => PreloadedSsoOutcome | undefined;
+};
+
 /**
- * Enforces every effective organization's live SSO policy for an account-wide
- * operation: no Session Ingest credential is minted or used when any
- * organization the caller belongs to (directly or through a parent) requires
- * SSO or has a misconfigured policy that the credential's SSO provenance does
- * not satisfy. Returns the membership organization ids and the resolved policy
- * map so a caller that also filters per-session organizations reuses them
- * instead of resolving them a second time.
+ * Loads the caller's effective organization membership ids and their live SSO
+ * policies inside the caller's remaining budget, without enforcing admission.
  */
-async function assertAccountWideOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+async function loadAccountWideOrganizationSso(
+  userId: string,
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
-  const accountWide = await withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
+  return withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
     let memberships: Awaited<ReturnType<typeof loadEffectiveMembershipSsoRows>>;
     try {
-      memberships = await loadEffectiveMembershipSsoRows(ctx.user.id);
+      memberships = await loadEffectiveMembershipSsoRows(userId);
     } catch {
       throw organizationSsoUnavailable();
     }
@@ -528,15 +533,47 @@ async function assertAccountWideOrganizationSso(
       throw organizationSsoUnavailable();
     }
   });
+}
+
+/**
+ * Enforces an already-resolved account-wide SSO policy map against the caller's
+ * credential. Iterates the membership ids, not the policy map's keys: an
+ * organization omitted from the map must fail closed instead of being skipped.
+ */
+function assertAccountWideSsoPolicies(
+  ctx: OrganizationSsoContext,
+  accountWide: AccountWideOrganizationSso
+): void {
   const proof = organizationSsoProof(ctx);
-  // Iterate the membership ids, not the policy map's keys: an organization
-  // omitted from the map must fail closed instead of being skipped.
   for (const organizationId of accountWide.organizationIds) {
     const policy = accountWide.policies.get(organizationId.toLowerCase());
     if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
       throw organizationSsoRequired();
     }
   }
+}
+
+function preloadedSsoFailure(error: unknown): TRPCError {
+  return error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE'
+    ? error
+    : organizationSsoUnavailable(error);
+}
+
+/**
+ * Enforces every effective organization's live SSO policy for an account-wide
+ * operation: no Session Ingest credential is minted or used when any
+ * organization the caller belongs to (directly or through a parent) requires
+ * SSO or has a misconfigured policy that the credential's SSO provenance does
+ * not satisfy. Returns the membership organization ids and the resolved policy
+ * map so a caller that also filters per-session organizations reuses them
+ * instead of resolving them a second time.
+ */
+async function assertAccountWideOrganizationSso(
+  ctx: OrganizationSsoContext & { user: { id: string } },
+  deadlineAt?: number
+): Promise<AccountWideOrganizationSso> {
+  const accountWide = await loadAccountWideOrganizationSso(ctx.user.id, deadlineAt);
+  assertAccountWideSsoPolicies(ctx, accountWide);
   return accountWide;
 }
 
@@ -550,13 +587,11 @@ async function assertAccountWideOrganizationSso(
 async function filterActiveSessionsByOrganizationSso(
   ctx: OrganizationSsoContext & { user: { id: string } },
   sessions: ActiveSession[],
-  deadlineAt?: number
+  deadlineAt?: number,
+  preloadedSso?: PreloadedSso
 ): Promise<ActiveSession[]> {
   if (sessions.length === 0) return sessions;
-  let policies: Map<string, EffectiveOrganizationSsoPolicy> | null = null;
-  if (sessions.some(session => session.organizationId === undefined)) {
-    ({ policies } = await assertAccountWideOrganizationSso(ctx, deadlineAt));
-  }
+  const hasUnenrichedRows = sessions.some(session => session.organizationId === undefined);
   const organizationIds = [
     ...new Set(
       sessions
@@ -565,7 +600,26 @@ async function filterActiveSessionsByOrganizationSso(
         .map(organizationId => organizationId.toLowerCase())
     ),
   ];
-  if (organizationIds.length === 0) return sessions;
+  // Every row is personal: no organization policy read is needed, so do not
+  // wait on a speculative preload (or start any SSO work at all).
+  if (!hasUnenrichedRows && organizationIds.length === 0) return sessions;
+  let policies: Map<string, EffectiveOrganizationSsoPolicy> | null = null;
+  if (hasUnenrichedRows) {
+    if (preloadedSso !== undefined) {
+      const preloaded = await preloadedSso.promise;
+      if (!preloaded.ok) throw preloadedSsoFailure(preloaded.error);
+      assertAccountWideSsoPolicies(ctx, preloaded.value);
+      policies = preloaded.value.policies;
+    } else {
+      ({ policies } = await assertAccountWideOrganizationSso(ctx, deadlineAt));
+    }
+  } else {
+    // Every row is attributed: reuse the preloaded policy map when it is
+    // already settled, but never block on a stalled speculative read (that
+    // would spend the shared deadline budget before direct resolution).
+    const preloaded = preloadedSso?.peek();
+    if (preloaded?.ok) policies = preloaded.value.policies;
+  }
   // Reuse the account-wide membership policies; resolve only organizations the
   // membership read did not already cover.
   const missingOrganizationIds = organizationIds.filter(
@@ -857,6 +911,31 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       // Keep the filtering read inside the caller's remaining read window.
       const ssoDeadlineAt = deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx);
+      // Overlap the account-wide membership and policy preload with the
+      // upstream active-session read on unfiltered requests. Settle into a
+      // discriminated outcome immediately so a speculative rejection cannot
+      // become an unhandled rejection if the list fetch throws or returns no
+      // rows that need it.
+      let preloadedOutcome: PreloadedSsoOutcome | undefined;
+      const preloadPromise =
+        organizationId === undefined &&
+        signal?.aborted !== true &&
+        (SESSION_INGEST_WORKER_URL || includeCloudAgentSessions)
+          ? loadAccountWideOrganizationSso(ctx.user.id, ssoDeadlineAt).then(
+              (value): PreloadedSsoOutcome => {
+                preloadedOutcome = { ok: true, value };
+                return preloadedOutcome;
+              },
+              (error): PreloadedSsoOutcome => {
+                preloadedOutcome = { ok: false, error };
+                return preloadedOutcome;
+              }
+            )
+          : undefined;
+      const preloadedSso: PreloadedSso | undefined =
+        preloadPromise === undefined
+          ? undefined
+          : { promise: preloadPromise, peek: () => preloadedOutcome };
       const result = await listActiveSessions({
         userId: ctx.user.id,
         organizationId,
@@ -867,7 +946,12 @@ export const activeSessionsRouter = createTRPCRouter({
       });
       if (organizationId !== undefined) return result;
       return {
-        sessions: await filterActiveSessionsByOrganizationSso(ctx, result.sessions, ssoDeadlineAt),
+        sessions: await filterActiveSessionsByOrganizationSso(
+          ctx,
+          result.sessions,
+          ssoDeadlineAt,
+          preloadedSso
+        ),
       };
     }),
 

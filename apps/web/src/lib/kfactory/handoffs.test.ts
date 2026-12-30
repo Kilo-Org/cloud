@@ -2415,6 +2415,18 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
       second.documentId,
     ]);
 
+    const listed = await listKFactoryHandoffs(db, ownerId, task.id);
+    expect(listed).toEqual({
+      status: 'ok',
+      handoffs: [
+        expect.objectContaining({
+          id: published.response.id,
+          currentRevision: expect.objectContaining({ outputPublicationIds: orderedIds }),
+        }),
+      ],
+      nextCursor: null,
+    });
+
     statements.length = 0;
     const replay = await publishKFactoryHandoff(countingDb, store, {
       ownerId,

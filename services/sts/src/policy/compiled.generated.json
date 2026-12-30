@@ -4387,16 +4387,8 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "CALLBACK_TOKEN_SECRET",
       "NEXTAUTH_SECRET"
     ],
-    "environmentGrants": {
-      "production": {
-        "secrets": [
-          "CODE_REVIEW_CALLBACK_TOKEN_SECRET"
-        ]
-      }
-    },
     "scopes": [
       "web:security-notifications.lifecycle",
       "session-ingest:security-analysis.result.read",

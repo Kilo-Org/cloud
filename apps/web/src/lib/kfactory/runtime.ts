@@ -506,8 +506,11 @@ export function publishKFactoryConfigurationProfileForOwner(
   );
 }
 
-export function listKFactoryTasksForOwner(ownerId: string) {
-  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTasks(db, ownerId));
+export function listKFactoryTasksForOwner(
+  ownerId: string,
+  input?: kfactoryTasks.ListKFactoryTasksInput
+) {
+  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTasks(db, ownerId, input));
 }
 
 export function listKFactoryTaskTreeForOwner(ownerId: string) {

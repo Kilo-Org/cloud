@@ -330,6 +330,62 @@ describe('reconcileFirstPage', () => {
     unsubscribe();
   });
 
+  it('restores the original options when a second reconcile joins the page-one refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const calls: number[] = [];
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      calls.push(pageParam);
+      if (hold) {
+        await new Promise<void>(resolve => {
+          gate.release = resolve;
+        });
+      }
+      return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 2,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+
+    calls.length = 0;
+    hold = true;
+    const first = reconcileFirstPage(queryClient, prefix);
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+    // A second reconcile joins the in-flight page-one fetch. It must not
+    // capture the temporary finite options as the ones to restore.
+    const second = reconcileFirstPage(queryClient, prefix);
+
+    gate.release?.();
+    await Promise.all([first, second]);
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p0', title: 'p0' }])],
+      pageParams: [0],
+    });
+    const restored = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true })
+      ?.options as { pages?: unknown; _type?: string } | undefined;
+    expect(restored?._type).toBe('infinite');
+    expect(restored?.pages).toBeUndefined();
+
+    unsubscribe();
+  });
+
   it('retries a mounted infinite entry whose first load failed with no cached data', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let fail = true;
@@ -622,6 +678,39 @@ describe('reconcileFirstPage', () => {
     const queryClient = new QueryClient();
 
     await expect(reconcileFirstPage(queryClient, prefix)).resolves.toBeUndefined();
+  });
+
+  it('skips excluded prefixes without marking them stale or refetching', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const excludedKey = [...prefix, { input: { organizationId: 'org-3' } }];
+    const includedKey = [...prefix, { input: { organizationId: 'org-4' } }];
+    const calls = { excluded: 0, included: 0 };
+    const makeObserver = (queryKey: readonly unknown[], counter: 'excluded' | 'included') =>
+      new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: () => {
+          calls[counter] += 1;
+          return Promise.resolve({ rows: [] });
+        },
+      });
+    const excluded = makeObserver(excludedKey, 'excluded');
+    const included = makeObserver(includedKey, 'included');
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribeExcluded = excluded.subscribe(() => {});
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribeIncluded = included.subscribe(() => {});
+
+    await Promise.all([excluded.refetch(), included.refetch()]);
+    calls.excluded = 0;
+    calls.included = 0;
+    await reconcileFirstPage(queryClient, prefix, { excludeQueryKeys: [excludedKey] });
+
+    expect(calls.included).toBe(1);
+    expect(calls.excluded).toBe(0);
+    expect(queryClient.getQueryState(includedKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(excludedKey)?.isInvalidated).toBe(false);
+    unsubscribeExcluded();
+    unsubscribeIncluded();
   });
 });
 

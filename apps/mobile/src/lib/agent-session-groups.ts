@@ -17,6 +17,9 @@ type SessionTimestamps = { created_at: string; updated_at: string };
 export type AgentSessionDateGroup<T extends SessionTimestamps> = {
   label: string;
   sessions: T[];
+  /** The shared local calendar day of the grouping clock, for the rows under
+   * this heading to reuse instead of recomputing it per row. */
+  todayIndex: number;
 };
 
 export type PreparedAgentSession<T extends SessionTimestamps> = {
@@ -245,6 +248,7 @@ export function groupPreparedAgentSessionsByDate<T extends SessionTimestamps>(
   return bucketOrder.map(label => ({
     label,
     sessions: buckets.get(label) ?? [],
+    todayIndex,
   }));
 }
 

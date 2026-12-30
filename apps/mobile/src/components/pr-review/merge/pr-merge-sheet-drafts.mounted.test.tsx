@@ -305,6 +305,7 @@ describe('PrMergeSheet durable drafts', () => {
     const oldRead = deferred<string | null>();
     state.getItem.mockReturnValueOnce(oldRead.promise);
     const renderer = mountPending();
+    await settle();
     seedDraft('u1', 'pr-merge:octocat/hello#2', { title: 'Second PR', message: 'Second message' });
     await update(renderer, { number: 2 });
     await act(() => {

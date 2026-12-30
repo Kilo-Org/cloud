@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetTempFileRegistryForTests,
   flushTempFileRegistry,
+  isTempFileRegistered,
   observeTempFileDeletion,
   reapTempFiles,
   registerTempFile,
@@ -85,6 +86,16 @@ describe('registerTempFile', () => {
     expect(registry).toHaveLength(1);
     expect(registry[0]?.uri).toBe('file:///cache/a.txt');
     expect(registry[0]?.createdAt).toBeTypeOf('number');
+  });
+
+  it('reports registered uris until the reaper drops them', () => {
+    expect(isTempFileRegistered('file:///cache/a.txt')).toBe(false);
+    registerTempFile('file:///cache/a.txt');
+    expect(isTempFileRegistered('file:///cache/a.txt')).toBe(true);
+
+    reapTempFiles({ all: true });
+
+    expect(isTempFileRegistered('file:///cache/a.txt')).toBe(false);
   });
 
   it('is idempotent per uri', async () => {

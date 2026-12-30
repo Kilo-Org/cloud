@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer s'ha desactivat per a Bitbucket, per la qual cosa aquesta revisió s'ha cancel·lat. Activa'l de nou i, a continuació, torna a executar la revisió.",
       "cancelReasonBitbucketPullRequestChanged": "La sol·licitud d'extracció de Bitbucket ha canviat, per la qual cosa aquesta revisió ha estat substituïda.",
       "cancelReasonCancelled": "Aquesta revisió s'ha cancel·lat.",
-      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput."
+      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput.",
+      "gitlabCredentialRejected": "GitLab ha rebutjat la credencial connectada en preparar aquesta revisió."
     },
     "reviewMemory": {
       "title": "Memòria de revisió",

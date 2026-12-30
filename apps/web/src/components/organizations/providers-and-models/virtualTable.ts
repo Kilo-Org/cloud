@@ -20,9 +20,79 @@ export type ModelsTableLayout = {
   totalHeight: number;
 };
 
+export type ModelsTableRowOffsets = {
+  /** `offsets[index]` is the total height of the rows before `index`; length is `rowHeights.length + 1`. */
+  offsets: number[];
+  totalHeight: number;
+};
+
 function normalizeRowHeight(height: number) {
   if (!Number.isFinite(height) || height <= 0) return MODELS_TABLE_ROW_HEIGHT;
   return height;
+}
+
+export function buildModelsTableRowOffsets(rowHeights: readonly number[]): ModelsTableRowOffsets {
+  const count = rowHeights.length;
+  const offsets = new Array<number>(count + 1);
+  let totalHeight = 0;
+  offsets[0] = 0;
+  for (let index = 0; index < count; index += 1) {
+    totalHeight += normalizeRowHeight(rowHeights[index]);
+    offsets[index + 1] = totalHeight;
+  }
+  return { offsets, totalHeight };
+}
+
+function findFirstRowEndingAfter(
+  offsets: readonly number[],
+  count: number,
+  position: number
+): number {
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (offsets[middle + 1] > position) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+function findLastVisibleRow(offsets: readonly number[], count: number, bottom: number): number {
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (offsets[middle] >= bottom) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+export function computeModelsTableLayoutFromOffsets(
+  { offsets, totalHeight }: ModelsTableRowOffsets,
+  scrollTop: number,
+  viewportHeight = MODELS_TABLE_VIEWPORT_HEIGHT,
+  overscanRows = MODELS_TABLE_OVERSCAN_ROWS
+): ModelsTableLayout {
+  const count = offsets.length - 1;
+  if (count <= 0) {
+    return { start: 0, end: 0, topSpacerHeight: 0, bottomSpacerHeight: 0, totalHeight: 0 };
+  }
+  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
+  const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
+  const viewportBottom = clampedScrollTop + viewportHeight;
+  const firstVisibleRow = findFirstRowEndingAfter(offsets, count, clampedScrollTop);
+  const lastVisibleRow = findLastVisibleRow(offsets, count, viewportBottom);
+  const start = Math.max(0, firstVisibleRow - overscanRows);
+  const end = Math.min(count, Math.max(lastVisibleRow, start + 1) + overscanRows);
+  return {
+    start,
+    end,
+    topSpacerHeight: end > start ? offsets[start] : 0,
+    bottomSpacerHeight: totalHeight - offsets[end],
+    totalHeight,
+  };
 }
 
 export function computeModelsTableLayout(
@@ -31,44 +101,12 @@ export function computeModelsTableLayout(
   viewportHeight = MODELS_TABLE_VIEWPORT_HEIGHT,
   overscanRows = MODELS_TABLE_OVERSCAN_ROWS
 ): ModelsTableLayout {
-  const count = rowHeights.length;
-  if (count === 0) {
-    return { start: 0, end: 0, topSpacerHeight: 0, bottomSpacerHeight: 0, totalHeight: 0 };
-  }
-  let totalHeight = 0;
-  for (let index = 0; index < count; index += 1) {
-    totalHeight += normalizeRowHeight(rowHeights[index]);
-  }
-  const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
-  const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
-  const viewportBottom = clampedScrollTop + viewportHeight;
-  let firstVisibleRow = count;
-  let lastVisibleRow = 0;
-  let offset = 0;
-  for (let index = 0; index < count; index += 1) {
-    const height = normalizeRowHeight(rowHeights[index]);
-    const nextOffset = offset + height;
-    if (firstVisibleRow === count && nextOffset > clampedScrollTop) {
-      firstVisibleRow = index;
-    }
-    if (offset < viewportBottom) lastVisibleRow = index + 1;
-    offset = nextOffset;
-  }
-  const start = Math.max(0, firstVisibleRow - overscanRows);
-  const end = Math.min(count, Math.max(lastVisibleRow, start + 1) + overscanRows);
-  let prefixToEnd = 0;
-  let topSpacerHeight = 0;
-  for (let index = 0; index < end; index += 1) {
-    if (index === start) topSpacerHeight = prefixToEnd;
-    prefixToEnd += normalizeRowHeight(rowHeights[index]);
-  }
-  return {
-    start,
-    end,
-    topSpacerHeight,
-    bottomSpacerHeight: totalHeight - prefixToEnd,
-    totalHeight,
-  };
+  return computeModelsTableLayoutFromOffsets(
+    buildModelsTableRowOffsets(rowHeights),
+    scrollTop,
+    viewportHeight,
+    overscanRows
+  );
 }
 
 export function pruneModelsTableRowHeightCache(

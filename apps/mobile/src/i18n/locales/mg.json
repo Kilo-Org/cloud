@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Natsahatra tsy miasa ny Code Reviewer tao amin'ny Bitbucket, ka natsahatra ity fandinihana ity. Ataovy miasa indray izy, avy eo alefaso indray ilay fandinihana.",
       "cancelReasonBitbucketPullRequestChanged": "Niova ny pull request Bitbucket, ka nosoloina ity fandinihana ity.",
       "cancelReasonCancelled": "Natsahatra ity fandinihana ity.",
-      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity."
+      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity.",
+      "gitlabCredentialRejected": "Nolavin'i GitLab ny fahazoan-dalana nifandraisina teo am-panomanana ity fanamarinana ity."
     },
     "reviewMemory": {
       "title": "Fitadidiana ny fandinihana",

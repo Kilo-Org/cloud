@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The Buy credits screen composes the store banner, loading, empty, error, and pack-row surfaces; each is a small rendered surface that mirrors the shared header/scroll pattern. */
+import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { selectionHaptic } from '@/lib/haptics';
@@ -151,16 +152,12 @@ export function CreditPurchaseScreen() {
   // The screen renders purchase errors inline, so they must not also toast.
   useInlinePurchaseErrorOwnership();
 
-  const balanceQuery = useQuery({
-    ...trpc.user.getContextBalance.queryOptions({}),
-    placeholderData: keepPreviousData,
-    // The card holds a slot for each of these reads, so each must answer or
-    // fail: a paused read on the default network mode would leave a skeleton in
-    // place for as long as the device reports itself offline.
-    ...SETTLE_WHILE_OFFLINE,
-  });
   const creditSummaryQuery = useQuery({
     ...trpc.user.getCreditSummary.queryOptions({}),
+    placeholderData: keepPreviousData,
+    // The card holds a slot for each of its reads, so the summary must answer
+    // or fail: a paused read on the default network mode would leave a skeleton
+    // in place for as long as the device reports itself offline.
     ...SETTLE_WHILE_OFFLINE,
   });
 
@@ -226,8 +223,8 @@ export function CreditPurchaseScreen() {
     expiryCaption !== undefined && !(balanceStatesNoExpiry && !expiryCaption.expires)
       ? t(expiryCaption.key)
       : null;
-  const balancePending = balanceQuery.isPending;
-  const balanceFailed = balanceQuery.isError;
+  const balancePending = creditSummaryQuery.isPending;
+  const balanceFailed = creditSummaryQuery.isError;
   // The card's title and its default body come from one per-store source, so
   // an iOS build can never name Google Play (or the reverse) for only one of
   // the two lines.
@@ -294,7 +291,7 @@ export function CreditPurchaseScreen() {
           accessibilityRole="button"
           className={cn(BALANCE_RETRY_TARGET_CLASS, 'justify-center active:opacity-70')}
           onPress={() => {
-            void balanceQuery.refetch();
+            void creditSummaryQuery.refetch();
           }}
         >
           <Text className="text-destructive">{t('profile.failedToLoadBalance')}</Text>
@@ -307,7 +304,10 @@ export function CreditPurchaseScreen() {
     // The balance reads in the shape the Profile credits card paints it: the
     // symbol in front, the locale's digits, and its own left-to-right order —
     // its symbol is neutral to the paragraph's direction.
-    const balanceAmount = formatPrefixedMoney(balanceQuery.data.balance, i18n.language);
+    const balanceAmount = formatPrefixedMoney(
+      fromMicrodollars(creditSummaryQuery.data.totalBalance_mUsd),
+      i18n.language
+    );
     return (
       <Text
         variant="figure"

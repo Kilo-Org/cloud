@@ -189,7 +189,8 @@ jobs:
   tag:
     needs: prepare
     if: ${{ needs.prepare.outputs.release == 'true' }}
-    runs-on: ubuntu-latest
+    # Temporary allowlisted Blacksmith runner until switched to KWF.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     environment: release-kilo-mcp
     permissions:
@@ -315,7 +316,7 @@ jobs:
   publish:
     needs: [prepare, tag]
     if: ${{ needs.prepare.outputs.release == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -476,7 +477,7 @@ jobs:
     needs: [prepare, tag, publish]
     if: ${{ needs.prepare.outputs.release == 'true' }}
     environment: release-kilo-mcp
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
       contents: read # check out the workflow commit for the local action and gh

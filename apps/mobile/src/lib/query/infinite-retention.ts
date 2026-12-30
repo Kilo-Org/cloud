@@ -1,4 +1,4 @@
-import { type Query, type QueryClient, skipToken } from '@tanstack/react-query';
+import { partialMatchKey, type Query, type QueryClient, skipToken } from '@tanstack/react-query';
 
 /** The query-client surface the page-one reconcile relies on. */
 export type ReconcileQueryClient = Pick<
@@ -328,10 +328,24 @@ async function refetchFirstPage(query: Query): Promise<void> {
         behavior,
         _type: 'finite',
       };
+      const fetching = query.fetch(customFetchOptions as never, fetchOptions);
+      // `fetch` only applies the new options when it starts the fetch;
+      // overlapping calls reuse the in-flight fetch and must not restore or
+      // overwrite its options. Keep the one-page options through retries and
+      // paused resumes, restoring only if no newer options replaced ours.
+      const appliedOptions = query.options;
+      const restoreOptions =
+        appliedOptions !== previousOptions
+          ? () => {
+              if (query.options === appliedOptions) {
+                query.setOptions(previousOptions);
+              }
+            }
+          : undefined;
       try {
-        await query.fetch(customFetchOptions as never, fetchOptions);
+        await fetching;
       } finally {
-        query.setOptions(previousOptions);
+        restoreOptions?.();
       }
     }
   } catch {
@@ -451,14 +465,25 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
  * By default the prefix partial-matches cached keys, which refreshes every
  * filter variant under one path. Pass `exact: true` when the key carries a
  * filter object whose extra keys on a cached sibling must not be reconciled.
+ *
+ * Pass `excludeQueryKeys` to skip more specific prefixes: excluded entries are
+ * neither marked stale nor refetched, so a regain honors their `staleTime`.
  */
 export async function reconcileFirstPage(
   queryClient: ReconcileQueryClient,
   queryKeyPrefix: readonly unknown[],
-  options: { exact?: boolean } = {}
+  options: {
+    exact?: boolean;
+    excludeQueryKeys?: readonly (readonly unknown[])[];
+  } = {}
 ): Promise<void> {
-  const { exact = false } = options;
-  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix, exact });
+  const { exact = false, excludeQueryKeys = [] } = options;
+  const isExcluded = (queryKey: readonly unknown[]) =>
+    excludeQueryKeys.some(excluded => partialMatchKey(queryKey, excluded));
+  const entries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: queryKeyPrefix, exact })
+    .filter(query => !isExcluded(query.queryKey));
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
@@ -466,6 +491,11 @@ export async function reconcileFirstPage(
     queryKey: queryKeyPrefix,
     ...(exact ? { exact: true } : {}),
     refetchType: 'none',
+    ...(excludeQueryKeys.length > 0
+      ? {
+          predicate: (query: { queryKey: readonly unknown[] }) => !isExcluded(query.queryKey),
+        }
+      : {}),
   });
   const refetches: Promise<void>[] = [];
 

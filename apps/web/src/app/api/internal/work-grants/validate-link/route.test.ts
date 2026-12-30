@@ -56,6 +56,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
   getOrCreateProjectAccessToken: async () => null,
+  invalidateGitLabCredentialStatusCache: () => {},
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 jest.mock('@/lib/bot-users/bot-user-service', () => ({

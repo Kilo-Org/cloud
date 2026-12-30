@@ -3699,6 +3699,7 @@ const scriptSuiteInputs = [
   'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
+  'packages/web-shared/sentry-next-config.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
   'apps/web/src/lib/load-env.ts',

@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { CancelledError, QueryClient, QueryObserver } from '@tanstack/react-query';
 import {
   createWorkspaceRefreshCoordinator,
   refreshWorkspaceTabQueries,
@@ -170,6 +170,17 @@ it('skips a query whose refetch becomes blocked while cancellation is pending', 
   await refreshWorkspaceTabQueries(queryClient, { queryKey: ['tabs'] }, () => allowed);
   expect(cancel).toHaveBeenCalledWith({ revert: true });
   expect(active[0].fetch).not.toHaveBeenCalled();
+});
+
+it('ignores a fetch cancelled by a superseding refresh', async () => {
+  const fetch = jest.fn(async () => {
+    throw new CancelledError();
+  });
+  const { queryClient } = createRefreshHarness([{ queryHash: 'tab', fetch }]);
+  await expect(
+    refreshWorkspaceTabQueries(queryClient, { queryKey: ['tabs'] })
+  ).resolves.toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('aggregates rejected refreshes into the workspace refresh error', async () => {

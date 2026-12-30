@@ -1,4 +1,4 @@
-import type { QueryClient, QueryFilters } from '@tanstack/react-query';
+import { isCancelledError, type QueryClient, type QueryFilters } from '@tanstack/react-query';
 
 export const WORKSPACE_REFRESH_DELAY_MS = 300;
 export const WORKSPACE_REFRESH_BATCH_SIZE = 200;
@@ -27,7 +27,12 @@ export async function refreshWorkspaceTabQueries(
           if (!isCurrent() || !canRefetch()) return;
         }
       }
-      await query.fetch(undefined, { cancelRefetch: false });
+      try {
+        await query.fetch(undefined, { cancelRefetch: false });
+      } catch (error) {
+        // A concurrent refresh can cancel this fetch; the replacing refresh covers it.
+        if (!isCancelledError(error)) throw error;
+      }
     })
   );
   if (results.some(result => result.status === 'rejected')) {

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import { isSensitivePath } from './sensitive-paths.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 
@@ -481,13 +482,13 @@ for (const caseDef of CASES) {
       .split('\0')
       .filter(Boolean);
 
-    const effectiveFull =
-      caseDef.forceFull === true ||
-      changedFiles.some(file =>
-        /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh)$/.test(
+    const policyChanged = changedFiles.some(
+      file =>
+        /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
           file
-        )
-      );
+        ) || isSensitivePath(file)
+    );
+    const effectiveFull = caseDef.forceFull === true || policyChanged;
     const input = {
       version: 1,
       event: caseDef.event,
@@ -612,6 +613,61 @@ for (const caseDef of CASES) {
     caseDef.spot?.(plan);
   });
 }
+
+test('sensitive CI policy paths trigger conservative full planning', () => {
+  const { dir, base, git } = fixture;
+  const policyPaths = [
+    '.github/actions/pnpm-store/action.yml',
+    'scripts/typecheck-all.sh',
+    'scripts/lint-all.sh',
+    'services/uts/scripts/ci-postgres.ts',
+  ];
+  try {
+    for (const rel of policyPaths) {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, '// touched policy input\n');
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', `touch ${rel}`]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      const plan = buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 1,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+      const suites = normalizeSuites(plan);
+      assert.equal(
+        suites['kilo-app-ci'].obligations.length,
+        MOBILE_IDENTITIES.length,
+        `${rel} triggers full mobile planning`
+      );
+      assert.equal(
+        suites['extension-ci'].obligations.length,
+        EXTENSION_IDENTITIES.length,
+        `${rel} triggers full extension planning`
+      );
+      assert.equal(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        56,
+        `${rel} triggers full web shards`
+      );
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
 
 test('validateNativePlan rejects missing coverage, cycles and duplicate keys', () => {
   const basePlan = {

@@ -17,6 +17,7 @@ import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs'
 import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
+import { isSensitivePath } from './sensitive-paths.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
@@ -33,7 +34,7 @@ const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
-  /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh)$/;
+  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([
@@ -1004,7 +1005,9 @@ export function buildNativePlan(rawInput, options = {}) {
     input.changedFiles !== undefined
       ? [...input.changedFiles]
       : changedFilesFromGit(baseSha, input.testedSha, repoDir);
-  const policyChanged = changedFiles.some(file => POLICY_FILE_RE.test(file));
+  const policyChanged = changedFiles.some(
+    file => POLICY_FILE_RE.test(file) || isSensitivePath(file)
+  );
   const effectiveFull = input.forceFull || policyChanged;
   const ttscPluginMissing = input.event === 'push';
 

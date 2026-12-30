@@ -56,5 +56,6 @@ export const CLOUD_WORKFLOW_FILES = [
   'trufflehog.yml',
   'uts-production-migrations.yml',
   'validate-env-vars.yml',
+  'warm-main-caches.yml',
   'worker-version-deploy.yml',
 ] as const;

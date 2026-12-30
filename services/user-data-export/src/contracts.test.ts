@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { ORGANIZATION_EXPORT_ROLES } from '@kilocode/db/organization-export-access';
 import {
   DownloadRequestSchema as SharedDownloadRequestSchema,
@@ -16,6 +17,8 @@ import {
 } from './contracts';
 import { __test__ } from './databases';
 
+const dialect = new PgDialect();
+
 // The Worker re-authorises an organization download against live membership rather than
 // trusting the request path, so it must reach the same verdict as the router. Both now
 // build from one shared predicate; this pins the values so a change is a visible
@@ -26,23 +29,33 @@ describe('organization export roles', () => {
   });
 
   it('builds the membership predicate from the shared list', () => {
-    const predicate = __test__.callerMayAccess('user-1');
-    // Every role in the shared list reaches the SQL, and nothing else does. A stale
-    // literal would leave 'member' or 'billing_manager' able to download.
+    const query = dialect.sqlToQuery(__test__.callerMayAccess('user-1'));
+    // Every role in the shared list reaches the compiled SQL as a bind parameter, and
+    // nothing else does. A stale literal would leave 'member' or 'billing_manager' able
+    // to download.
     for (const role of ORGANIZATION_EXPORT_ROLES) {
-      expect(predicate.queryChunks.some(chunk => JSON.stringify(chunk).includes(role))).toBe(true);
+      expect(query.params).toContain(role);
     }
-    const rendered = JSON.stringify(predicate.queryChunks);
-    expect(rendered).not.toContain('billing_manager');
-    expect(rendered).not.toContain('"member"');
+    expect(query.params).not.toContain('billing_manager');
+    expect(query.params).not.toContain('member');
+    expect(query.sql).not.toContain('billing_manager');
+    expect(query.sql).not.toContain('"member"');
+    const roleParams = query.params.filter(param => param === 'owner' || param === 'admin');
+    expect(roleParams).toEqual(['owner', 'admin', 'owner', 'admin']);
   });
 
   // The inheritance branch is what the Worker's own copy was missing, which is how an
   // export came to generate, show as ready, and refuse every download.
-  it('carries the parent-organization branch', () => {
-    const rendered = JSON.stringify(__test__.callerMayAccess('user-1').queryChunks);
-    expect(rendered).toContain('parent_organization_id');
-    expect(rendered).toContain('deleted_at IS NULL');
+  it('carries live-org and active service-account checks on both branches', () => {
+    const query = dialect.sqlToQuery(__test__.callerMayAccess('user-1'));
+    expect(query.sql).toContain(
+      '"export_access_parent"."organization_id" = "export_access_org"."parent_organization_id"'
+    );
+    expect(query.sql).toMatch(/"export_access_org"\."deleted_at" is null/);
+    expect(query.sql).toMatch(/"export_access_parent_org"\."deleted_at" is null/);
+    expect(query.sql.match(/"organization_service_accounts"\."kilo_user_id"/g)).toHaveLength(2);
+    expect(query.sql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(query.sql).toContain('"organization_service_accounts"."deleted_at" IS NOT NULL');
   });
 });
 

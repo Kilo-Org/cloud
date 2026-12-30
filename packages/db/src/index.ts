@@ -119,4 +119,12 @@ export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,
 } from './organization-owner-recipient';
+export {
+  activeMembershipAccountCondition,
+  inheritedParentMembershipCondition,
+  liveOrganizationCondition,
+  membershipCondition,
+  type OrganizationColumns,
+  type OrganizationMembershipColumns,
+} from './organization-membership-conditions';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

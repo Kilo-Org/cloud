@@ -5,15 +5,25 @@ import {
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
-  organization_memberships,
-  organization_service_accounts,
-  organizations,
-} from '@kilocode/db/schema';
+  activeMembershipAccountCondition,
+  inheritedParentMembershipCondition,
+  liveOrganizationCondition,
+  membershipCondition,
+  type OrganizationColumns,
+  type OrganizationMembershipColumns,
+} from '@kilocode/db';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
-import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
 export { ORGANIZATION_SESSION_ACCESS_ROLES };
+export {
+  activeMembershipAccountCondition,
+  liveOrganizationCondition,
+  type OrganizationColumns,
+  type OrganizationMembershipColumns,
+};
 
 type OrganizationMembershipDb = Pick<WorkerDb, 'select'>;
 
@@ -38,56 +48,6 @@ const activeTargetOrganization = alias(organizations, 'active_target_organizatio
 const activeParentOrganization = alias(organizations, 'active_parent_organization');
 const activeParentMembership = alias(organization_memberships, 'active_parent_membership');
 
-export type OrganizationColumns = {
-  id: AnyPgColumn;
-  parent_organization_id: AnyPgColumn;
-  deleted_at: AnyPgColumn;
-};
-
-export type OrganizationMembershipColumns = {
-  organization_id: AnyPgColumn;
-  kilo_user_id: AnyPgColumn;
-  role: AnyPgColumn;
-};
-
-/** The organization is live: an "active" decision ignores soft-deleted rows. */
-export function liveOrganizationCondition(organization: OrganizationColumns): SQL {
-  return isNull(organization.deleted_at);
-}
-
-/**
- * The caller is not a suspended or soft-deleted service account. Regular users
- * have no `organization_service_accounts` row and pass; only accounts marked
- * inactive or deleted are denied. The lookup uses the unique `kilo_user_id`
- * index and adds no bind parameters because the caller's membership column is
- * compared directly.
- */
-export function activeMembershipAccountCondition(
-  membership: Pick<OrganizationMembershipColumns, 'kilo_user_id'>
-): SQL {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM ${organization_service_accounts}
-    WHERE ${organization_service_accounts.kilo_user_id} = ${membership.kilo_user_id}
-      AND (${organization_service_accounts.status} <> 'active'
-        OR ${organization_service_accounts.deleted_at} IS NOT NULL)
-  )`;
-}
-
-/** The caller holds a membership row in the organization. */
-function membershipCondition(
-  membership: OrganizationMembershipColumns,
-  organizationIdColumn: string | AnyPgColumn,
-  kiloUserId: string | AnyPgColumn
-): SQL {
-  return (
-    and(
-      eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId),
-      activeMembershipAccountCondition(membership)
-    ) ?? sql`false`
-  );
-}
-
 /**
  * Condition that the caller holds a permitted role in the target
  * organization's parent organization. It matches only
@@ -105,13 +65,11 @@ export function inheritedParentMembershipJoinCondition(
   targetOrganization: OrganizationColumns,
   kiloUserId: string | AnyPgColumn
 ): SQL {
-  return (
-    and(
-      eq(membership.organization_id, targetOrganization.parent_organization_id),
-      eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
-      activeMembershipAccountCondition(membership)
-    ) ?? sql`false`
+  return inheritedParentMembershipCondition(
+    membership,
+    targetOrganization,
+    kiloUserId,
+    ORGANIZATION_PARENT_ACCESS_ROLES
   );
 }
 

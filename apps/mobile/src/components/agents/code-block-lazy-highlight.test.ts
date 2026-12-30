@@ -385,6 +385,7 @@ describe('chunkCodeLines streamed fence extension', () => {
       '![alt](https://example.test/x)',
       '[a ] **b** c](/x)',
       '[a \\] **b** c](/x)',
+      '[a **b** **c** **d** **e** **f**[g](/x)',
       `[${'a'.repeat(300)}](/x)`,
       `[${'a'.repeat(300)} ] **b** c](/x)`,
       `[${'a'.repeat(300)} \\] **b** c](/x)`,
@@ -429,6 +430,37 @@ describe('chunkCodeLines streamed fence extension', () => {
       expect(longestHighlightedFragment).toBeLessThan(512);
     } finally {
       lastIndexOf.mockRestore();
+    }
+  });
+
+  it('bounds repeated closer fallbacks for far-back openers', () => {
+    const spans = Array.from({ length: 600 }, (_, index) => `\`v${index}\``).join(' ');
+    const terms = Array.from({ length: 300 }, (_, index) => `${index}`).join('+');
+    const cases: { language: string; source: string; closer: string }[] = [
+      { language: 'markdown', source: `[${spans}`, closer: ']' },
+      { language: 'typescript', source: `const x = a <${terms}`, closer: '>' },
+    ];
+
+    for (const { language, source, closer } of cases) {
+      let text = source;
+      chunkCodeLines(text, language, CODE_FIRST_PAINT_CHUNKS);
+      let totalHighlightedCharacters = 0;
+      let longestHighlightedFragment = 0;
+      for (let index = 0; index < 80; index += 1) {
+        text += closer;
+        highlightCalls.lines = [];
+        chunkCodeLines(text, language, CODE_FIRST_PAINT_CHUNKS);
+        for (const line of highlightCalls.lines) {
+          totalHighlightedCharacters += line.length;
+          if (index > 0) {
+            longestHighlightedFragment = Math.max(longestHighlightedFragment, line.length);
+          }
+        }
+      }
+      // The first closer may expand back to the far opener once; repeating the
+      // same closer without a new opener must not re-highlight the whole line.
+      expect(longestHighlightedFragment).toBeLessThan(256);
+      expect(totalHighlightedCharacters).toBeLessThan(text.length * 8);
     }
   });
 

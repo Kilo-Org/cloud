@@ -1,43 +1,35 @@
 import { type HighlightToken } from '@/lib/pr-review/diff/highlight';
 
-type OpenerPositions = {
-  first: number;
-  lastPos: number;
-  lastRunStart: number;
-  prevRunStart: number;
-};
+import {
+  cloneOpenerIndex,
+  CLOSER_OPENERS,
+  type CloserOpener,
+  createTailOpenerIndex,
+  findMatchingBracketOpen,
+  hasUnescapedSquareCloserBetween,
+  MAX_OPENER_LOOKBACK,
+  type MutableOpenerIndex,
+  OPENER_CHARS,
+  type OpenerPositions,
+  PAREN,
+  SQUARE,
+  type TailOpenerIndex,
+  updateOpener,
+} from './code-block-tail-opener-index';
 
-/**
- * Where each potential lookahead opener last appeared in a growing tail line.
- * Carried with `TailReuse` so a closer appended farther than the bounded
- * lookback can still find its opener without rescanning the whole line.
- */
-export type TailOpenerIndex = {
-  readonly positions: ReadonlyMap<string, OpenerPositions>;
-  readonly trailingBackslashParity: boolean;
-};
-
-type MutableOpenerIndex = {
-  positions: Map<string, OpenerPositions>;
-  trailingBackslashParity: boolean;
-};
+export { createTailOpenerIndex };
+export type { TailOpenerIndex };
 
 export type CloserOpenerSearch = {
   readonly earliest: number;
   readonly openers: TailOpenerIndex;
 };
 
-type CloserOpener = { readonly opener: string; readonly sameChar: boolean };
-
-type OpenerMatch = {
-  readonly offset: number;
-  readonly unmatched: boolean;
-};
-
 type OpenSearch = {
   readonly text: string;
   readonly previousLength: number;
   readonly openers: ReadonlyMap<string, OpenerPositions>;
+  readonly settled: MutableOpenerIndex['settled'];
   readonly index: number;
 };
 
@@ -45,115 +37,6 @@ type CloserSearch = OpenSearch & {
   readonly char: string;
   readonly pair: CloserOpener;
 };
-
-const MAX_OPENER_LOOKBACK = 256;
-const SQUARE = { openChar: '[', closeChar: ']' };
-const PAREN = { openChar: '(', closeChar: ')' };
-
-const CLOSER_OPENERS: ReadonlyMap<string, CloserOpener> = new Map([
-  ['/', { opener: '/', sameChar: true }],
-  ['*', { opener: '*', sameChar: true }],
-  ['"', { opener: '"', sameChar: true }],
-  ["'", { opener: "'", sameChar: true }],
-  ['`', { opener: '`', sameChar: true }],
-  ['_', { opener: '_', sameChar: true }],
-  ['~', { opener: '~', sameChar: true }],
-  ['|', { opener: '|', sameChar: true }],
-  [')', { opener: '(', sameChar: false }],
-  [']', { opener: '[', sameChar: false }],
-  ['}', { opener: '{', sameChar: false }],
-  ['>', { opener: '<', sameChar: false }],
-]);
-
-const OPENER_CHARS: ReadonlySet<string> = new Set(
-  [...CLOSER_OPENERS.values()].map(pair => pair.opener)
-);
-
-function cloneOpenerIndex(index: TailOpenerIndex): MutableOpenerIndex {
-  const positions = new Map<string, OpenerPositions>();
-  for (const [opener, value] of index.positions) {
-    positions.set(opener, { ...value });
-  }
-  return { positions, trailingBackslashParity: index.trailingBackslashParity };
-}
-
-function updateOpener(
-  positions: Map<string, OpenerPositions>,
-  opener: string,
-  offset: number
-): void {
-  const existing = positions.get(opener);
-  if (existing === undefined) {
-    positions.set(opener, {
-      first: offset,
-      lastPos: offset,
-      lastRunStart: offset,
-      prevRunStart: -1,
-    });
-  } else if (existing.lastPos === offset - 1) {
-    existing.lastPos = offset;
-  } else {
-    existing.prevRunStart = existing.lastRunStart;
-    existing.lastRunStart = offset;
-    existing.lastPos = offset;
-  }
-}
-
-/**
- * Build the opener index for a line pulled without a prior tail to resume.
- */
-export function createTailOpenerIndex(text: string): TailOpenerIndex {
-  const index: MutableOpenerIndex = { positions: new Map(), trailingBackslashParity: false };
-  for (let offset = 0; offset < text.length; offset += 1) {
-    const char = text[offset] ?? '';
-    const escaped = index.trailingBackslashParity;
-    if (char === '\\') {
-      index.trailingBackslashParity = !index.trailingBackslashParity;
-    } else {
-      index.trailingBackslashParity = false;
-      if (!escaped && OPENER_CHARS.has(char)) {
-        updateOpener(index.positions, char, offset);
-      }
-    }
-  }
-  return index;
-}
-
-function isEscaped(text: string, index: number): boolean {
-  let backslashes = 0;
-  for (let position = index - 1; position >= 0 && text[position] === '\\'; position -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-}
-
-function findMatchingBracketOpen(
-  text: string,
-  closeIndex: number,
-  search: { readonly openChar: string; readonly closeChar: string; readonly minIndex: number }
-): OpenerMatch | null {
-  const { openChar, closeChar, minIndex } = search;
-  let depth = 0;
-  let earliestOpen = -1;
-  for (let index = closeIndex; index >= minIndex; index -= 1) {
-    const char = text[index];
-    const escaped = (char === closeChar || char === openChar) && isEscaped(text, index);
-    if (!escaped) {
-      if (char === closeChar) {
-        depth += 1;
-      } else if (char === openChar) {
-        depth -= 1;
-        if (depth === 0) {
-          return { offset: index, unmatched: false };
-        }
-        // An unmatched closer inside a label raises the depth past the outer
-        // opener; keeping the leftmost opener lets the caller fall back to it.
-        earliestOpen = index;
-      }
-    }
-  }
-  return earliestOpen >= 0 ? { offset: earliestOpen, unmatched: true } : null;
-}
 
 function firstOpenerBefore(search: OpenSearch, opener: string): number {
   const positions = search.openers.get(opener);
@@ -176,7 +59,40 @@ function fallbackOpenerBefore(search: CloserSearch): number {
   return offset >= 0 && offset < search.previousLength ? offset : -1;
 }
 
-function findSquareOpenerOffset(search: OpenSearch): number {
+/**
+ * Resolve an opener from the carried index without paying for the same far
+ * fallback on every appended closer. A far fallback is only useful when a
+ * newly appended closer can complete a construct that starts at that opener;
+ * repeated closers with no new opener of their own (a `>` after a far `<`, or
+ * a `]` after a far `[`) would otherwise re-highlight the whole line each time.
+ */
+function resolveFarOpener(search: OpenSearch, opener: string, offset: number): number {
+  if (offset < 0) {
+    return -1;
+  }
+  const minIndex = Math.max(0, search.index - MAX_OPENER_LOOKBACK);
+  if (offset >= minIndex) {
+    return offset;
+  }
+  const positions = search.openers.get(opener);
+  if (positions === undefined) {
+    return offset;
+  }
+  const settled = search.settled.get(opener);
+  if (settled?.offset !== offset) {
+    const runLength =
+      offset === positions.lastRunStart ? positions.lastPos - positions.lastRunStart + 1 : 1;
+    search.settled.set(opener, { offset, uses: Math.max(1, runLength) - 1 });
+    return offset;
+  }
+  if (settled.uses <= 0) {
+    return -1;
+  }
+  settled.uses -= 1;
+  return offset;
+}
+
+function findSquareOpenerOffset(search: CloserSearch): number {
   const minIndex = Math.max(0, search.index - MAX_OPENER_LOOKBACK);
   let square = findMatchingBracketOpen(search.text, search.index, { ...SQUARE, minIndex });
   while (square !== null && square.offset > minIndex && search.text[square.offset - 1] === ']') {
@@ -190,14 +106,38 @@ function findSquareOpenerOffset(search: OpenSearch): number {
     square = previous;
   }
   if (square === null) {
-    return firstOpenerBefore(search, '[');
+    // A standalone `]` with no opener in the lookback is plain text, not the
+    // closing delimiter of a markdown link. Only `)` (a link destination)
+    // reaches back to an outer label opener beyond the lookback.
+    if (search.char !== ')') {
+      return -1;
+    }
+    return resolveFarOpener(search, '[', firstOpenerBefore(search, '['));
   }
   if (!square.unmatched) {
+    const first = firstOpenerBefore(search, '[');
+    if (
+      first >= 0 &&
+      first < minIndex &&
+      first < square.offset &&
+      !hasUnescapedSquareCloserBetween(search.text, first + 1, square.offset)
+    ) {
+      const resolved = resolveFarOpener(search, '[', first);
+      if (resolved >= 0) {
+        return resolved;
+      }
+    }
     return square.offset < search.previousLength ? square.offset : -1;
   }
   const earliest = firstOpenerBefore(search, '[');
   if (earliest >= 0) {
-    return earliest;
+    if (earliest < minIndex && search.char !== ')') {
+      return square.offset < search.previousLength ? square.offset : -1;
+    }
+    const resolved = resolveFarOpener(search, '[', earliest);
+    if (resolved >= 0) {
+      return resolved;
+    }
   }
   return square.offset < search.previousLength ? square.offset : -1;
 }
@@ -206,12 +146,19 @@ function findParenOpenerOffset(search: CloserSearch): number {
   const minIndex = Math.max(0, search.index - MAX_OPENER_LOOKBACK);
   let paren = findMatchingBracketOpen(search.text, search.index, { ...PAREN, minIndex });
   if (paren === null) {
-    return fallbackOpenerBefore({ ...search, pair: { opener: '(', sameChar: false } });
+    return resolveFarOpener(
+      search,
+      '(',
+      fallbackOpenerBefore({ ...search, pair: { opener: '(', sameChar: false } })
+    );
   }
   if (paren.unmatched) {
     const earliest = firstOpenerBefore(search, '(');
     if (earliest >= 0) {
-      paren = { offset: earliest, unmatched: true };
+      const resolved = resolveFarOpener(search, '(', earliest);
+      if (resolved >= 0) {
+        paren = { offset: resolved, unmatched: true };
+      }
     }
   }
   if (paren.offset > 0 && search.text[paren.offset - 1] === ']') {
@@ -252,7 +199,7 @@ function findGenericOpenerOffset(search: CloserSearch): number {
       return index < search.previousLength ? index : -1;
     }
   }
-  return fallbackOpenerBefore(search);
+  return resolveFarOpener(search, opener, fallbackOpenerBefore(search));
 }
 
 function findCloserOpenerOffset(search: CloserSearch): number {
@@ -318,6 +265,7 @@ export function findCloserOpenerToken(
               text: nextText,
               previousLength,
               openers: working.positions,
+              settled: working.settled,
               index: offset,
               char,
               pair,

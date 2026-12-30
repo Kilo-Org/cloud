@@ -550,7 +550,11 @@ jobs:
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
                 (. + {suite:"shard-3", runner:$med}),
-                (. + {suite:"shard-4", runner:$med})
+                (. + {suite:"shard-4", runner:$med}),
+                (. + {suite:"shard-5", runner:$med}),
+                (. + {suite:"shard-6", runner:$med}),
+                (. + {suite:"shard-7", runner:$med}),
+                (. + {suite:"shard-8", runner:$med})
               elif $n == "cloudflare-session-sync" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -1990,19 +1994,19 @@ jobs:
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers. The suites split
-  # across two shards, and the install skips lifecycle scripts (the suite reads
+  # across four shards, and the install skips lifecycle scripts (the suite reads
   # source and runs plain Node/tsx, so no workspace build step is needed).
   test-scripts:
     needs: changes
     if: >-
       needs.changes.outputs.test_scripts == 'true' ||
       fromJSON(needs.changes.outputs.affected).full
-    name: test-scripts (${{ matrix.shard }}/2)
+    name: test-scripts (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
-      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 2 || 256 }}
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
@@ -2094,7 +2098,7 @@ jobs:
       - name: Run script tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm run test:scripts -- --shard="$SHARD/2"
+        run: pnpm run test:scripts -- --shard="$SHARD/4"
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -4644,7 +4648,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/4"
+          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/8"
 
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'

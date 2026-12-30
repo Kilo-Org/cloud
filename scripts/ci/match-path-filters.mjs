@@ -70,7 +70,10 @@ const MAX_RELATED_WEB_SHARDS = 16;
 // (about 220 files) plus a smaller increment per extra high-fanout file, and
 // a per-file increment for every other web source. One job must stay at or
 // under a 40 s test step; above that, add shards until the longest predicted
-// shard fits.
+// shard fits, then double that count so the measured related job stays well
+// under the 50 s CI budget instead of landing near 40 s. Changes that touch at
+// most three low-fanout web files stay on one fast shard so tiny web PRs do
+// not spend extra runner slots.
 const RELATED_WEB_TARGET_SECONDS = 40;
 const RELATED_WEB_FIXED_SECONDS = 11;
 const RELATED_WEB_GUARD_SECONDS = 133;
@@ -90,6 +93,7 @@ const relatedWebShardCount = webSourceFiles => {
       !RELATED_WEB_TEST_FILE_RE.test(file) &&
       HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
   ).length;
+  if (highFanout === 0 && webSourceFiles.length <= 3) return 1;
   const summedSeconds =
     RELATED_WEB_GUARD_SECONDS +
     (highFanout > 0
@@ -97,17 +101,20 @@ const relatedWebShardCount = webSourceFiles => {
       : 0) +
     (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
   const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / 8;
-  if (singleJobSeconds <= RELATED_WEB_TARGET_SECONDS) return 1;
-  return Math.min(
-    MAX_RELATED_WEB_SHARDS,
-    Math.max(
-      2,
-      Math.ceil(
-        (RELATED_WEB_IMBALANCE * (singleJobSeconds - RELATED_WEB_FIXED_SECONDS)) /
-          (RELATED_WEB_TARGET_SECONDS - RELATED_WEB_FIXED_SECONDS)
-      )
-    )
-  );
+  const baseShards =
+    singleJobSeconds <= RELATED_WEB_TARGET_SECONDS
+      ? 1
+      : Math.min(
+          MAX_RELATED_WEB_SHARDS,
+          Math.max(
+            2,
+            Math.ceil(
+              (RELATED_WEB_IMBALANCE * (singleJobSeconds - RELATED_WEB_FIXED_SECONDS)) /
+                (RELATED_WEB_TARGET_SECONDS - RELATED_WEB_FIXED_SECONDS)
+            )
+          )
+        );
+  return Math.min(MAX_RELATED_WEB_SHARDS, baseShards * 2);
 };
 
 const shardList = count => Array.from({ length: count }, (_, index) => index + 1);

@@ -39,7 +39,7 @@ export const DB_SUITES = [
   'worker-utils',
 ];
 
-export const SCRIPT_SHARDS = ['1/2', '2/2'];
+export const SCRIPT_SHARDS = ['1/4', '2/4', '3/4', '4/4'];
 
 export const WIRING_SHARDS = Array.from(
   { length: WIRING_SHARD_COUNT },

@@ -1802,7 +1802,7 @@
       "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
     },
     "compute": {
-      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. $t(organization.auditLog.detail.dataCollection.followSetting) juża l-kompjuter ddedikat għar-reviżjoni.",
       "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
       "rowTitle": "Allokazzjoni",
       "rowLabel": "Compute: {{value}}",

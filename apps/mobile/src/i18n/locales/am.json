@@ -1700,7 +1700,7 @@
       "title_one": "የኮድ ገምጋሚን በማንቃት ላይ {{count}} ማከማቻ ተዘግቷል"
     },
     "compute": {
-      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። $t(organization.auditLog.detail.dataCollection.followSetting) ልዩ የግምገማ ኮምፒውት ይጠቀማል።",
       "kiloDefaultDescription": "የተወሰነ የግምገማ ኮምፒውት",
       "rowTitle": "ምደባ",
       "rowLabel": "ኮምፒውት: {{value}}",

@@ -1154,7 +1154,7 @@
       "title_one": "Podczas włączania Recenzenta kodu wyłączono {{count}} repozytorium"
     },
     "compute": {
-      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślna opcja Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. $t(organization.auditLog.detail.dataCollection.followSetting) korzysta z dedykowanego zasobu obliczeniowego do przeglądów.",
       "kiloDefaultDescription": "Dedykowane zasoby obliczeniowe do przeglądów",
       "rowTitle": "Alokacja",
       "rowLabel": "Zasoby obliczeniowe: {{value}}",

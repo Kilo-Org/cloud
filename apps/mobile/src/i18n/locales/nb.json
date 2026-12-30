@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} kodelager ble slått av mens Kodeanmelder ble aktivert"
     },
     "compute": {
-      "description": "Velg maskinen som hver kodegjennomgang kjører på. Kilo-standard bruker den dedikerte datakraften for gjennomgang.",
+      "description": "Velg maskinen hver kodegjennomgang kjører på. $t(organization.auditLog.detail.dataCollection.followSetting) bruker den dedikerte gjennomgangsmaskinen.",
       "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",
       "rowTitle": "Tildeling",
       "rowLabel": "Datakraft: {{value}}",

@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} biltegi desaktibatu zen Kode-berrikuslea gaitzean"
     },
     "compute": {
-      "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. Kiloren lehenetsiak berrikuspen-konputazio dedikatua erabiltzen du.",
+      "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. $t(organization.auditLog.detail.dataCollection.followSetting) berrikuspen-konputazio dedikatua erabiltzen du.",
       "kiloDefaultDescription": "Berrikuspen-konputazio dedikatua",
       "rowTitle": "Esleipena",
       "rowLabel": "Konputazioa: {{value}}",

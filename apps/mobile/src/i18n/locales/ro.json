@@ -1734,7 +1734,7 @@
       "title_one": "{{count}} depozit a fost dezactivat la activarea Code Reviewer"
     },
     "compute": {
-      "description": "Alege mașina pe care rulează fiecare revizuire a codului. Kilo implicit folosește resursele de calcul dedicate revizuirii.",
+      "description": "Alege mașina pe care rulează fiecare revizuire a codului. $t(organization.auditLog.detail.dataCollection.followSetting) folosește resursa de calcul dedicată revizuirii.",
       "kiloDefaultDescription": "Resurse de calcul dedicate revizuirii",
       "rowTitle": "Alocare",
       "rowLabel": "Calcul: {{value}}",

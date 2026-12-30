@@ -1130,7 +1130,7 @@
       "description_other": "선택한 다른 저장소에서는 Code Reviewer가 활성화되어 있습니다. 아래 저장소는 설정할 수 없어 선택 항목에서 제거되었습니다:"
     },
     "compute": {
-      "description": "각 코드 리뷰가 실행되는 머신을 선택하세요. Kilo 기본값은 전용 리뷰 컴퓨트를 사용합니다.",
+      "description": "각 코드 리뷰가 실행되는 머신을 선택하세요. $t(organization.auditLog.detail.dataCollection.followSetting)에서는 전용 리뷰 컴퓨트를 사용합니다.",
       "kiloDefaultDescription": "전용 리뷰 컴퓨트",
       "rowTitle": "할당",
       "rowLabel": "컴퓨트: {{value}}",

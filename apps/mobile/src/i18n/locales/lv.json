@@ -1734,7 +1734,7 @@
       "title_one": "{{count}} repozitorijs tika izslēgts, iespējojot koda pārskatītāju"
     },
     "compute": {
-      "description": "Izvēlies mašīnu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašo pārskatīšanas skaitļošanu.",
+      "description": "Izvēlies mašīnu, uz kuras darbojas katra koda pārskatīšana. $t(organization.auditLog.detail.dataCollection.followSetting) izmanto īpašo pārskatīšanas skaitļošanas jaudu.",
       "kiloDefaultDescription": "Īpaša pārskatīšanas skaitļošana",
       "rowTitle": "Piešķīrums",
       "rowLabel": "Skaitļošana: {{value}}",

@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} kayd ayaa la damiyay markii la shidayay Dib-u-eegaha Koodhka"
     },
     "compute": {
-      "description": "Dooro mashiinka dib-u-eegis kasta oo koodhku ku socdo. Kilo caadiga ah wuxuu isticmaalaa kombiyuutarka gaarka ah ee dib-u-eegista.",
+      "description": "Dooro mashiinka ay dib-u-eegis koodh kastaa ku shaqeeyo. $t(organization.auditLog.detail.dataCollection.followSetting) waxay isticmaashaa xisaabinta gaarka ah ee dib-u-eegista.",
       "kiloDefaultDescription": "Kombiyuutarka gaarka ah ee dib-u-eegista",
       "rowTitle": "Qoondaynta",
       "rowLabel": "Kombiyuutar: {{value}}",

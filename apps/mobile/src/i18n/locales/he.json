@@ -1146,7 +1146,7 @@
       "title_one": "{{count}} מאגר כובה בעת הפעלת סוקר הקוד"
     },
     "compute": {
-      "description": "בחר את המכונה שעליה תרוץ כל סקירת קוד. ברירת המחדל של Kilo משתמשת במחשוב הייעודי לסקירה.",
+      "description": "בחר את המכונה שעליה פועלת כל סקירת קוד. $t(organization.auditLog.detail.dataCollection.followSetting) משתמש במשאבי המחשוב הייעודיים לסקירה.",
       "kiloDefaultDescription": "מחשוב ייעודי לסקירה",
       "rowTitle": "הקצאה",
       "rowLabel": "מחשוב: {{value}}",

@@ -1146,7 +1146,7 @@
       "title_one": "Se desactivó {{count}} repositorio al activar el Revisor de código"
     },
     "compute": {
-      "description": "Elige la máquina en la que se ejecuta cada revisión de código. La opción predeterminada de Kilo usa el cómputo dedicado a revisiones.",
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. $t(organization.auditLog.detail.dataCollection.followSetting) usa el cómputo dedicado de revisión.",
       "kiloDefaultDescription": "Cómputo dedicado a revisiones",
       "rowTitle": "Asignación",
       "rowLabel": "Cómputo: {{value}}",

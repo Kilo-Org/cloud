@@ -1671,7 +1671,7 @@
       "description_other": "Agbanyere Onye nyocha koodu maka ebe nchekwa ndị ọzọ ị họọrọ. Enweghị ike ịtọlite ebe nchekwa ndị dị n'okpuru, ewepụrụ ha na nhọrọ gị:"
     },
     "compute": {
-      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ihe ndabara nke Kilo na-eji kọmputa nyocha a raara nye.",
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. $t(organization.auditLog.detail.dataCollection.followSetting) na-eji igwe nyocha a raara nye.",
       "kiloDefaultDescription": "Kọmputa nyocha a raara nye",
       "rowTitle": "Oke",
       "rowLabel": "Kọmputa: {{value}}",

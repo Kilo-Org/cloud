@@ -1700,7 +1700,7 @@
       "title_one": "Code Reviewerను ప్రారంభిస్తున్నప్పుడు {{count}} రిపోజిటరీ ఆఫ్ చేయబడింది"
     },
     "compute": {
-      "description": "ప్రతి కోడ్ సమీక్ష నడిచే మెషీన్‌ను ఎంచుకోండి. Kilo డిఫాల్ట్ ప్రత్యేక సమీక్ష కంప్యూట్‌ను ఉపయోగిస్తుంది.",
+      "description": "ప్రతి కోడ్ సమీక్ష నడిచే మెషీన్‌ను ఎంచుకోండి. $t(organization.auditLog.detail.dataCollection.followSetting) ప్రత్యేక సమీక్ష కంప్యూట్‌ను ఉపయోగిస్తుంది.",
       "kiloDefaultDescription": "ప్రత్యేక సమీక్ష కంప్యూట్",
       "rowTitle": "కేటాయింపు",
       "rowLabel": "కంప్యూట్: {{value}}",

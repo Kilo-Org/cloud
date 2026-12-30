@@ -1768,7 +1768,7 @@
       "title_one": "{{count}} skladišče je bilo izklopljeno med omogočanjem pregledovalca kode"
     },
     "compute": {
-      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namensko računsko zmogljivost za preglede.",
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Pri $t(organization.auditLog.detail.dataCollection.followSetting) se uporablja namenski računalniški vir za preglede.",
       "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",
       "rowTitle": "Dodelitev",
       "rowLabel": "Računska zmogljivost: {{value}}",

@@ -1700,7 +1700,7 @@
       "title_one": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü"
     },
     "compute": {
-      "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. Kilo default yoxlama üçün ayrılmış hesablamadan istifadə edir.",
+      "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. $t(organization.auditLog.detail.dataCollection.followSetting) xüsusi yoxlama hesablama resursundan istifadə edir.",
       "kiloDefaultDescription": "Yoxlama üçün ayrılmış hesablama",
       "rowTitle": "Ayrılma",
       "rowLabel": "Hesablama: {{value}}",

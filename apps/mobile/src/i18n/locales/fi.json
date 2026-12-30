@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} koodivarasto poistettiin käytöstä Koodikatselmoijan käyttöönoton yhteydessä"
     },
     "compute": {
-      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin tarkoitettua laskentaympäristöä.",
+      "description": "Valitse kone, jolla jokainen koodikatselmointi suoritetaan. $t(organization.auditLog.detail.dataCollection.followSetting) käyttää erillistä katselmointilaskentaa.",
       "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",
       "rowTitle": "Allokaatio",
       "rowLabel": "Laskentaympäristö: {{value}}",

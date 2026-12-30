@@ -1670,7 +1670,7 @@
       "description_other": "Penyemak kod didayakan untuk repositori lain yang anda pilih. Repositori di bawah tidak dapat disediakan dan telah dibuang daripada pilihan anda:"
     },
     "compute": {
-      "description": "Pilih mesin yang menjalankan setiap semakan kod. Lalai Kilo menggunakan komputasi semakan khusus.",
+      "description": "Pilih mesin yang digunakan untuk menjalankan setiap semakan kod. $t(organization.auditLog.detail.dataCollection.followSetting) menggunakan pengiraan semakan khusus.",
       "kiloDefaultDescription": "Komputasi semakan khusus",
       "rowTitle": "Peruntukan",
       "rowLabel": "Komputasi: {{value}}",

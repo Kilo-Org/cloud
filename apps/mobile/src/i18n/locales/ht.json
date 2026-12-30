@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} depo te etenn pandan y ap aktive Revizè kòd la"
     },
     "compute": {
-      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Kilo default sèvi ak konputasyon revizyon dedye a.",
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. $t(organization.auditLog.detail.dataCollection.followSetting) itilize resous kalkil revizyon dedye a.",
       "kiloDefaultDescription": "Konputasyon dedye pou revizyon",
       "rowTitle": "Alokasyon",
       "rowLabel": "Konputasyon: {{value}}",

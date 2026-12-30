@@ -1138,7 +1138,7 @@
       "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer"
     },
     "compute": {
-      "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de toegewijde compute voor reviews.",
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. $t(organization.auditLog.detail.dataCollection.followSetting) gebruikt de speciaal toegewezen rekenkracht voor reviews.",
       "kiloDefaultDescription": "Toegewijde compute voor reviews",
       "rowTitle": "Toewijzing",
       "rowLabel": "Compute: {{value}}",

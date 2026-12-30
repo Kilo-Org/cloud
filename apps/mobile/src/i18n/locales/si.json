@@ -1700,7 +1700,7 @@
       "title_one": "කේත සමාලෝචකයා සක්‍රීය කරන විට {{count}} ගබඩාවක් අක්‍රිය කරන ලදී"
     },
     "compute": {
-      "description": "එක් එක් කේත සමාලෝචනය ක්‍රියාත්මක වන යන්ත්‍රය තෝරන්න. Kilo පෙරනිමිය විශේෂිත සමාලෝචන ගණනය භාවිත කරයි.",
+      "description": "එක් එක් කේත සමාලෝචනය ක්‍රියාත්මක වන යන්ත්‍රය තෝරන්න. $t(organization.auditLog.detail.dataCollection.followSetting) කැපවූ සමාලෝචන පරිගණනය භාවිත කරයි.",
       "kiloDefaultDescription": "විශේෂිත සමාලෝචන ගණනය",
       "rowTitle": "වෙන්කිරීම",
       "rowLabel": "ගණනය: {{value}}",

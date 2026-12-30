@@ -1700,7 +1700,7 @@
       "title_one": "Slökkt var á {{count}} geymslu við virkjun Kóðarýni"
     },
     "compute": {
-      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefið Kilo notar sérstakt reikniafl fyrir yfirferð.",
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. $t(organization.auditLog.detail.dataCollection.followSetting) notar sérstaka reikniþjónustu fyrir yfirferð.",
       "kiloDefaultDescription": "Sérstakt reikniafl fyrir yfirferð",
       "rowTitle": "Úthlutun",
       "rowLabel": "Reikniafl: {{value}}",

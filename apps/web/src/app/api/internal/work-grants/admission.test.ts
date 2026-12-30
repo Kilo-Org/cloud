@@ -4,7 +4,7 @@ import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway
 import { resetClaudeBillingByokEligibilityCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { resetOpenAiChatGptByokEligibilityCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/byok-eligibility-cache';
 import { db as fakeDb } from '@kilocode/web-shared/lib/drizzle';
-import { startModelAndEligibilityChecks } from './admission';
+import { createAdmissionSharedReads, startModelAndEligibilityChecks } from './admission';
 
 const mockGetOrganizationGroupPolicyContext = jest.fn();
 jest.mock(
@@ -198,7 +198,7 @@ function ownerKey(owner: {
   return `${owner.kiloUserId}:${owner.organizationId ?? 'personal'}`;
 }
 
-const enabledKey = { providerId: 'opencode-go', serveCatalogModels: false };
+const enabledKey = { providerId: 'opencode-go', serveCatalogModels: false } as const;
 
 let chatGptOwnersRead: string[];
 
@@ -257,6 +257,29 @@ function catalogServingReadCount(): number {
     mockGetDirectByokCatalogModelIds.mock.calls.length
   );
 }
+
+describe('AdmissionSharedReads catalog serving cache', () => {
+  test('reloads catalog serving when keys or policy differ', async () => {
+    const sharedReads = createAdmissionSharedReads({
+      organizationId: 'org-1',
+      kiloUserId: 'user-1',
+    });
+    const firstKeys = [enabledKey];
+    const secondKeys = [
+      { providerId: 'private-other-provider', serveCatalogModels: true } as const,
+    ];
+    const firstPolicy = { id: 'policy-1' } as never;
+    const secondPolicy = { id: 'policy-2' } as never;
+
+    await sharedReads.loadDirectByokCatalogServing!(firstKeys, firstPolicy);
+    await sharedReads.loadDirectByokCatalogServing!(firstKeys, firstPolicy);
+    expect(mockGetAllowedDirectByokCatalogServing).toHaveBeenCalledTimes(1);
+
+    await sharedReads.loadDirectByokCatalogServing!(secondKeys, firstPolicy);
+    await sharedReads.loadDirectByokCatalogServing!(secondKeys, secondPolicy);
+    expect(mockGetAllowedDirectByokCatalogServing).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe('startModelAndEligibilityChecks shared reads', () => {
   test('shares organization policy, BYOK, catalog serving, Claude billing and ChatGPT reads once', async () => {

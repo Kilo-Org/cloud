@@ -43,6 +43,27 @@ export type AdmissionSharedReads = OrganizationCatalogSharedReads &
   PersonalCatalogSharedReads &
   BalanceCheckSharedReads;
 
+/**
+ * Produces a content key for catalog-serving cache arguments so structurally
+ * equal policies built by concurrent admission checks share one read.
+ */
+function stableCacheKey(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (value instanceof Set) {
+    return `Set[${[...value].map(stableCacheKey).sort().join(',')}]`;
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableCacheKey).join(',')}]`;
+  }
+  const entries = Object.entries(value)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return `{${entries
+    .map(([key, entry]) => `${JSON.stringify(key)}:${stableCacheKey(entry)}`)
+    .join(',')}}`;
+}
+
 class AdmissionSharedReadsState implements AdmissionSharedReads {
   private policyContext?: Promise<OrganizationGroupPolicyContext>;
   private enabledOwner?: ByokOwner;
@@ -50,6 +71,9 @@ class AdmissionSharedReadsState implements AdmissionSharedReads {
   private directByokKeys?: readonly EnabledByokProvider[];
   private directByokModels?: Promise<DirectByokModelListing[]>;
   private catalogServing?: Promise<DirectByokCatalogServing>;
+  private catalogServingKey?: string;
+  private catalogServingKeys?: readonly EnabledByokProvider[];
+  private catalogServingPolicy?: EffectiveOrganizationModelPolicy;
   private grantedOwner?: ClaudeBillingOwner;
   private grantedConnection?: Promise<ClaudeBillingGrantedConnection | null>;
   private storedOwnerKey?: string;
@@ -102,18 +126,34 @@ class AdmissionSharedReadsState implements AdmissionSharedReads {
     keys: readonly EnabledByokProvider[],
     policy?: EffectiveOrganizationModelPolicy
   ) {
-    if (!this.catalogServing) {
-      const organizationId = this.organizationId;
-      if (organizationId) {
-        if (!policy) {
-          throw new Error('Organization policy is required for organization catalog serving');
-        }
-        this.catalogServing = getAllowedDirectByokCatalogServing(organizationId, policy, keys);
-      } else {
-        this.catalogServing = getDirectByokCatalogServingForKeys(keys);
-      }
+    if (
+      this.catalogServing &&
+      this.catalogServingKeys === keys &&
+      this.catalogServingPolicy === policy
+    ) {
+      return this.catalogServing;
     }
-    return this.catalogServing;
+    const cacheKey = stableCacheKey([keys, policy]);
+    if (this.catalogServing && this.catalogServingKey === cacheKey) {
+      this.catalogServingKeys = keys;
+      this.catalogServingPolicy = policy;
+      return this.catalogServing;
+    }
+    const organizationId = this.organizationId;
+    let pending: Promise<DirectByokCatalogServing>;
+    if (organizationId) {
+      if (!policy) {
+        throw new Error('Organization policy is required for organization catalog serving');
+      }
+      pending = getAllowedDirectByokCatalogServing(organizationId, policy, keys);
+    } else {
+      pending = getDirectByokCatalogServingForKeys(keys);
+    }
+    this.catalogServingKey = cacheKey;
+    this.catalogServingKeys = keys;
+    this.catalogServingPolicy = policy;
+    this.catalogServing = pending;
+    return pending;
   }
 
   loadGrantedClaudeBillingConnection(owner: ClaudeBillingOwner) {

@@ -2678,6 +2678,27 @@
       "interrupted": "Предыдущий ответ был прерван.",
       "restarted": "Сервер перезапустился во время работы агента.",
       "output-limit": "Ответ достиг лимита токенов вывода."
+    },
+    "backgroundActivity": {
+      "title": "Фоновая активность",
+      "checking": "Проверяем фоновую активность…",
+      "statusUnavailable": "Статус фоновой активности недоступен",
+      "unavailableDescription": "Повторите попытку, чтобы проверить текущую фоновую активность.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "От {{parent}}",
+      "openTranscript": "Открыть переписку: {{label}}",
+      "agentsCount_one": "Работает {{count}} агент",
+      "agentsCount_few": "Работают {{count}} агента",
+      "agentsCount_many": "Работает {{count}} агентов",
+      "agentsCount_other": "Работает {{count}} агента",
+      "terminalsCount_one": "Запущен {{count}} терминал",
+      "terminalsCount_few": "Запущено {{count}} терминала",
+      "terminalsCount_many": "Запущено {{count}} терминалов",
+      "terminalsCount_other": "Запущено {{count}} терминала",
+      "needsInputCount_one": "{{count}} требует ввода",
+      "needsInputCount_few": "{{count}} требуют ввода",
+      "needsInputCount_many": "{{count}} требуют ввода",
+      "needsInputCount_other": "{{count}} требует ввода"
     }
   },
   "bootstrap": {

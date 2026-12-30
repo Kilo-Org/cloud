@@ -3115,6 +3115,18 @@
       "interrupted": "Akwụsịrị nzaghachi gara aga.",
       "restarted": "Sava ahụ maliteghachiri mgbe onye nnọchite ahụ na-arụ ọrụ.",
       "output-limit": "Nzaghachi ahụ ruru oke token mmepụta."
+    },
+    "backgroundActivity": {
+      "title": "Ọrụ ndabere",
+      "checking": "Na-enyocha ọrụ ndabere…",
+      "statusUnavailable": "Ọnọdụ ndabere adịghị",
+      "unavailableDescription": "Nwaa ọzọ iji lelee ọrụ ndabere ugbu a.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Site na {{parent}}",
+      "openTranscript": "Mepee ndekọ: {{label}}",
+      "agentsCount_other": "{{count}} ndị nnọchiteanya na-arụ ọrụ",
+      "terminalsCount_other": "{{count}} teminal na-arụ ọrụ",
+      "needsInputCount_other": "{{count}} chọrọ ntinye"
     }
   },
   "bootstrap": {

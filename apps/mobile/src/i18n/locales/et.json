@@ -3168,6 +3168,21 @@
       "interrupted": "Eelmine vastus katkestati.",
       "restarted": "Server käivitati uuesti, kui agent töötas.",
       "output-limit": "Vastus jõudis väljundtokenite piirini."
+    },
+    "backgroundActivity": {
+      "title": "Taustategevus",
+      "checking": "Kontrollin taustategevust…",
+      "statusUnavailable": "Taustastaatus pole saadaval",
+      "unavailableDescription": "Proovi uuesti, et kontrollida praegust taustategevust.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Pärit: {{parent}}",
+      "openTranscript": "Ava vestlusajalugu: {{label}}",
+      "agentsCount_one": "{{count}} agent töötab",
+      "agentsCount_other": "{{count}} agenti töötavad",
+      "terminalsCount_one": "{{count}} terminal töötab",
+      "terminalsCount_other": "{{count}} terminali töötab",
+      "needsInputCount_one": "{{count}} vajab sisendit",
+      "needsInputCount_other": "{{count}} vajavad sisendit"
     }
   },
   "bootstrap": {

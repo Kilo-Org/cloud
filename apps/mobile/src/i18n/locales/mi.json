@@ -3168,6 +3168,21 @@
       "interrupted": "I haukotia te whakautu o mua.",
       "restarted": "I whakaara anō te tūmau i te wā e mahi ana te māngai.",
       "output-limit": "Kua eke te whakautu ki te tepe o ngā tohu whakaputa."
+    },
+    "backgroundActivity": {
+      "title": "Ngā mahi o muri",
+      "checking": "Kei te tirotiro i ngā mahi o muri…",
+      "statusUnavailable": "Kāore te tūnga o muri e wātea ana",
+      "unavailableDescription": "Whakamātau anō ki te tirotiro i ngā mahi o muri o tēnei wā.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Nō {{parent}}",
+      "openTranscript": "Whakatuwhera i te tuhinga kōrero: {{label}}",
+      "agentsCount_one": "{{count}} māngai e mahi ana",
+      "agentsCount_other": "{{count}} māngai e mahi ana",
+      "terminalsCount_one": "{{count}} wātū e rere ana",
+      "terminalsCount_other": "{{count}} wātū e rere ana",
+      "needsInputCount_one": "{{count}} e hiahia ana ki te urunga",
+      "needsInputCount_other": "{{count}} e hiahia ana ki te urunga"
     }
   },
   "bootstrap": {

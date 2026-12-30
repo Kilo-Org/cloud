@@ -3168,6 +3168,21 @@
       "interrupted": "પાછલો જવાબ વચ્ચે અટક્યો હતો.",
       "restarted": "એજન્ટ કામ કરી રહ્યો હતો ત્યારે સર્વર ફરી શરૂ થયો.",
       "output-limit": "જવાબ આઉટપુટ ટોકન મર્યાદા સુધી પહોંચ્યો."
+    },
+    "backgroundActivity": {
+      "title": "પૃષ્ઠભૂમિ પ્રવૃત્તિ",
+      "checking": "પૃષ્ઠભૂમિ પ્રવૃત્તિ તપાસી રહ્યું છે…",
+      "statusUnavailable": "પૃષ્ઠભૂમિ સ્થિતિ ઉપલબ્ધ નથી",
+      "unavailableDescription": "વર્તમાન પૃષ્ઠભૂમિ પ્રવૃત્તિ તપાસવા ફરી પ્રયાસ કરો.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} માંથી",
+      "openTranscript": "ટ્રાન્સ્ક્રિપ્ટ ખોલો: {{label}}",
+      "agentsCount_one": "{{count}} એજન્ટ ચાલી રહ્યો છે",
+      "agentsCount_other": "{{count}} એજન્ટ ચાલી રહ્યા છે",
+      "terminalsCount_one": "{{count}} ટર્મિનલ ચાલી રહ્યું છે",
+      "terminalsCount_other": "{{count}} ટર્મિનલ ચાલી રહ્યાં છે",
+      "needsInputCount_one": "{{count}} ને ઇનપુટ જોઈએ છે",
+      "needsInputCount_other": "{{count}} ને ઇનપુટ જોઈએ છે"
     }
   },
   "bootstrap": {

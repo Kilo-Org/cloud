@@ -3113,6 +3113,18 @@
       "interrupted": "Respons sebelumnya telah terganggu.",
       "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
       "output-limit": "Respons telah mencapai had token output."
+    },
+    "backgroundActivity": {
+      "title": "Aktiviti latar belakang",
+      "checking": "Menyemak aktiviti latar belakang…",
+      "statusUnavailable": "Status latar belakang tidak tersedia",
+      "unavailableDescription": "Cuba semula untuk menyemak aktiviti latar belakang semasa.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Daripada {{parent}}",
+      "openTranscript": "Buka transkrip: {{label}}",
+      "agentsCount_other": "{{count}} ejen sedang berjalan",
+      "terminalsCount_other": "{{count}} terminal sedang berjalan",
+      "needsInputCount_other": "{{count}} memerlukan input"
     }
   },
   "bootstrap": {

@@ -3116,6 +3116,18 @@
       "interrupted": "ການຕອບສະໜອງກ່ອນໜ້າຖືກຂັດຈັງຫວະ.",
       "restarted": "ເຊີບເວີໄດ້ເລີ່ມຕົ້ນໃໝ່ຂະນະທີ່ຕົວແທນກຳລັງເຮັດວຽກ.",
       "output-limit": "ການຕອບສະໜອງຮອດຂີດຈຳກັດໂທເຄັນຜົນລັບ."
+    },
+    "backgroundActivity": {
+      "title": "ການເຄື່ອນໄຫວພື້ນຫຼັງ",
+      "checking": "ກຳລັງກວດສອບການເຄື່ອນໄຫວພື້ນຫຼັງ…",
+      "statusUnavailable": "ສະຖານະພື້ນຫຼັງບໍ່ສາມາດໃຊ້ໄດ້",
+      "unavailableDescription": "ລອງໃໝ່ເພື່ອກວດສອບການເຄື່ອນໄຫວພື້ນຫຼັງປັດຈຸບັນ.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "ຈາກ {{parent}}",
+      "openTranscript": "ເປີດບັນທຶກການສົນທະນາ: {{label}}",
+      "agentsCount_other": "{{count}} ຕົວແທນກຳລັງເຮັດວຽກ",
+      "terminalsCount_other": "{{count}} ເທີມິນອນກຳລັງເຮັດວຽກ",
+      "needsInputCount_other": "{{count}} ຕ້ອງການຂໍ້ມູນປ້ອນ"
     }
   },
   "bootstrap": {

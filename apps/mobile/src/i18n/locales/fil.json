@@ -3168,6 +3168,21 @@
       "interrupted": "Naputol ang naunang tugon.",
       "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
       "output-limit": "Naabot ng tugon ang limitasyon ng output token."
+    },
+    "backgroundActivity": {
+      "title": "Aktibidad sa background",
+      "checking": "Sinusuri ang aktibidad sa background…",
+      "statusUnavailable": "Hindi available ang status ng background",
+      "unavailableDescription": "Subukang muli para suriin ang kasalukuyang aktibidad sa background.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Mula sa {{parent}}",
+      "openTranscript": "Buksan ang transkrip: {{label}}",
+      "agentsCount_one": "{{count}} tumatakbong agent",
+      "agentsCount_other": "{{count}} tumatakbong mga agent",
+      "terminalsCount_one": "{{count}} terminal na tumatakbo",
+      "terminalsCount_other": "{{count}} (na) terminal na tumatakbo",
+      "needsInputCount_one": "{{count}} ang nangangailangan ng input",
+      "needsInputCount_other": "{{count}} ang mga nangangailangan ng input"
     }
   },
   "bootstrap": {

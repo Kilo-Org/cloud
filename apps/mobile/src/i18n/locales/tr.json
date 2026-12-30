@@ -2606,6 +2606,21 @@
       "interrupted": "Önceki yanıt kesintiye uğradı.",
       "restarted": "Aracı çalışırken sunucu yeniden başlatıldı.",
       "output-limit": "Yanıt, çıktı token sınırına ulaştı."
+    },
+    "backgroundActivity": {
+      "title": "Arka plan etkinliği",
+      "checking": "Arka plan etkinliği denetleniyor…",
+      "statusUnavailable": "Arka plan durumu kullanılamıyor",
+      "unavailableDescription": "Geçerli arka plan etkinliğini denetlemek için tekrar dene.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} kaynağından",
+      "openTranscript": "Dökümü aç: {{label}}",
+      "agentsCount_one": "{{count}} ajan çalışıyor",
+      "agentsCount_other": "{{count}} ajan çalışıyor",
+      "terminalsCount_one": "{{count}} terminal çalışıyor",
+      "terminalsCount_other": "{{count}} terminal çalışıyor",
+      "needsInputCount_one": "{{count}} giriş bekliyor",
+      "needsInputCount_other": "{{count}} giriş bekliyor"
     }
   },
   "bootstrap": {

@@ -2750,6 +2750,33 @@
       "interrupted": "تمت مقاطعة الرد السابق.",
       "restarted": "أُعيد تشغيل الخادم بينما كان الوكيل يعمل.",
       "output-limit": "بلغ الرد الحد الأقصى لرموز الإخراج."
+    },
+    "backgroundActivity": {
+      "title": "النشاط في الخلفية",
+      "checking": "جارٍ التحقق من النشاط في الخلفية…",
+      "statusUnavailable": "حالة النشاط في الخلفية غير متاحة",
+      "unavailableDescription": "أعد المحاولة للتحقق من النشاط الحالي في الخلفية.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "من {{parent}}",
+      "openTranscript": "فتح سجل المحادثة: {{label}}",
+      "agentsCount_zero": "{{count}} وكيل قيد التشغيل",
+      "agentsCount_one": "{{count}} وكيل قيد التشغيل",
+      "agentsCount_two": "{{count}} وكيلان قيد التشغيل",
+      "agentsCount_few": "{{count}} وكلاء قيد التشغيل",
+      "agentsCount_many": "{{count}} وكيلًا قيد التشغيل",
+      "agentsCount_other": "{{count}} وكيل قيد التشغيل",
+      "terminalsCount_zero": "{{count}} طرفية قيد التشغيل",
+      "terminalsCount_one": "{{count}} طرفية قيد التشغيل",
+      "terminalsCount_two": "{{count}} طرفيتان قيد التشغيل",
+      "terminalsCount_few": "{{count}} طرفيات قيد التشغيل",
+      "terminalsCount_many": "{{count}} طرفية قيد التشغيل",
+      "terminalsCount_other": "{{count}} طرفية قيد التشغيل",
+      "needsInputCount_zero": "{{count}} بحاجة إلى إدخال",
+      "needsInputCount_one": "{{count}} يحتاج إلى إدخال",
+      "needsInputCount_two": "{{count}} يحتاجان إلى إدخال",
+      "needsInputCount_few": "{{count}} بحاجة إلى إدخال",
+      "needsInputCount_many": "{{count}} بحاجة إلى إدخال",
+      "needsInputCount_other": "{{count}} بحاجة إلى إدخال"
     }
   },
   "bootstrap": {

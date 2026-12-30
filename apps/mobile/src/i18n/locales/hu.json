@@ -3168,6 +3168,21 @@
       "interrupted": "Az előző válasz megszakadt.",
       "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
       "output-limit": "A válasz elérte a kimeneti tokenkorlátot."
+    },
+    "backgroundActivity": {
+      "title": "Háttértevékenység",
+      "checking": "Háttértevékenység ellenőrzése…",
+      "statusUnavailable": "A háttér állapota nem érhető el",
+      "unavailableDescription": "Próbáld újra a jelenlegi háttértevékenység ellenőrzését.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} szülőtől",
+      "openTranscript": "Átirat megnyitása: {{label}}",
+      "agentsCount_one": "{{count}} ügynök fut",
+      "agentsCount_other": "{{count}} ügynök fut",
+      "terminalsCount_one": "{{count}} terminál fut",
+      "terminalsCount_other": "{{count}} terminál fut",
+      "needsInputCount_one": "{{count}} bemenetre vár",
+      "needsInputCount_other": "{{count}} bemenetre vár"
     }
   },
   "bootstrap": {

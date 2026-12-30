@@ -3292,6 +3292,27 @@
       "interrupted": "Předchozí odpověď byla přerušena.",
       "restarted": "Server se restartoval, zatímco agent pracoval.",
       "output-limit": "Odpověď dosáhla limitu výstupních tokenů."
+    },
+    "backgroundActivity": {
+      "title": "Aktivita na pozadí",
+      "checking": "Kontrola aktivity na pozadí…",
+      "statusUnavailable": "Stav aktivity na pozadí není dostupný",
+      "unavailableDescription": "Zkuste to znovu a zkontrolujte aktuální aktivitu na pozadí.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Od {{parent}}",
+      "openTranscript": "Otevřít přepis: {{label}}",
+      "agentsCount_one": "{{count}} agent běží",
+      "agentsCount_few": "{{count}} agenti běží",
+      "agentsCount_many": "{{count}} agenta běží",
+      "agentsCount_other": "{{count}} agentů běží",
+      "terminalsCount_one": "{{count}} terminál běží",
+      "terminalsCount_few": "{{count}} terminály běží",
+      "terminalsCount_many": "{{count}} terminálů běží",
+      "terminalsCount_other": "{{count}} terminálu běží",
+      "needsInputCount_one": "{{count}} potřebuje vstup",
+      "needsInputCount_few": "{{count}} potřebují vstup",
+      "needsInputCount_many": "{{count}} potřebuje vstup",
+      "needsInputCount_other": "{{count}} potřebuje vstup"
     }
   },
   "bootstrap": {

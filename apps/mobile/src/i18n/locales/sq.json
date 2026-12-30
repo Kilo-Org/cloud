@@ -3168,6 +3168,21 @@
       "interrupted": "Përgjigja e mëparshme u ndërpre.",
       "restarted": "Serveri u rinis ndërsa agjenti ishte duke punuar.",
       "output-limit": "Përgjigja arriti kufirin e tokenëve të daljes."
+    },
+    "backgroundActivity": {
+      "title": "Aktiviteti në sfond",
+      "checking": "Duke kontrolluar aktivitetin në sfond…",
+      "statusUnavailable": "Statusi i sfondit i padisponueshëm",
+      "unavailableDescription": "Provo përsëri për të kontrolluar aktivitetin aktual në sfond.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Nga {{parent}}",
+      "openTranscript": "Hap transkriptin: {{label}}",
+      "agentsCount_one": "{{count}} agjent po ekzekutohet",
+      "agentsCount_other": "{{count}} agjentë po ekzekutohen",
+      "terminalsCount_one": "{{count}} terminal në punë",
+      "terminalsCount_other": "{{count}} terminale në punë",
+      "needsInputCount_one": "{{count}} kërkon të dhëna",
+      "needsInputCount_other": "{{count}} kërkojnë të dhëna"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "अघिल्लो प्रतिक्रिया बीचमै रोकियो।",
       "restarted": "एजेन्टले काम गर्दा सर्भर पुनः सुरु भयो।",
       "output-limit": "प्रतिक्रिया आउटपुट टोकन सीमासम्म पुग्यो।"
+    },
+    "backgroundActivity": {
+      "title": "पृष्ठभूमि गतिविधि",
+      "checking": "पृष्ठभूमि गतिविधि जाँच गरिँदै…",
+      "statusUnavailable": "पृष्ठभूमि स्थिति उपलब्ध छैन",
+      "unavailableDescription": "हालको पृष्ठभूमि गतिविधि जाँच्न फेरि प्रयास गर्नुहोस्।",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} बाट",
+      "openTranscript": "अभिलेख खोल्नुहोस्: {{label}}",
+      "agentsCount_one": "{{count}} एजेन्ट चलिरहेको छ",
+      "agentsCount_other": "{{count}} एजेन्टहरू चलिरहेका छन्",
+      "terminalsCount_one": "{{count}} टर्मिनल चलिरहेको छ",
+      "terminalsCount_other": "{{count}} टर्मिनलहरू चलिरहेका छन्",
+      "needsInputCount_one": "{{count}} लाई इनपुट चाहिन्छ",
+      "needsInputCount_other": "{{count}} वटालाई इनपुट चाहिन्छ"
     }
   },
   "bootstrap": {

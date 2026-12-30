@@ -2572,6 +2572,18 @@
       "interrupted": "이전 응답이 중단되었습니다.",
       "restarted": "에이전트가 작업하는 동안 서버가 재시작되었습니다.",
       "output-limit": "응답이 출력 토큰 한도에 도달했습니다."
+    },
+    "backgroundActivity": {
+      "title": "백그라운드 활동",
+      "checking": "백그라운드 활동 확인 중…",
+      "statusUnavailable": "백그라운드 상태를 사용할 수 없습니다",
+      "unavailableDescription": "다시 시도하여 현재 백그라운드 활동을 확인하세요.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}}에서",
+      "openTranscript": "기록 열기: {{label}}",
+      "agentsCount_other": "{{count}}개 에이전트 실행 중",
+      "terminalsCount_other": "{{count}}개 터미널 실행 중",
+      "needsInputCount_other": "{{count}}개 입력 필요"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "Aurreko erantzuna eten egin zen.",
       "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zen bitartean.",
       "output-limit": "Erantzunak irteerako token-mugara iritsi da."
+    },
+    "backgroundActivity": {
+      "title": "Atzeko planoko jarduera",
+      "checking": "Atzeko planoko jarduera egiaztatzen…",
+      "statusUnavailable": "Atzeko planoko egoera ez dago erabilgarri",
+      "unavailableDescription": "Saiatu berriro uneko atzeko planoko jarduera egiaztatzeko.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}}(e)tik",
+      "openTranscript": "Ireki transkripzioa: {{label}}",
+      "agentsCount_one": "{{count}} agente lanean",
+      "agentsCount_other": "{{count}} agente lanean",
+      "terminalsCount_one": "{{count}} terminal martxan",
+      "terminalsCount_other": "{{count}} terminal martxan",
+      "needsInputCount_one": "{{count}}(e)k sarrera behar du",
+      "needsInputCount_other": "{{count}}(e)k sarrera behar dute"
     }
   },
   "bootstrap": {

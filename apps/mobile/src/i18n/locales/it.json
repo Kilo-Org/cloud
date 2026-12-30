@@ -2608,6 +2608,24 @@
       "interrupted": "La risposta precedente è stata interrotta.",
       "restarted": "Il server è stato riavviato mentre l'agente stava lavorando.",
       "output-limit": "La risposta ha raggiunto il limite di token di output."
+    },
+    "backgroundActivity": {
+      "title": "Attività in background",
+      "checking": "Verifica dell'attività in background…",
+      "statusUnavailable": "Stato in background non disponibile",
+      "unavailableDescription": "Riprova per verificare l'attività in background corrente.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Da {{parent}}",
+      "openTranscript": "Apri trascrizione: {{label}}",
+      "agentsCount_one": "{{count}} agente in esecuzione",
+      "agentsCount_many": "{{count}} agenti in esecuzione",
+      "agentsCount_other": "{{count}} agenti in esecuzione",
+      "terminalsCount_one": "{{count}} terminale in esecuzione",
+      "terminalsCount_many": "{{count}} terminali in esecuzione",
+      "terminalsCount_other": "{{count}} terminali in esecuzione",
+      "needsInputCount_one": "{{count}} richiede input",
+      "needsInputCount_many": "{{count}} richiedono input",
+      "needsInputCount_other": "{{count}} richiedono input"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "ያለፈው ምላሽ ተቋርጧል።",
       "restarted": "ኤጀንቱ እየሰራ ሳለ አገልጋዩ እንደገና ተጀምሯል።",
       "output-limit": "ምላሹ የውጤት ቶከን ገደቡ ላይ ደርሷል።"
+    },
+    "backgroundActivity": {
+      "title": "የጀርባ እንቅስቃሴ",
+      "checking": "የጀርባ እንቅስቃሴን በመፈተሽ ላይ…",
+      "statusUnavailable": "የጀርባ ሁኔታ አይገኝም",
+      "unavailableDescription": "የአሁኑን የጀርባ እንቅስቃሴ ለመፈተሽ እንደገና ይሞክሩ።",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "ከ{{parent}}",
+      "openTranscript": "የውይይት ግልባጭ ይክፈቱ፦ {{label}}",
+      "agentsCount_one": "{{count}} ኤጀንት በሂደት ላይ ነው",
+      "agentsCount_other": "{{count}} ኤጀንቶች በሂደት ላይ ናቸው",
+      "terminalsCount_one": "{{count}} ተርሚናል በመሮጥ ላይ",
+      "terminalsCount_other": "{{count}} ተርሚናሎች በመሮጥ ላይ",
+      "needsInputCount_one": "{{count}} ግብዓት ይፈልጋል",
+      "needsInputCount_other": "{{count}} ግብዓት ይፈልጋሉ"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "Η προηγούμενη απάντηση διακόπηκε.",
       "restarted": "Ο διακομιστής επανεκκινήθηκε όσο εργαζόταν ο agent.",
       "output-limit": "Η απάντηση έφτασε το όριο token εξόδου."
+    },
+    "backgroundActivity": {
+      "title": "Δραστηριότητα παρασκηνίου",
+      "checking": "Έλεγχος δραστηριότητας παρασκηνίου…",
+      "statusUnavailable": "Η κατάσταση παρασκηνίου δεν είναι διαθέσιμη",
+      "unavailableDescription": "Δοκίμασε ξανά για να ελέγξεις την τρέχουσα δραστηριότητα παρασκηνίου.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Από {{parent}}",
+      "openTranscript": "Άνοιγμα μεταγραφής: {{label}}",
+      "agentsCount_one": "{{count}} πράκτορας σε εκτέλεση",
+      "agentsCount_other": "{{count}} πράκτορες σε εκτέλεση",
+      "terminalsCount_one": "{{count}} τερματικό σε λειτουργία",
+      "terminalsCount_other": "{{count}} τερματικά σε λειτουργία",
+      "needsInputCount_one": "{{count}} χρειάζεται είσοδο",
+      "needsInputCount_other": "{{count}} χρειάζονται είσοδο"
     }
   },
   "bootstrap": {

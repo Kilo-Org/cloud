@@ -2572,6 +2572,18 @@
       "interrupted": "前回の応答は中断されました。",
       "restarted": "エージェントの処理中にサーバーが再起動しました。",
       "output-limit": "応答が出力トークンの上限に達しました。"
+    },
+    "backgroundActivity": {
+      "title": "バックグラウンドアクティビティ",
+      "checking": "バックグラウンドアクティビティを確認中…",
+      "statusUnavailable": "バックグラウンドのステータスを取得できません",
+      "unavailableDescription": "再試行して現在のバックグラウンドアクティビティを確認してください。",
+      "statusLine": "{{status}}・{{elapsed}}",
+      "fromParent": "{{parent}}から",
+      "openTranscript": "会話履歴を開く：{{label}}",
+      "agentsCount_other": "{{count}}個のエージェントが実行中",
+      "terminalsCount_other": "{{count}} 件のターミナルが実行中",
+      "needsInputCount_other": "{{count}}個が入力待ち"
     }
   },
   "bootstrap": {

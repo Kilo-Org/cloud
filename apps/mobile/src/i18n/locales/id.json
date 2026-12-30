@@ -2574,6 +2574,18 @@
       "interrupted": "Respons sebelumnya terputus.",
       "restarted": "Server dimulai ulang saat agen sedang bekerja.",
       "output-limit": "Respons mencapai batas token keluaran."
+    },
+    "backgroundActivity": {
+      "title": "Aktivitas latar belakang",
+      "checking": "Memeriksa aktivitas latar belakang…",
+      "statusUnavailable": "Status latar belakang tidak tersedia",
+      "unavailableDescription": "Coba lagi untuk memeriksa aktivitas latar belakang saat ini.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Dari {{parent}}",
+      "openTranscript": "Buka transkrip: {{label}}",
+      "agentsCount_other": "{{count}} agen berjalan",
+      "terminalsCount_other": "{{count}} terminal sedang berjalan",
+      "needsInputCount_other": "{{count}} memerlukan input"
     }
   },
   "bootstrap": {

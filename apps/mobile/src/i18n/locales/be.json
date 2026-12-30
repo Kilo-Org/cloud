@@ -3292,6 +3292,27 @@
       "interrupted": "Папярэдні адказ быў перарваны.",
       "restarted": "Сервер перазапусціўся, пакуль агент працаваў.",
       "output-limit": "Адказ дасягнуў ліміту токенаў вываду."
+    },
+    "backgroundActivity": {
+      "title": "Фонавая актыўнасць",
+      "checking": "Праверка фонавай актыўнасці…",
+      "statusUnavailable": "Статус фонавай актыўнасці недаступны",
+      "unavailableDescription": "Паспрабуйце яшчэ раз, каб праверыць бягучую фонавую актыўнасць.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Ад {{parent}}",
+      "openTranscript": "Адкрыць транскрыпт: {{label}}",
+      "agentsCount_one": "{{count}} агент працуе",
+      "agentsCount_few": "{{count}} агенты працуюць",
+      "agentsCount_many": "{{count}} агентаў працуюць",
+      "agentsCount_other": "{{count}} агента працуе",
+      "terminalsCount_one": "{{count}} тэрмінал працуе",
+      "terminalsCount_few": "{{count}} тэрміналы працуюць",
+      "terminalsCount_many": "{{count}} тэрміналаў працуюць",
+      "terminalsCount_other": "{{count}} тэрміналаў працуюць",
+      "needsInputCount_one": "{{count}} патрабуе ўводу",
+      "needsInputCount_few": "{{count}} патрабуюць уводу",
+      "needsInputCount_many": "{{count}} патрабуюць уводу",
+      "needsInputCount_other": "{{count}} патрабуе ўводу"
     }
   },
   "bootstrap": {

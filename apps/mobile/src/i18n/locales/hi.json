@@ -2606,6 +2606,21 @@
       "interrupted": "पिछली प्रतिक्रिया बाधित हो गई थी।",
       "restarted": "एजेंट के काम करते समय सर्वर रीस्टार्ट हो गया।",
       "output-limit": "प्रतिक्रिया आउटपुट टोकन सीमा तक पहुँच गई।"
+    },
+    "backgroundActivity": {
+      "title": "बैकग्राउंड गतिविधि",
+      "checking": "बैकग्राउंड गतिविधि जाँची जा रही है…",
+      "statusUnavailable": "बैकग्राउंड स्थिति उपलब्ध नहीं है",
+      "unavailableDescription": "वर्तमान बैकग्राउंड गतिविधि जाँचने के लिए फिर से कोशिश करें।",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} से",
+      "openTranscript": "ट्रांसक्रिप्ट खोलें: {{label}}",
+      "agentsCount_one": "{{count}} एजेंट चल रहा है",
+      "agentsCount_other": "{{count}} एजेंट चल रहे हैं",
+      "terminalsCount_one": "{{count}} टर्मिनल चल रहा है",
+      "terminalsCount_other": "{{count}} टर्मिनल चल रहे हैं",
+      "needsInputCount_one": "{{count}} को इनपुट चाहिए",
+      "needsInputCount_other": "{{count}} को इनपुट चाहिए"
     }
   },
   "bootstrap": {

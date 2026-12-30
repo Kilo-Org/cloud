@@ -3354,6 +3354,30 @@
       "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
       "restarted": "D'atosaigh an freastalaí fad a bhí an gníomhaire ag obair.",
       "output-limit": "Shroich an freagra teorainn na gcomharthaí aschuir."
+    },
+    "backgroundActivity": {
+      "title": "Gníomhaíocht chúlra",
+      "checking": "Ag seiceáil gníomhaíochta cúlra…",
+      "statusUnavailable": "Níl stádas an chúlra ar fáil",
+      "unavailableDescription": "Bain triail as arís chun gníomhaíocht reatha an chúlra a sheiceáil.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Ó {{parent}}",
+      "openTranscript": "Oscail an tras-scríbhinn: {{label}}",
+      "agentsCount_one": "{{count}} gníomhaire ag rith",
+      "agentsCount_two": "{{count}} ghníomhaire ag rith",
+      "agentsCount_few": "{{count}} ghníomhaire ag rith",
+      "agentsCount_many": "{{count}} ngníomhaire ag rith",
+      "agentsCount_other": "{{count}} gníomhaire ag rith",
+      "terminalsCount_one": "{{count}} teirminéal ag rith",
+      "terminalsCount_two": "{{count}} theirminéal ag rith",
+      "terminalsCount_few": "{{count}} theirminéal ag rith",
+      "terminalsCount_many": "{{count}} dteirminéal ag rith",
+      "terminalsCount_other": "{{count}} teirminéil ag rith",
+      "needsInputCount_one": "{{count}} a bhfuil ionchur ag teastáil uaidh",
+      "needsInputCount_two": "{{count}} a bhfuil ionchur ag teastáil uathu",
+      "needsInputCount_few": "{{count}} a bhfuil ionchur ag teastáil uathu",
+      "needsInputCount_many": "{{count}} a bhfuil ionchur ag teastáil uathu",
+      "needsInputCount_other": "{{count}} a bhfuil ionchur ag teastáil uathu"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "وەڵامی پێشوو پچڕا.",
       "restarted": "سێرڤەرەکە لە کاتی کارکردنی ئەجێنتەکەدا دووبارە دەستپێکرایەوە.",
       "output-limit": "وەڵامەکە گەیشتە سنووری تۆکنی دەرچوون."
+    },
+    "backgroundActivity": {
+      "title": "چالاکی پاشبنەما",
+      "checking": "پشکنینی چالاکی پاشبنەما…",
+      "statusUnavailable": "دۆخی پاشبنەما بەردەست نییە",
+      "unavailableDescription": "دووبارە هەوڵ بدەرەوە بۆ پشکنینی چالاکی ئێستای پاشبنەما.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "لە {{parent}}",
+      "openTranscript": "کردنەوەی تۆمار: {{label}}",
+      "agentsCount_one": "{{count}} ئەجێنت کار دەکات",
+      "agentsCount_other": "{{count}} ئەجێنت کار دەکەن",
+      "terminalsCount_one": "{{count}} تێرمیناڵ کار دەکات",
+      "terminalsCount_other": "{{count}} تێرمیناڵ کار دەکەن",
+      "needsInputCount_one": "{{count}} پێویستی بە داخڵکردنە",
+      "needsInputCount_other": "{{count}} پێویستیان بە داخڵکردنە"
     }
   },
   "bootstrap": {

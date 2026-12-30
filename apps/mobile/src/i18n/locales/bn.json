@@ -3168,6 +3168,21 @@
       "interrupted": "আগের উত্তরটি বাধাগ্রস্ত হয়েছিল।",
       "restarted": "এজেন্ট কাজ করার সময় সার্ভার পুনরায় চালু হয়েছিল।",
       "output-limit": "উত্তরটি আউটপুট টোকেন সীমায় পৌঁছেছে।"
+    },
+    "backgroundActivity": {
+      "title": "ব্যাকগ্রাউন্ড কার্যক্রম",
+      "checking": "ব্যাকগ্রাউন্ড কার্যক্রম পরীক্ষা করা হচ্ছে…",
+      "statusUnavailable": "ব্যাকগ্রাউন্ড অবস্থা উপলভ্য নয়",
+      "unavailableDescription": "বর্তমান ব্যাকগ্রাউন্ড কার্যক্রম পরীক্ষা করতে আবার চেষ্টা করুন।",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} থেকে",
+      "openTranscript": "ট্রান্সক্রিপ্ট খুলুন: {{label}}",
+      "agentsCount_one": "{{count}}টি এজেন্ট চলছে",
+      "agentsCount_other": "{{count}}টি এজেন্ট চলছে",
+      "terminalsCount_one": "{{count}}টি টার্মিনাল চলছে",
+      "terminalsCount_other": "{{count}}টি টার্মিনাল চলছে",
+      "needsInputCount_one": "{{count}}টির ইনপুট প্রয়োজন",
+      "needsInputCount_other": "{{count}}টির ইনপুট প্রয়োজন"
     }
   },
   "bootstrap": {

@@ -2606,6 +2606,21 @@
       "interrupted": "Het vorige antwoord is onderbroken.",
       "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
       "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
+    },
+    "backgroundActivity": {
+      "title": "Achtergrondactiviteit",
+      "checking": "Achtergrondactiviteit controleren…",
+      "statusUnavailable": "Achtergrondstatus niet beschikbaar",
+      "unavailableDescription": "Probeer opnieuw om de huidige achtergrondactiviteit te controleren.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Van {{parent}}",
+      "openTranscript": "Transcript openen: {{label}}",
+      "agentsCount_one": "{{count}} agent actief",
+      "agentsCount_other": "{{count}} agents actief",
+      "terminalsCount_one": "{{count}} actieve terminal",
+      "terminalsCount_other": "{{count}} actieve terminals",
+      "needsInputCount_one": "{{count}} heeft invoer nodig",
+      "needsInputCount_other": "{{count}} hebben invoer nodig"
     }
   },
   "bootstrap": {

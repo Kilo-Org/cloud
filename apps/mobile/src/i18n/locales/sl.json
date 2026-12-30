@@ -3292,6 +3292,27 @@
       "interrupted": "Prejšnji odziv je bil prekinjen.",
       "restarted": "Strežnik se je znova zagnal, medtem ko je agent deloval.",
       "output-limit": "Odziv je dosegel omejitev izhodnih žetonov."
+    },
+    "backgroundActivity": {
+      "title": "Dejavnost v ozadju",
+      "checking": "Preverjam dejavnost v ozadju…",
+      "statusUnavailable": "Stanje v ozadju ni na voljo",
+      "unavailableDescription": "Poskusi znova, da preveriš trenutno dejavnost v ozadju.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Od {{parent}}",
+      "openTranscript": "Odpri zapis pogovora: {{label}}",
+      "agentsCount_one": "{{count}} agent deluje",
+      "agentsCount_two": "{{count}} agenta delujeta",
+      "agentsCount_few": "{{count}} agenti delujejo",
+      "agentsCount_other": "{{count}} agentov deluje",
+      "terminalsCount_one": "{{count}} terminal teče",
+      "terminalsCount_two": "{{count}} terminala tečeta",
+      "terminalsCount_few": "{{count}} terminali tečejo",
+      "terminalsCount_other": "{{count}} terminalov teče",
+      "needsInputCount_one": "{{count}} potrebuje vnos",
+      "needsInputCount_two": "{{count}} potrebujeta vnos",
+      "needsInputCount_few": "{{count}} potrebujejo vnos",
+      "needsInputCount_other": "{{count}} potrebuje vnos"
     }
   },
   "bootstrap": {

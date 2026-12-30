@@ -3168,6 +3168,21 @@
       "interrupted": "Претходниот одговор беше прекинат.",
       "restarted": "Серверот се рестартираше додека агентот работеше.",
       "output-limit": "Одговорот го достигна ограничувањето на излезните токени."
+    },
+    "backgroundActivity": {
+      "title": "Активност во позадина",
+      "checking": "Се проверува активност во позадина…",
+      "statusUnavailable": "Статусот во позадина е недостапен",
+      "unavailableDescription": "Обиди се повторно за да ја провериш тековната активност во позадина.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Од {{parent}}",
+      "openTranscript": "Отвори транскрипт: {{label}}",
+      "agentsCount_one": "{{count}} агент работи",
+      "agentsCount_other": "{{count}} агенти работат",
+      "terminalsCount_one": "{{count}} терминал работи",
+      "terminalsCount_other": "{{count}} терминали работат",
+      "needsInputCount_one": "{{count}} бара внес",
+      "needsInputCount_other": "{{count}} бараат внес"
     }
   },
   "bootstrap": {

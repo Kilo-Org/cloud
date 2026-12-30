@@ -3168,6 +3168,21 @@
       "interrupted": "Die vorige antwoord is onderbreek.",
       "restarted": "Die bediener het herbegin terwyl die agent besig was.",
       "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
+    },
+    "backgroundActivity": {
+      "title": "Agtergrondaktiwiteit",
+      "checking": "Besig om agtergrondaktiwiteit te kontroleer…",
+      "statusUnavailable": "Agtergrondstatus onbeskikbaar",
+      "unavailableDescription": "Probeer weer om die huidige agtergrondaktiwiteit te kontroleer.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Van {{parent}}",
+      "openTranscript": "Maak transkripsie oop: {{label}}",
+      "agentsCount_one": "{{count}} agent loop",
+      "agentsCount_other": "{{count}} agente loop",
+      "terminalsCount_one": "{{count}} terminal loop",
+      "terminalsCount_other": "{{count}} terminale loop",
+      "needsInputCount_one": "{{count}} benodig invoer",
+      "needsInputCount_other": "{{count}} benodig invoer"
     }
   },
   "bootstrap": {

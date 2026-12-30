@@ -3230,6 +3230,24 @@
       "interrupted": "Prethodni je odgovor prekinut.",
       "restarted": "Poslužitelj se ponovno pokrenuo tijekom rada agenta.",
       "output-limit": "Odgovor je dosegnuo ograničenje izlaznih tokena."
+    },
+    "backgroundActivity": {
+      "title": "Aktivnost u pozadini",
+      "checking": "Provjera aktivnosti u pozadini…",
+      "statusUnavailable": "Status pozadine nije dostupan",
+      "unavailableDescription": "Pokušaj ponovno za provjeru trenutne aktivnosti u pozadini.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Od {{parent}}",
+      "openTranscript": "Otvori transkript: {{label}}",
+      "agentsCount_one": "{{count}} agent radi",
+      "agentsCount_few": "{{count}} agenta rade",
+      "agentsCount_other": "{{count}} agenata radi",
+      "terminalsCount_one": "{{count}} terminal radi",
+      "terminalsCount_few": "{{count}} terminala rade",
+      "terminalsCount_other": "{{count}} terminala radi",
+      "needsInputCount_one": "{{count}} treba unos",
+      "needsInputCount_few": "{{count}} trebaju unos",
+      "needsInputCount_other": "{{count}} treba unos"
     }
   },
   "bootstrap": {

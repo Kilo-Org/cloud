@@ -3292,6 +3292,27 @@
       "interrupted": "A resposta anterior foi interrompida.",
       "restarted": "O servidor foi reiniciado enquanto o agente estava a trabalhar.",
       "output-limit": "A resposta atingiu o limite de tokens de saída."
+    },
+    "backgroundActivity": {
+      "title": "Atividade em segundo plano",
+      "checking": "A verificar a atividade em segundo plano…",
+      "statusUnavailable": "Estado da atividade em segundo plano indisponível",
+      "unavailableDescription": "Tente novamente para verificar a atividade em segundo plano atual.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "De {{parent}}",
+      "openTranscript": "Abrir transcrição: {{label}}",
+      "agentsCount_one": "{{count}} agente em execução",
+      "agentsCount_many": "{{count}} agentes em execução",
+      "agentsCount_other": "{{count}} agentes em execução",
+      "terminalsCount_one": "{{count}} terminal em execução",
+      "terminalsCount_many": "{{count}} terminais em execução",
+      "terminalsCount_other": "{{count}} terminais em execução",
+      "needsInputCount_one": "{{count}} precisa de entrada",
+      "needsInputCount_many": "{{count}} precisam de entrada",
+      "needsInputCount_other": "{{count}} precisam de entrada",
+      "agentsCount_zero": "{{count}} agentes em execução",
+      "terminalsCount_zero": "{{count}} terminais em execução",
+      "needsInputCount_zero": "{{count}} precisam de entrada"
     }
   },
   "bootstrap": {

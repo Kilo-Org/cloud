@@ -3168,6 +3168,21 @@
       "interrupted": "Jawaabtii hore waa dhexda laga joojiyay.",
       "restarted": "Seerfarku waa dib u bilowday intii wakiilku shaqaynayay.",
       "output-limit": "Jawaabtu waxay gaadhay xadka token-ka soo-saarka."
+    },
+    "backgroundActivity": {
+      "title": "Dhaqdhaqaaqa gadaal",
+      "checking": "Waa la hubinayaa dhaqdhaqaaqa gadaal…",
+      "statusUnavailable": "Xaaladda gadaal lama heli karo",
+      "unavailableDescription": "Isku day mar kale si aad u hubiso dhaqdhaqaaqa gadaal ee hadda.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Laga soo bilaabay {{parent}}",
+      "openTranscript": "Fur qoraalka kalfadhiga: {{label}}",
+      "agentsCount_one": "{{count}} wakiil ayaa shaqeynaya",
+      "agentsCount_other": "{{count}} wakiillo ayaa shaqeynaya",
+      "terminalsCount_one": "{{count}} terminal ayaa socda",
+      "terminalsCount_other": "{{count}} terminal ayaa socda",
+      "needsInputCount_one": "{{count}} ayaa u baahan gelin",
+      "needsInputCount_other": "{{count}} ayaa u baahan gelin"
     }
   },
   "bootstrap": {

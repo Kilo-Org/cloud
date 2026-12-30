@@ -2572,6 +2572,18 @@
       "interrupted": "上一条回复被中断。",
       "restarted": "代理工作期间服务器已重启。",
       "output-limit": "回复已达到输出 token 上限。"
+    },
+    "backgroundActivity": {
+      "title": "后台活动",
+      "checking": "正在检查后台活动…",
+      "statusUnavailable": "后台状态不可用",
+      "unavailableDescription": "重试以检查当前后台活动。",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "来自 {{parent}}",
+      "openTranscript": "打开会话记录：{{label}}",
+      "agentsCount_other": "{{count}} 个智能体正在运行",
+      "terminalsCount_other": "{{count}} 个终端正在运行",
+      "needsInputCount_other": "{{count}} 个需要输入"
     }
   },
   "bootstrap": {

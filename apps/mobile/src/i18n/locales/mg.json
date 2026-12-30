@@ -3168,6 +3168,21 @@
       "interrupted": "Notapahina ny valiny teo aloha.",
       "restarted": "Namerina niasa ny mpizara raha mbola niasa ny agent.",
       "output-limit": "Nahatratra ny fetran'ny token mivoaka ny valiny."
+    },
+    "backgroundActivity": {
+      "title": "Hetsika ao ambadika",
+      "checking": "Mijery ny hetsika ao ambadika…",
+      "statusUnavailable": "Tsy misy ny satan'ny hetsika ao ambadika",
+      "unavailableDescription": "Andramo indray hijery ny hetsika ao ambadika ankehitriny.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Avy amin'ny {{parent}}",
+      "openTranscript": "Sokafy ny rakitsoratra: {{label}}",
+      "agentsCount_one": "{{count}} agent mandeha",
+      "agentsCount_other": "{{count}} agent mandeha",
+      "terminalsCount_one": "{{count}} terminal mandeha",
+      "terminalsCount_other": "{{count}} terminal mandeha",
+      "needsInputCount_one": "{{count}} mila fampidirana",
+      "needsInputCount_other": "{{count}} mila fampidirana"
     }
   },
   "bootstrap": {

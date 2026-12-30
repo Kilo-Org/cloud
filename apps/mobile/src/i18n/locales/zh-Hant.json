@@ -2573,6 +2573,18 @@
       "interrupted": "先前的回應已中斷。",
       "restarted": "代理程式運作期間伺服器已重新啟動。",
       "output-limit": "回應已達到輸出 token 上限。"
+    },
+    "backgroundActivity": {
+      "title": "背景活動",
+      "checking": "正在檢查背景活動…",
+      "statusUnavailable": "無法取得背景狀態",
+      "unavailableDescription": "重試以檢查目前的背景活動。",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "來自 {{parent}}",
+      "openTranscript": "開啟對話記錄：{{label}}",
+      "agentsCount_other": "{{count}} 個 Agent 正在執行",
+      "terminalsCount_other": "{{count}} 個終端機執行中",
+      "needsInputCount_other": "{{count}} 個需要輸入"
     }
   },
   "bootstrap": {

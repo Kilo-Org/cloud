@@ -3168,6 +3168,21 @@
       "interrupted": "Det föregående svaret avbröts.",
       "restarted": "Servern startades om medan agenten arbetade.",
       "output-limit": "Svaret nådde gränsen för utdatatoken."
+    },
+    "backgroundActivity": {
+      "title": "Bakgrundsaktivitet",
+      "checking": "Kontrollerar bakgrundsaktivitet…",
+      "statusUnavailable": "Bakgrundsstatusen är inte tillgänglig",
+      "unavailableDescription": "Försök igen för att kontrollera aktuell bakgrundsaktivitet.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Från {{parent}}",
+      "openTranscript": "Öppna transkript: {{label}}",
+      "agentsCount_one": "{{count}} agent körs",
+      "agentsCount_other": "{{count}} agenter körs",
+      "terminalsCount_one": "{{count}} terminal igång",
+      "terminalsCount_other": "{{count}} terminaler igång",
+      "needsInputCount_one": "{{count}} behöver indata",
+      "needsInputCount_other": "{{count}} behöver indata"
     }
   },
   "bootstrap": {

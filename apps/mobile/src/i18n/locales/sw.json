@@ -3168,6 +3168,21 @@
       "interrupted": "Jibu lililotangulia lilikatika.",
       "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
       "output-limit": "Jibu limefikia kikomo cha tokeni za matokeo."
+    },
+    "backgroundActivity": {
+      "title": "Shughuli za mandharinyuma",
+      "checking": "Inakagua shughuli za mandharinyuma…",
+      "statusUnavailable": "Hali ya mandharinyuma haipatikani",
+      "unavailableDescription": "Jaribu tena ili kukagua shughuli za mandharinyuma za sasa.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Kutoka kwa {{parent}}",
+      "openTranscript": "Fungua nakala ya mazungumzo: {{label}}",
+      "agentsCount_one": "{{count}} ajenti inaendesha",
+      "agentsCount_other": "{{count}} ajenti zinaendesha",
+      "terminalsCount_one": "{{count}} terminali inaendeshwa",
+      "terminalsCount_other": "{{count}} terminali zinaendeshwa",
+      "needsInputCount_one": "{{count}} inahitaji ingizo",
+      "needsInputCount_other": "{{count}} zinahitaji ingizo"
     }
   },
   "bootstrap": {

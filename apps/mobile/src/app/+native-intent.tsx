@@ -483,6 +483,15 @@ export function redirectSystemPath({
     if (featureAdoptionFixture) {
       return `/(auth)/feature-adoption-fixture?state=${featureAdoptionFixture[1]}`;
     }
+    // Dev-only background activity states
+    // (`kiloapp:///dev/background-activity-fixture/<state>`).
+    const backgroundActivityFixture =
+      /(?:^|\/)dev\/background-activity-fixture\/(happy|sheet-happy|sheet-loading|sheet-error|inactive)\/?$/.exec(
+        path
+      );
+    if (backgroundActivityFixture) {
+      return `/(auth)/background-activity-fixture?state=${backgroundActivityFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

@@ -3168,6 +3168,21 @@
       "interrupted": "Repons anvan an te entèwonpi.",
       "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
       "output-limit": "Repons lan te rive nan limit token nan sorti a."
+    },
+    "backgroundActivity": {
+      "title": "Aktivite background",
+      "checking": "N ap verifye aktivite background…",
+      "statusUnavailable": "Estati background la pa disponib",
+      "unavailableDescription": "Eseye ankò pou verifye aktivite background aktyèl la.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Soti nan {{parent}}",
+      "openTranscript": "Louvri transkripsyon: {{label}}",
+      "agentsCount_one": "{{count}} ajan ap kouri",
+      "agentsCount_other": "{{count}} ajan ap kouri",
+      "terminalsCount_one": "{{count}} tèminal ap mache",
+      "terminalsCount_other": "{{count}} tèminal ap mache",
+      "needsInputCount_one": "{{count}} bezwen antre",
+      "needsInputCount_other": "{{count}} bezwen antre"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "ପୂର୍ବ ପ୍ରତିକ୍ରିୟା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
       "restarted": "ଏଜେଣ୍ଟ କାମ କରୁଥିବା ସମୟରେ ସର୍ଭର ପୁନଃ ଆରମ୍ଭ ହୋଇଥିଲା।",
       "output-limit": "ପ୍ରତିକ୍ରିୟା ଆଉଟପୁଟ୍ ଟୋକେନ୍ ସୀମାରେ ପହଞ୍ଚିଗଲା।"
+    },
+    "backgroundActivity": {
+      "title": "ପୃଷ୍ଠଭୂମି କାର୍ଯ୍ୟକଳାପ",
+      "checking": "ପୃଷ୍ଠଭୂମି କାର୍ଯ୍ୟକଳାପ ଯାଞ୍ଚ କରାଯାଉଛି…",
+      "statusUnavailable": "ପୃଷ୍ଠଭୂମି ସ୍ଥିତି ଉପଲବ୍ଧ ନାହିଁ",
+      "unavailableDescription": "ବର୍ତ୍ତମାନର ପୃଷ୍ଠଭୂମି କାର୍ଯ୍ୟକଳାପ ଯାଞ୍ଚ କରିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} ରୁ",
+      "openTranscript": "ଟ୍ରାନ୍ସକ୍ରିପ୍ଟ ଖୋଲନ୍ତୁ: {{label}}",
+      "agentsCount_one": "{{count}} ଏଜେଣ୍ଟ ଚାଲୁଛି",
+      "agentsCount_other": "{{count}} ଏଜେଣ୍ଟ ଚାଲୁଛନ୍ତି",
+      "terminalsCount_one": "{{count}} ଟି ଟର୍ମିନାଲ୍ ଚାଲୁଛି",
+      "terminalsCount_other": "{{count}} ଟି ଟର୍ମିନାଲ୍ ଚାଲୁଛନ୍ତି",
+      "needsInputCount_one": "{{count}} କୁ ଇନପୁଟ୍ ଆବଶ୍ୟକ",
+      "needsInputCount_other": "{{count}} କୁ ଇନପୁଟ୍ ଆବଶ୍ୟକ"
     }
   },
   "bootstrap": {

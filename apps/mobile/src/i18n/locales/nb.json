@@ -3168,6 +3168,21 @@
       "interrupted": "Det forrige svaret ble avbrutt.",
       "restarted": "Serveren ble startet på nytt mens agenten arbeidet.",
       "output-limit": "Svaret nådde grensen for utdatatokens."
+    },
+    "backgroundActivity": {
+      "title": "Bakgrunnsaktivitet",
+      "checking": "Sjekker bakgrunnsaktivitet…",
+      "statusUnavailable": "Bakgrunnsstatus utilgjengelig",
+      "unavailableDescription": "Prøv igjen for å sjekke gjeldende bakgrunnsaktivitet.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Fra {{parent}}",
+      "openTranscript": "Åpne samtalelogg: {{label}}",
+      "agentsCount_one": "{{count}} agent kjører",
+      "agentsCount_other": "{{count}} agenter kjører",
+      "terminalsCount_one": "{{count}} terminal kjører",
+      "terminalsCount_other": "{{count}} terminaler kjører",
+      "needsInputCount_one": "{{count}} trenger inndata",
+      "needsInputCount_other": "{{count}} trenger inndata"
     }
   },
   "bootstrap": {

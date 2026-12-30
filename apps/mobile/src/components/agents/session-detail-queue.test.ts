@@ -254,6 +254,10 @@ vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: unknown) => ({ value }),
   useAnimatedStyle: () => ({}),
   withTiming: (value: number) => value,
+  makeMutable: (value: unknown) => ({ value }),
+  withRepeat: (value: unknown) => value,
+  cancelAnimation: vi.fn(),
+  Easing: { inOut: (value: unknown) => value, ease: (value: unknown) => value },
 }));
 // `session-detail-content` renders the goal row, which pulls the shared
 // disclosure primitive (`security-agent/collapsible-section`) and then the
@@ -693,6 +697,7 @@ function makeManager() {
       resolvedDeliveryFailures: { value: new Set<string>() },
       supersededInFlightMessageIds: { value: new Set<string>() },
       deliveredFailedPrompt: { value: null },
+      backgroundActivity: { value: { status: 'inactive' } },
     },
     switchSession: vi.fn(),
     send: vi.fn(),
@@ -704,6 +709,7 @@ function makeManager() {
     setRemoteModelOverride: vi.fn(),
     updateFetchedAssociatedPr: vi.fn(),
     hydrateChildSession: vi.fn(),
+    retryBackgroundActivity: vi.fn(),
     loadOlderMessages: vi.fn(),
     trimRetainedHistory: vi.fn(),
     loadOlderChildMessages: vi.fn(),

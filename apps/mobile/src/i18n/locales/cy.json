@@ -3416,6 +3416,33 @@
       "interrupted": "Cafodd yr ymateb blaenorol ei dorri.",
       "restarted": "Ailgychwynnodd y gweinydd tra oedd yr asiant yn gweithio.",
       "output-limit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn."
+    },
+    "backgroundActivity": {
+      "title": "Gweithgarwch yn y cefndir",
+      "checking": "Yn gwirio gweithgarwch yn y cefndir…",
+      "statusUnavailable": "Nid yw statws y cefndir ar gael",
+      "unavailableDescription": "Ceisiwch eto i wirio'r gweithgarwch presennol yn y cefndir.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "O {{parent}}",
+      "openTranscript": "Agor y trawsgrifiad: {{label}}",
+      "agentsCount_zero": "{{count}} o asiantau yn rhedeg",
+      "agentsCount_one": "{{count}} asiant yn rhedeg",
+      "agentsCount_two": "{{count}} o asiantau yn rhedeg",
+      "agentsCount_few": "{{count}} o asiantau yn rhedeg",
+      "agentsCount_many": "{{count}} o asiantau yn rhedeg",
+      "agentsCount_other": "{{count}} o asiantau yn rhedeg",
+      "terminalsCount_zero": "{{count}} terfynell yn rhedeg",
+      "terminalsCount_one": "{{count}} derfynell yn rhedeg",
+      "terminalsCount_two": "{{count}} derfynell yn rhedeg",
+      "terminalsCount_few": "{{count}} terfynellau yn rhedeg",
+      "terminalsCount_many": "{{count}} terfynellau yn rhedeg",
+      "terminalsCount_other": "{{count}} terfynellau yn rhedeg",
+      "needsInputCount_zero": "{{count}} angen mewnbwn",
+      "needsInputCount_one": "{{count}} angen mewnbwn",
+      "needsInputCount_two": "{{count}} angen mewnbwn",
+      "needsInputCount_few": "{{count}} angen mewnbwn",
+      "needsInputCount_many": "{{count}} angen mewnbwn",
+      "needsInputCount_other": "{{count}} angen mewnbwn"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "An katse amsar da ta gabata.",
       "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
       "output-limit": "Amsar ta kai iyakar token ɗin fitarwa."
+    },
+    "backgroundActivity": {
+      "title": "Ayyukan baya",
+      "checking": "Ana duba ayyukan baya…",
+      "statusUnavailable": "Ba a samun matsayin baya",
+      "unavailableDescription": "Sake gwadawa don duba ayyukan baya na yanzu.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Daga {{parent}}",
+      "openTranscript": "Buɗe tarihin tattaunawa: {{label}}",
+      "agentsCount_one": "{{count}} wakili yana aiki",
+      "agentsCount_other": "{{count}} wakilai suna aiki",
+      "terminalsCount_one": "{{count}} termina yana gudana",
+      "terminalsCount_other": "{{count}} termina suna gudana",
+      "needsInputCount_one": "{{count}} yana buƙatar shigarwa",
+      "needsInputCount_other": "{{count}} suna buƙatar shigarwa"
     }
   },
   "bootstrap": {

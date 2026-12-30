@@ -3168,6 +3168,21 @@
       "interrupted": "മുമ്പത്തെ മറുപടി തടസ്സപ്പെട്ടു.",
       "restarted": "ഏജന്റ് പ്രവർത്തിക്കുന്നതിനിടയിൽ സെർവർ റീസ്റ്റാർട്ട് ചെയ്തു.",
       "output-limit": "മറുപടി ഔട്ട്പുട്ട് ടോക്കൺ പരിധിയിലെത്തി."
+    },
+    "backgroundActivity": {
+      "title": "പശ്ചാത്തല പ്രവർത്തനം",
+      "checking": "പശ്ചാത്തല പ്രവർത്തനം പരിശോധിക്കുന്നു…",
+      "statusUnavailable": "പശ്ചാത്തല നില ലഭ്യമല്ല",
+      "unavailableDescription": "നിലവിലെ പശ്ചാത്തല പ്രവർത്തനം പരിശോധിക്കാൻ വീണ്ടും ശ്രമിക്കുക.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}}-ൽ നിന്ന്",
+      "openTranscript": "ട്രാൻസ്ക്രിപ്റ്റ് തുറക്കുക: {{label}}",
+      "agentsCount_one": "{{count}} ഏജന്റ് പ്രവർത്തിക്കുന്നു",
+      "agentsCount_other": "{{count}} ഏജന്റുകൾ പ്രവർത്തിക്കുന്നു",
+      "terminalsCount_one": "{{count}} ടെർമിനൽ പ്രവർത്തിക്കുന്നു",
+      "terminalsCount_other": "{{count}} ടെർമിനലുകൾ പ്രവർത്തിക്കുന്നു",
+      "needsInputCount_one": "{{count}}-ന് ഇൻപുട്ട് ആവശ്യമാണ്",
+      "needsInputCount_other": "{{count}} എണ്ണത്തിന് ഇൻപുട്ട് ആവശ്യമാണ്"
     }
   },
   "bootstrap": {

@@ -3113,6 +3113,18 @@
       "interrupted": "ការឆ្លើយតបមុនត្រូវបានរំខាន។",
       "restarted": "ម៉ាស៊ីនមេបានចាប់ផ្តើមឡើងវិញ ខណៈពេលដែលភ្នាក់ងារកំពុងធ្វើការ។",
       "output-limit": "ការឆ្លើយតបបានឈានដល់ដែនកំណត់ថូខេននៃលទ្ធផល។"
+    },
+    "backgroundActivity": {
+      "title": "សកម្មភាពផ្ទៃខាងក្រោយ",
+      "checking": "កំពុងពិនិត្យសកម្មភាពផ្ទៃខាងក្រោយ…",
+      "statusUnavailable": "ស្ថានភាពផ្ទៃខាងក្រោយមិនអាចប្រើបាន",
+      "unavailableDescription": "ព្យាយាមម្តងទៀត ដើម្បីពិនិត្យសកម្មភាពផ្ទៃខាងក្រោយបច្ចុប្បន្ន។",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "ពី {{parent}}",
+      "openTranscript": "បើកកំណត់ត្រាសន្ទនា៖ {{label}}",
+      "agentsCount_other": "ភ្នាក់ងារ {{count}} កំពុងដំណើរការ",
+      "terminalsCount_other": "{{count}} ស្ថានីយកំពុងដំណើរការ",
+      "needsInputCount_other": "{{count}} ត្រូវការការបញ្ចូល"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "Deebiin duraanii addaan citeera.",
       "restarted": "Sarvariin agjentiin hojii irra jiraa ta'ee irra deebi'ee jalqabe.",
       "output-limit": "Deebiin daangaa tokenii bahaa gahate."
+    },
+    "backgroundActivity": {
+      "title": "Sochii duubaa",
+      "checking": "Sochii duubaa sakatta'aa jira…",
+      "statusUnavailable": "Haalli duubaa hin argamu",
+      "unavailableDescription": "Sochii duubaa ammaa sakatta'uuf deebi'ii yaali.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} irraa",
+      "openTranscript": "Galmee marii bani: {{label}}",
+      "agentsCount_one": "{{count}} ajantii hojjachaa jira",
+      "agentsCount_other": "{{count}} ajantiiwwan hojjachaa jiru",
+      "terminalsCount_one": "Terminaalii {{count}} hojjachaa jira",
+      "terminalsCount_other": "Terminaaliiwwan {{count}} hojjachaa jiru",
+      "needsInputCount_one": "{{count}} galtee barbaada",
+      "needsInputCount_other": "{{count}} galtee barbaadu"
     }
   },
   "bootstrap": {

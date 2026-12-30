@@ -3230,6 +3230,24 @@
       "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
       "restarted": "Serveris restartējās, kamēr aģents strādāja.",
       "output-limit": "Atbilde sasniedza izvades tokenu ierobežojumu."
+    },
+    "backgroundActivity": {
+      "title": "Fona aktivitāte",
+      "checking": "Pārbauda fona aktivitāti…",
+      "statusUnavailable": "Fona statuss nav pieejams",
+      "unavailableDescription": "Mēģini vēlreiz, lai pārbaudītu pašreizējo fona aktivitāti.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "No {{parent}}",
+      "openTranscript": "Atvērt saraksti: {{label}}",
+      "agentsCount_zero": "Darbojas {{count}} aģentu",
+      "agentsCount_one": "Darbojas {{count}} aģents",
+      "agentsCount_other": "Darbojas {{count}} aģenti",
+      "terminalsCount_zero": "{{count}} termināļi darbojas",
+      "terminalsCount_one": "{{count}} terminālis darbojas",
+      "terminalsCount_other": "{{count}} termināļi darbojas",
+      "needsInputCount_zero": "{{count}} gaida ievadi",
+      "needsInputCount_one": "{{count}} gaida ievadi",
+      "needsInputCount_other": "{{count}} gaida ievadi"
     }
   },
   "bootstrap": {

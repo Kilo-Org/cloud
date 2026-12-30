@@ -3292,6 +3292,27 @@
       "interrupted": "Ankstesnis atsakymas buvo nutrauktas.",
       "restarted": "Agentui dirbant, serveris buvo paleistas iš naujo.",
       "output-limit": "Atsakymas pasiekė išvesties žetonų limitą."
+    },
+    "backgroundActivity": {
+      "title": "Fono veikla",
+      "checking": "Tikrinama fono veikla…",
+      "statusUnavailable": "Fono būsena nepasiekiama",
+      "unavailableDescription": "Bandykite dar kartą, kad patikrintumėte dabartinę fono veiklą.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Iš {{parent}}",
+      "openTranscript": "Atidaryti išrašą: {{label}}",
+      "agentsCount_one": "Veikia {{count}} agentas",
+      "agentsCount_few": "Veikia {{count}} agentai",
+      "agentsCount_many": "Veikia {{count}} agentų",
+      "agentsCount_other": "Veikia {{count}} agentų",
+      "terminalsCount_one": "{{count}} terminalas veikia",
+      "terminalsCount_few": "{{count}} terminalai veikia",
+      "terminalsCount_many": "{{count}} terminalų veikia",
+      "terminalsCount_other": "{{count}} terminalo veikia",
+      "needsInputCount_one": "{{count}} laukia įvesties",
+      "needsInputCount_few": "{{count}} laukia įvesties",
+      "needsInputCount_many": "{{count}} laukia įvesties",
+      "needsInputCount_other": "{{count}} laukia įvesties"
     }
   },
   "bootstrap": {

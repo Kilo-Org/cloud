@@ -3168,6 +3168,21 @@
       "interrupted": "پاسخ قبلی قطع شد.",
       "restarted": "سرور هنگام کار ایجنت راه‌اندازی مجدد شد.",
       "output-limit": "پاسخ به محدودیت توکن خروجی رسید."
+    },
+    "backgroundActivity": {
+      "title": "فعالیت پس‌زمینه",
+      "checking": "در حال بررسی فعالیت پس‌زمینه…",
+      "statusUnavailable": "وضعیت پس‌زمینه در دسترس نیست",
+      "unavailableDescription": "برای بررسی فعالیت فعلی پس‌زمینه دوباره تلاش کنید.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "از {{parent}}",
+      "openTranscript": "باز کردن متن گفت‌وگو: {{label}}",
+      "agentsCount_one": "{{count}} ایجنت در حال اجرا",
+      "agentsCount_other": "{{count}} ایجنت در حال اجرا",
+      "terminalsCount_one": "{{count}} ترمینال در حال اجرا",
+      "terminalsCount_other": "{{count}} ترمینال در حال اجرا",
+      "needsInputCount_one": "{{count}} نیاز به ورودی دارد",
+      "needsInputCount_other": "{{count}} نیاز به ورودی دارند"
     }
   },
   "bootstrap": {

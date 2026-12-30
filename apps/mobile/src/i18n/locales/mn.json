@@ -3168,6 +3168,21 @@
       "interrupted": "Өмнөх хариу тасалдсан.",
       "restarted": "Агент ажиллаж байх үед сервер дахин ачаалсан.",
       "output-limit": "Хариу гаралтын токены хязгаарт хүрсэн."
+    },
+    "backgroundActivity": {
+      "title": "Арын үйл ажиллагаа",
+      "checking": "Арын үйл ажиллагааг шалгаж байна…",
+      "statusUnavailable": "Арын төлөв боломжгүй байна",
+      "unavailableDescription": "Одоогийн арын үйл ажиллагааг шалгахын тулд дахин оролдоно уу.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}}-аас",
+      "openTranscript": "Ярианы бичвэрийг нээх: {{label}}",
+      "agentsCount_one": "{{count}} агент ажиллаж байна",
+      "agentsCount_other": "{{count}} агент ажиллаж байна",
+      "terminalsCount_one": "{{count}} терминал ажиллаж байна",
+      "terminalsCount_other": "{{count}} терминал ажиллаж байна",
+      "needsInputCount_one": "{{count}}-д оролт хэрэгтэй",
+      "needsInputCount_other": "{{count}}-д оролт хэрэгтэй"
     }
   },
   "bootstrap": {

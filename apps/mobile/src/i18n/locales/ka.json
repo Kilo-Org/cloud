@@ -3168,6 +3168,21 @@
       "interrupted": "წინა პასუხი შეწყდა.",
       "restarted": "აგენტის მუშაობისას სერვერი გადატვირთა.",
       "output-limit": "პასუხმა გამოტანის ტოკენების ლიმიტს მიაღწია."
+    },
+    "backgroundActivity": {
+      "title": "ფონური აქტივობა",
+      "checking": "ფონური აქტივობის შემოწმება…",
+      "statusUnavailable": "ფონური სტატუსი მიუწვდომელია",
+      "unavailableDescription": "ხელახლა სცადეთ მიმდინარე ფონური აქტივობის შესამოწმებლად.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}}-დან",
+      "openTranscript": "ჩანაწერის გახსნა: {{label}}",
+      "agentsCount_one": "{{count}} აგენტი მუშაობს",
+      "agentsCount_other": "{{count}} აგენტი მუშაობს",
+      "terminalsCount_one": "{{count}} ტერმინალი მუშაობს",
+      "terminalsCount_other": "{{count}} ტერმინალი მუშაობს",
+      "needsInputCount_one": "{{count}} შეყვანას საჭიროებს",
+      "needsInputCount_other": "{{count}} შეყვანას საჭიროებს"
     }
   },
   "bootstrap": {

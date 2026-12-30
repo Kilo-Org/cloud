@@ -3168,6 +3168,21 @@
       "interrupted": "Əvvəlki cavab yarıda kəsildi.",
       "restarted": "Agent işləyərkən server yenidən işə salındı.",
       "output-limit": "Cavab çıxış token limitinə çatdı."
+    },
+    "backgroundActivity": {
+      "title": "Arxa plan fəaliyyəti",
+      "checking": "Arxa plan fəaliyyəti yoxlanılır…",
+      "statusUnavailable": "Arxa plan statusu əlçatan deyil",
+      "unavailableDescription": "Cari arxa plan fəaliyyətini yoxlamaq üçün yenidən cəhd et.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} tərəfindən",
+      "openTranscript": "Transkripti aç: {{label}}",
+      "agentsCount_one": "{{count}} agent işləyir",
+      "agentsCount_other": "{{count}} agent işləyir",
+      "terminalsCount_one": "{{count}} terminal işləyir",
+      "terminalsCount_other": "{{count}} terminal işləyir",
+      "needsInputCount_one": "{{count}} giriş tələb edir",
+      "needsInputCount_other": "{{count}} giriş tələb edir"
     }
   },
   "bootstrap": {

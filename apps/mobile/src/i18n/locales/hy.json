@@ -3168,6 +3168,21 @@
       "interrupted": "Նախորդ պատասխանը ընդհատվեց։",
       "restarted": "Սերվերը վերագործարկվեց, մինչ գործակալը աշխատում էր։",
       "output-limit": "Պատասխանը հասել է ելքային թոքենների սահմանին։"
+    },
+    "backgroundActivity": {
+      "title": "Ֆոնային ակտիվություն",
+      "checking": "Ստուգվում է ֆոնային ակտիվությունը…",
+      "statusUnavailable": "Ֆոնային կարգավիճակը հասանելի չէ",
+      "unavailableDescription": "Կրկին փորձեք՝ ընթացիկ ֆոնային ակտիվությունը ստուգելու համար։",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}}-ից",
+      "openTranscript": "Բացել սղագրությունը՝ {{label}}",
+      "agentsCount_one": "{{count}} գործակալ աշխատում է",
+      "agentsCount_other": "{{count}} գործակալ աշխատում են",
+      "terminalsCount_one": "{{count}} տերմինալ է աշխատում",
+      "terminalsCount_other": "{{count}} տերմինալներ են աշխատում",
+      "needsInputCount_one": "{{count}} մուտքագրման կարիք ունի",
+      "needsInputCount_other": "{{count}} մուտքագրման կարիք ունեն"
     }
   },
   "bootstrap": {

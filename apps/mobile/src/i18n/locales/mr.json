@@ -3168,6 +3168,21 @@
       "interrupted": "मागील प्रतिसाद खंडित झाला.",
       "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
       "output-limit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला."
+    },
+    "backgroundActivity": {
+      "title": "पार्श्वभूमीतील क्रियाकलाप",
+      "checking": "पार्श्वभूमीतील क्रियाकलाप तपासत आहे…",
+      "statusUnavailable": "पार्श्वभूमी स्थिती उपलब्ध नाही",
+      "unavailableDescription": "सध्याचा पार्श्वभूमीतील क्रियाकलाप तपासण्यासाठी पुन्हा प्रयत्न करा.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} कडून",
+      "openTranscript": "ट्रान्सक्रिप्ट उघडा: {{label}}",
+      "agentsCount_one": "{{count}} एजंट चालू आहे",
+      "agentsCount_other": "{{count}} एजंट चालू आहेत",
+      "terminalsCount_one": "{{count}} टर्मिनल चालू आहे",
+      "terminalsCount_other": "{{count}} टर्मिनल्स चालू आहेत",
+      "needsInputCount_one": "{{count}} वस्तूला इनपुट आवश्यक आहे",
+      "needsInputCount_other": "{{count}} वस्तूंना इनपुट आवश्यक आहे"
     }
   },
   "bootstrap": {

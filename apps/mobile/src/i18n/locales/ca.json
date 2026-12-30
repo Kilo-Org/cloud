@@ -3230,6 +3230,24 @@
       "interrupted": "La resposta anterior es va interrompre.",
       "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
       "output-limit": "La resposta ha arribat al límit de tokens de sortida."
+    },
+    "backgroundActivity": {
+      "title": "Activitat en segon pla",
+      "checking": "S'està comprovant l'activitat en segon pla…",
+      "statusUnavailable": "Estat de l'activitat en segon pla no disponible",
+      "unavailableDescription": "Torna-ho a provar per comprovar l'activitat en segon pla actual.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Des de {{parent}}",
+      "openTranscript": "Obre la transcripció: {{label}}",
+      "agentsCount_one": "{{count}} agent en execució",
+      "agentsCount_many": "{{count}} agents en execució",
+      "agentsCount_other": "{{count}} agents en execució",
+      "terminalsCount_one": "{{count}} terminal en execució",
+      "terminalsCount_many": "{{count}} terminals en execució",
+      "terminalsCount_other": "{{count}} terminals en execució",
+      "needsInputCount_one": "{{count}} necessita entrada",
+      "needsInputCount_many": "{{count}} necessiten entrada",
+      "needsInputCount_other": "{{count}} necessiten entrada"
     }
   },
   "bootstrap": {

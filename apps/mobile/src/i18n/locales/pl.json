@@ -2678,6 +2678,27 @@
       "interrupted": "Poprzednia odpowiedź została przerwana.",
       "restarted": "Serwer został ponownie uruchomiony, gdy agent pracował.",
       "output-limit": "Odpowiedź osiągnęła limit tokenów wyjściowych."
+    },
+    "backgroundActivity": {
+      "title": "Aktywność w tle",
+      "checking": "Sprawdzanie aktywności w tle…",
+      "statusUnavailable": "Status aktywności w tle niedostępny",
+      "unavailableDescription": "Spróbuj ponownie, aby sprawdzić bieżącą aktywność w tle.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Od {{parent}}",
+      "openTranscript": "Otwórz zapis: {{label}}",
+      "agentsCount_one": "{{count}} agent działa",
+      "agentsCount_few": "{{count}} agentów działa",
+      "agentsCount_many": "{{count}} agentów działa",
+      "agentsCount_other": "{{count}} agentów działa",
+      "terminalsCount_one": "{{count}} terminal działa",
+      "terminalsCount_few": "{{count}} terminale działają",
+      "terminalsCount_many": "{{count}} terminali działa",
+      "terminalsCount_other": "{{count}} terminala działa",
+      "needsInputCount_one": "{{count}} wymaga danych",
+      "needsInputCount_few": "{{count}} wymagają danych",
+      "needsInputCount_many": "{{count}} wymaga danych",
+      "needsInputCount_other": "{{count}} wymaga danych"
     }
   },
   "bootstrap": {

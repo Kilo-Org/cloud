@@ -3168,6 +3168,21 @@
       "interrupted": "Предишният отговор беше прекъснат.",
       "restarted": "Сървърът се рестартира, докато агентът работеше.",
       "output-limit": "Отговорът достигна ограничението за изходни токени."
+    },
+    "backgroundActivity": {
+      "title": "Фонова активност",
+      "checking": "Проверка на фоновата активност…",
+      "statusUnavailable": "Фоновият статус не е наличен",
+      "unavailableDescription": "Опитай отново, за да провериш текущата фонова активност.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "От {{parent}}",
+      "openTranscript": "Отвори записа: {{label}}",
+      "agentsCount_one": "{{count}} агент работи",
+      "agentsCount_other": "{{count}} агента работят",
+      "terminalsCount_one": "{{count}} терминал работи",
+      "terminalsCount_other": "{{count}} терминала работят",
+      "needsInputCount_one": "{{count}} изисква въвеждане",
+      "needsInputCount_other": "{{count}} изискват въвеждане"
     }
   },
   "bootstrap": {

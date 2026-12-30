@@ -3168,6 +3168,21 @@
       "interrupted": "Edellinen vastaus keskeytettiin.",
       "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
       "output-limit": "Vastaus saavutti tulostustokenien rajan."
+    },
+    "backgroundActivity": {
+      "title": "Taustatoiminta",
+      "checking": "Tarkistetaan taustatoimintaa…",
+      "statusUnavailable": "Taustatoiminnan tila ei ole saatavilla",
+      "unavailableDescription": "Yritä uudelleen tarkistaaksesi nykyisen taustatoiminnan.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Lähettäjä: {{parent}}",
+      "openTranscript": "Avaa keskustelutallenne: {{label}}",
+      "agentsCount_one": "{{count}} agentti käynnissä",
+      "agentsCount_other": "{{count}} agenttia käynnissä",
+      "terminalsCount_one": "{{count}} terminaali käynnissä",
+      "terminalsCount_other": "{{count}} terminaalia käynnissä",
+      "needsInputCount_one": "{{count}} tarvitsee syötettä",
+      "needsInputCount_other": "{{count}} tarvitsee syötettä"
     }
   },
   "bootstrap": {

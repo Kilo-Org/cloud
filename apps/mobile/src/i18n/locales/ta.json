@@ -3168,6 +3168,21 @@
       "interrupted": "முந்தைய பதில் குறுக்கிடப்பட்டது.",
       "restarted": "முகவர் பணியாற்றிக்கொண்டிருந்தபோது சேவையகம் மறுதொடக்கம் செய்யப்பட்டது.",
       "output-limit": "பதில் வெளியீட்டு டோக்கன் வரம்பை எட்டியது."
+    },
+    "backgroundActivity": {
+      "title": "பின்னணி செயல்பாடு",
+      "checking": "பின்னணி செயல்பாட்டைச் சரிபார்க்கிறது…",
+      "statusUnavailable": "பின்னணி நிலை கிடைக்கவில்லை",
+      "unavailableDescription": "தற்போதைய பின்னணி செயல்பாட்டைச் சரிபார்க்க மீண்டும் முயற்சிக்கவும்.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} இலிருந்து",
+      "openTranscript": "உரையாடல் பதிவைத் திறக்கவும்: {{label}}",
+      "agentsCount_one": "{{count}} ஏஜென்ட் இயங்குகிறது",
+      "agentsCount_other": "{{count}} ஏஜென்ட்கள் இயங்குகின்றன",
+      "terminalsCount_one": "{{count}} டெர்மினல் இயங்குகிறது",
+      "terminalsCount_other": "{{count}} டெர்மினல்கள் இயங்குகின்றன",
+      "needsInputCount_one": "{{count}} உள்ளீடு கேட்கிறது",
+      "needsInputCount_other": "{{count}} உள்ளீடு கேட்கின்றன"
     }
   },
   "bootstrap": {

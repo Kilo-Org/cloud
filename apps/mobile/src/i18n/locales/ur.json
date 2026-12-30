@@ -3168,6 +3168,21 @@
       "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
       "restarted": "ایجنٹ کے کام کرتے ہوئے سرور دوبارہ شروع ہو گیا۔",
       "output-limit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔"
+    },
+    "backgroundActivity": {
+      "title": "پس منظر کی سرگرمی",
+      "checking": "پس منظر کی سرگرمی چیک کی جا رہی ہے…",
+      "statusUnavailable": "پس منظر کی حیثیت دستیاب نہیں",
+      "unavailableDescription": "موجودہ پس منظر کی سرگرمی چیک کرنے کے لیے دوبارہ کوشش کریں۔",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} سے",
+      "openTranscript": "گفتگو کا متن کھولیں: {{label}}",
+      "agentsCount_one": "{{count}} ایجنٹ چل رہا ہے",
+      "agentsCount_other": "{{count}} ایجنٹس چل رہے ہیں",
+      "terminalsCount_one": "{{count}} ٹرمینل چل رہا ہے",
+      "terminalsCount_other": "{{count}} ٹرمینلز چل رہے ہیں",
+      "needsInputCount_one": "{{count}} کو ان پٹ درکار ہے",
+      "needsInputCount_other": "{{count}} کو ان پٹ درکار ہیں"
     }
   },
   "bootstrap": {

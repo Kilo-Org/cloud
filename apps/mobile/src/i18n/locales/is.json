@@ -3168,6 +3168,21 @@
       "interrupted": "Fyrri svörun var rofin.",
       "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
       "output-limit": "Svörunin náði úttakstáknmörkum."
+    },
+    "backgroundActivity": {
+      "title": "Bakgrunnsvirkni",
+      "checking": "Athugar bakgrunnsvirkni…",
+      "statusUnavailable": "Staða bakgrunnsvirkni ekki tiltæk",
+      "unavailableDescription": "Reyndu aftur til að athuga núverandi bakgrunnsvirkni.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Frá {{parent}}",
+      "openTranscript": "Opna samtalsferil: {{label}}",
+      "agentsCount_one": "{{count}} umboðsmaður í gangi",
+      "agentsCount_other": "{{count}} umboðsmenn í gangi",
+      "terminalsCount_one": "{{count}} terminal í keyrslu",
+      "terminalsCount_other": "{{count}} terminalar í keyrslu",
+      "needsInputCount_one": "{{count}} þarf inntak",
+      "needsInputCount_other": "{{count}} þurfa inntak"
     }
   },
   "bootstrap": {

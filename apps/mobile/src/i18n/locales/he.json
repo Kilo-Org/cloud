@@ -2642,6 +2642,24 @@
       "interrupted": "התגובה הקודמת נקטעה.",
       "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
       "output-limit": "התגובה הגיעה למגבלת טוקני הפלט."
+    },
+    "backgroundActivity": {
+      "title": "פעילות ברקע",
+      "checking": "בודק פעילות ברקע…",
+      "statusUnavailable": "סטטוס הרקע אינו זמין",
+      "unavailableDescription": "נסה שוב כדי לבדוק את הפעילות הנוכחית ברקע.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "מאת {{parent}}",
+      "openTranscript": "פתיחת תמליל: {{label}}",
+      "agentsCount_one": "{{count}} סוכן פועל",
+      "agentsCount_two": "{{count}} סוכנים פועלים",
+      "agentsCount_other": "{{count}} סוכנים פועלים",
+      "terminalsCount_one": "{{count}} טרמינל פועל",
+      "terminalsCount_two": "{{count}} טרמינלים פועלים",
+      "terminalsCount_other": "{{count}} טרמינלים פועלים",
+      "needsInputCount_one": "{{count}} דורש קלט",
+      "needsInputCount_two": "{{count}} דורשים קלט",
+      "needsInputCount_other": "{{count}} דורשים קלט"
     }
   },
   "bootstrap": {

@@ -3118,6 +3118,18 @@
       "interrupted": "A dá ìdáhùn tó ṣáájú náà dúró ní àárín.",
       "restarted": "Sébà náà tún bẹ̀rẹ̀ nígbà tí agent náà ń ṣiṣẹ́.",
       "output-limit": "Ìdáhùn náà dé ààlà tọ́kèn ìjáde."
+    },
+    "backgroundActivity": {
+      "title": "Ìṣẹ́ ẹ̀yìn",
+      "checking": "Ń ṣàyẹ̀wò ìṣẹ́ ẹ̀yìn…",
+      "statusUnavailable": "Ipò ìṣẹ́ ẹ̀yìn kò sí",
+      "unavailableDescription": "Tún gbìyànjú láti ṣàyẹ̀wò ìṣẹ́ ẹ̀yìn lọ́wọ́lọ́wọ́.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Láti {{parent}}",
+      "openTranscript": "Ṣí àkọsílẹ̀: {{label}}",
+      "agentsCount_other": "{{count}} agent ń ṣiṣẹ́",
+      "terminalsCount_other": "{{count}} tẹ́mínà ń ṣiṣẹ́",
+      "needsInputCount_other": "{{count}} nílò ìtẹ́wọ́gbà"
     }
   },
   "bootstrap": {

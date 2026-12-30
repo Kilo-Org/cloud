@@ -3168,6 +3168,21 @@
       "interrupted": "Impendulo yangaphambilini yaphazanyiswa.",
       "restarted": "Iseva yaqala kabusha ngenkathi i-agent isebenza.",
       "output-limit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo."
+    },
+    "backgroundActivity": {
+      "title": "Umsebenzi wasemuva",
+      "checking": "Kuyahlolwa umsebenzi wasemuva…",
+      "statusUnavailable": "Isimo sasemuva asitholakali",
+      "unavailableDescription": "Zama futhi ukuze uhlole umsebenzi wasemuva wamanje.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Kusuka ku-{{parent}}",
+      "openTranscript": "Vula umbhalo weseshini: {{label}}",
+      "agentsCount_one": "{{count}} i-agent isebenza",
+      "agentsCount_other": "{{count}} ama-agent asebenza",
+      "terminalsCount_one": "{{count}} ithemini liyasebenza",
+      "terminalsCount_other": "{{count}} amathemini ayasebenza",
+      "needsInputCount_one": "{{count}} kudinga okokufaka",
+      "needsInputCount_other": "{{count}} kudinga okokufaka"
     }
   },
   "bootstrap": {

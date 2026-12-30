@@ -3168,6 +3168,21 @@
       "interrupted": "Det forrige svar blev afbrudt.",
       "restarted": "Serveren blev genstartet, mens agenten arbejdede.",
       "output-limit": "Svaret nåede grænsen for output-tokens."
+    },
+    "backgroundActivity": {
+      "title": "Baggrundsaktivitet",
+      "checking": "Kontrollerer baggrundsaktivitet…",
+      "statusUnavailable": "Baggrundsstatus er ikke tilgængelig",
+      "unavailableDescription": "Prøv igen for at kontrollere den aktuelle baggrundsaktivitet.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Fra {{parent}}",
+      "openTranscript": "Åbn transskription: {{label}}",
+      "agentsCount_one": "{{count}} agent kører",
+      "agentsCount_other": "{{count}} agenter kører",
+      "terminalsCount_one": "{{count}} terminal kører",
+      "terminalsCount_other": "{{count}} terminaler kører",
+      "needsInputCount_one": "{{count}} kræver input",
+      "needsInputCount_other": "{{count}} kræver input"
     }
   },
   "bootstrap": {

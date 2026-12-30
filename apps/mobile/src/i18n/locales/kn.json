@@ -3168,6 +3168,21 @@
       "interrupted": "ಹಿಂದಿನ ಪ್ರತಿಕ್ರಿಯೆ ಅಡ್ಡಿಪಡಿಸಲಾಗಿದೆ.",
       "restarted": "ಏಜೆಂಟ್ ಕೆಲಸ ಮಾಡುತ್ತಿರುವಾಗ ಸರ್ವರ್ ಮರುಪ್ರಾರಂಭವಾಗಿದೆ.",
       "output-limit": "ಪ್ರತಿಕ್ರಿಯೆ ಔಟ್‌ಪುಟ್ ಟೋಕನ್ ಮಿತಿಯನ್ನು ತಲುಪಿದೆ."
+    },
+    "backgroundActivity": {
+      "title": "ಹಿನ್ನೆಲೆ ಚಟುವಟಿಕೆ",
+      "checking": "ಹಿನ್ನೆಲೆ ಚಟುವಟಿಕೆಯನ್ನು ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…",
+      "statusUnavailable": "ಹಿನ್ನೆಲೆ ಸ್ಥಿತಿ ಲಭ್ಯವಿಲ್ಲ",
+      "unavailableDescription": "ಪ್ರಸ್ತುತ ಹಿನ್ನೆಲೆ ಚಟುವಟಿಕೆಯನ್ನು ಪರಿಶೀಲಿಸಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} ನಿಂದ",
+      "openTranscript": "ಪ್ರತಿಲೇಖನ ತೆರೆಯಿರಿ: {{label}}",
+      "agentsCount_one": "{{count}} ಏಜೆಂಟ್ ಚಾಲನೆಯಲ್ಲಿದೆ",
+      "agentsCount_other": "{{count}} ಏಜೆಂಟ್‌ಗಳು ಚಾಲನೆಯಲ್ಲಿವೆ",
+      "terminalsCount_one": "{{count}} ಟರ್ಮಿನಲ್ ಚಾಲನೆಯಲ್ಲಿದೆ",
+      "terminalsCount_other": "{{count}} ಟರ್ಮಿನಲ್‌ಗಳು ಚಾಲನೆಯಲ್ಲಿವೆ",
+      "needsInputCount_one": "{{count}} ಇನ್‌ಪುಟ್ ಬೇಕಾಗಿದೆ",
+      "needsInputCount_other": "{{count}} ಇನ್‌ಪುಟ್ ಬೇಕಾಗಿದೆ"
     }
   },
   "bootstrap": {

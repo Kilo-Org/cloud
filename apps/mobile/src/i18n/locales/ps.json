@@ -3168,6 +3168,21 @@
       "interrupted": "مخکینی ځواب پرې شو.",
       "restarted": "کله چې ایجینټ کار کاوه، سرور بیا پیل شو.",
       "output-limit": "ځواب د وتلو ټوکنونو حد ته ورسېد."
+    },
+    "backgroundActivity": {
+      "title": "شاتنی فعالیت",
+      "checking": "د شاتني فعالیت کتنه کېږي…",
+      "statusUnavailable": "د شاتني حالت شتون نه لري",
+      "unavailableDescription": "د اوسني شاتني فعالیت د کتلو لپاره بیا هڅه وکړئ.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "له {{parent}} څخه",
+      "openTranscript": "متن پرانیزئ: {{label}}",
+      "agentsCount_one": "{{count}} اجنټ روان دی",
+      "agentsCount_other": "{{count}} اجنټان روان دي",
+      "terminalsCount_one": "{{count}} ټرمینل چلېږي",
+      "terminalsCount_other": "{{count}} ټرمینلونه چلېږي",
+      "needsInputCount_one": "{{count}} انپټ ته اړتیا لري",
+      "needsInputCount_other": "{{count}} انپټ ته اړتیا لري"
     }
   },
   "bootstrap": {

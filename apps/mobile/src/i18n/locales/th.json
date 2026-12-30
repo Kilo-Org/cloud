@@ -3113,6 +3113,18 @@
       "interrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
       "restarted": "เซิร์ฟเวอร์รีสตาร์ทขณะที่เอเจนต์กำลังทำงาน",
       "output-limit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุต"
+    },
+    "backgroundActivity": {
+      "title": "กิจกรรมเบื้องหลัง",
+      "checking": "กำลังตรวจสอบกิจกรรมเบื้องหลัง…",
+      "statusUnavailable": "สถานะเบื้องหลังไม่พร้อมใช้งาน",
+      "unavailableDescription": "ลองอีกครั้งเพื่อตรวจสอบกิจกรรมเบื้องหลังปัจจุบัน",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "จาก {{parent}}",
+      "openTranscript": "เปิดบันทึกการสนทนา: {{label}}",
+      "agentsCount_other": "{{count}} เอเจนต์กำลังทำงาน",
+      "terminalsCount_other": "{{count}} เทอร์มินัลกำลังทำงาน",
+      "needsInputCount_other": "{{count}} ต้องการข้อมูล"
     }
   },
   "bootstrap": {

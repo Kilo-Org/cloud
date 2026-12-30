@@ -3168,6 +3168,21 @@
       "interrupted": "Oldingi javob to'xtatildi.",
       "restarted": "Agent ishlayotgan paytda server qayta ishga tushdi.",
       "output-limit": "Javob chiqish tokenlari chegarasiga yetdi."
+    },
+    "backgroundActivity": {
+      "title": "Fon faoliyati",
+      "checking": "Fon faoliyati tekshirilmoqda…",
+      "statusUnavailable": "Fon holati mavjud emas",
+      "unavailableDescription": "Joriy fon faoliyatini tekshirish uchun qayta urinib ko'ring.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} dan",
+      "openTranscript": "Transkriptni ochish: {{label}}",
+      "agentsCount_one": "{{count}} ta agent ishlayapti",
+      "agentsCount_other": "{{count}} ta agent ishlayapti",
+      "terminalsCount_one": "{{count}} terminal ishlayapti",
+      "terminalsCount_other": "{{count}} terminal ishlayapti",
+      "needsInputCount_one": "{{count}} ta kiritish talab qiladi",
+      "needsInputCount_other": "{{count}} ta kiritish talab qiladi"
     }
   },
   "bootstrap": {

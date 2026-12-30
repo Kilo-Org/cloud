@@ -3117,6 +3117,18 @@
       "interrupted": "ယခင်တုံ့ပြန်ချက်သည် နှောင့်ယှက်ခံခဲ့ရသည်။",
       "restarted": "အေးဂျင့် အလုပ်လုပ်နေစဉ် ဆာဗာ ပြန်လည်စတင်ခဲ့သည်။",
       "output-limit": "တုံ့ပြန်ချက်သည် output token ကန့်သတ်ချက်သို့ ရောက်ရှိသွားပါပြီ။"
+    },
+    "backgroundActivity": {
+      "title": "နောက်ခံလုပ်ဆောင်မှု",
+      "checking": "နောက်ခံလုပ်ဆောင်မှုကို စစ်ဆေးနေသည်…",
+      "statusUnavailable": "နောက်ခံအခြေအနေကို မရနိုင်ပါ",
+      "unavailableDescription": "လက်ရှိနောက်ခံလုပ်ဆောင်မှုကို စစ်ဆေးရန် ထပ်ကြိုးစားပါ။",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} မှ",
+      "openTranscript": "မှတ်တမ်းဖွင့်ပါ- {{label}}",
+      "agentsCount_other": "{{count}} အေးဂျင့် လုပ်ဆောင်နေသည်",
+      "terminalsCount_other": "တာမီနယ် {{count}} ခု လည်ပတ်နေသည်",
+      "needsInputCount_other": "{{count}} ခု ထည့်သွင်းမှု လိုအပ်နေသည်"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,21 @@
       "interrupted": "පෙර ප්‍රතිචාරය බාධා විය.",
       "restarted": "ඒජන්තයා වැඩ කරමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
       "output-limit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන් සීමාවට ළඟා විය."
+    },
+    "backgroundActivity": {
+      "title": "පසුබිම් ක්‍රියාකාරකම්",
+      "checking": "පසුබිම් ක්‍රියාකාරකම් පරීක්ෂා කරමින්…",
+      "statusUnavailable": "පසුබිම් තත්ත්වය ලබා ගත නොහැක",
+      "unavailableDescription": "වත්මන් පසුබිම් ක්‍රියාකාරකම් පරීක්ෂා කිරීමට නැවත උත්සාහ කරන්න.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} වෙතින්",
+      "openTranscript": "සංවාද පිටපත විවෘත කරන්න: {{label}}",
+      "agentsCount_one": "{{count}} නියෝජිතයෙක් ක්‍රියාත්මක වෙමින්",
+      "agentsCount_other": "{{count}} නියෝජිතයින් ක්‍රියාත්මක වෙමින්",
+      "terminalsCount_one": "ටර්මිනල් {{count}}ක් ධාවනය වෙමින්",
+      "terminalsCount_other": "ටර්මිනල් {{count}}ක් ධාවනය වෙමින්",
+      "needsInputCount_one": "{{count}} සඳහා ආදානය අවශ්‍යයි",
+      "needsInputCount_other": "{{count}} සඳහා ආදානය අවශ්‍යයි"
     }
   },
   "bootstrap": {

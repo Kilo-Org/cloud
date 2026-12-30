@@ -3168,6 +3168,21 @@
       "interrupted": "Алдыңғы жауап үзілді.",
       "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
       "output-limit": "Жауап шығыс токендерінің шегіне жетті."
+    },
+    "backgroundActivity": {
+      "title": "Фондық белсенділік",
+      "checking": "Фондық белсенділік тексерілуде…",
+      "statusUnavailable": "Фондық күй қолжетімсіз",
+      "unavailableDescription": "Ағымдағы фондық белсенділікті тексеру үшін қайталап көріңіз.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "{{parent}} тарапынан",
+      "openTranscript": "Жазбаны ашу: {{label}}",
+      "agentsCount_one": "{{count}} агент жұмыста",
+      "agentsCount_other": "{{count}} агент жұмыста",
+      "terminalsCount_one": "{{count}} терминал жұмыс істеп тұр",
+      "terminalsCount_other": "{{count}} терминал жұмыс істеп тұр",
+      "needsInputCount_one": "{{count}} енгізуді қажет етеді",
+      "needsInputCount_other": "{{count}} енгізуді қажет етеді"
     }
   },
   "bootstrap": {

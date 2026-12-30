@@ -153,6 +153,7 @@ import { useSessionAutoApprove } from '@/components/agents/use-session-auto-appr
 import { useSessionConfigSync } from '@/components/agents/use-session-config-sync';
 import { ActiveProfileIndicator } from '@/components/agents/active-profile-indicator';
 import { buildActiveProfileIndicatorState } from '@/components/agents/active-profile-indicator-model';
+import { SessionBackgroundActivityIndicator } from '@/components/agents/background-activity-indicator';
 import { useEffectiveAgentProfile } from '@/components/agents/use-effective-agent-profile';
 import { useEffectiveProfileCustomModes } from '@/components/agents/use-effective-profile-custom-modes';
 import { getProfileOverviewPath } from '@/lib/profile-agent-navigation';
@@ -3126,6 +3127,7 @@ export function SessionDetailContent({
                 </View>
               </Animated.View>
             ) : null}
+            <SessionBackgroundActivityIndicator onOpenChildSession={handleOpenChildSession} />
             {sessionGoal !== null ? (
               <Animated.View
                 entering={FadeIn.duration(200)}

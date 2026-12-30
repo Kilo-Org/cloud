@@ -3354,6 +3354,30 @@
       "interrupted": "Ir-risposta ta' qabel ġiet interrotta.",
       "restarted": "Is-server reġa' tela' waqt li l-aġent kien qed jaħdem.",
       "output-limit": "Ir-risposta laħqet il-limitu ta' tokens tal-output."
+    },
+    "backgroundActivity": {
+      "title": "Attività fl-isfond",
+      "checking": "Qed tiġi ċċekkjata l-attività fl-isfond…",
+      "statusUnavailable": "L-istatus tal-isfond mhux disponibbli",
+      "unavailableDescription": "Erġa' pprova biex tiċċekkja l-attività attwali fl-isfond.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Minn {{parent}}",
+      "openTranscript": "Iftaħ it-traskrizzjoni: {{label}}",
+      "agentsCount_one": "{{count}} aġent qed jaħdem",
+      "agentsCount_two": "{{count}} aġenti qed jaħdmu",
+      "agentsCount_few": "{{count}} aġenti qed jaħdmu",
+      "agentsCount_many": "{{count}} aġenti qed jaħdmu",
+      "agentsCount_other": "{{count}} aġenti qed jaħdmu",
+      "terminalsCount_one": "{{count}} terminal qed jaħdem",
+      "terminalsCount_two": "{{count}} terminals qed jaħdmu",
+      "terminalsCount_few": "{{count}} terminals qed jaħdmu",
+      "terminalsCount_many": "{{count}} terminals qed jaħdmu",
+      "terminalsCount_other": "{{count}} terminals qed jaħdmu",
+      "needsInputCount_one": "{{count}} jeħtieġ input",
+      "needsInputCount_two": "{{count}} jeħtieġu input",
+      "needsInputCount_few": "{{count}} jeħtieġu input",
+      "needsInputCount_many": "{{count}} jeħtieġu input",
+      "needsInputCount_other": "{{count}} jeħtieġu input"
     }
   },
   "bootstrap": {

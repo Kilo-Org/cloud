@@ -2417,6 +2417,21 @@
       "cancelQueuedUpgradeRequired": "Canceling queued messages requires a newer Kilo CLI. Update Kilo CLI and reconnect.",
       "cancelQueuedFailed": "Could not cancel the message."
     },
+    "backgroundActivity": {
+      "title": "Background activity",
+      "checking": "Checking background activity…",
+      "statusUnavailable": "Background status unavailable",
+      "unavailableDescription": "Retry to check current background activity.",
+      "agentsCount_one": "{{count}} agent running",
+      "agentsCount_other": "{{count}} agents running",
+      "terminalsCount_one": "{{count}} terminal running",
+      "terminalsCount_other": "{{count}} terminals running",
+      "needsInputCount_one": "{{count}} needs input",
+      "needsInputCount_other": "{{count}} need input",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "From {{parent}}",
+      "openTranscript": "Open transcript: {{label}}"
+    },
     "remoteSession": {
       "failedToCreate": "Failed to create remote session",
       "failedToExit": "Failed to exit session",

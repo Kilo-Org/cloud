@@ -2606,6 +2606,21 @@
       "interrupted": "Die vorherige Antwort wurde unterbrochen.",
       "restarted": "Der Server wurde neu gestartet, während der Agent arbeitete.",
       "output-limit": "Die Antwort hat das Ausgabe-Token-Limit erreicht."
+    },
+    "backgroundActivity": {
+      "title": "Hintergrundaktivität",
+      "checking": "Hintergrundaktivität wird geprüft…",
+      "statusUnavailable": "Hintergrundstatus nicht verfügbar",
+      "unavailableDescription": "Versuche es erneut, um die aktuelle Hintergrundaktivität zu prüfen.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Von {{parent}}",
+      "openTranscript": "Protokoll öffnen: {{label}}",
+      "agentsCount_one": "{{count}} Agent läuft",
+      "agentsCount_other": "{{count}} Agenten laufen",
+      "terminalsCount_one": "{{count}} Terminal läuft",
+      "terminalsCount_other": "{{count}} Terminals laufen",
+      "needsInputCount_one": "{{count}} benötigt Eingabe",
+      "needsInputCount_other": "{{count}} benötigen Eingabe"
     }
   },
   "bootstrap": {

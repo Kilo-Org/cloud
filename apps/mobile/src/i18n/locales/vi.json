@@ -2606,6 +2606,21 @@
       "interrupted": "Phản hồi trước đã bị gián đoạn.",
       "restarted": "Máy chủ đã khởi động lại trong khi tác nhân đang làm việc.",
       "output-limit": "Phản hồi đã đạt giới hạn token đầu ra."
+    },
+    "backgroundActivity": {
+      "title": "Hoạt động nền",
+      "checking": "Đang kiểm tra hoạt động nền…",
+      "statusUnavailable": "Trạng thái nền không khả dụng",
+      "unavailableDescription": "Thử lại để kiểm tra hoạt động nền hiện tại.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Từ {{parent}}",
+      "openTranscript": "Mở bản ghi: {{label}}",
+      "agentsCount_other": "{{count}} tác nhân đang chạy",
+      "terminalsCount_other": "{{count}} terminal đang chạy",
+      "needsInputCount_other": "{{count}} cần nhập liệu",
+      "agentsCount_one": "{{count}} tác nhân đang chạy",
+      "terminalsCount_one": "{{count}} terminal đang chạy",
+      "needsInputCount_one": "{{count}} cần nhập liệu"
     }
   },
   "bootstrap": {

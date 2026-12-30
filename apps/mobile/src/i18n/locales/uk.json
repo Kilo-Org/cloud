@@ -2678,6 +2678,27 @@
       "interrupted": "Попередню відповідь було перервано.",
       "restarted": "Сервер перезапустився, поки агент працював.",
       "output-limit": "Відповідь досягла ліміту токенів виводу."
+    },
+    "backgroundActivity": {
+      "title": "Фонова активність",
+      "checking": "Перевірка фонової активності…",
+      "statusUnavailable": "Статус фонової активності недоступний",
+      "unavailableDescription": "Повторіть, щоб перевірити поточну фонову активність.",
+      "statusLine": "{{status}} · {{elapsed}}",
+      "fromParent": "Від {{parent}}",
+      "openTranscript": "Відкрити транскрипт: {{label}}",
+      "agentsCount_one": "{{count}} агент працює",
+      "agentsCount_few": "{{count}} агенти працюють",
+      "agentsCount_many": "{{count}} агентів працюють",
+      "agentsCount_other": "{{count}} агентів працюють",
+      "terminalsCount_one": "{{count}} термінал запущено",
+      "terminalsCount_few": "{{count}} термінали запущено",
+      "terminalsCount_many": "{{count}} терміналів запущено",
+      "terminalsCount_other": "{{count}} термінала запущено",
+      "needsInputCount_one": "{{count}} потребує введення",
+      "needsInputCount_few": "{{count}} потребують введення",
+      "needsInputCount_many": "{{count}} потребують введення",
+      "needsInputCount_other": "{{count}} потребують введення"
     }
   },
   "bootstrap": {

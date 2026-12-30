@@ -136,6 +136,51 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
 });
 
+it('reuses captured refresh state without duplicate lock or keychain reads', () => {
+  const tokenBody = swiftBlock(STORE_SOURCE, 'static func widgetToken(');
+
+  // refreshSnapshot takes only its initial capture lock and its final write lock,
+  // reading Keychain context once itself; the stale pre-request lock is gone.
+  expect(refreshSnapshotBody.match(/\blocked\b/g) ?? []).toHaveLength(2);
+  expect(refreshSnapshotBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(refreshSnapshotBody).not.toMatch(/\blocked\s*\(\s*\{\s*current\s*\(/);
+
+  // The final timeline write still validates fixture mode, generation, scope and
+  // account epoch under the same lock that persists the snapshot.
+  const finalWrite = refreshSnapshotBody.lastIndexOf('locked {');
+  const lastCapture = refreshSnapshotBody.indexOf('let captured = locked');
+  expect(finalWrite).toBeGreaterThan(lastCapture);
+  expect(refreshSnapshotBody.slice(finalWrite)).toContain(
+    'guard current(defaults, config, generation) else { return }'
+  );
+
+  // widgetToken validates a renewed grant and writes it from one locked context
+  // snapshot instead of reading Keychain context twice.
+  expect(tokenBody.match(/\blocked\b/g) ?? []).toHaveLength(1);
+  expect(tokenBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(tokenBody).toContain('guard !defaults.bool(forKey: "homeWidgetFixture")');
+  expect(tokenBody).toContain('defaults.string(forKey: "homeWidgetGeneration") == generation');
+  expect(tokenBody).toContain('latest["scopeKey"] as? String == config["scopeKey"] as? String');
+  expect(tokenBody).toContain('latest["accountEpoch"] as? Int == config["accountEpoch"] as? Int');
+  const validateIndex = tokenBody.indexOf('var latest = context()');
+  const updateIndex = tokenBody.indexOf('latest["uts"] = renewed');
+  expect(validateIndex).toBeGreaterThanOrEqual(0);
+  expect(updateIndex).toBeGreaterThan(validateIndex);
+
+  // Structural work across both refresh helpers: two locks/reads on the fresh
+  // path and three on the renewal path, rather than the prior duplicate checks.
+  const refreshLocks =
+    (refreshSnapshotBody.match(/\blocked\b/g) ?? []).length +
+    (tokenBody.match(/\blocked\b/g) ?? []).length;
+  const refreshContextReads =
+    (refreshSnapshotBody.match(/\bcontext\s*\(\s*\)/g) ?? []).length +
+    (tokenBody.match(/\bcontext\s*\(\s*\)/g) ?? []).length;
+  const refreshCurrentChecks = refreshSnapshotBody.match(/\bcurrent\s*\(/g) ?? [];
+  expect(refreshLocks).toBe(3);
+  expect(refreshContextReads).toBe(2);
+  expect(refreshCurrentChecks).toHaveLength(1);
+});
+
 it('evaluates the timeline policy from one lock and one keychain read', () => {
   const policyBody = swiftBlock(STORE_SOURCE, 'static func timelinePolicy(');
   const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');

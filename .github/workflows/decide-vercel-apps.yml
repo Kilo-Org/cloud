@@ -38,7 +38,8 @@ jobs:
   verify:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
-    runs-on: ubuntu-latest
+    # Temporary allowlisted Blacksmith runner until switched to KWF.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
     # The Vercel OIDC policy names this environment; its claims admit `main`
     # alone. The token of a called reusable workflow carries

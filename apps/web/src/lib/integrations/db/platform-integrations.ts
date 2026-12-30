@@ -131,6 +131,37 @@ export async function findIntegrationByInstallationId(
 }
 
 /**
+ * Slim sibling of `findIntegrationByInstallationId` for callers that only need
+ * to decide whether a delivery can be routed. Selecting scalar health and
+ * ownership columns avoids detoasting the large JSONB/array columns
+ * (`repositories`, `metadata`, `permissions`, `scopes`) on acknowledge-only
+ * webhook deliveries.
+ */
+export async function findIntegrationRoutabilityByInstallationId(
+  platform: string,
+  installationId: string | undefined,
+  githubAppType?: GitHubAppType,
+  options?: { includeEligibleRolelessOrganizationWorkflow?: boolean }
+) {
+  if (!installationId) return null;
+
+  const integrations = await db
+    .select({
+      id: platform_integrations.id,
+      owned_by_organization_id: platform_integrations.owned_by_organization_id,
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+      auth_invalid_at: platform_integrations.auth_invalid_at,
+      github_disconnected_at: platform_integrations.github_disconnected_at,
+    })
+    .from(platform_integrations)
+    .where(and(...installationLookupConditions(platform, installationId, githubAppType, options)))
+    .limit(platform === PLATFORM.GITHUB ? 2 : 1);
+
+  return integrations.length === 1 ? integrations[0] : null;
+}
+
+/**
  * Resolves the connected (non-locally-disconnected) association for an
  * installation. `findIntegrationByInstallationId` has no health filter and no
  * ordering, so after one tenant disconnects it can return the retained

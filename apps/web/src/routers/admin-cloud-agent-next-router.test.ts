@@ -234,6 +234,12 @@ describe('adminCloudAgentNextRouter', () => {
     await expect(regularCaller.admin.cloudAgentNext.getHealthOverview(interval())).rejects.toThrow(
       'Admin access required'
     );
+    await expect(regularCaller.admin.cloudAgentNext.getHealthSummary(interval())).rejects.toThrow(
+      'Admin access required'
+    );
+    await expect(regularCaller.admin.cloudAgentNext.getHealthTopErrors(interval())).rejects.toThrow(
+      'Admin access required'
+    );
     await expect(
       regularCaller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
@@ -252,6 +258,12 @@ describe('adminCloudAgentNextRouter', () => {
     ]) {
       await expect(
         adminCaller.admin.cloudAgentNext.getHealthOverview(invalidInterval)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        adminCaller.admin.cloudAgentNext.getHealthSummary(invalidInterval)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        adminCaller.admin.cloudAgentNext.getHealthTopErrors(invalidInterval)
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       await expect(
         adminCaller.admin.cloudAgentNext.listHealthErrorSessions({
@@ -333,6 +345,50 @@ describe('adminCloudAgentNextRouter', () => {
     );
     expect(JSON.stringify(health.topErrors)).not.toContain('user_interrupt');
     expect(JSON.stringify(health.topErrors)).not.toContain('wrapper_start_failed');
+  });
+
+  it('serves summary and top errors separately with the same results as the overview', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const { result: summary, queries: summaryQueries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthSummary(interval())
+    );
+    const { result: allTopErrors, queries: allTopErrorQueries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthTopErrors(interval())
+    );
+    const { result: platformTopErrors, queries: platformTopErrorQueries } =
+      await captureSelectQueries(() =>
+        caller.admin.cloudAgentNext.getHealthTopErrors({
+          ...interval(),
+          responsibility: 'platform',
+        })
+      );
+    const { result: overview, queries: overviewQueries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthOverview(interval())
+    );
+    const { result: platformOverview } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthOverview({
+        ...interval(),
+        responsibility: 'platform',
+      })
+    );
+
+    expect(summary).toEqual(overview.summary);
+    expect(allTopErrors).toEqual({
+      topErrors: overview.topErrors,
+      errorTotals: overview.errorTotals,
+    });
+    expect(platformTopErrors).toEqual({
+      topErrors: platformOverview.topErrors,
+      errorTotals: platformOverview.errorTotals,
+    });
+    expect(summaryQueries).toHaveLength(3);
+    expect(summaryQueries.every(query => !query.sql.includes('DISTINCT'))).toBe(true);
+    expect(allTopErrorQueries).toHaveLength(2);
+    expect(platformTopErrorQueries).toHaveLength(2);
+    expect(
+      platformTopErrorQueries.every(query => query.params.some(param => param === 'platform'))
+    ).toBe(true);
+    expect(overviewQueries).toHaveLength(4);
   });
 
   it('normalizes unrecognized non-null failure responsibilities to unknown', async () => {

@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "wrangler dev --env local",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/latency-ingest/src"
   },
@@ -19,7 +19,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",
     "wrangler": "catalog:"

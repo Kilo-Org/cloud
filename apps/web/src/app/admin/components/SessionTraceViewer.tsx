@@ -170,6 +170,7 @@ export function SessionTraceViewer() {
   const canViewSessions = permissions.canViewSessions;
 
   const latestRequestedSessionIdRef = useRef<string | null>(sessionIdFromUrl ?? null);
+  const activeSessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     latestRequestedSessionIdRef.current = sessionIdFromUrl ?? null;
@@ -209,7 +210,10 @@ export function SessionTraceViewer() {
     canViewSessions && !!cloudAgentSessionIdentity
   );
   const messagesQuery = useAdminSessionMessages(effectiveSessionId, canViewSessions);
-  const apiHistoryQuery = useAdminApiConversationHistory(effectiveSessionId, canViewSessions);
+  // The raw history is only downloaded on demand; fetching it on every trace view
+  // would perform an unrequested storage read and record an audit entry.
+  const apiHistoryQuery = useAdminApiConversationHistory(effectiveSessionId, false);
+  activeSessionIdRef.current = effectiveSessionId;
 
   const handleSearch = () => {
     const trimmed = inputValue.trim();
@@ -253,16 +257,26 @@ export function SessionTraceViewer() {
     }
   };
 
-  const handleDownloadApiHistory = () => {
-    if (apiHistoryQuery.data?.history) {
-      downloadJson(
-        apiHistoryQuery.data.history,
-        `api-conversation-history-${effectiveSessionId}.json`
-      );
+  const isV2 = effectiveSessionId ? isNewSession(effectiveSessionId) : false;
+
+  const handleDownloadApiHistory = async () => {
+    if (!effectiveSessionId || isV2 || apiHistoryQuery.isFetching) return;
+    const requestedSessionId = effectiveSessionId;
+    const cachedHistory = apiHistoryQuery.data?.history;
+    if (cachedHistory) {
+      downloadJson(cachedHistory, `api-conversation-history-${requestedSessionId}.json`);
+      return;
+    }
+    try {
+      const result = await apiHistoryQuery.refetch();
+      if (activeSessionIdRef.current !== requestedSessionId) return;
+      if (result.data?.history) {
+        downloadJson(result.data.history, `api-conversation-history-${requestedSessionId}.json`);
+      }
+    } catch {
+      // Refetch errors are surfaced through the query's isError state.
     }
   };
-
-  const isV2 = effectiveSessionId ? isNewSession(effectiveSessionId) : false;
 
   const v1Messages = useMemo(() => {
     if (!messagesQuery.data?.messages || messagesQuery.data.format === 'v2') return [];
@@ -574,8 +588,13 @@ export function SessionTraceViewer() {
             <CardHeader>
               <div className="flex items-center justify-between">
                 <CardTitle>Raw API Conversation History</CardTitle>
-                {apiHistoryQuery.data?.history && (
-                  <Button variant="outline" size="sm" onClick={handleDownloadApiHistory}>
+                {!isV2 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDownloadApiHistory}
+                    disabled={apiHistoryQuery.isFetching}
+                  >
                     <Download className="mr-2 h-4 w-4" />
                     Download JSON
                   </Button>
@@ -583,16 +602,28 @@ export function SessionTraceViewer() {
               </div>
             </CardHeader>
             <CardContent>
-              {apiHistoryQuery.isLoading ? (
+              {isV2 ? (
+                <p className="text-muted-foreground">No API conversation history available</p>
+              ) : apiHistoryQuery.isLoading || apiHistoryQuery.isFetching ? (
                 <div className="text-muted-foreground flex items-center gap-2">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Loading API conversation history...</span>
                 </div>
-              ) : !apiHistoryQuery.data?.history ? (
+              ) : apiHistoryQuery.isError ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {apiHistoryQuery.error?.message || 'Failed to load API conversation history'}
+                  </AlertDescription>
+                </Alert>
+              ) : apiHistoryQuery.data?.history ? (
+                <p className="text-muted-foreground text-sm">
+                  Raw API conversation history available for download
+                </p>
+              ) : apiHistoryQuery.isFetched ? (
                 <p className="text-muted-foreground">No API conversation history available</p>
               ) : (
                 <p className="text-muted-foreground text-sm">
-                  Raw API conversation history available for download
+                  Raw API conversation history is available on demand.
                 </p>
               )}
             </CardContent>

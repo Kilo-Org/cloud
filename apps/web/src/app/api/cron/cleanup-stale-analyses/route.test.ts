@@ -1,3 +1,4 @@
+// @jest-needs-db
 beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
 });

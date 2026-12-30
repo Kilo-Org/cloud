@@ -1,3 +1,4 @@
+// oxlint-disable max-lines
 import '@/i18n';
 import { createElement } from 'react';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
@@ -7,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { GenericToolCardBody } from './generic-tool-card';
 
-// The field value's alignment comes from `ltrValueTextStyle`, which reads the
+// The field value's alignment comes from `codeFieldTextStyle`, which reads the
 // interface direction; hoisted so a test can flip it per render.
 const i18nManager = vi.hoisted(() => ({ isRTL: false }));
 
@@ -139,6 +140,42 @@ function makeBlankErrorPart(): ToolPart {
       status: 'error',
       input: {},
       error: '',
+      time: { start: 0, end: 1 },
+    },
+  };
+}
+
+function makeTerminalOutputPart(output: string, input: Record<string, unknown> = {}): ToolPart {
+  return {
+    id: 'terminal-output-1',
+    sessionID: 'session-1',
+    messageID: 'message-1',
+    type: 'tool',
+    callID: 'call-terminal',
+    tool: 'deploy_script',
+    state: {
+      status: 'completed',
+      input,
+      output,
+      title: 'deploy_script',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    },
+  };
+}
+
+function makeTerminalErrorPart(error: string): ToolPart {
+  return {
+    id: 'terminal-error-1',
+    sessionID: 'session-1',
+    messageID: 'message-1',
+    type: 'tool',
+    callID: 'call-terminal-error',
+    tool: 'deploy_script',
+    state: {
+      status: 'error',
+      input: {},
+      error,
       time: { start: 0, end: 1 },
     },
   };
@@ -305,10 +342,10 @@ describe('GenericToolCardBody mounted', () => {
     });
   });
 
-  // The value below an Arabic label must not drop to the far left: the label
-  // sits on the start edge, and the value shares it while keeping the path's
-  // own left-to-right order.
-  it('puts the argument value on the label start edge in a right-to-left interface', async () => {
+  // Tool argument values are code-like (commands, paths, script names), so
+  // they keep their left edge in a right-to-left interface, matching the mono
+  // output block below.
+  it('keeps the argument value at the left edge in a right-to-left interface', async () => {
     i18nManager.isRTL = true;
     try {
       const renderer = await renderBody(makeSendFilePart());
@@ -319,7 +356,8 @@ describe('GenericToolCardBody mounted', () => {
       expect(value?.props.style).toEqual({
         direction: 'ltr',
         writingDirection: 'ltr',
-        textAlign: 'right',
+        textAlign: 'left',
+        fontVariant: ['no-common-ligatures', 'no-discretionary-ligatures', 'no-contextual'],
       });
 
       act(() => {
@@ -330,13 +368,90 @@ describe('GenericToolCardBody mounted', () => {
     }
   });
 
-  it('leaves the argument value at its natural left edge in a left-to-right interface', async () => {
+  it('keeps the argument value at the left edge in a left-to-right interface', async () => {
     const renderer = await renderBody(makeSendFilePart());
     const value = findByType(renderer.root, 'TextInput').find(
       node => node.props.value === '/workspace/report.txt'
     );
 
-    expect(value?.props.style).toEqual({ direction: 'ltr', writingDirection: 'ltr' });
+    expect(value?.props.style).toEqual({
+      direction: 'ltr',
+      writingDirection: 'ltr',
+      textAlign: 'left',
+      fontVariant: ['no-common-ligatures', 'no-discretionary-ligatures', 'no-contextual'],
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('normalizes terminal output and error while leaving argument fields untouched', async () => {
+    const rawField = '\u001B[31mraw\u001B[0m\rfield';
+    const renderer = await renderBody(
+      makeTerminalOutputPart('10%\r\u001B[32m100%\u001B[0m\n', { script: rawField })
+    );
+
+    const monoBlocks = findByType(renderer.root, 'MonoScrollBlock');
+    expect(monoBlocks).toHaveLength(1);
+    const monoBlock = monoBlocks[0];
+    if (!monoBlock) {
+      throw new Error('output block not found');
+    }
+    expect(monoBlock.props.content).toBe('100%\n');
+    expect(textValues(renderer.root)).toContain(rawField);
+
+    act(() => {
+      renderer.unmount();
+    });
+
+    const errorRenderer = await renderBody(
+      makeTerminalErrorPart('\u001B[31mfirst\u001B[0m\r\u001B[32msecond\u001B[0m')
+    );
+    const values = textValues(errorRenderer.root);
+    expect(values).toContain('second');
+    expect(values.some(value => value.includes('\u001B'))).toBe(false);
+
+    act(() => {
+      errorRenderer.unmount();
+    });
+  });
+
+  it('leaves pretty-printed JSON output unchanged', async () => {
+    const jsonOutput = JSON.stringify({ status: '\u001B[31mdone\u001B[0m' });
+    const pretty = JSON.stringify(JSON.parse(jsonOutput), null, 2);
+    const renderer = await renderBody(makeTerminalOutputPart(jsonOutput));
+
+    const monoBlocks = findByType(renderer.root, 'MonoScrollBlock');
+    expect(monoBlocks).toHaveLength(1);
+    const monoBlock = monoBlocks[0];
+    if (!monoBlock) {
+      throw new Error('output block not found');
+    }
+    expect(monoBlock.props.content).toBe(pretty);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shows No output. when completed output is only escape codes or carriage returns', async () => {
+    const renderer = await renderBody(makeTerminalOutputPart('\u001B[31m\u001B[0m\r\u001B[0m'));
+
+    expect(findByType(renderer.root, 'MonoScrollBlock')).toHaveLength(0);
+    expect(textValues(renderer.root)).toEqual(['No output.']);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shows Failed when an error is only escape codes or carriage returns', async () => {
+    const renderer = await renderBody(makeTerminalErrorPart('\u001B[31m\u001B[0m\r\u001B[0m'));
+
+    const values = textValues(renderer.root);
+    expect(values).toEqual(['Failed']);
+    expect(values).not.toContain('No output.');
 
     act(() => {
       renderer.unmount();

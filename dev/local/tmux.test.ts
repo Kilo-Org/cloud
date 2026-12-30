@@ -15,6 +15,7 @@ import {
   killSession,
   pipeServicePane,
   setPaneServiceIdentity,
+  setSessionEnvironment,
 } from './tmux';
 import {
   buildFollowLogPipeCommand,
@@ -61,6 +62,31 @@ test('buildInteractiveShellCommand wraps quoted startup commands in parseable sh
   assert.match(rooted, /cd .*tmp\/worktree root/);
   execFileSync('/bin/sh', ['-n', '-c', rooted]);
 });
+
+test(
+  'setSessionEnvironment clears a session variable when given undefined',
+  { skip: !hasTmux },
+  () => {
+    const sessionName = `kilo-tmux-env-${process.pid}-${Date.now()}`;
+    const tmux = (...args: string[]) => execFileSync('tmux', args, { encoding: 'utf-8' });
+    try {
+      tmux('new-session', '-d', '-s', sessionName, 'sleep', '30');
+      setSessionEnvironment(sessionName, { RUNTIME_LOCAL_BUNDLE: '/tmp/runtime-bundle' });
+      assert.equal(
+        tmux('show-environment', '-t', sessionName, 'RUNTIME_LOCAL_BUNDLE').trim(),
+        'RUNTIME_LOCAL_BUNDLE=/tmp/runtime-bundle'
+      );
+      setSessionEnvironment(sessionName, { RUNTIME_LOCAL_BUNDLE: undefined });
+      assert.throws(() => tmux('show-environment', '-t', sessionName, 'RUNTIME_LOCAL_BUNDLE'));
+    } finally {
+      try {
+        tmux('kill-session', '-t', `=${sessionName}`);
+      } catch {
+        // Session may already be gone.
+      }
+    }
+  }
+);
 
 test(
   'new tmux sessions and service windows ignore stale global worktree environment',

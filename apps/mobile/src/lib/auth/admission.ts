@@ -21,6 +21,10 @@ import {
   recordAppAttestRecoveryBreadcrumb,
   reportAppAttestFailure,
 } from '@/lib/telemetry/app-attest-events';
+import {
+  recordPlayIntegrityRecoveryBreadcrumb,
+  reportPlayIntegrityFailure,
+} from '@/lib/telemetry/play-integrity-events';
 
 export { AdmissionChallengeResponseSchema, DEV_SENTINEL_PAYLOAD };
 export type { AdmissionPayload };
@@ -200,6 +204,16 @@ const PROVIDER_INVALID_CODE = 'ERR_APP_INTEGRITY_PROVIDER_INVALID';
 
 const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_CODE) });
 
+/** Prepare the shared Play Integrity provider once and report a prepare failure once per attempt. */
+async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
+  try {
+    await AppIntegrity.prepareIntegrityTokenProviderAsync(projectNumber);
+  } catch (error) {
+    reportPlayIntegrityFailure('prepareProvider', error);
+    throw error;
+  }
+}
+
 /**
  * One token request on the shared provider.
  *
@@ -209,8 +223,12 @@ const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_C
  * another caller already started survives. Every other failure keeps the
  * provider as it was.
  */
-async function requestIntegrityToken(projectNumber: string, requestHash: string): Promise<string> {
-  integrityProvider ??= AppIntegrity.prepareIntegrityTokenProviderAsync(projectNumber);
+async function requestIntegrityToken(
+  projectNumber: string,
+  requestHash: string,
+  willRetryProviderInvalid: boolean
+): Promise<string> {
+  integrityProvider ??= prepareIntegrityProvider(projectNumber);
   const provider = integrityProvider;
   try {
     await provider;
@@ -224,8 +242,14 @@ async function requestIntegrityToken(projectNumber: string, requestHash: string)
   try {
     return await AppIntegrity.requestIntegrityCheckAsync(requestHash);
   } catch (error) {
-    if (providerInvalidErrorSchema.safeParse(error).success && integrityProvider === provider) {
+    const isProviderInvalid = providerInvalidErrorSchema.safeParse(error).success;
+    if (isProviderInvalid && integrityProvider === provider) {
       integrityProvider = undefined;
+    }
+    if (isProviderInvalid && willRetryProviderInvalid) {
+      recordPlayIntegrityRecoveryBreadcrumb('requestIntegrityCheck', error);
+    } else {
+      reportPlayIntegrityFailure('requestIntegrityCheck', error);
     }
     throw error;
   }
@@ -243,13 +267,13 @@ async function requestIntegrityTokenWithReplacement(
   requestHash: string
 ): Promise<string> {
   try {
-    return await requestIntegrityToken(projectNumber, requestHash);
+    return await requestIntegrityToken(projectNumber, requestHash, true);
   } catch (error) {
     if (!providerInvalidErrorSchema.safeParse(error).success) {
       throw error;
     }
   }
-  return requestIntegrityToken(projectNumber, requestHash);
+  return requestIntegrityToken(projectNumber, requestHash, false);
 }
 
 export async function requestPlayIntegrityToken(requestHash: string): Promise<string> {

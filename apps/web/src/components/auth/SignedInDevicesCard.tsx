@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
 import {
@@ -31,6 +31,7 @@ import {
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import {
   SIGNED_IN_DEVICES_GC_TIME_MS,
+  removeSignedInDevice,
   signedInDevicesQueryKey,
   signedInDevicesStaleTime,
   type SignedInDevicesLoad,
@@ -84,6 +85,7 @@ export function SignedInDevicesCard({
   }
 
   const queryKey = useMemo(() => signedInDevicesQueryKey(sessionRef), [sessionRef]);
+  const queryClient = useQueryClient();
 
   const reset = useCallback(() => {
     busy.current = false;
@@ -94,6 +96,7 @@ export function SignedInDevicesCard({
   const query = useQuery<DevicesLoad>({
     queryKey,
     enabled: !retired && sessionRef !== null,
+    refetchOnWindowFocus: false,
     staleTime: query => signedInDevicesStaleTime(query.state.data),
     gcTime: SIGNED_IN_DEVICES_GC_TIME_MS,
     retry: false,
@@ -170,8 +173,13 @@ export function SignedInDevicesCard({
         return;
       }
       if (response.status === 204) {
-        await query.refetch();
-        if (!signal?.aborted) setDisconnect({ status: 'idle' });
+        if (signal?.aborted) return;
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (signal?.aborted) return;
+        queryClient.setQueryData<DevicesLoad>(queryKey, current =>
+          removeSignedInDevice(current, sid)
+        );
+        setDisconnect({ status: 'idle' });
         return;
       }
       if (response.status === 429 || response.status === 503) {

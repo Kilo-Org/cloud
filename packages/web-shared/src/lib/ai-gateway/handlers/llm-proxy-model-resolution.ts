@@ -162,7 +162,6 @@ type ModelResolutionContext = {
   request: ValidatedGatewayRequest;
   requestBodyText?: string;
   autoDecisionToken: string | null;
-  ipAddress: string;
   headers: LlmProxyRequestHeaders;
   providerHints: ReturnType<typeof redactProviderHints>;
   effectivePrivacy: ReturnType<typeof getEffectiveProviderPrivacy>;
@@ -651,7 +650,6 @@ async function resolveAutoModelId(
       modeHeader: ctx.headers.mode,
       sessionId: gatewaySessionId(ctx.request, ctx.headers.sessionId),
       apiKind: ctx.request.kind,
-      clientIp: ctx.ipAddress,
       efficientDecision:
         isAutoEfficientId || autoModel === ORG_AUTO_MODEL.id
           ? () => decisionForRouter('efficient')
@@ -673,7 +671,6 @@ async function resolveAutoModelId(
       isSmallCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, false),
     },
     ctx.request,
-    ctx.callerPromise.then(caller => (caller.kind === 'signed-in' ? caller.user : null)),
     ctx.balanceAndSettingsPromise.then(res => res.balance)
   );
   switch (result.kind) {

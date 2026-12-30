@@ -1,3 +1,4 @@
+// @jest-needs-db
 const mockConfig: {
   USAGE_INGEST_URL: string | undefined;
   USAGE_INGEST_PUBLISH_SECRET: string | undefined;

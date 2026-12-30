@@ -1,3 +1,4 @@
+// @jest-needs-db
 import * as schema from '@kilocode/db/schema';
 import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';

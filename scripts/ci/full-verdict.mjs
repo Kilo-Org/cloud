@@ -212,6 +212,7 @@ function workspaceSteps(identity) {
     return ['Run auto-routing-benchmark vitest tests'];
   }
   if (name === 'kilo-chat') return ['Run kilo-chat tests'];
+  if (name === 'cloudflare-internal-read-proxy') return ['Run internal-read-proxy test shards'];
   if (name === 'cloudflare-session-sync') {
     return suite === 'scripts'
       ? ['Run session-sync script tests']
@@ -336,10 +337,6 @@ export function expectedJobs(
         recordShard: shardMatch[1],
         recordStep: 'Test',
       });
-    } else if (identity === 'prepare-harness-sdk') {
-      add('mobile', identity, identity, { kind: 'steps', steps: ['Upload the harness SDK build'] });
-    } else if (identity === 'prepare-trpc') {
-      add('mobile', identity, identity, { kind: 'steps', steps: ['Upload the tRPC declarations'] });
     } else {
       add('mobile', identity, identity, { kind: 'job' });
     }

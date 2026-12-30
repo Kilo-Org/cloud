@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import {
   customLlmDefinition,

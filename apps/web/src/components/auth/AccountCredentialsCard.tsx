@@ -1,6 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
@@ -165,6 +174,8 @@ export function AccountCredentialsCard({
   sessionRef,
   canSignIn,
   sandboxAccess,
+  personalAccountDisabled = false,
+  footerAction,
   initialKeys,
   initialKeysFetchedAt,
 }: {
@@ -172,11 +183,16 @@ export function AccountCredentialsCard({
   sessionRef: string | null;
   canSignIn: boolean;
   sandboxAccess?: SandboxCredentialAccess;
+  personalAccountDisabled?: boolean;
+  footerAction?: ReactNode;
   initialKeys?: CredentialRow[];
   initialKeysFetchedAt?: number;
 }) {
   const organization = orgId !== undefined;
   const memberOrganizations = sandboxAccess?.organizations ?? [];
+  const defaultTokenAccount = personalAccountDisabled
+    ? (memberOrganizations[0]?.id ?? '')
+    : 'personal';
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
@@ -191,25 +207,26 @@ export function AccountCredentialsCard({
   const [selectedScopes, setSelectedScopes] = useState<CredentialScope[]>([
     KILO_GATEWAY_INFERENCE_SCOPE,
   ]);
-  const [tokenAccount, setTokenAccount] = useState<string>('personal');
-  const selectedOrg =
-    tokenAccount === 'personal'
-      ? undefined
-      : memberOrganizations.find(org => org.id === tokenAccount);
+  const [tokenAccount, setTokenAccount] = useState<string>(defaultTokenAccount);
+  const isPersonalAccount = !personalAccountDisabled && tokenAccount === 'personal';
+  const selectedOrg = isPersonalAccount
+    ? undefined
+    : memberOrganizations.find(org => org.id === tokenAccount);
   const selectedContextSandboxEnabled =
     !organization &&
     !!sandboxAccess &&
-    (tokenAccount === 'personal'
+    (isPersonalAccount
       ? sandboxAccess.personal
       : selectedOrg !== undefined && selectedOrg.sandboxEnabled !== false);
   const anySandboxAccess =
     !organization &&
     !!sandboxAccess &&
-    (sandboxAccess.personal || memberOrganizations.some(org => org.sandboxEnabled !== false));
+    ((!personalAccountDisabled && sandboxAccess.personal) ||
+      memberOrganizations.some(org => org.sandboxEnabled !== false));
   const effectiveScopes = selectedScopes.filter(
     s => !SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled
   );
-  const accountValid = tokenAccount === 'personal' || selectedOrg !== undefined;
+  const accountValid = isPersonalAccount || selectedOrg !== undefined;
   const showAccountPicker = !organization && (memberOrganizations.length > 0 || !accountValid);
   const hasUnavailableSandboxSelection =
     !organization &&
@@ -246,14 +263,15 @@ export function AccountCredentialsCard({
   }, []);
   const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
   const seedUsable = initialKeys !== undefined && !invalidatedInitialKeys.has(initialKeys);
-  const keys = useQuery({
+  const keys = useQuery<Load>({
     queryKey,
     enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
     initialData: seedUsable ? { status: 'ready' as const, keys: initialKeys } : undefined,
     initialDataUpdatedAt: seedUsable ? (initialKeysFetchedAt ?? Date.now()) : undefined,
-    staleTime: seedUsable ? INITIAL_KEYS_STALE_TIME_MS : 0,
+    staleTime: query => (query.state.data?.status === 'ready' ? INITIAL_KEYS_STALE_TIME_MS : 0),
+    refetchOnWindowFocus: false,
     queryFn: async ({
       signal,
     }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {
@@ -448,13 +466,13 @@ export function AccountCredentialsCard({
   function handleAccountChange(nextAccount: string) {
     setTokenAccount(nextAccount);
     setChangeState(current => (current.status === 'sso_required' ? { status: 'idle' } : current));
-    const nextOrg =
-      nextAccount === 'personal'
-        ? undefined
-        : memberOrganizations.find(org => org.id === nextAccount);
+    const nextIsPersonal = !personalAccountDisabled && nextAccount === 'personal';
+    const nextOrg = nextIsPersonal
+      ? undefined
+      : memberOrganizations.find(org => org.id === nextAccount);
     const nextSandboxEnabled =
       !!sandboxAccess &&
-      (nextAccount === 'personal'
+      (nextIsPersonal
         ? sandboxAccess.personal
         : nextOrg !== undefined && nextOrg.sandboxEnabled !== false);
     if (!nextSandboxEnabled) {
@@ -510,7 +528,7 @@ export function AccountCredentialsCard({
               restoreDoneFocus.current = false;
               if (!showCreate) {
                 setSelectedScopes([KILO_GATEWAY_INFERENCE_SCOPE]);
-                setTokenAccount('personal');
+                setTokenAccount(defaultTokenAccount);
               }
               setChangeState(current =>
                 current.status === 'sso_required' ? { status: 'idle' } : current
@@ -729,7 +747,9 @@ export function AccountCredentialsCard({
                 {showAccountPicker && (
                   <div className="space-y-1.5">
                     <Label id={`${fieldId}-account-label`}>
-                      Context (personal or organization)
+                      {personalAccountDisabled
+                        ? 'Organization'
+                        : 'Context (personal or organization)'}
                     </Label>
                     <Select
                       disabled={pending}
@@ -740,10 +760,18 @@ export function AccountCredentialsCard({
                         aria-labelledby={`${fieldId}-account-label`}
                         className="min-h-11 w-full"
                       >
-                        <SelectValue placeholder="Select an account or organization" />
+                        <SelectValue
+                          placeholder={
+                            personalAccountDisabled
+                              ? 'Select an organization'
+                              : 'Select an account or organization'
+                          }
+                        />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="personal">Personal account</SelectItem>
+                        {!personalAccountDisabled && (
+                          <SelectItem value="personal">Personal account</SelectItem>
+                        )}
                         {memberOrganizations.map(org => (
                           <SelectItem key={org.id} value={org.id}>
                             {org.name}
@@ -753,8 +781,14 @@ export function AccountCredentialsCard({
                     </Select>
                     <p className="text-muted-foreground text-xs">
                       {accountValid
-                        ? 'Personal tokens act only on your personal account. Organization tokens act only on the selected organization.'
-                        : 'Your selected organization is no longer available. Select an account or organization to continue.'}
+                        ? personalAccountDisabled
+                          ? 'Organization tokens act only on the selected organization.'
+                          : 'Personal tokens act only on your personal account. Organization tokens act only on the selected organization.'
+                        : personalAccountDisabled
+                          ? memberOrganizations.length === 0
+                            ? 'No organization is available for creating a token.'
+                            : 'Your selected organization is no longer available. Select an organization to continue.'
+                          : 'Your selected organization is no longer available. Select an account or organization to continue.'}
                     </p>
                   </div>
                 )}
@@ -996,6 +1030,11 @@ export function AccountCredentialsCard({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+        {footerAction && (
+          <div className="border-muted-foreground/20 flex justify-end border-t pt-4">
+            {footerAction}
+          </div>
+        )}
       </CardContent>
     </Card>
   );

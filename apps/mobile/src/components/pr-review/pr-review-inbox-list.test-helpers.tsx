@@ -1,6 +1,4 @@
-// Test support for pr-review-inbox-list.mounted.test.tsx,
-// pr-review-inbox-list.states.mounted.test.tsx, and
-// pr-review-inbox-list.access-state.mounted.test.tsx: the module-mock harness,
+// Test support for pr-review-inbox-list.mounted.test.tsx: the module-mock harness,
 // the shared inbox state, and the render/query helpers. The vi.mock registrations
 // in this module body run while it is evaluated — which is why the test files
 // must import this module FIRST, before the list or any other module that has

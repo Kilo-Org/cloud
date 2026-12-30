@@ -40,10 +40,17 @@ import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityA
 import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { getSecurityAgentBasePath } from './security-agent-setup-state';
+import { SECURITY_CONFIG_DEFAULTS } from './security-config-types';
 import {
   SecurityAgentQueryErrorState,
   SecurityAgentQueryLoadingState,
 } from './SecurityAgentQueryState';
+
+function emptySeverityMttr(
+  slaDays: number
+): DashboardStats['mttr']['bySeverity'][SecuritySeverity] {
+  return { avgDays: null, medianDays: null, count: 0, slaDays };
+}
 
 const emptyDashboardStats: DashboardStats = {
   sla: {
@@ -82,10 +89,10 @@ const emptyDashboardStats: DashboardStats = {
   },
   mttr: {
     bySeverity: {
-      [SecuritySeverity.CRITICAL]: { avgDays: null, medianDays: null, count: 0, slaDays: 15 },
-      [SecuritySeverity.HIGH]: { avgDays: null, medianDays: null, count: 0, slaDays: 30 },
-      [SecuritySeverity.MEDIUM]: { avgDays: null, medianDays: null, count: 0, slaDays: 45 },
-      [SecuritySeverity.LOW]: { avgDays: null, medianDays: null, count: 0, slaDays: 90 },
+      [SecuritySeverity.CRITICAL]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaCriticalDays),
+      [SecuritySeverity.HIGH]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaHighDays),
+      [SecuritySeverity.MEDIUM]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaMediumDays),
+      [SecuritySeverity.LOW]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaLowDays),
     },
   },
   overdue: [],

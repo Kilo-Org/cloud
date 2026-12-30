@@ -71,6 +71,12 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@tanstack/react-query', async importOriginal => ({
   ...(await importOriginal<object>()),
   useMutation: () => createMutation,
+  useQuery: () => ({
+    data: undefined,
+    isPending: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 
@@ -259,6 +265,7 @@ describe('TriggerCreateScreen hand-off through the detail route', () => {
         agent: 'code',
         model: 'kilo-auto/efficient',
         variant: '',
+        sandboxAllocation: null,
         prompt: 'Describe this webhook request payload:\n\n{{body}}',
         environmentId: null,
         profileId: null,

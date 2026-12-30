@@ -24,6 +24,10 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
 import { readCachedOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import {
+  clearProfileRedirectPathCache,
+  readCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 import {
@@ -223,6 +227,7 @@ beforeEach(() => {
   mockDestroy.mockReset();
   mockDestroy.mockResolvedValue({ ok: true });
   jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+  clearProfileRedirectPathCache();
   jest.mocked(closeCloudAgentOrgStreams).mockClear();
   jest.mocked(disconnectLeavingFamilyReviewLinks).mockReset();
   jest.mocked(disconnectLeavingFamilyReviewLinks).mockResolvedValue(undefined);
@@ -3401,6 +3406,19 @@ describe('directory membership', () => {
 });
 
 describe('revokeAllDirectoryMemberships', () => {
+  function landingPathLoader() {
+    let loads = 0;
+    return {
+      load: async () => {
+        loads += 1;
+        return { path: `/profile?load=${loads}`, relatedOrganizationIds: [] };
+      },
+      get loads() {
+        return loads;
+      },
+    };
+  }
+
   async function seedMemberOfManyGroups() {
     const parentId = await seedOrganization();
     const userId = await seedUser();
@@ -3430,6 +3448,10 @@ describe('revokeAllDirectoryMemberships', () => {
 
   test('cleans up after the committed chunks when a later chunk fails', async () => {
     const { userId } = await seedMemberOfManyGroups();
+    const loader = landingPathLoader();
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(1);
     const invalidate = jest.mocked(invalidateOrganizationSessionAccess);
     invalidate.mockClear();
     const transaction = db.transaction.bind(db);
@@ -3446,6 +3468,9 @@ describe('revokeAllDirectoryMemberships', () => {
       intercept.mockRestore();
     }
 
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(2);
+
     const remaining = await db
       .select({ id: organization_memberships.organization_id })
       .from(organization_memberships)
@@ -3454,6 +3479,24 @@ describe('revokeAllDirectoryMemberships', () => {
     expect(remaining.length).toBeGreaterThan(0);
     expect(cleaned.size).toBe(72 - remaining.length);
     expect(remaining.filter(({ id }) => cleaned.has(id))).toEqual([]);
+  });
+
+  test('invalidates the user profile redirect path cache after revoking memberships', async () => {
+    await seedOrganization();
+    await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    const loader = landingPathLoader();
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(1);
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+    expect(result.kiloUserId).toBe(userId);
+    expect(result.revokedOrganizationIds.length).toBeGreaterThan(0);
+
+    await readCachedProfileRedirectPath(userId, false, loader.load);
+    expect(loader.loads).toBe(2);
   });
 
   test('revokes more groups than one chunk holds, and the parent last', async () => {

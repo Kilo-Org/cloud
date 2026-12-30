@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, expect, test } from '@jest/globals';
 import {
   injectVercelModels,

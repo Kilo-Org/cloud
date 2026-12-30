@@ -288,6 +288,13 @@ export default function AppLayout() {
               }}
             />
             <Stack.Screen
+              name="kilo-pass-referrals"
+              options={{
+                presentation: 'modal',
+                headerShown: false,
+              }}
+            />
+            <Stack.Screen
               name="credits"
               options={{
                 presentation: 'modal',

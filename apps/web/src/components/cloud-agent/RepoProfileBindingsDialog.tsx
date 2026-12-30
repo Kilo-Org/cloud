@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { GitBranch, Plus, Loader2, Trash2, Lock, Unlock, Check, ChevronDown } from 'lucide-react';
+import { GitBranch, Plus, Loader2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -21,17 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command';
 import { useTRPC } from '@/lib/trpc/utils';
-import { cn } from '@/lib/utils';
 import {
   useRepoBindings,
   useBindRepoMutation,
@@ -40,21 +30,14 @@ import {
   useCombinedProfileMetadata,
 } from '@/hooks/useCloudAgentProfiles';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
-
-type Platform = 'github' | 'gitlab';
+import { RepositoryPicker } from './RepositoryPicker';
+import { parseRepositoryKey, type RepositoryOption } from './repo-picker-options';
 
 type Repository = {
   id: number;
   name: string;
   fullName: string;
   private: boolean;
-};
-
-type RepositoryOption = {
-  id: number;
-  fullName: string;
-  private: boolean;
-  platform: Platform;
 };
 
 type RepoProfileBindingsDialogProps = {
@@ -72,7 +55,13 @@ export function RepoProfileBindingsDialog({
   const [isAdding, setIsAdding] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState<string>('');
   const [selectedProfileId, setSelectedProfileId] = useState('');
-  const [repoPopoverOpen, setRepoPopoverOpen] = useState(false);
+
+  useEffect(() => {
+    if (open) return;
+    setIsAdding(false);
+    setSelectedRepo('');
+    setSelectedProfileId('');
+  }, [open]);
 
   const { data: bindings, isLoading: isBindingsLoading } = useRepoBindings({
     organizationId,
@@ -106,7 +95,7 @@ export function RepoProfileBindingsDialog({
       : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
           forceRefresh: false,
         })),
-    enabled: open,
+    enabled: open && isAdding,
   });
 
   const { data: gitlabRepoData, isLoading: isLoadingGitLabRepos } = useQuery({
@@ -118,7 +107,7 @@ export function RepoProfileBindingsDialog({
       : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
           forceRefresh: false,
         })),
-    enabled: open,
+    enabled: open && isAdding,
   });
 
   const isLoadingRepos = isLoadingGitHubRepos || isLoadingGitLabRepos;
@@ -148,15 +137,14 @@ export function RepoProfileBindingsDialog({
   const unbindRepo = useUnbindRepoMutation(organizationId);
 
   const handleRepoSelect = (repoKey: string) => {
-    const [platform, fullName] = repoKey.split(':');
+    const { platform, fullName } = parseRepositoryKey(repoKey);
     setSelectedRepo(`${platform}:${fullName}`);
-    setRepoPopoverOpen(false);
   };
 
   const handleAdd = () => {
     if (!selectedRepo || !selectedProfileId) return;
 
-    const [platform, fullName] = selectedRepo.split(':');
+    const { platform, fullName } = parseRepositoryKey(selectedRepo);
     const repo = unifiedRepositories.find(r => r.fullName === fullName && r.platform === platform);
     if (!repo) return;
 
@@ -209,8 +197,17 @@ export function RepoProfileBindingsDialog({
     ? unifiedRepositories.find(r => `${r.platform}:${r.fullName}` === selectedRepo)
     : undefined;
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setIsAdding(false);
+      setSelectedRepo('');
+      setSelectedProfileId('');
+    }
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-[550px]">
         <DialogHeader>
           <DialogTitle>Default Profiles for Repos</DialogTitle>
@@ -236,91 +233,13 @@ export function RepoProfileBindingsDialog({
               {isAdding && (
                 <div className="space-y-3 rounded-lg border p-3">
                   <div className="flex items-start gap-2">
-                    {/* Repo picker with Command */}
-                    <Popover open={repoPopoverOpen} onOpenChange={setRepoPopoverOpen}>
-                      <PopoverTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          role="combobox"
-                          aria-expanded={repoPopoverOpen}
-                          className="min-w-0 flex-1 justify-between font-normal"
-                          disabled={isLoadingRepos}
-                        >
-                          <span className="truncate">
-                            {selectedRepo ? (
-                              selectedRepo.split(':')[1]
-                            ) : (
-                              <span className="text-muted-foreground">Select repository…</span>
-                            )}
-                          </span>
-                          {isLoadingRepos ? (
-                            <Loader2 className="ml-2 h-3.5 w-3.5 shrink-0 animate-spin" />
-                          ) : (
-                            <ChevronDown className="text-muted-foreground ml-2 h-3.5 w-3.5 shrink-0" />
-                          )}
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
-                        <Command>
-                          <CommandInput placeholder="Search repositories..." />
-                          <CommandEmpty>No repositories match your search</CommandEmpty>
-                          <CommandList className="max-h-64 overflow-auto">
-                            {hasMultiplePlatforms ? (
-                              <>
-                                {githubRepositories.length > 0 && (
-                                  <CommandGroup heading="GitHub">
-                                    {githubRepositories.map(repo => (
-                                      <RepoCommandItem
-                                        key={repo.id}
-                                        repo={{
-                                          id: repo.id,
-                                          fullName: repo.fullName,
-                                          private: repo.private,
-                                          platform: 'github',
-                                        }}
-                                        isSelected={`github:${repo.fullName}` === selectedRepo}
-                                        onSelect={handleRepoSelect}
-                                      />
-                                    ))}
-                                  </CommandGroup>
-                                )}
-                                {gitlabRepositories.length > 0 && (
-                                  <CommandGroup heading="GitLab">
-                                    {gitlabRepositories.map(repo => (
-                                      <RepoCommandItem
-                                        key={repo.id}
-                                        repo={{
-                                          id: repo.id,
-                                          fullName: repo.fullName,
-                                          private: repo.private,
-                                          platform: 'gitlab',
-                                        }}
-                                        isSelected={`gitlab:${repo.fullName}` === selectedRepo}
-                                        onSelect={handleRepoSelect}
-                                      />
-                                    ))}
-                                  </CommandGroup>
-                                )}
-                              </>
-                            ) : (
-                              <CommandGroup>
-                                {unifiedRepositories.map(repo => (
-                                  <RepoCommandItem
-                                    key={repo.id}
-                                    repo={repo}
-                                    isSelected={
-                                      `${repo.platform}:${repo.fullName}` === selectedRepo
-                                    }
-                                    onSelect={handleRepoSelect}
-                                  />
-                                ))}
-                              </CommandGroup>
-                            )}
-                          </CommandList>
-                        </Command>
-                      </PopoverContent>
-                    </Popover>
+                    <RepositoryPicker
+                      repositories={unifiedRepositories}
+                      hasMultiplePlatforms={hasMultiplePlatforms}
+                      selectedRepo={selectedRepo}
+                      onSelect={handleRepoSelect}
+                      isLoading={isLoadingRepos}
+                    />
 
                     {/* Profile selector */}
                     <Select value={selectedProfileId} onValueChange={setSelectedProfileId}>
@@ -404,7 +323,15 @@ export function RepoProfileBindingsDialog({
 
         <DialogFooter className="flex justify-between sm:justify-between">
           {!isAdding && (
-            <Button variant="outline" disabled={!canManage} onClick={() => setIsAdding(true)}>
+            <Button
+              variant="outline"
+              disabled={!canManage}
+              onClick={() => {
+                setSelectedRepo('');
+                setSelectedProfileId('');
+                setIsAdding(true);
+              }}
+            >
               <Plus className="mr-2 h-4 w-4" />
               Add default
             </Button>
@@ -415,31 +342,5 @@ export function RepoProfileBindingsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function RepoCommandItem({
-  repo,
-  isSelected,
-  onSelect,
-}: {
-  repo: RepositoryOption;
-  isSelected: boolean;
-  onSelect: (fullName: string) => void;
-}) {
-  return (
-    <CommandItem
-      value={`${repo.platform}:${repo.fullName}`}
-      onSelect={onSelect}
-      className="flex items-center gap-2"
-    >
-      {repo.private ? (
-        <Lock className="size-3.5 text-yellow-500" />
-      ) : (
-        <Unlock className="size-3.5 text-gray-500" />
-      )}
-      <span className="truncate">{repo.fullName}</span>
-      <Check className={cn('ml-auto h-4 w-4', isSelected ? 'opacity-100' : 'opacity-0')} />
-    </CommandItem>
   );
 }

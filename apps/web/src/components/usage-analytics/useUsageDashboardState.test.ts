@@ -5,11 +5,15 @@ import { parseDashboardStateFromParams } from './dashboard-state';
 import type * as UsageDashboardStateModule from './useUsageDashboardState';
 import type { DashboardState } from './useUsageDashboardState';
 
-const mockReplace = jest.fn<void, [url: string, options?: unknown]>();
+const mockReplaceState = jest.fn<
+  void,
+  [data: unknown, unused: string, url?: string | URL | null]
+>();
+const mockRouterReplace = jest.fn<void, [url: string, options?: unknown]>();
 let mockSearchParams = new URLSearchParams();
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: mockReplace }),
+  useRouter: () => ({ replace: mockRouterReplace }),
   useSearchParams: () => mockSearchParams,
 }));
 
@@ -51,11 +55,14 @@ describe('useUsageDashboardState account filter persistence', () => {
   let root: Root;
   let cleanup: () => void;
   let location: { origin: string; pathname: string; search: string };
+  let historyState: { marker: string };
   let rafCallbacks: FrameRequestCallback[];
 
   beforeEach(async () => {
-    mockReplace.mockReset();
+    mockReplaceState.mockReset();
+    mockRouterReplace.mockReset();
     mockSearchParams = new URLSearchParams();
+    historyState = { marker: 'next-router-state' };
     rafCallbacks = [];
 
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -67,14 +74,20 @@ describe('useUsageDashboardState account filter persistence', () => {
       pathname: '/organizations/org-1/usage-details',
       search: '',
     };
-    // Feed the URL written by `router.replace` back into the navigation mock so
-    // subsequent renders read the updated search params, as Next.js would.
-    mockReplace.mockImplementation((url: string) => {
-      const search = new URL(url).search;
+    // Feed the URL written by `history.replaceState` back into the navigation
+    // mock so subsequent renders read the updated search params, as a browser
+    // would on the next render.
+    mockReplaceState.mockImplementation((_data, _unused, url) => {
+      if (!url) return;
+      const search = new URL(String(url)).search;
       location.search = search;
       mockSearchParams = new URLSearchParams(search);
     });
     Object.defineProperty(window, 'location', { value: location, configurable: true });
+    Object.defineProperty(window, 'history', {
+      value: { state: historyState, replaceState: mockReplaceState },
+      configurable: true,
+    });
     const globals = {
       React,
       window,
@@ -131,7 +144,8 @@ describe('useUsageDashboardState account filter persistence', () => {
     const current = renderHook({ orgScope: 'org-1' });
 
     expect(current().state.accountFilter).toBe('bots');
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
   it('serializes non-default account filters and removes accounts for all', () => {
@@ -140,23 +154,26 @@ describe('useUsageDashboardState account filter persistence', () => {
     act(() => {
       current().setState({ accountFilter: 'people' });
     });
-    expect(new URL(mockReplace.mock.calls.at(-1)?.[0] ?? '').searchParams.get('accounts')).toBe(
-      'people'
-    );
+    expect(
+      new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? '')).searchParams.get('accounts')
+    ).toBe('people');
+    expect(mockReplaceState.mock.calls.at(-1)?.[0]).toBe(historyState);
+    expect(mockReplaceState.mock.calls.at(-1)?.[1]).toBe('');
 
     act(() => {
       current().setState({ accountFilter: 'bots' });
     });
-    expect(new URL(mockReplace.mock.calls.at(-1)?.[0] ?? '').searchParams.get('accounts')).toBe(
-      'bots'
-    );
+    expect(
+      new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? '')).searchParams.get('accounts')
+    ).toBe('bots');
 
     act(() => {
       current().setState({ accountFilter: 'all' });
     });
-    expect(new URL(mockReplace.mock.calls.at(-1)?.[0] ?? '').searchParams.has('accounts')).toBe(
-      false
-    );
+    expect(
+      new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? '')).searchParams.has('accounts')
+    ).toBe(false);
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
   it('opens an old provider grouping link by inference provider on popstate', () => {
@@ -201,7 +218,8 @@ describe('useUsageDashboardState account filter persistence', () => {
       window.dispatchEvent(new Event('popstate'));
     });
     expect(current().state).toMatchObject(defaults);
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
   it('restores the account filter on popstate and re-serializes later updates', () => {
@@ -216,7 +234,7 @@ describe('useUsageDashboardState account filter persistence', () => {
       window.dispatchEvent(new Event('popstate'));
     });
     expect(current().state.accountFilter).toBe('bots');
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
 
     location.search = '';
     mockSearchParams = new URLSearchParams();
@@ -224,16 +242,37 @@ describe('useUsageDashboardState account filter persistence', () => {
       window.dispatchEvent(new Event('popstate'));
     });
     expect(current().state.accountFilter).toBe('all');
-    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockReplaceState).not.toHaveBeenCalled();
 
     rafCallbacks.splice(0).forEach(callback => callback(0));
 
     act(() => {
       current().setState({ accountFilter: 'people' });
     });
-    expect(mockReplace).toHaveBeenCalledTimes(1);
-    expect(new URL(mockReplace.mock.calls[0]?.[0] ?? '').searchParams.get('accounts')).toBe(
-      'people'
-    );
+    expect(mockReplaceState).toHaveBeenCalledTimes(1);
+    expect(
+      new URL(String(mockReplaceState.mock.calls[0]?.[2] ?? '')).searchParams.get('accounts')
+    ).toBe('people');
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('keeps state updates working when history.replaceState throws', () => {
+    const current = renderHook({ orgScope: 'org-1' });
+    mockReplaceState.mockImplementationOnce(() => {
+      throw new Error('SecurityError');
+    });
+
+    act(() => {
+      current().setState({ accountFilter: 'people' });
+    });
+    expect(current().state.accountFilter).toBe('people');
+
+    act(() => {
+      current().setState({ accountFilter: 'bots' });
+    });
+    expect(current().state.accountFilter).toBe('bots');
+    expect(
+      new URL(String(mockReplaceState.mock.calls.at(-1)?.[2] ?? '')).searchParams.get('accounts')
+    ).toBe('bots');
   });
 });

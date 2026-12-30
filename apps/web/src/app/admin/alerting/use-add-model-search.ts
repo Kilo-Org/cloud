@@ -12,28 +12,51 @@ type AddModelSearchResult = {
   error: unknown;
 };
 
-export function useAddModelSearch(search: string): AddModelSearchResult {
-  const modelsQuery = useOpenRouterModels();
+type CatalogEntry = {
+  option: ModelOption;
+  nameLower: string;
+  idLower: string;
+};
 
-  const models = useMemo(() => {
+type Catalog = {
+  options: ModelOption[];
+  entries: CatalogEntry[];
+};
+
+const EMPTY_CATALOG: Catalog = { options: [], entries: [] };
+
+export function useAddModelSearch(search: string, enabled = true): AddModelSearchResult {
+  const modelsQuery = useOpenRouterModels(enabled);
+
+  const catalog = useMemo<Catalog>(() => {
     const list = modelsQuery.data?.data ?? [];
+    if (list.length === 0) return EMPTY_CATALOG;
+
     const seen = new Set<string>();
-    const mapped: ModelOption[] = [];
+    const options: ModelOption[] = [];
+    const entries: CatalogEntry[] = [];
     for (const model of list) {
       const id = normalizeModelId(model.id);
       if (seen.has(id)) continue;
       seen.add(id);
-      mapped.push({ openrouterId: id, name: modelNameWithRetirement(model) || id });
+      const name = modelNameWithRetirement(model) || id;
+      const option: ModelOption = { openrouterId: id, name };
+      options.push(option);
+      entries.push({ option, nameLower: name.toLowerCase(), idLower: id.toLowerCase() });
     }
+    return { options, entries };
+  }, [modelsQuery.data]);
 
-    if (!search.trim()) return mapped;
+  const models = useMemo(() => {
+    if (!search.trim()) return catalog.options;
     const normalizedSearch = search.toLowerCase();
-    return mapped.filter(model => {
-      const nameMatch = model.name.toLowerCase().includes(normalizedSearch);
-      const idMatch = model.openrouterId.toLowerCase().includes(normalizedSearch);
-      return nameMatch || idMatch;
-    });
-  }, [modelsQuery.data, search]);
+    return catalog.entries
+      .filter(
+        entry =>
+          entry.nameLower.includes(normalizedSearch) || entry.idLower.includes(normalizedSearch)
+      )
+      .map(entry => entry.option);
+  }, [catalog, search]);
 
   return { models, isLoading: modelsQuery.isLoading, error: modelsQuery.error };
 }

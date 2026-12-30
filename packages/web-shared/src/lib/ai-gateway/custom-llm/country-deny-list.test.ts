@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { CustomLlmDefinitionSchema } from '@kilocode/db/schema-types';
 import {

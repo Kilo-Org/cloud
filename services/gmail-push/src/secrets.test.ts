@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { makeOkBundle } from '@kilocode/secrets-client/testing';
 import {
   gmailPushBrokerProof,
   readGmailPushSecret,
@@ -10,22 +11,9 @@ import {
 } from './secrets';
 
 const NAMES: GmailPushSecretName[] = ['INTERNAL_API_SECRET'];
-const ETAG = '"0123456789abcdef"';
 
-function okBundle(secrets: Record<string, string>, missing: string[] = []) {
-  return {
-    status: 'ok' as const,
-    workload: 'cloudflare-gmail-push',
-    environment: 'production' as const,
-    etag: ETAG,
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
-  };
-}
+const okBundle = (secrets: Record<string, string>, missing: string[] = []) =>
+  makeOkBundle('cloudflare-gmail-push', secrets, missing);
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
 function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' })) {

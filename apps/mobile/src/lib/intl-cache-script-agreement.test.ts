@@ -43,14 +43,13 @@ const SCRIPT_PATTERNS: Readonly<Record<string, RegExp>> = {
   Ethiopic: /\p{Script=Ethiopic}/u,
 };
 
+const SCRIPT_PATTERN_ENTRIES = Object.entries(SCRIPT_PATTERNS);
+
 function scriptsIn(text: string): Set<string> {
   const found = new Set<string>();
-  for (const char of text) {
-    for (const [name, pattern] of Object.entries(SCRIPT_PATTERNS)) {
-      if (pattern.test(char)) {
-        found.add(name);
-        break;
-      }
+  for (const [name, pattern] of SCRIPT_PATTERN_ENTRIES) {
+    if (pattern.test(text)) {
+      found.add(name);
     }
   }
   return found;

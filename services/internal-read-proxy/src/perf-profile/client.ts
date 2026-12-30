@@ -15,7 +15,7 @@ import {
   type PerfProfileRepo,
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { CF_ACCOUNT_ID, type Env } from '../env';
 import {
   compactRouteOutput,
@@ -25,7 +25,7 @@ import {
   type RouteExecutor,
   type WaitUntil,
 } from '../routes';
-import { SENTRY_API_BASE, SENTRY_ORG } from '../sentry/client';
+import { SENTRY_API_BASE, SENTRY_ORG, SentryProjectLookupSchema } from '../sentry/client';
 import { projectText } from '../sentry/project';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -92,13 +92,7 @@ const SENTRY_SPAN_FIELDS = [
 ] as const;
 export const SENTRY_PROJECT_ID_CACHE_TTL_MS = 5 * 60_000;
 export const SENTRY_PROJECT_ID_CACHE_MAX_ENTRIES = 100;
-const SentryProjectLookupSchema = z.object({
-  id: z
-    .union([z.string(), z.number().int().nonnegative()])
-    .transform(String)
-    .refine(value => /^\d{1,20}$/.test(value)),
-  slug: z.string().min(1),
-});
+
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 const PROFILE_KINDS = ['cpu', 'heap'] as const;

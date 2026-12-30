@@ -190,6 +190,19 @@ describe('getPartDetailTitle', () => {
     expect(getPartDetailTitle(makeToolPart({ tool: 'glob' }))).toEqual(untranslated('glob'));
   });
 
+  it('shows the tool title once when the row subtitle repeats it', () => {
+    // Unknown tools that report their own id as the title repeat the same
+    // string in title and subtitle; the header must not read `id: id`.
+    getToolDisplay.mockReturnValue({
+      title: 'deploy_script',
+      subtitle: 'deploy_script',
+      translatable: false,
+    });
+    expect(getPartDetailTitle(makeToolPart({ tool: 'deploy_script' }))).toEqual(
+      untranslated('deploy_script')
+    );
+  });
+
   it('falls back to the tool title when the row subtitle is empty', () => {
     // A bash call whose `description` is '' projects an empty subtitle; the
     // header must show the tool title rather than a blank.

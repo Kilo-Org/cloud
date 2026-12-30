@@ -95,7 +95,9 @@ const mockUseQueries = jest.fn((options: MockQueriesOptions) => {
 });
 const mockMutationResult = { mutate: jest.fn(), isPending: false };
 const mockMutationOptions: Array<{ path: string[]; options: Record<string, unknown> }> = [];
-const mockQueryClient = { invalidateQueries: jest.fn(async () => undefined) };
+const mockQueryClient = {
+  invalidateQueries: jest.fn(async (_filters?: { queryKey?: unknown }) => undefined),
+};
 
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
@@ -686,7 +688,7 @@ describe('SecurityAgentProvider queries', () => {
 
     expect(getLatestQueryOptions('getRepositories')?.enabled).toBe(true);
     expect(getLatestQueryOptions('listActiveCommands')?.enabled).toBe(true);
-    expect(getLatestQueryOptions('listActiveCommands')?.refetchInterval).not.toBe(false);
+    expect(getLatestQueryOptions('listActiveCommands')?.refetchInterval).toBe(false);
     const queries = latestCommandQueries();
     expect(queries).toHaveLength(1);
     expect(queries[0].queryKey).toContain('getCommandStatuses');
@@ -868,6 +870,84 @@ describe('SecurityAgentProvider context stability', () => {
     expect(serializedQueryKey).toContain('existing-remediation-command');
     expect(serializedQueryKey).not.toContain('recovered-command');
     expect(query.refetchInterval).not.toBe(false);
+  });
+
+  it('invalidates the active command list once per settlement batch', async () => {
+    const firstCommandId = '11111111-1111-4111-8111-111111111111';
+    const secondCommandId = '22222222-2222-4222-8222-222222222222';
+    mockActiveCommands = [
+      command({ id: firstCommandId, status: 'running' }),
+      command({ id: secondCommandId, status: 'running' }),
+    ];
+    mockPolledCommands = [
+      command({ id: firstCommandId, status: 'succeeded' }),
+      command({ id: secondCommandId, status: 'failed' }),
+    ];
+
+    await mountProvider('org-1');
+
+    const activeListInvalidations = mockQueryClient.invalidateQueries.mock.calls.filter(([arg]) =>
+      JSON.stringify((arg as { queryKey?: unknown }).queryKey).includes('listActiveCommands')
+    );
+    expect(activeListInvalidations).toHaveLength(1);
+  });
+
+  it('does not invalidate active commands for local commands outside the recovered list', async () => {
+    mockPathname = '/organizations/org-1/security-agent/findings';
+    mockActiveCommands = [];
+    const rerender = await mountProvider('org-1');
+    mockQueryClient.invalidateQueries.mockClear();
+
+    const syncOptions = [...mockMutationOptions]
+      .reverse()
+      .find(
+        entry => entry.path.includes('organizations') && entry.path.includes('triggerSync')
+      )?.options;
+    expect(syncOptions).toBeDefined();
+    mockPolledCommands = [
+      command({ id: '33333333-3333-4333-8333-333333333333', status: 'succeeded' }),
+    ];
+
+    await act(async () => {
+      (syncOptions!.onSuccess as (data: unknown) => void)({
+        commandId: '33333333-3333-4333-8333-333333333333',
+      });
+    });
+    await rerender();
+
+    const activeListInvalidations = mockQueryClient.invalidateQueries.mock.calls.filter(([arg]) =>
+      JSON.stringify((arg as { queryKey?: unknown }).queryKey).includes('listActiveCommands')
+    );
+    expect(activeListInvalidations).toHaveLength(0);
+  });
+
+  it('does not invalidate active commands for settlements while scoped off', async () => {
+    mockPathname = '/organizations/org-1/security-agent/config';
+    mockConfigData = { hasConfig: true, isEnabled: false };
+    const rerender = await mountProvider('org-1');
+    mockQueryClient.invalidateQueries.mockClear();
+
+    const setEnabledOptions = [...mockMutationOptions]
+      .reverse()
+      .find(
+        entry => entry.path.includes('organizations') && entry.path.includes('setEnabled')
+      )?.options;
+    expect(setEnabledOptions).toBeDefined();
+    mockPolledCommands = [
+      command({ id: '44444444-4444-4444-8444-444444444444', status: 'succeeded' }),
+    ];
+
+    await act(async () => {
+      await (setEnabledOptions!.onSuccess as (data: unknown) => Promise<void>)({
+        initialSync: { commandId: '44444444-4444-4444-8444-444444444444' },
+      });
+    });
+    await rerender();
+
+    const activeListInvalidations = mockQueryClient.invalidateQueries.mock.calls.filter(([arg]) =>
+      JSON.stringify((arg as { queryKey?: unknown }).queryKey).includes('listActiveCommands')
+    );
+    expect(activeListInvalidations).toHaveLength(0);
   });
 
   it('retains settled command ids across route scoping until the active list drops them', async () => {

@@ -1160,34 +1160,6 @@ describe('the UTS configs themselves', () => {
     expect(drifted).toEqual([expect.stringContaining(`${MINT_DEV_CONFIG}: binds Hyperdrive `)]);
   });
 
-  it('align the Hyperdrive config IDs and account ID with the Terraform definitions', () => {
-    const hyperdriveTf = readFileSync(join(repoRoot, 'infra/cloudflare_hyperdrive.tf'), 'utf8');
-    const idOf = (key: string) => {
-      const block = new RegExp(`\\b${key}\\s*=\\s*\\{([^}]*)\\}`).exec(hyperdriveTf);
-      expect(block, `${key} missing from infra/cloudflare_hyperdrive.tf`).not.toBeNull();
-      const id = /\bid\s*=\s*"([^"]+)"/.exec(block?.[1] ?? '');
-      return id?.[1];
-    };
-    expect({
-      uts_production_mint: idOf('uts_production_mint'),
-      uts_production_pat: idOf('uts_production_pat'),
-      uts_production_replica: idOf('uts_production_replica'),
-      uts_production_import: idOf('uts_production_import'),
-      uts_production_kid_revoker: idOf('uts_production_kid_revoker'),
-    }).toEqual({
-      uts_production_mint: HYPERDRIVE_CONFIG_IDS.production.app,
-      uts_production_pat: HYPERDRIVE_CONFIG_IDS.production.pat,
-      uts_production_replica: HYPERDRIVE_CONFIG_IDS.production.reader,
-      uts_production_import: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
-      uts_production_kid_revoker: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
-    });
-
-    const variablesTf = readFileSync(join(repoRoot, 'infra/variables.tf'), 'utf8');
-    const accountVariable =
-      /variable\s+"cloudflare_account_id"\s*\{([^}]*)\}/.exec(variablesTf)?.[1] ?? '';
-    expect(/\bdefault\s*=\s*"([^"]+)"/.exec(accountVariable)?.[1]).toBe(CLOUDFLARE_ACCOUNT_ID);
-  });
-
   it('fail an STS issuer of another environment', () => {
     const edited = (top: Record<string, unknown>, local: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => {

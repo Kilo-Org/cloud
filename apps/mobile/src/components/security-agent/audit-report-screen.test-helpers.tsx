@@ -1,5 +1,4 @@
 // Test support for audit-report-screen.mounted.test.tsx,
-// audit-report-screen.report.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
 // report fixtures, and the render/query helpers. The vi.mock registrations in

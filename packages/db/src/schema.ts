@@ -604,6 +604,12 @@ export const credit_transactions = pgTable(
       .on(table.kilo_user_id, table.credit_category)
       .where(sql`${table.credit_category} IS NOT NULL`)
       .concurrently(),
+    index('IDX_credit_transactions_user_paid_positive_created_id')
+      .on(table.kilo_user_id, table.created_at.desc(), table.id.desc())
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
   ]
 );
 
@@ -807,6 +813,10 @@ export const kilocode_users = pgTable(
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_next_credit_expiration_at_id')
+      .on(table.next_credit_expiration_at, table.id)
+      .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_blocked_at').on(table.blocked_at),
     index('IDX_kilocode_users_blocked_by_kilo_user_id').on(table.blocked_by_kilo_user_id),
     index('IDX_kilocode_users_blocked_reason')
@@ -864,6 +874,12 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_active_non_admin_email_domain_email')
+      .on(table.email_domain, table.google_user_email)
+      .concurrently()
+      .where(
+        sql`${table.blocked_at} IS NULL AND (${table.blocked_reason} IS NULL OR ${table.blocked_reason} = '') AND ${table.is_admin} = false`
+      ),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)
@@ -3210,6 +3226,26 @@ export const auto_top_up_configs = pgTable(
 
 export type AutoTopUpConfig = typeof auto_top_up_configs.$inferSelect;
 
+/**
+ * Canonicalizes an email address inside PostgreSQL using only immutable built-in
+ * expressions, mirroring `normalizeEmail` for ASCII addresses: trims ASCII
+ * whitespace, lowercases, splits at the last `@`, strips a `+tag` only after a
+ * non-empty local prefix, removes dots from Gmail local parts without collapsing
+ * a dot-only local part, and maps `googlemail.com` to `gmail.com`.
+ *
+ * Each intermediate is referenced through a shallow expression tree: a deeply
+ * nested `sql` fragment set expands into a parse tree that exceeds PostgreSQL's
+ * 8 KiB catalog tuple limit for `pg_index.indexprs` on PostgreSQL 16.
+ */
+export function normalizedEmailSql(emailColumn: AnyPgColumn): SQL<string> {
+  const trimmed = sql`lower(btrim(${emailColumn}, chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))`;
+  const domain = sql`split_part(${trimmed}, '@', -1)`;
+  const local = sql`left(${trimmed}, length(${trimmed}) - length(${domain}) - 1)`;
+  const withoutTag = sql`(case when left(${local}, 1) = '+' then ${local} else split_part(${local}, '+', 1) end)`;
+  const gmailMailbox = sql`regexp_replace(${withoutTag}, '^(\\.+)$|\\.', '\\1', 'g')`;
+  return sql`(case when strpos(${trimmed}, '@') = 0 then ${trimmed} when ${domain} in ('gmail.com', 'googlemail.com') then ${gmailMailbox} || '@gmail.com' else ${withoutTag} || '@' || ${domain} end)`;
+}
+
 export const user_auth_provider = pgTable(
   'user_auth_provider',
   {
@@ -3230,6 +3266,10 @@ export const user_auth_provider = pgTable(
     index('IDX_user_auth_provider_hosted_domain').on(table.hosted_domain),
     index('IDX_user_auth_provider_lower_email')
       .on(sql`lower(${table.email})`)
+      .concurrently(),
+    index('IDX_user_auth_provider_email_lower_btrim_account')
+      .on(sql`lower(btrim(${table.provider_account_id}))`)
+      .where(sql`${table.provider} = 'email'`)
       .concurrently(),
   ]
 );
@@ -4557,6 +4597,10 @@ export const organizations = pgTable(
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
       .concurrently(),
+    index('IDX_organizations_next_credit_expiration_at_id')
+      .on(table.next_credit_expiration_at, table.id)
+      .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
+      .concurrently(),
     uniqueIndex('UQ_organizations_live_sales_demo_per_owner')
       .on(table.created_by_kilo_user_id)
       .where(
@@ -5351,6 +5395,16 @@ export const organization_mcp_connect_events = pgTable(
     index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
       .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
       .concurrently(),
+    index('IDX_org_mcp_connect_events_org_identity_dec_client_user_created')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id,
+        table.created_at
+      )
+      .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',
       sql`${table.decision} IN ('allowed', 'denied')`
@@ -5634,6 +5688,10 @@ export const organization_service_accounts = pgTable(
     index('IDX_organization_service_accounts_org_active')
       .on(table.organization_id)
       .where(sql`${table.deleted_at} IS NULL`),
+    index('IDX_organization_service_accounts_org_active_name_user')
+      .on(table.organization_id, table.name, table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'active' AND ${table.deleted_at} IS NULL`),
     check(
       'CHK_organization_service_accounts_status',
       sql`${table.status} IN ('active', 'suspended')`
@@ -7221,6 +7279,10 @@ export const magic_link_tokens = pgTable(
       .on(table.challenge_id)
       .concurrently()
       .where(sql`${table.challenge_id} IS NOT NULL`),
+    index('IDX_magic_link_tokens_unconsumed_normalized_email')
+      .on(normalizedEmailSql(table.email))
+      .where(sql`${table.consumed_at} IS NULL`)
+      .concurrently(),
     check('check_expires_at_future', sql`${table.expires_at} > ${table.created_at}`),
     // `purpose` decides what a token may authorize, so an unknown value must never
     // reach a consumer that matches on the known set. The column is plain text, so
@@ -8356,6 +8418,12 @@ export const cloud_agent_code_review_attempts = pgTable(
     index('idx_cloud_agent_code_review_attempts_status').on(table.status),
     index('idx_cloud_agent_code_review_attempts_retry_reason').on(table.retry_reason),
     index('idx_cloud_agent_code_review_attempts_created_at').on(table.created_at).concurrently(),
+    index('idx_cloud_agent_code_review_attempts_analytics_completed')
+      .on(table.completed_at, table.code_review_id, table.attempt_number, table.id)
+      .where(
+        sql`${table.status} = 'completed' AND ${table.analytics_enabled_at_dispatch} IS TRUE AND ${table.completed_at} IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'cloud_agent_code_review_attempts_attempt_number_check',
       sql`${table.attempt_number} >= 1`
@@ -8959,6 +9027,15 @@ export const cli_sessions_v2 = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports organization session lists ordered by `updated_at DESC`
+    // (`cliSessionsV2.list` with `organizationId` and `includeChildren: false`),
+    // which filter by owner and tenant over top-level sessions. The partial
+    // predicate keeps cross-tenant and child-session rows out of the B-tree.
+    // Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_top_level_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.parent_session_id} IS NULL`)
+      .concurrently(),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
     // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
@@ -15167,6 +15244,14 @@ export const external_side_effect_outbox = pgTable(
     index('IDX_external_side_effect_outbox_pending_claim')
       .on(table.operation, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
       .concurrently(),
   ]
 );

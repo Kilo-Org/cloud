@@ -100,6 +100,10 @@ export type IssueCodeInput = {
   nonce?: string | null;
   /** The RFC 9396 `authorization_details` the user approved, stored only for a third-party code. */
   authorizationDetails?: UtsAuthorizationDetails | null;
+  /**
+   * True only for a `kilo-mobile` browser code approved after Turnstile on the confirmation page.
+   */
+  mobileBrowserVerified?: boolean;
 };
 
 /**

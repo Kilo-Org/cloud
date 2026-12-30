@@ -11,6 +11,7 @@ import { BooleanBadge } from '@/components/ui/boolean-badge';
 import { useQuery } from '@tanstack/react-query';
 import type {
   AdminCreditTransactionsPage,
+  AdminCreditTransactionsSummary,
   AdminCreditTransaction,
   UserDetailProps,
 } from '@/types/admin';
@@ -31,11 +32,19 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
 
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null;
 
+  const [retainedSummary, setRetainedSummary] = useState<{
+    userId: string;
+    summary: AdminCreditTransactionsSummary;
+  } | null>(null);
+
   const { data, isLoading, error } = useQuery({
     queryKey: adminUserCreditTransactionsQueryKey(id, currentCursor),
     queryFn: async (): Promise<AdminCreditTransactionsPage> => {
       const params = new URLSearchParams({ kilo_user_id: id });
-      if (currentCursor) params.set('cursor', currentCursor);
+      if (currentCursor) {
+        params.set('cursor', currentCursor);
+        params.set('include_summary', 'false');
+      }
       const response = await adminFetch(
         `/admin/api/users/credit-transactions?${params.toString()}`
       );
@@ -46,8 +55,16 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
     },
   });
 
+  useEffect(() => {
+    if (currentCursor !== null || !data || pageState.userId !== id) return;
+    setRetainedSummary(data.summary ? { userId: id, summary: data.summary } : null);
+  }, [currentCursor, data, id, pageState.userId]);
+
   const creditTransactions: AdminCreditTransaction[] = data?.credit_transactions || [];
-  const summary = data?.summary;
+  const summary =
+    currentCursor === null
+      ? (data?.summary ?? null)
+      : (data?.summary ?? (retainedSummary?.userId === id ? retainedSummary.summary : null));
   const hasMore = data?.has_more ?? false;
   const nextCursor = data?.next_cursor ?? null;
 
@@ -94,10 +111,12 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
           <p className="text-sm text-red-600">Failed to load credit transactions</p>
         ) : creditTransactions.length > 0 ? (
           <div className="space-y-2">
-            <p className="text-muted-foreground text-sm">
-              Total transactions: {summary?.total_count ?? 0} (
-              {formatAmount(summary?.total_microdollars ?? 0)})
-            </p>
+            {summary && (
+              <p className="text-muted-foreground text-sm">
+                Total transactions: {summary.total_count} (
+                {formatAmount(summary.total_microdollars)})
+              </p>
+            )}
             <div className="bg-muted/50 rounded-md border">
               <div className="space-y-0">
                 {creditTransactions.map(transaction => (

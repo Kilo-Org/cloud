@@ -113,6 +113,51 @@ describe('skipIfRunning', () => {
   });
 });
 
+describe('sandboxAllocation', () => {
+  it('starts Automatic and seeds an existing trigger from its saved allocation', () => {
+    expect(createTriggerDraft(TIME_ZONE).sandboxAllocation).toBeNull();
+    expect(
+      triggerDraftFromDetail(detail({ sandboxAllocation: 'aws-ec2-8g' })).sandboxAllocation
+    ).toBe('aws-ec2-8g');
+    expect(triggerDraftFromDetail(detail()).sandboxAllocation).toBeNull();
+  });
+
+  it('omits Automatic from create and includes a chosen allocation', () => {
+    const automatic = webhookDraft();
+    expect(buildCreateInput(automatic, undefined)).not.toHaveProperty('sandboxAllocation');
+    const selected = webhookDraft({ sandboxAllocation: 'cloudflare-containers-standard-4' });
+    expect(buildCreateInput(selected, undefined)).toMatchObject({
+      sandboxAllocation: 'cloudflare-containers-standard-4',
+    });
+  });
+
+  it('omits an unchanged saved allocation and sends set or clear on edit', () => {
+    const saved = triggerDraftFromDetail(detail({ sandboxAllocation: 'aws-ec2-8g' }));
+    const context = {
+      triggerId: 'nightly-deps',
+      authConfigured: false,
+      initialSandboxAllocation: 'aws-ec2-8g' as const,
+    };
+    expect(buildUpdateInput(saved, context)).not.toHaveProperty('sandboxAllocation');
+    expect(
+      buildUpdateInput({ ...saved, sandboxAllocation: 'cloudflare-containers-standard-3' }, context)
+    ).toMatchObject({ sandboxAllocation: 'cloudflare-containers-standard-3' });
+    expect(buildUpdateInput({ ...saved, sandboxAllocation: null }, context)).toMatchObject({
+      sandboxAllocation: null,
+    });
+  });
+
+  it('keeps an unchanged saved legacy allocation omitted from the update payload', () => {
+    const saved = triggerDraftFromDetail(detail({ sandboxAllocation: 'isolated-standard' }));
+    const input = buildUpdateInput(saved, {
+      triggerId: 'nightly-deps',
+      authConfigured: false,
+      initialSandboxAllocation: 'isolated-standard',
+    });
+    expect(input).not.toHaveProperty('sandboxAllocation');
+  });
+});
+
 describe('readBodySchema', () => {
   it('treats an empty field as no schema', () => {
     expect(readBodySchema('   ')).toBeNull();

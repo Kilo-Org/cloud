@@ -20,6 +20,7 @@ import type {
   BrowserDownloadItem,
   BrowserDownloadsApi,
   BrowserRuntime,
+  BrowserRuntimeTimings,
   BrowserToolRunOutcome,
 } from './browser-runtime';
 import {
@@ -52,6 +53,7 @@ import type {
   DownloadHold,
   DownloadHoldNavigation,
   DownloadHoldReport,
+  DownloadHoldTimings,
   SettleWindow,
   TrackedDownload,
 } from './browser-download-hold';
@@ -68,6 +70,59 @@ import type {
 const TAB_ID = 7;
 const MAIN_ORIGIN = 'https://app.example.com';
 const FRAME_ORIGIN = 'https://pay.example.com';
+
+/**
+ * Real-timer tests cannot spend the production windows waiting; short ones keep every ordering.
+ * Fake-timer tests advance the production windows themselves, so they resolve to the defaults.
+ */
+const SHORT_RUNTIME_TIMINGS: BrowserRuntimeTimings = {
+  actionRendererSettleMs: 5,
+  announceGraceMs: 10,
+  announcePollMs: 2,
+  announcePolls: 10,
+  attributionWaitMs: 10,
+  bodySniffMs: 1000,
+  guardLingerMs: 30,
+  holdSettleMs: 100,
+  interceptIdleDisarmMs: 200,
+  interceptPollMs: 2,
+  interceptStartGraceMs: 3,
+  interceptWaitMs: 40,
+  itemWaitMs: 100,
+  keptDownloadPollMs: 2,
+  keptDownloadPolls: 4,
+  navigateDownloadPollMs: 1,
+  navigateDownloadPolls: 3,
+  observePollMs: 2,
+  observePolls: 5,
+  settlePollMs: 5,
+  settlePolls: 4,
+  startGraceMs: 3,
+};
+
+const SHORT_HOLD_TIMINGS: DownloadHoldTimings = {
+  announcementTtlMs: 100,
+  attributionWaitMs: 10,
+  holdPollMs: 2,
+  settleQuietMs: 10,
+  tripwireMs: 20,
+};
+
+/** A test's delayed download lands well inside the shortened hold window while its timer stays real. */
+const DELAYED_DOWNLOAD_MS = 10;
+
+const REAL_SET_TIMEOUT = globalThis.setTimeout;
+
+const whenRealTimers =
+  <Timings extends object>(overrides: Timings): (() => Timings | undefined) =>
+  () =>
+    globalThis.setTimeout === REAL_SET_TIMEOUT ? overrides : undefined;
+
+/** Polls faster than Vitest's 50 ms default so the test adds no wall time the runtime did not. */
+const fastWaitFor = <Result>(
+  callback: () => Result | Promise<Result>,
+  options: { readonly interval?: number; readonly timeout?: number } = {}
+): Promise<Result> => vi.waitFor(callback, { interval: 5, ...options });
 
 const agent = (sessionHandle = 'session-1'): BrowserCaller => ({
   controllerId: 'controller-1',
@@ -572,6 +627,7 @@ const createHarness = async (
     readonly share?: boolean;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
+    readonly useProductionTimings?: boolean;
     readonly wrapDebuggerApi?: (api: ChromeDebuggerApi) => ChromeDebuggerApi;
   } = {}
 ) => {
@@ -601,6 +657,9 @@ const createHarness = async (
     scriptingApi: undefined,
     ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: options.tabsApi ?? createTabsApi(),
+    ...(options.useProductionTimings === true
+      ? {}
+      : { timings: whenRealTimers(SHORT_RUNTIME_TIMINGS) }),
   });
 
   // D9: an agent reaches only its session's group, so session-1 owns the tab unless a case says otherwise.
@@ -1075,6 +1134,7 @@ describe('agent browser calls', () => {
       cancel: async itemId => downloads.api.cancel?.(itemId),
       onReport: () => {},
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
@@ -1142,6 +1202,7 @@ describe('agent browser calls', () => {
       cancel: async itemId => downloads.api.cancel?.(itemId),
       onReport: () => {},
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
@@ -4365,7 +4426,7 @@ describe('agent browser calls', () => {
       toolName: 'browser_click',
     });
     await runtime.noteTabCreated(8, TAB_ID);
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(cdp.sent().some(({ method, tabId }) => method === 'Fetch.enable' && tabId === 8)).toBe(
         true
       );
@@ -4380,7 +4441,7 @@ describe('agent browser calls', () => {
       responseStatusCode: 200,
     });
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(
         cdp
           .sent()
@@ -4425,12 +4486,12 @@ describe('agent browser calls', () => {
     });
 
     await runtime.noteTabCreated(8, TAB_ID);
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(fetchCommandsOf(cdp, 8)).toStrictEqual(['Fetch.enable']);
     });
 
     record.read();
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(fetchCommandsOf(cdp, 8)).toContain('Fetch.disable');
     });
   });
@@ -4478,7 +4539,7 @@ describe('agent browser calls', () => {
 
     readSessions();
     // The guard is on before the stored tabs are checked.
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(fetchCommandsOf(cdp, 8)).toStrictEqual(['Fetch.enable']);
     });
 
@@ -4915,7 +4976,7 @@ describe('agent browser calls', () => {
     // The call reports the download and answers; the file that lands is deleted after the call, not inside it.
     expect(outcome).toMatchObject({ afterAction: true, kind: 'needs_permission' });
 
-    await vi.waitFor(
+    await fastWaitFor(
       () => {
         expect(downloads.removed).toStrictEqual([48]);
       },
@@ -5053,7 +5114,7 @@ describe('agent browser calls', () => {
 
     downloads.emit({ id: 71, tabId: TAB_ID });
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([71]);
     });
   });
@@ -5210,7 +5271,7 @@ describe('agent browser calls', () => {
     downloads.emit({ id: 77, tabId: TAB_ID });
 
     // The listener it left behind deletes the file that lands, so nothing is kept unapproved.
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([77]);
     });
   });
@@ -5239,7 +5300,7 @@ describe('agent browser calls', () => {
       tabId: TAB_ID,
     });
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.removed).toStrictEqual([75]);
     });
   });
@@ -5280,7 +5341,7 @@ describe('agent browser calls', () => {
     // The tab tells the model rather than letting a deleted file vanish silently.
     downloads.emit({ id: 76, tabId: TAB_ID });
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([76]);
     });
 
@@ -5444,6 +5505,7 @@ describe('agent browser calls', () => {
       cancel: async itemId => downloads.api.cancel?.(itemId),
       onReport: () => {},
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
@@ -5523,6 +5585,7 @@ describe('agent browser calls', () => {
       cancel: async itemId => downloads.api.cancel?.(itemId),
       onReport: () => {},
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
@@ -5645,7 +5708,7 @@ describe('agent browser calls', () => {
     // The file lands after the approved step answered, so the next call is the one that reports it.
     hold.handle({ id: 92, referrer: dashboard, url }, () => {});
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(hold.tracked(92)?.kind).toBe('blocked');
     });
 
@@ -8800,7 +8863,7 @@ describe('agent browser calls', () => {
     // The dispatch refused the command and the call reported it; the guard still comes off, and the linger
     // (armed because the call started no download) releases its listener on its own.
     expect(outcome).toMatchObject({ kind: 'result', result: { ok: false } });
-    await vi.waitFor(
+    await fastWaitFor(
       () => {
         expect(downloads.live()).toBe(0);
       },
@@ -9559,7 +9622,7 @@ describe('agent browser calls', () => {
       title: 'Work',
     });
     await first.shareActiveTab({ controllerId: 'controller-1', sessionHandle: 'session-1' });
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(store.sessions?.[0]?.tabs).toStrictEqual([TAB_ID]);
     });
 
@@ -10623,6 +10686,7 @@ describe('the download hold on a real call', () => {
       cancel: async itemId => downloads.api.cancel?.(itemId),
       onReport: report => reports.push(report),
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
 
     return { hold, reports };
@@ -11140,7 +11204,7 @@ describe('the download hold on a real call', () => {
     });
 
     // The file belongs to this tab, so it is cancelled and reported as the agent's rather than saved as the user's.
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([61]);
     });
     expect(outcome.kind).toBe('needs_permission');
@@ -11309,7 +11373,7 @@ describe('the download hold on a real call', () => {
     );
 
     // The popup's file is reported against the step that opened it, not dropped as a foreign download.
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([81]);
       expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
         'browser_click'
@@ -11324,6 +11388,7 @@ describe('the download hold on a real call', () => {
       const base = createDownloadHold({
         cancel: async itemId => downloads.api.cancel?.(itemId),
         search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+        timings: whenRealTimers(SHORT_HOLD_TIMINGS),
       });
       const registrations: {
         readonly page: string;
@@ -11455,7 +11520,7 @@ describe('the download hold on a real call', () => {
       () => {}
     );
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([87]);
       expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
         'browser_click'
@@ -11539,7 +11604,7 @@ describe('the download hold on a real call', () => {
       () => {}
     );
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([90]);
       expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
         'browser_click'
@@ -11599,7 +11664,7 @@ describe('the download hold on a real call', () => {
       toolName: 'browser_click',
     });
     await runtime.noteTabCreated(popupId, TAB_ID);
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(registrations).toContainEqual({ page: popupPage, tabId: popupId });
     });
 
@@ -11612,7 +11677,7 @@ describe('the download hold on a real call', () => {
       () => {}
     );
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([89]);
     });
   });
@@ -11772,7 +11837,7 @@ describe('the download hold on a real call', () => {
     finishAttach.resolve();
     await created;
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(cdp.attachedTabs()).not.toContain(popupId);
     });
     expect(cdp.detachedTabs()).toContain(popupId);
@@ -11783,6 +11848,7 @@ describe('the download hold on a real call', () => {
     const base = createDownloadHold({
       cancel: async itemId => downloads.api.cancel?.(itemId),
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
     const registeredTabs: number[] = [];
     const hold: DownloadHold = {
@@ -11854,7 +11920,7 @@ describe('the download hold on a real call', () => {
     // A delayed no-referrer file on the popup is still claimed by the announcement forwarded for that tab.
     const url = `${MAIN_ORIGIN}/popup-report.txt`;
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(cdp.attachedTabs()).toContain(popupId);
     });
     cdp.emitOn(popupId, 'Browser.downloadWillBegin', {
@@ -11864,7 +11930,7 @@ describe('the download hold on a real call', () => {
     });
     hold.handle({ id: 82, url }, () => {});
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([82]);
     });
   });
@@ -11943,7 +12009,7 @@ describe('the download hold on a real call', () => {
     // Must keep that lookup rather than start a second one.
     expect(popupLookups).toBe(1);
     resolvePopupInfo({ id: popupId, title: 'Popup', url: popupPage });
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(cdp.attachedTabs()).toContain(popupId);
     });
 
@@ -11956,7 +12022,7 @@ describe('the download hold on a real call', () => {
       () => {}
     );
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([85]);
       expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
         'browser_click'
@@ -12021,7 +12087,7 @@ describe('the download hold on a real call', () => {
       () => {}
     );
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([86]);
       expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
         'browser_click'
@@ -12034,6 +12100,7 @@ describe('the download hold on a real call', () => {
     const base = createDownloadHold({
       cancel: async itemId => downloads.api.cancel?.(itemId),
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
     const registeredTabs: number[] = [];
     const hold: DownloadHold = {
@@ -12194,7 +12261,7 @@ describe('the download hold on a real call', () => {
     });
     hold.handle({ id: 83, url }, () => {});
 
-    await vi.waitFor(() => {
+    await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([83]);
     });
   });
@@ -12233,7 +12300,7 @@ describe('the download hold on a real call', () => {
           });
           setTimeout(() => {
             hold.handle({ id: 84, referrer: dashboard, url }, () => {});
-          }, 100);
+          }, DELAYED_DOWNLOAD_MS);
         }
 
         return {};
@@ -12318,7 +12385,7 @@ describe('the download hold on a real call', () => {
           if (repeat) {
             setTimeout(() => {
               hold.handle({ id: 86, referrer: dashboard, url }, () => {});
-            }, 100);
+            }, DELAYED_DOWNLOAD_MS);
           } else {
             hold.handle({ id: 85, referrer: dashboard, url }, () => {});
           }
@@ -12389,7 +12456,7 @@ describe('the download hold on a real call', () => {
           });
           setTimeout(() => {
             hold.handle({ id: 87, referrer: dashboard, url }, () => {});
-          }, 100);
+          }, DELAYED_DOWNLOAD_MS);
         }
 
         return { result: { value: 1 } };
@@ -12519,6 +12586,7 @@ describe('a download the dialog answer starts', () => {
       cancel: async itemId => downloads.api.cancel?.(itemId),
       onReport: report => reports.push(report),
       search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      timings: whenRealTimers(SHORT_HOLD_TIMINGS),
     });
 
     return { hold, reports };
@@ -12790,6 +12858,7 @@ describe('a download the dialog answer starts', () => {
     const { cdp, runtime } = await createHarness({
       downloadHold: hold,
       downloadsApi: downloads.api,
+      useProductionTimings: true,
     });
 
     cdp.setHandlers({ 'Page.handleJavaScriptDialog': () => ({}) });

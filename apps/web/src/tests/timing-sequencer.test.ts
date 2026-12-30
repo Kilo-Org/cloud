@@ -153,4 +153,49 @@ describe('timing-sequencer', () => {
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 0, shardCount: 6 })).toThrow();
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 7, shardCount: 6 })).toThrow();
   });
+
+  it('isolates DB-backed suites onto dedicated DB shards so pure shards contain zero DB suites', () => {
+    const dbEntries = Array.from({ length: 6 }, (_, i) => ({
+      path: `/repo/apps/web/src/integration/db-${i}.integration.test.ts`,
+    }));
+    const pureEntries = Array.from({ length: 30 }, (_, i) => ({
+      path: `/repo/apps/web/src/lib/pure-${i}.test.ts`,
+    }));
+    const all = [...dbEntries, ...pureEntries];
+
+    const seen = new Set<string>();
+    let dbShards = 0;
+    let pureOnlyShards = 0;
+    for (let shardIndex = 1; shardIndex <= 12; shardIndex++) {
+      const slice = sequencerModule.shardTests(all, { shardIndex, shardCount: 12 });
+      const hasDb = slice.some(t => t.path.includes('.integration.test.ts'));
+      const hasPure = slice.some(t => t.path.includes('/pure-'));
+      expect(hasDb && hasPure).toBe(false);
+      if (hasDb) dbShards++;
+      if (hasPure) pureOnlyShards++;
+      for (const entry of slice) {
+        expect(seen.has(entry.path)).toBe(false);
+        seen.add(entry.path);
+      }
+    }
+    expect(seen.size).toBe(all.length);
+    expect(dbShards).toBeGreaterThanOrEqual(1);
+    expect(pureOnlyShards).toBeGreaterThanOrEqual(1);
+  });
+
+  it('caps pureShardCount by pureTests.length so related-sharded runs avoid empty pure shards', () => {
+    const dbEntries = Array.from({ length: 10 }, (_, i) => ({
+      path: `/repo/apps/web/src/integration/db-${i}.integration.test.ts`,
+    }));
+    const pureEntries = [
+      { path: '/repo/apps/web/src/lib/pure-0.test.ts' },
+      { path: '/repo/apps/web/src/lib/pure-1.test.ts' },
+    ];
+    const all = [...dbEntries, ...pureEntries];
+    for (let shardIndex = 1; shardIndex <= 10; shardIndex++) {
+      expect(
+        sequencerModule.shardTests(all, { shardIndex, shardCount: 10 }).length
+      ).toBeGreaterThan(0);
+    }
+  });
 });

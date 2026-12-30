@@ -13,12 +13,50 @@ const ALLOWED_DATASETS = Object.fromEntries(
 );
 const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
 const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|QUALIFY|LIMIT|OFFSET)$/;
+// Keywords that start an expression after a completed value. Identifiers whose names match
+// these words are still allowed in expression-start position.
+const CLAUSE_EXPRESSION_KEYWORD = new Set([
+  'FROM',
+  'JOIN',
+  'WHERE',
+  'PREWHERE',
+  'HAVING',
+  'QUALIFY',
+  'LIMIT',
+  'OFFSET',
+  'BY',
+  'AND',
+  'OR',
+  'NOT',
+  'IN',
+  'BETWEEN',
+  'LIKE',
+  'ILIKE',
+  'IS',
+  'THEN',
+  'ELSE',
+  'WHEN',
+  'ON',
+  'USING',
+  'SETTINGS',
+  'WITH',
+]);
+const COMPOUND_OPERATOR_KEYWORD = new Set(['NOT', 'IN', 'BETWEEN', 'LIKE', 'ILIKE']);
 const WORD = /[A-Za-z_]\w*/y;
 const NUMBER =
   /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
 const IDENTIFIER_CHAR = /[A-Za-z_$]/;
 export const MAX_AE_TOP_LEVEL_OFFSET = 10_000;
-export const DEFAULT_AE_TIMESTAMP_PREDICATE = "timestamp >= NOW() - INTERVAL '7' DAY";
+export const AE_TIMESTAMP_COLUMN = 'timestamp';
+export const DEFAULT_AE_TIMESTAMP_BOUND = ">= NOW() - INTERVAL '7' DAY";
+
+export function aeTimestampPredicate(qualifierSql?: string): string {
+  const column =
+    qualifierSql === undefined ? AE_TIMESTAMP_COLUMN : `${qualifierSql}.${AE_TIMESTAMP_COLUMN}`;
+  return `${column} ${DEFAULT_AE_TIMESTAMP_BOUND}`;
+}
+
+export const DEFAULT_AE_TIMESTAMP_PREDICATE = aeTimestampPredicate();
 
 export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
@@ -26,7 +64,7 @@ export function isAllowedAeDataset(value: unknown): value is Dataset {
 
 export type Token =
   | { kind: 'word' | 'identifier' | 'punctuation'; text: string; start?: number; end?: number }
-  | { kind: 'literal'; numericText?: string; start?: number; end?: number };
+  | { kind: 'literal'; text?: string; numericText?: string; start?: number; end?: number };
 
 function quotedEnd(sql: string, start: number, quote: string): number | undefined {
   for (let i = start + 1; i < sql.length; i++) {
@@ -60,7 +98,12 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
       // A doubled quote stands for one, as in the column name the upstream returns.
       tokens.push(
         char === "'"
-          ? { kind: 'literal', start: i, end }
+          ? {
+              kind: 'literal',
+              text: sql.slice(i + 1, end - 1).replaceAll("''", "'"),
+              start: i,
+              end,
+            }
           : {
               kind: 'identifier',
               text: sql.slice(i + 1, end - 1).replaceAll(char + char, char),
@@ -134,6 +177,220 @@ function columnName(token: Token | undefined): string | undefined {
 }
 
 /**
+ * Mark each `[` that opens a subscript. A `[` can start an array literal only where an
+ * expression may begin; after any completed value, including keyword-shaped identifiers and
+ * value-ending keywords, it is a subscript.
+ */
+function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
+  const subscriptOpen = new Uint8Array(tokens.length);
+  const parenStack: Array<{ expectAfterClose: boolean }> = [];
+  let expectExpression = true;
+  let expectStatement = true;
+  let expectSelectList = false;
+  let expectBy = false;
+  let expectDistinctOn = false;
+  let openDistinctOnParen = false;
+  let pendingOperator = false;
+  let afterDot = false;
+  let afterAs = false;
+  let caseDepth = 0;
+
+  const clearExpressionPrefix = (): void => {
+    expectStatement = false;
+    expectSelectList = false;
+    expectBy = false;
+    expectDistinctOn = false;
+    openDistinctOnParen = false;
+    pendingOperator = false;
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const symbol = punctuation(token);
+    if (symbol === '[') {
+      subscriptOpen[i] = expectExpression ? 0 : 1;
+      expectExpression = true;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === ']' || symbol === ')') {
+      if (symbol === ')') {
+        const paren = parenStack.pop();
+        expectExpression = paren?.expectAfterClose ?? false;
+      } else {
+        expectExpression = false;
+      }
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === '(') {
+      // Only parentheses that do not follow a completed value can open a subquery. A call like
+      // `func(select['password'])` takes an identifier, not a SELECT keyword.
+      const canStartSubquery = expectExpression;
+      parenStack.push({ expectAfterClose: openDistinctOnParen });
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectStatement = canStartSubquery;
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === ',' || symbol === ';') {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectStatement = symbol === ';';
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === '.') {
+      expectExpression = false;
+      clearExpressionPrefix();
+      afterDot = true;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === '*') {
+      // A bare wildcard is a completed select-list value; otherwise `*` is a binary operator.
+      expectExpression = !(expectExpression || afterDot);
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol !== undefined) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (token.kind === 'literal' || token.kind === 'identifier') {
+      expectExpression = false;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    const word = token.text.toUpperCase();
+    if (afterDot || afterAs) {
+      expectExpression = false;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (caseDepth > 0) {
+      const previousIsCase = keyword(tokens[i - 1]) === 'CASE';
+      if (
+        (word === 'WHEN' && (!expectExpression || previousIsCase)) ||
+        ((word === 'THEN' || word === 'ELSE') && !expectExpression)
+      ) {
+        expectExpression = true;
+        clearExpressionPrefix();
+        continue;
+      }
+      if (word === 'END' && !expectExpression) {
+        caseDepth -= 1;
+        expectExpression = false;
+        clearExpressionPrefix();
+        continue;
+      }
+    }
+    if (word === 'EXISTS' && expectExpression && punctuation(tokens[i + 1]) === '(') {
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    if (word === 'SELECT' && expectStatement) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectSelectList = true;
+      continue;
+    }
+    if (expectSelectList && expectExpression && (word === 'DISTINCT' || word === 'ALL')) {
+      expectDistinctOn = word === 'DISTINCT';
+      expectExpression = true;
+      expectStatement = false;
+      expectSelectList = false;
+      expectBy = false;
+      openDistinctOnParen = false;
+      pendingOperator = false;
+      continue;
+    }
+    if (word === 'ON' && expectDistinctOn && expectExpression) {
+      expectExpression = true;
+      expectStatement = false;
+      expectSelectList = false;
+      expectBy = false;
+      expectDistinctOn = false;
+      openDistinctOnParen = true;
+      pendingOperator = false;
+      continue;
+    }
+    expectDistinctOn = false;
+    if (!expectExpression && (word === 'UNION' || word === 'INTERSECT' || word === 'EXCEPT')) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectStatement = true;
+      continue;
+    }
+    if (word === 'ALL' && expectStatement) continue;
+    if (!expectExpression && (word === 'GROUP' || word === 'ORDER')) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectBy = true;
+      continue;
+    }
+    if (word === 'BY' && expectBy) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    expectBy = false;
+    if (word === 'CASE' && expectExpression) {
+      caseDepth += 1;
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    if (word === 'AS' && !expectExpression) {
+      afterAs = true;
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    if (pendingOperator && COMPOUND_OPERATOR_KEYWORD.has(word)) {
+      pendingOperator = word === 'NOT';
+      expectExpression = true;
+      expectStatement = false;
+      expectSelectList = false;
+      expectBy = false;
+      openDistinctOnParen = false;
+      continue;
+    }
+    if (!expectExpression && CLAUSE_EXPRESSION_KEYWORD.has(word)) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      pendingOperator = word === 'NOT' || word === 'IS';
+      continue;
+    }
+    if (word === 'NOT') {
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    expectExpression = false;
+    clearExpressionPrefix();
+  }
+  return subscriptOpen;
+}
+
+/**
  * Every `expression AS name` at any depth, plus the implicit `expression name` form of a select
  * list. An alias that is not a plain name is `UNNAMED_COLUMN`. Table aliases are skipped.
  */
@@ -147,17 +404,64 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
   const levels: Level[] = [];
   const buffer: ExpressionToken[] = [];
   const converted: (ExpressionToken | undefined)[] = [];
+  const subscriptContext = new Uint8Array(tokens.length);
+  const bracketStack: boolean[] = [];
+  const subscriptOpen = subscriptBrackets(tokens);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === ']' && bracketStack.length > 0) bracketStack.pop();
+    subscriptContext[i] = bracketStack[bracketStack.length - 1] === true ? 1 : 0;
+    if (symbol === '[') bracketStack.push(subscriptOpen[i] === 1);
+  }
   const unnamedToken: ExpressionToken = { kind: 'name', text: UNNAMED_COLUMN };
   let level: Level = { clause: 'other', itemStart: 0, bufferStart: 0 };
   let skipIndex = -1;
+  const startsSelectClause = (index: number): boolean => {
+    if (index === 0) return true;
+    const previous = punctuation(tokens[index - 1]);
+    if (previous === '(' || previous === ';') return true;
+    const previousWord = keyword(tokens[index - 1]);
+    if (previousWord === 'UNION' || previousWord === 'INTERSECT' || previousWord === 'EXCEPT') {
+      return true;
+    }
+    if (previousWord !== 'ALL' && previousWord !== 'DISTINCT') return false;
+    const setOperator = keyword(tokens[index - 2]);
+    return setOperator === 'UNION' || setOperator === 'INTERSECT' || setOperator === 'EXCEPT';
+  };
   const tokenExpression = (index: number): ExpressionToken => {
     const cached = converted[index];
     if (cached !== undefined) return cached;
     const token = tokens[index];
-    const mapped: ExpressionToken =
-      token.kind === 'literal'
-        ? { kind: 'other', text: '' }
-        : { kind: token.kind === 'punctuation' ? 'other' : 'name', text: token.text };
+    // SQL brackets are subscripts, not runtime field-name lookups, so they must not opt into
+    // the dynamic-field fallback shared with APL expressions.
+    let mapped: ExpressionToken;
+    if (token.kind === 'literal') {
+      if (token.numericText !== undefined) {
+        mapped = { kind: 'other', text: token.numericText, dynamic: false };
+      } else {
+        const inSubscript = subscriptContext[index] === 1;
+        const firstColumnIfExistsArg =
+          punctuation(tokens[index - 1]) === '(' &&
+          keyword(tokens[index - 2]) === 'COLUMN_IFEXISTS';
+        mapped =
+          inSubscript || firstColumnIfExistsArg
+            ? { kind: 'name', text: token.text ?? '', literal: true, dynamic: false }
+            : { kind: 'other', text: '', dynamic: false };
+      }
+    } else if (token.kind === 'punctuation') {
+      mapped = {
+        kind: 'other',
+        text: token.text,
+        dynamic: false,
+        ...(token.text === '[' && subscriptOpen[index] !== 1 ? { array: true } : {}),
+      };
+    } else {
+      mapped = {
+        kind: 'name',
+        text: token.text,
+        dynamic: false,
+      };
+    }
     converted[index] = mapped;
     return mapped;
   };
@@ -208,7 +512,7 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
       buffer.push(alias === undefined ? unnamedToken : tokenExpression(i + 1));
       level.itemStart = i + 1;
       skipIndex = alias === undefined ? -1 : i + 1;
-    } else if (word === 'SELECT') {
+    } else if (word === 'SELECT' && startsSelectClause(i)) {
       appendToken(i);
       level.clause = 'select';
       level.itemStart = i + 1;
@@ -431,13 +735,13 @@ function parseTimestampRef(
   }
   let qualifier: string | undefined;
   let next = i;
-  if (i < end && columnName(tokens[i])?.toLowerCase() === 'timestamp') {
+  if (i < end && columnName(tokens[i])?.toLowerCase() === AE_TIMESTAMP_COLUMN) {
     next = i + 1;
   } else if (
     i + 2 < end &&
     punctuation(tokens[i + 1]) === '.' &&
     columnName(tokens[i]) !== undefined &&
-    columnName(tokens[i + 2])?.toLowerCase() === 'timestamp'
+    columnName(tokens[i + 2])?.toLowerCase() === AE_TIMESTAMP_COLUMN
   ) {
     qualifier = columnName(tokens[i]);
     next = i + 3;
@@ -462,7 +766,7 @@ function timestampDerivedNames(columns: readonly DerivedColumn[]): ReadonlySet<s
     for (const token of column.expression) {
       if (token.kind !== 'name') continue;
       const name = token.text.toLowerCase();
-      if (name === 'timestamp') {
+      if (name === AE_TIMESTAMP_COLUMN) {
         readsTimestamp = true;
         continue;
       }
@@ -505,7 +809,8 @@ function containsTimestampRef(
 ): boolean {
   for (let i = start; i < end; i += 1) {
     const name = columnName(tokens[i])?.toLowerCase();
-    if (name === 'timestamp' || (name !== undefined && timestampAliases.has(name))) return true;
+    if (name === AE_TIMESTAMP_COLUMN || (name !== undefined && timestampAliases.has(name)))
+      return true;
   }
   return false;
 }
@@ -910,11 +1215,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
     );
     if (missingRelations.length === 0) continue;
     const predicate = missingRelations
-      .map(relation =>
-        multiTable
-          ? `${relation.qualifierSql}.timestamp >= NOW() - INTERVAL '7' DAY`
-          : DEFAULT_AE_TIMESTAMP_PREDICATE
-      )
+      .map(relation => aeTimestampPredicate(multiTable ? relation.qualifierSql : undefined))
       .join(' AND ');
 
     if (scope.where !== undefined) {

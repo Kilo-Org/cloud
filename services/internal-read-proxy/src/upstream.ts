@@ -35,32 +35,6 @@ function escapeRegExpLiteral(literal: string): string {
 export type { InternalReadProxySecretName };
 
 /**
- * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
- * value (no binding, ungranted, unpublished, or empty): the route answers `not_configured`.
- * Transport and policy failures throw, so the caller answers `unavailable` instead.
- */
-async function readProxySecret(
-  env: Env,
-  name: InternalReadProxySecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string | null> {
-  if (env.STS === undefined) return null;
-  try {
-    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-    const value = await secrets.get(name, ctx);
-    return value === '' ? null : value;
-  } catch (error) {
-    if (
-      error instanceof SecretUnavailableError &&
-      (error.reason === 'missing' || error.reason === 'not_granted')
-    ) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-/**
  * Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned.
  * `invalid` names keys that ARE present but malformed: callers must fail closed
  * (`unavailable`), never treat them as simply unprovisioned.
@@ -193,17 +167,9 @@ export async function readRequiredProxySecret(
   env: Env,
   name: InternalReadProxySecretName,
   ctx?: SecretsExecutionContext
-): Promise<{ ok: true; value: string } | { ok: false; refusal: InternalReadProxyServiceError }> {
-  let value: string | null;
-  try {
-    value = await readProxySecret(env, name, ctx);
-  } catch (error) {
-    logSecretBundleReadFailed([name], error);
-    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
-  }
-  return value === null
-    ? { ok: false, refusal: { status: 'not_configured' } }
-    : { ok: true, value };
+): Promise<RequiredProxySecretResult> {
+  const result = (await readRequiredProxySecrets(env, [name], ctx))[0];
+  return result ?? { ok: false, refusal: { status: 'not_configured' } };
 }
 
 export type RequiredProxySecretResult =
@@ -436,16 +402,31 @@ export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
 }
 
+// Hard-secret terms shared by key detection, metric-suffix exemption, and mode-suffix exemption.
+// Base terms match separator-optional compounds (`apikey_total`, `sessionid_count`); bounded
+// terms require a separator/acronym boundary. Metric/mode exemptions also recognize bare
+// `connection`/`database` compounds after key detection has already found a secret term.
+const HARD_SECRET_BASE_SOURCE =
+  'secret|password|passwd|passphrase|credential|cookie|jwt|dsn|connection[_.-]?string|database[_.-]?url|session[_.-]?id|(?:api|access|private|session|encryption|master|service|signing|hmac)[_.-]?key|auth[_.-]?header';
+const HARD_SECRET_METRIC_MODE_BASE_SOURCE = `${HARD_SECRET_BASE_SOURCE}|connection|database`;
+const HARD_SECRET_BOUNDED_SOURCE = 'auth|key|bearer|pat';
+const HARD_SECRET_SOURCE = `(?:${HARD_SECRET_METRIC_MODE_BASE_SOURCE}|authorization|(?:^|[_.-])(?:${HARD_SECRET_BOUNDED_SOURCE})(?:$|[_.-]))`;
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
-const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_.-]?key|access[_.-]?key|private[_.-]?key|(?:session|encryption|master|service|signing|hmac)[_.-]?key|client[_.-]?secret|authorization|auth[_.-]?header|cookie|set[_.-]?cookie|credential|jwt|session[_.-]?id|connection[_.-]?string|database[_.-]?url|dsn|(?:^|[_.-])(?:bearer|pat)(?:$|[_.-]))/i;
+const SENSITIVE_FIELD_KEY_RE = new RegExp(
+  `(?:token|${HARD_SECRET_BASE_SOURCE}|authorization|(?:^|[_.-])(?:bearer|pat)(?:$|[_.-]))`,
+  'i'
+);
 const SESSION_FIELD_KEY_RE = /(?:^|[_.-])session(?:$|[_.-])/i;
-// Hard-secret segments that keep a count/total metric redacted. Mirrors the credential-bearing
-// alternatives of `SENSITIVE_FIELD_KEY_RE` (excluding generic `token`), including
-// separator-optional compounds (`apikey_total`, `authheader_count`, `sessionid_count`) and
-// bounded `key`/`auth`/`bearer`/`pat`.
-const HARD_SECRET_METRIC_SEGMENT_RE =
-  /(?:secret|password|passwd|passphrase|credential|authorization|cookie|jwt|dsn|connection|database|session[_.-]?id|(?:api|access|private|session|encryption|master|service|signing|hmac)[_.-]?key|auth[_.-]?header|(?:^|[_.-])(?:auth|key|bearer|pat)(?:$|[_.-]))/;
+// Hard-secret segments that keep a count/total metric redacted.
+const HARD_SECRET_METRIC_SEGMENT_RE = new RegExp(HARD_SECRET_SOURCE);
+// Mode suffixes are settings, not credentials, unless a hard-secret segment is present. Like
+// `authorization_mode` and `token_mode`, these stay visible.
+const HARD_SECRET_MODE_SEGMENT_RE = new RegExp(
+  `(?:${HARD_SECRET_METRIC_MODE_BASE_SOURCE}|(?:^|[_.-])(?:${HARD_SECRET_BOUNDED_SOURCE})(?:$|[_.-]))`
+);
+// LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials.
+const USAGE_MEASURE_RE =
+  /^(?:usage[_.]?)?(?:(?:total_?)?(?:(?:input|output|prompt|completion|total|cached?|reasoning|(?:cache_?(?:read|write|hit|creation)|(?:un)?cached)(?:_?(?:input|output))?)|usage)[_-]?tokens)$/i;
 // Preserves camelCase/PascalCase session fields (`userSession`, `appSession`, `sessionValue`)
 // while leaving unrelated plain text like `xsession` untouched.
 const CAMEL_CASE_SESSION_FIELD_KEY_RE = /(?:[a-z]Session|session[A-Z]|^Session[A-Z])/;
@@ -472,13 +453,8 @@ export function isSensitiveFieldKey(key: string, options?: { includeSession?: bo
     !HARD_SECRET_METRIC_SEGMENT_RE.test(segmented)
   )
     return false;
-  if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
-    return false;
-  if (
-    /(?:^|[_-])mode$/.test(lower) &&
-    !/(?:secret|password|passwd|credential|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(lower)
-  )
-    return false;
+  if (USAGE_MEASURE_RE.test(key)) return false;
+  if (/(?:^|[_-])mode$/.test(lower) && !HARD_SECRET_MODE_SEGMENT_RE.test(segmented)) return false;
   return true;
 }
 
@@ -1214,6 +1190,10 @@ function redactKeyValueEquals(text: string): string {
     const valueStart = match.index + match[0].length;
 
     if (valueStart < text.length && isClosingDelimiterQuote(text, parity, keyStart, valueStart)) {
+      KEY_VALUE_EQUALS_RE.lastIndex = valueStart;
+      continue;
+    }
+    if (isStandaloneTokenAt(text, STANDALONE_PLACEHOLDER_RE, valueStart)) {
       KEY_VALUE_EQUALS_RE.lastIndex = valueStart;
       continue;
     }

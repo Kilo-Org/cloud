@@ -37,6 +37,12 @@ import {
   buildAppReturnOutcomeView,
   buildInstallStateRecoveryHref,
 } from './github-app-outcome';
+import {
+  createReturnRefreshGate,
+  isModelCatalogEnabled,
+  isPendingInstallationCheckEnabled,
+  type ReturnRefreshGate,
+} from './github-integration-query-gating';
 
 type GitHubIntegrationDetailsProps = {
   organizationId?: string;
@@ -300,16 +306,11 @@ function GitHubIntegrationDetailsContent({
   const isMismatchLanding = error === 'install_state_user_mismatch' && !fromApp;
   const isFromAppOutcomeLanding = Boolean(fromApp && hasAppOutcome);
 
-  // Fetch models for the model selector only when the installed management card renders.
+  // Fetch models for the model selector only when the installed management card renders,
+  // or speculatively while the installation query is still unresolved on initial load.
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
-    Boolean(
-      !isMismatchLanding &&
-      !isFromAppOutcomeLanding &&
-      isInstalled &&
-      installation &&
-      !isPendingApproval
-    )
+    isModelCatalogEnabled(installationData, isMismatchLanding, isFromAppOutcomeLanding)
   );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
@@ -327,6 +328,10 @@ function GitHubIntegrationDetailsContent({
   const displayedModel = installationData?.installation?.modelSlug ?? '';
   const installationDetectedRef = useRef(false);
   const launchedInstallStates = useRef(new Set<string>());
+  const returnRefreshGateRef = useRef<ReturnRefreshGate | null>(null);
+  if (returnRefreshGateRef.current === null) {
+    returnRefreshGateRef.current = createReturnRefreshGate();
+  }
 
   const { data: onboardingAppType } = useQuery({
     ...trpc.githubApps.getAppType.queryOptions(input),
@@ -344,12 +349,10 @@ function GitHubIntegrationDetailsContent({
   // Check if user has pending installation in another org.
   const { data: pendingCheck } = useQuery({
     ...trpc.githubApps.checkUserPendingInstallation.queryOptions(input),
-    enabled: Boolean(
-      installationData &&
-      !isMismatchLanding &&
-      !isFromAppOutcomeLanding &&
-      !isPendingApproval &&
-      !(isInstalled && installation)
+    enabled: isPendingInstallationCheckEnabled(
+      installationData,
+      isMismatchLanding,
+      isFromAppOutcomeLanding
     ),
   });
 
@@ -408,9 +411,13 @@ function GitHubIntegrationDetailsContent({
     if (!appReturnPath) return;
 
     const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') {
-        void refetch();
-      }
+      if (document.visibilityState !== 'visible') return;
+      const gate = returnRefreshGateRef.current;
+      if (!gate || !gate.tryBegin(Date.now())) return;
+      void Promise.resolve(refetch()).then(
+        () => gate.finish(),
+        () => gate.finish()
+      );
     };
 
     window.addEventListener('focus', refreshOnReturn);

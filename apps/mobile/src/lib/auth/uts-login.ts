@@ -54,7 +54,7 @@ export type MobileBrowserSignInHint =
  * - Supported iOS (`AppIntegrity.isSupported === true`) and unattested local loopback issuers
  *   keep the standard `attested` flow and never fall back after an App Attest failure.
  */
-export function mobileBrowserExchangeMode(unattestedLoopback: boolean): MobileCodeExchangeMode {
+function mobileBrowserExchangeMode(unattestedLoopback: boolean): MobileCodeExchangeMode {
   if (unattestedLoopback) {
     return { kind: 'attested' };
   }

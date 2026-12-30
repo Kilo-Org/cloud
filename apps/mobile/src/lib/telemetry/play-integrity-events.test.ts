@@ -210,8 +210,13 @@ describe('isPlayIntegrityUnavailableError', () => {
     ).toBe(true);
     expect(
       isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_CANNOT_BIND_SERVICE'))
-    ).toBe(true);
-
+    ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_PLAY_SERVICES_OUTDATED'))
+    ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_PLAY_STORE_OUTDATED'))
+    ).toBe(false);
     expect(isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_NETWORK_ERROR'))).toBe(
       false
     );
@@ -221,6 +226,12 @@ describe('isPlayIntegrityUnavailableError', () => {
     expect(
       isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_TOO_MANY_REQUESTS'))
     ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_CLIENT_TRANSIENT_ERROR'))
+    ).toBe(false);
+    expect(isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_CANCELLED'))).toBe(
+      false
+    );
     expect(isPlayIntegrityUnavailableError(new Error('unknown'))).toBe(false);
   });
 });

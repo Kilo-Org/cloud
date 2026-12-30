@@ -136,6 +136,57 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
 });
 
+it('skips the snapshot fetch while refreshAt is in the future and the cache is renderable', () => {
+  const captureBody = swiftBlock(
+    refreshSnapshotBody,
+    'let captured = locked { defaults -> ([String: Any], String)? in'
+  );
+
+  // The gate lives in the locked capture, after the fixture guard and the
+  // retired-staging detach, and exits before the config reaches the fetch path.
+  const fixtureIndex = refreshSnapshotBody.indexOf('!defaults.bool(forKey: "homeWidgetFixture")');
+  const retiredIndex = refreshSnapshotBody.indexOf('HomeWidgetUts.isRetiredStagingKey(key)');
+  const gateIndex = refreshSnapshotBody.indexOf(
+    'let refreshAt = defaults.double(forKey: "homeWidgetRefreshAt")'
+  );
+  const captureReturnIndex = refreshSnapshotBody.indexOf('return (config, generation)');
+  expect(fixtureIndex).toBeGreaterThanOrEqual(0);
+  expect(retiredIndex).toBeGreaterThan(fixtureIndex);
+  expect(gateIndex).toBeGreaterThan(retiredIndex);
+  expect(captureReturnIndex).toBeGreaterThan(gateIndex);
+
+  // Skip only when refreshAt (stored in milliseconds) is strictly in the future
+  // in the same units as HomeWidgetUts.now (seconds) AND a cached snapshot AND
+  // non-empty stored timeline entries are present. Absent, equal, or past
+  // refreshAt falls through to the normal fetch path.
+  expect(captureBody).toContain('if refreshAt / 1000 > HomeWidgetUts.now,');
+  expect(captureBody).not.toContain('if refreshAt >= HomeWidgetUts.now,');
+  expect(captureBody).not.toContain('if refreshAt / 1000 >= HomeWidgetUts.now,');
+  expect(refreshSnapshotBody).toContain('let refreshAt = payload["refreshAt"] as? Double');
+  expect(refreshSnapshotBody).toContain('defaults.set(refreshAt, forKey: "homeWidgetRefreshAt")');
+  // Stored refreshAt is in milliseconds; timelinePolicy converts it to seconds.
+  expect(STORE_SOURCE).toContain('next / 1000 > timestamp');
+  expect(captureBody).toContain(
+    'readJSON(defaults, "homeWidgetData")?["snapshot"] as? [String: Any] != nil'
+  );
+  expect(captureBody).toContain(
+    'let stored = defaults.array(forKey: timelineKey) as? [[String: Any]]'
+  );
+  expect(captureBody).toContain('!stored.isEmpty');
+  expect(captureBody).toContain('return nil');
+
+  // The gate runs before token lookup and the network fetch.
+  expect(refreshSnapshotBody.indexOf('guard let (config, generation) = captured')).toBeGreaterThan(
+    refreshSnapshotBody.indexOf('let captured = locked')
+  );
+  expect(refreshSnapshotBody.indexOf('try await widgetToken(config, generation)')).toBeGreaterThan(
+    gateIndex
+  );
+  expect(refreshSnapshotBody.indexOf('try await session.data(for: request)')).toBeGreaterThan(
+    gateIndex
+  );
+});
+
 it('evaluates the timeline policy from one lock and one keychain read', () => {
   const policyBody = swiftBlock(STORE_SOURCE, 'static func timelinePolicy(');
   const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');

@@ -592,6 +592,15 @@ enum HomeWidgetRefreshStore {
         retiredStagingKey = key
         return nil
       }
+      // Skip the fetch while the server-directed freshness window is open and
+      // the cached snapshot and stored timeline entries can still be served.
+      let refreshAt = defaults.double(forKey: "homeWidgetRefreshAt")
+      if refreshAt / 1000 > HomeWidgetUts.now,
+         readJSON(defaults, "homeWidgetData")?["snapshot"] as? [String: Any] != nil,
+         let stored = defaults.array(forKey: timelineKey) as? [[String: Any]],
+         !stored.isEmpty {
+        return nil
+      }
       return (config, generation)
     } ?? nil
     if let retiredStagingKey {

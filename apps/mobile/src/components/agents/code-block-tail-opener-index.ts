@@ -7,7 +7,6 @@ export type OpenerPositions = {
 
 type SettledOpener = {
   readonly offset: number;
-  uses: number;
 };
 
 /**
@@ -110,7 +109,7 @@ export function createTailOpenerIndex(text: string): TailOpenerIndex {
   return index;
 }
 
-export type OpenerMatch = {
+type OpenerMatch = {
   readonly offset: number;
   readonly unmatched: boolean;
 };
@@ -119,7 +118,7 @@ export const MAX_OPENER_LOOKBACK = 256;
 export const SQUARE = { openChar: '[', closeChar: ']' };
 export const PAREN = { openChar: '(', closeChar: ')' };
 
-export function isEscaped(text: string, index: number): boolean {
+function isEscaped(text: string, index: number): boolean {
   let backslashes = 0;
   for (let position = index - 1; position >= 0 && text[position] === '\\'; position -= 1) {
     backslashes += 1;

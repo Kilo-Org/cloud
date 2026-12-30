@@ -20,7 +20,7 @@ import {
 export { createTailOpenerIndex };
 export type { TailOpenerIndex };
 
-export type CloserOpenerSearch = {
+type CloserOpenerSearch = {
   readonly earliest: number;
   readonly openers: TailOpenerIndex;
 };
@@ -44,6 +44,14 @@ function firstOpenerBefore(search: OpenSearch, opener: string): number {
     return -1;
   }
   return positions.first;
+}
+
+function latestOpenerBefore(search: OpenSearch, opener: string): number {
+  const positions = search.openers.get(opener);
+  if (positions === undefined || positions.lastPos >= search.previousLength) {
+    return -1;
+  }
+  return positions.lastPos;
 }
 
 function fallbackOpenerBefore(search: CloserSearch): number {
@@ -74,21 +82,14 @@ function resolveFarOpener(search: OpenSearch, opener: string, offset: number): n
   if (offset >= minIndex) {
     return offset;
   }
-  const positions = search.openers.get(opener);
-  if (positions === undefined) {
+  if (search.openers.get(opener) === undefined) {
     return offset;
   }
   const settled = search.settled.get(opener);
-  if (settled?.offset !== offset) {
-    const runLength =
-      offset === positions.lastRunStart ? positions.lastPos - positions.lastRunStart + 1 : 1;
-    search.settled.set(opener, { offset, uses: Math.max(1, runLength) - 1 });
-    return offset;
-  }
-  if (settled.uses <= 0) {
+  if (settled?.offset === offset) {
     return -1;
   }
-  settled.uses -= 1;
+  search.settled.set(opener, { offset });
   return offset;
 }
 
@@ -112,7 +113,7 @@ function findSquareOpenerOffset(search: CloserSearch): number {
     if (search.char !== ')') {
       return -1;
     }
-    return resolveFarOpener(search, '[', firstOpenerBefore(search, '['));
+    return resolveFarOpener(search, '[', latestOpenerBefore(search, '['));
   }
   if (!square.unmatched) {
     const first = firstOpenerBefore(search, '[');

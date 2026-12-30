@@ -400,6 +400,66 @@ describe('chunkCodeLines streamed fence extension', () => {
     }
   });
 
+  it('re-arms far link fallback after a later markdown opener arrives', () => {
+    const label = 'a'.repeat(300);
+    const source = `[${label}](/x) [${label}](/y)`;
+
+    for (let length = 1; length <= source.length; length += 1) {
+      const text = source.slice(0, length);
+      const page = chunkCodeLines(text, 'markdown', Number.POSITIVE_INFINITY);
+      expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'markdown')));
+    }
+  });
+
+  it('bounds far link fallback for repeated long-label links', () => {
+    const label = 'a'.repeat(300);
+    let text = '';
+    let longestCloseFragment = 0;
+    for (let index = 0; index < 4; index += 1) {
+      for (const part of [`[${label}`, `](/x${index})`]) {
+        text += part;
+        highlightCalls.lines = [];
+        const page = chunkCodeLines(text, 'markdown', CODE_FIRST_PAINT_CHUNKS);
+        if (part.startsWith('](')) {
+          for (const line of highlightCalls.lines) {
+            longestCloseFragment = Math.max(longestCloseFragment, line.length);
+          }
+          expect(page.chunks).toEqual(
+            chunkTokenLines(tokenizeCodeLines(text, 'markdown')).slice(0, CODE_FIRST_PAINT_CHUNKS)
+          );
+        }
+      }
+    }
+    // Each link resolves its own opener token instead of the first opener in
+    // the line, so closing link after link re-highlights a bounded tail
+    // rather than the growing whole line.
+    expect(longestCloseFragment).toBeLessThan(700);
+  });
+
+  it('bounds repeated far fallbacks for a run of openers', () => {
+    // A far-back run of N openers must not grant N far resolutions: each
+    // appended closer would otherwise re-highlight the whole line from that
+    // run, making total work quadratic in the line length.
+    const spans = Array.from({ length: 100 }, (_, index) => `\`v${index}\``).join(' ');
+    let text = `${'('.repeat(1000)} ${spans}`;
+    chunkCodeLines(text, 'markdown', CODE_FIRST_PAINT_CHUNKS);
+    let totalHighlightedCharacters = 0;
+    let longestHighlightedFragment = 0;
+    for (let index = 0; index < 80; index += 1) {
+      text += ')';
+      highlightCalls.lines = [];
+      chunkCodeLines(text, 'markdown', CODE_FIRST_PAINT_CHUNKS);
+      for (const line of highlightCalls.lines) {
+        totalHighlightedCharacters += line.length;
+        if (index > 0) {
+          longestHighlightedFragment = Math.max(longestHighlightedFragment, line.length);
+        }
+      }
+    }
+    expect(longestHighlightedFragment).toBeLessThan(512);
+    expect(totalHighlightedCharacters).toBeLessThan(text.length * 8);
+  });
+
   it('does not rescan the whole line for every appended closer', () => {
     let text = `const value = ${Array.from({ length: 400 }, (_, index) => `${index}`).join('+')}`;
     chunkCodeLines(text, 'typescript', CODE_FIRST_PAINT_CHUNKS);

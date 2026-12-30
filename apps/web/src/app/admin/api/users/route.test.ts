@@ -173,7 +173,7 @@ describe('GET /admin/api/users', () => {
     }
   });
 
-  it('matches search on referral code via EXISTS without a separate pre-query', async () => {
+  it('matches referral codes via a separate indexed lookup', async () => {
     const admin = await insertTestUser({
       google_user_email: 'admin@admin.example',
       is_admin: true,
@@ -212,12 +212,11 @@ describe('GET /admin/api/users', () => {
             /from\s+"?referral_codes"?/i.test(sqlText) &&
             !/from\s+"?kilocode_users"?/i.test(sqlText)
         )
-      ).toBe(false);
+      ).toBe(true);
       const userQueries = capturedSql.filter(sqlText => /from\s+"?kilocode_users"?/i.test(sqlText));
       expect(userQueries).toHaveLength(1);
       expect(userQueries[0]).toMatch(/count\(\*\)\s+over\(\)/i);
-      expect(userQueries[0]).toMatch(/exists\s*\(/i);
-      expect(userQueries[0]).toMatch(/from\s+"?referral_codes"?/i);
+      expect(userQueries[0]).not.toMatch(/exists\s*\(/i);
     } finally {
       querySpy.mockRestore();
     }

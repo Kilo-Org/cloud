@@ -102,27 +102,23 @@ export async function GET(
     const conditions = [];
 
     if (searchTerm) {
+      const referralCodeOwnerId = shouldLookupReferralCode(searchTerm)
+        ? (
+            await db
+              .select({ kilo_user_id: referral_codes.kilo_user_id })
+              .from(referral_codes)
+              .where(eq(referral_codes.code, searchTerm))
+              .limit(1)
+          )[0]?.kilo_user_id
+        : undefined;
+
       const identifierConditions = [
         eq(kilocode_users.id, searchTerm),
         eq(kilocode_users.stripe_customer_id, searchTerm),
         eq(kilocode_users.openrouter_upstream_safety_identifier, searchTerm),
         eq(kilocode_users.openrouter_downstream_safety_identifier, searchTerm),
         eq(kilocode_users.vercel_downstream_safety_identifier, searchTerm),
-        ...(shouldLookupReferralCode(searchTerm)
-          ? [
-              exists(
-                db
-                  .select({ one: sql`1` })
-                  .from(referral_codes)
-                  .where(
-                    and(
-                      eq(referral_codes.kilo_user_id, kilocode_users.id),
-                      eq(referral_codes.code, searchTerm)
-                    )
-                  )
-              ),
-            ]
-          : []),
+        ...(referralCodeOwnerId ? [eq(kilocode_users.id, referralCodeOwnerId)] : []),
       ];
 
       if (isExactIdentifierSearchTerm(searchTerm)) {

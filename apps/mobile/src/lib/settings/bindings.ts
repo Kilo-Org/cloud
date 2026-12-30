@@ -26,6 +26,36 @@ const notificationPreferencesQueryOptions = () =>
  */
 export const NOTIFICATION_PREFERENCES_QUERY_KEY = notificationPreferencesQueryOptions().queryKey;
 
+type NotificationPreferencesUpdate = Parameters<
+  typeof trpcClient.user.setNotificationPreferences.mutate
+>[0];
+
+type CachedNotificationPreferences = NotificationPreferences & Readonly<{ capabilities?: unknown }>;
+
+/**
+ * Write notification preferences through tRPC, then update the shared query
+ * cache from the full row the mutation returns. The read-only `capabilities`
+ * field is not part of the mutation response, so it is kept from the cached
+ * entry. When nothing is cached yet, invalidate so the next read fetches the
+ * full row including capabilities.
+ */
+export async function updateNotificationPreferences(
+  patch: NotificationPreferencesUpdate
+): Promise<void> {
+  const updated = await trpcClient.user.setNotificationPreferences.mutate(patch);
+  const cached = queryClient.getQueryData<CachedNotificationPreferences>(
+    NOTIFICATION_PREFERENCES_QUERY_KEY
+  );
+  if (cached === undefined) {
+    await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+    return;
+  }
+  queryClient.setQueryData<CachedNotificationPreferences>(NOTIFICATION_PREFERENCES_QUERY_KEY, {
+    ...cached,
+    ...updated,
+  });
+}
+
 /** A missing cache entry is not the user's preference; fetch the server's value. */
 export function readNotificationPreferences(): Effect.Effect<NotificationPreferences, ToolFailure> {
   return Effect.tryPromise({
@@ -224,8 +254,7 @@ export function notificationBooleanSetting(
       const next = parsed.data;
       const writeNext = Effect.tryPromise({
         try: async () => {
-          await trpcClient.user.setNotificationPreferences.mutate({ [key]: next });
-          await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+          await updateNotificationPreferences({ [key]: next });
           return changed(name, String(next));
         },
         catch: error => failure(`Could not change ${name}: ${String(error)}`),

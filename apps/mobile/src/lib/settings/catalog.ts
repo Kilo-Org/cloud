@@ -29,8 +29,6 @@ import {
   THEME_PREFERENCES,
 } from '@/lib/hooks/use-theme-preference';
 import { getTrustedHosts, setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
-import { queryClient } from '@/lib/query-client';
-import { trpcClient } from '@/lib/trpc';
 import {
   isToolSummaryTranslationEnabled,
   setToolSummaryTranslationEnabled,
@@ -47,8 +45,8 @@ import {
   failure,
   invalidValue,
   listSetting,
-  NOTIFICATION_PREFERENCES_QUERY_KEY,
   readNotificationPreferences,
+  updateNotificationPreferences,
 } from './bindings';
 import { confirmSettingChange, guardedChangeSummary } from './confirm';
 import { languageEntry } from './language-catalog';
@@ -197,10 +195,7 @@ export const ENTRIES: readonly AppSettingEntry[] = [
         const preview = parsed.data;
         const write = Effect.tryPromise({
           try: async () => {
-            await trpcClient.user.setNotificationPreferences.mutate({
-              notificationPreviews: preview,
-            });
-            await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+            await updateNotificationPreferences({ notificationPreviews: preview });
             return changed('notifications.previews', preview);
           },
           catch: error => failure(`Could not change notifications.previews: ${String(error)}`),

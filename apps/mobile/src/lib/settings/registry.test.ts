@@ -6,6 +6,7 @@ import {
   applyLanguagePreference,
   confirmSettingChange,
   notificationMutation,
+  queryClientMock,
   resetSettingsTestMocks,
 } from './settings-test-helpers';
 import {
@@ -20,6 +21,7 @@ import { setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 
 import { i18n } from '@/i18n';
 
+import { NOTIFICATION_PREFERENCES_QUERY_KEY } from './bindings';
 import { GUARDED_CHANGES, guardedChangeFor } from './confirm';
 import { APP_SETTINGS, settingNamed, settingsService } from './registry';
 
@@ -271,6 +273,72 @@ describe('guarded settings ask the person first', () => {
     expect(confirmSettingChange).not.toHaveBeenCalled();
     expect(notificationMutation.mutate).toHaveBeenCalledWith({ spendAlerts: true });
     expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('notification preference cache writes', () => {
+  it('updates the shared cache from the mutation response without refetching', async () => {
+    await expect(
+      Effect.runPromise(settingsService().read('notifications.agentAttention'))
+    ).resolves.toBe(false);
+    notificationMutation.query.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    notificationMutation.mutate.mockClear();
+
+    const report = await Effect.runPromise(
+      settingsService().write('notifications.sessionStatus', false)
+    );
+
+    expect(report).toBe('notifications.sessionStatus set to false');
+    expect(notificationMutation.mutate).toHaveBeenCalledWith({ sessionStatus: false });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(notificationMutation.query).not.toHaveBeenCalled();
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      sessionStatus: false,
+      // Capabilities come only from the query, so the mutation response keeps them.
+      capabilities: { pushEnabled: true, liveActivity: true },
+    });
+
+    await expect(
+      Effect.runPromise(settingsService().read('notifications.sessionStatus'))
+    ).resolves.toBe(false);
+    expect(notificationMutation.query).not.toHaveBeenCalled();
+  });
+
+  it('merges every field from the returned preference row, not only the sent patch', async () => {
+    await Effect.runPromise(settingsService().read('notifications.agentAttention'));
+    notificationMutation.mutate.mockResolvedValueOnce({
+      agentAttention: false,
+      agentUpdates: true,
+      sessionStatus: true,
+      balanceAlerts: false,
+      securityFindings: true,
+      spendAlerts: true,
+      agentPushEnabled: true,
+      notificationPreviews: 'generic',
+    });
+
+    await Effect.runPromise(settingsService().write('notifications.sessionStatus', true));
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
+      sessionStatus: true,
+      balanceAlerts: false,
+      notificationPreviews: 'generic',
+      capabilities: { pushEnabled: true, liveActivity: true },
+    });
+  });
+
+  it('invalidates instead of writing when no notification preferences are cached', async () => {
+    queryClientMock.invalidateQueries.mockClear();
+
+    await Effect.runPromise(settingsService().write('notifications.agentAttention', false));
+
+    expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toBeUndefined();
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY,
+    });
   });
 });
 

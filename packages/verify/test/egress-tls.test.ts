@@ -5,7 +5,7 @@ import {
   EGRESS_TLS_COMPAT_CURVES,
   EGRESS_TLS_STRICT_CIPHERS,
   EGRESS_TLS_STRICT_CURVES,
-} from './egress-tls.js';
+} from '../src/egress-tls.js';
 
 describe('egress TLS policy constants', () => {
   it('preserves the canonical curve ordering with hybrid PQC and P-384 first', () => {

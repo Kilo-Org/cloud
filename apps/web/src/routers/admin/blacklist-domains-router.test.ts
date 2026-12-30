@@ -32,7 +32,10 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { count, eq, inArray, sql } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
-import { computeBlacklistStats } from '@/lib/abuse/blacklist-domain-stats';
+import {
+  computeBlacklistStats,
+  invalidateEmailHostCountsCache,
+} from '@/lib/abuse/blacklist-domain-stats';
 import { isDomainOnBlacklist } from './blacklist-domains-router';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
 import { anonymizeCloudUserData } from '@/lib/user';
@@ -208,6 +211,7 @@ let admin: User;
 
 beforeEach(async () => {
   await cleanupDbForTest();
+  invalidateEmailHostCountsCache();
   clearEmailBlacklistCache();
   redisValues.clear();
   redisTtls.clear();
@@ -454,6 +458,29 @@ describe('admin.blacklistDomains.stats', () => {
       ],
       totalDomains: 3,
       totalBlockedUsers: 3,
+    });
+  });
+
+  it('invalidates cached host counts when a blacklist save commits', async () => {
+    await insertBlacklistedDomains(['example.org']);
+    await insertTestUser({ google_user_email: 'first@example.org' });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const before = await caller.admin.blacklistDomains.stats();
+    expect(before.totalBlockedUsers).toBe(1);
+
+    await insertTestUser({ google_user_email: 'second@example.org' });
+    const { version } = await caller.admin.blacklistDomains.get();
+    await caller.admin.blacklistDomains.set({
+      domains: ['example.org'],
+      expected_version: version,
+    });
+
+    const after = await caller.admin.blacklistDomains.stats();
+    expect(after).toEqual({
+      domains: [{ domain: 'example.org', blockedCount: 2 }],
+      totalDomains: 1,
+      totalBlockedUsers: 2,
     });
   });
 });

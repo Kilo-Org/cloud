@@ -4,13 +4,12 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-const BACKEND_SOURCE = readFileSync(
-  join(
-    __dirname,
-    '../../../modules/kilo-android-model/android/src/main/java/expo/modules/kiloandroidmodel/MlKitPromptBackend.kt'
-  ),
-  'utf8'
+const MODULE_DIR = join(
+  __dirname,
+  '../../../modules/kilo-android-model/android/src/main/java/expo/modules/kiloandroidmodel'
 );
+const BACKEND_SOURCE = readFileSync(join(MODULE_DIR, 'MlKitPromptBackend.kt'), 'utf8');
+const PREFLIGHT_SOURCE = readFileSync(join(MODULE_DIR, 'Preflight.kt'), 'utf8');
 
 function segment(source: string, from: string, to: string): string {
   const start = source.indexOf(from);
@@ -27,35 +26,50 @@ const GENERATE = segment(
 );
 
 describe('MlKitPromptBackend preflight concurrency', () => {
-  it('starts availability, metadata, decoding, and token counting concurrently', () => {
-    expect(GENERATE).toMatch(/\b(?:supervisorScope|coroutineScope)\s*\{/);
-    expect(GENERATE).toContain('val availability = async { requireAvailable() }');
-    expect(GENERATE).toContain('val decodedImage = async { imageOf(request) }');
-    expect(GENERATE).toContain('val limit = async { model.getTokenLimit() }');
-    expect(GENERATE).toMatch(/val counted = async \{[\s\S]*decodedImage\.await\(\)/);
-    expect(GENERATE).toMatch(
-      /val counted = async \{[\s\S]*model\.countTokens\(nativeRequest\(request, request\.maxTokens, decoded\)\)/
+  it('passes availability, decoding, counting, and token limits to the preflight runner', () => {
+    expect(GENERATE).toContain('val (image, inputTokens, tokenLimit) = runPreflight(');
+    expect(GENERATE).toContain('availability = { requireAvailable() }');
+    expect(GENERATE).toContain('decode = { imageOf(request) }');
+    expect(GENERATE).toContain('limit = { model.getTokenLimit() }');
+    const count = segment(GENERATE, 'count = { decoded ->', 'limit = {');
+    expect(count).toContain(
+      'model.countTokens(nativeRequest(request, request.maxTokens, decoded)).totalTokens'
     );
   });
 
-  it('launches all four preflight coroutines before awaiting any of them', () => {
-    const scope = segment(GENERATE, 'supervisorScope {', 'val room =');
-    const firstAwait = scope.indexOf('.await()');
-    expect(firstAwait).toBeGreaterThan(-1);
-    const launchCount = (scope.slice(0, firstAwait).match(/\basync\s*\{/g) ?? []).length;
-    expect(launchCount).toBe(4);
+  it('launches availability and each speculative call before awaiting them', () => {
+    expect(PREFLIGHT_SOURCE).toContain('val readiness = async { availability() }');
+    expect(PREFLIGHT_SOURCE).toContain('val decoded = async {');
+    expect(PREFLIGHT_SOURCE).toContain('val limitValue = async {');
+    expect(PREFLIGHT_SOURCE).toContain('val counted = async {');
+    expect(PREFLIGHT_SOURCE).toMatch(
+      /val decoded = async \{\s*capture \{\s*readiness\.await\(\)\s*decode\(\)/
+    );
+    expect(PREFLIGHT_SOURCE).toMatch(
+      /val limitValue = async \{\s*capture \{\s*readiness\.await\(\)\s*limit\(\)/
+    );
   });
 
-  it('awaits availability first so status failures win over speculative failures', () => {
-    const scope = segment(GENERATE, 'supervisorScope {', 'val room =');
-    const availabilityAwait = scope.indexOf('availability.await()');
-    const results = scope.indexOf('Triple(decodedImage.await(), counted.await(), limit.await())');
+  it('keeps counted token work inside its own coroutine and gated on availability', () => {
+    const counted = segment(PREFLIGHT_SOURCE, 'val counted = async {', '\n  readiness.await()');
+    expect(counted).toContain('capture {');
+    expect(counted).toContain('readiness.await()');
+    expect(counted).toContain('count(decoded.await().getOrThrow())');
+    expect(counted).not.toContain('model.countTokens');
+  });
+
+  it('awaits availability before validating speculatively captured results', () => {
+    const scope = segment(PREFLIGHT_SOURCE, 'supervisorScope {', 'private suspend fun');
+    const availabilityAwait = scope.indexOf('\n  readiness.await()\n');
+    const results = scope.indexOf(
+      'Triple(decoded.await().getOrThrow(), counted.await().getOrThrow(), limitValue.await().getOrThrow())'
+    );
     expect(availabilityAwait, 'availability.await() is missing from preflight').toBeGreaterThan(-1);
     expect(results, 'preflight result await is missing').toBeGreaterThan(availabilityAwait);
     expect(
       scope.slice(availabilityAwait, results),
       'speculative preflight results must not be awaited before availability'
-    ).not.toMatch(/\b(?:decodedImage|counted|limit)\.await\(\)/);
+    ).not.toMatch(/\b(?:decoded|counted|limitValue)\.await\(\)/);
   });
 
   it('keeps the token budget and context limit semantics', () => {

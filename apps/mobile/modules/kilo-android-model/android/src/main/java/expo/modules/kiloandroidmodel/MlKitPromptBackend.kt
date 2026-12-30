@@ -13,11 +13,9 @@ import com.google.mlkit.genai.prompt.ImagePart
 import kotlinx.coroutines.CancellationException
 import com.google.mlkit.genai.prompt.TextPart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -114,22 +112,17 @@ internal class MlKitPromptBackend : PromptBackend {
     emit: (String) -> Unit
   ): Map<String, Any> {
     // Availability, token-limit metadata, image decoding, and token counting are
-    // independent ML Kit calls. Launch them concurrently, but await availability
-    // first so a model status failure remains authoritative over speculative
-    // preflight failures. Structured concurrency cancels every child if the
-    // caller cancels or availability fails.
-    val (image, inputTokens, tokenLimit) = supervisorScope {
-      val availability = async { requireAvailable() }
-      val decodedImage = async { imageOf(request) }
-      val limit = async { model.getTokenLimit() }
-      val counted = async {
-        val decoded = decodedImage.await()
+    // independent ML Kit calls. Launch them concurrently, gated on availability,
+    // so a model status failure remains authoritative and skips speculative work.
+    val (image, inputTokens, tokenLimit) = runPreflight(
+      availability = { requireAvailable() },
+      decode = { imageOf(request) },
+      count = { decoded ->
         // countTokens measures input only, so the output ceiling does not change it.
         model.countTokens(nativeRequest(request, request.maxTokens, decoded)).totalTokens
-      }
-      availability.await()
-      Triple(decodedImage.await(), counted.await(), limit.await())
-    }
+      },
+      limit = { model.getTokenLimit() }
+    )
     val room = tokenLimit.toLong() - inputTokens
     if (inputTokens > MAX_INPUT_TOKENS || room < 1) throw ModelFailure("context_exceeded")
     // The requested ceiling is a wall, not a target: fit the answer in what the

@@ -1,10 +1,13 @@
-import { isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
 
 export const SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES = 200;
 export const SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES = 1_000_000;
 export const SESSION_TRANSCRIPT_CACHE_MAX_TOTAL_BYTES = 8_000_000;
-export const SESSION_TRANSCRIPT_ACTIVE_TTL_MS = 1000;
-export const SESSION_TRANSCRIPT_TERMINAL_TTL_MS = 1500;
+export const SESSION_TRANSCRIPT_ACTIVE_TTL_MS = CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS + 1000;
+export const SESSION_TRANSCRIPT_TERMINAL_TTL_MS = CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS * 5;
 
 export type SessionTranscriptCacheKey = {
   reviewId: string;

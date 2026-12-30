@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS } from '@kilocode/app-shared/code-review';
 import {
   SESSION_TRANSCRIPT_ACTIVE_TTL_MS,
   SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES,
@@ -28,6 +29,21 @@ describe('session transcript cache', () => {
   afterEach(() => {
     clearSessionTranscriptCache();
     jest.useRealTimers();
+  });
+
+  it('keeps active and terminal cache TTLs ahead of the base transcript poll interval', () => {
+    expect(SESSION_TRANSCRIPT_ACTIVE_TTL_MS).toBe(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS + 1000
+    );
+    expect(SESSION_TRANSCRIPT_TERMINAL_TTL_MS).toBe(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS * 5
+    );
+    expect(SESSION_TRANSCRIPT_ACTIVE_TTL_MS).toBeGreaterThan(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
+    );
+    expect(SESSION_TRANSCRIPT_TERMINAL_TTL_MS).toBeGreaterThan(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
+    );
   });
 
   it('deduplicates concurrent reads for the same session and status', async () => {

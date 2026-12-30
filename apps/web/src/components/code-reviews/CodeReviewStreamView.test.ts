@@ -662,6 +662,78 @@ describe('CodeReviewStreamView', () => {
     expect(mockFetchStreamTicket).not.toHaveBeenCalled();
   });
 
+  it('pauses personal stream status polling while the live socket is healthy and resumes on disconnects or errors', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+    await advanceTime(10_000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+
+    await settle(() => socket().config.onEvent(streamEvent('complete')));
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(10_000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+
+    await settle(() =>
+      socket().config.onStateChange?.({ status: 'reconnecting', lastEventId: 0, attempt: 1 })
+    );
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+
+    await settle(() =>
+      socket().config.onStateChange?.({ status: 'connected', executionId: 'exec-current' })
+    );
+    await advanceTime(6000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+
+    await settle(() =>
+      socket().config.onError?.({
+        type: 'error',
+        code: 'WS_INTERNAL_ERROR',
+        message: 'Live transport failed.',
+      })
+    );
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+  });
+
+  it('backs off personal stream status polling on failed payloads and query errors', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    await settle(() => socket().config.onStateChange?.({ status: 'disconnected' }));
+
+    mockGetStreamInfo.mockResolvedValueOnce({
+      success: false,
+      error: 'Temporary stream status failure.',
+    });
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+
+    await settle(() => socket().config.onStateChange?.({ status: 'disconnected' }));
+
+    mockGetStreamInfo.mockRejectedValueOnce(
+      TRPCClientError.from<RootRouter>({
+        error: {
+          code: -32000,
+          message: 'Temporary stream query failure.',
+          data: { code: 'BAD_REQUEST', httpStatus: 400 },
+        },
+      })
+    );
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(5);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(6);
+  });
+
   it('renders canonical personal text, survives replayed completion, and reconciles authoritative completion', async () => {
     const running = streamInfo({ organizationId: undefined });
     mockGetStreamInfo.mockResolvedValue(running);

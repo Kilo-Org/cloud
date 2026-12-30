@@ -2179,6 +2179,14 @@ test('scanCommitRange lexical fallback classifies JSX, comments, regex, and temp
       `if (cond) /${identifier}/.test(x);\nexport const ${GL_KEYWORD} = true;\n`,
     ],
     [
+      'regex after for-await header',
+      `async function run(items) {\n  for await (const item of items) /${identifier}/.test(item);\n}\nexport const ${GL_KEYWORD} = true;\n`,
+    ],
+    [
+      'regex after spread operator',
+      `const matches = [.../${identifier}/g.exec(value)];\nexport const ${GL_KEYWORD} = true;\n`,
+    ],
+    [
       'division after object literal following a logical operator',
       `const x = cond && { a: 1 } / 2;\nconst y = /${identifier}/g;\nexport const ${GL_KEYWORD} = true;\n`,
     ],
@@ -2194,6 +2202,14 @@ test('scanCommitRange lexical fallback classifies JSX, comments, regex, and temp
       `${label} must not exempt identifiers inside regex literals`
     );
   }
+  scanCase(
+    'src/provider.ts',
+    `type Box = Array<string>;\n` +
+      `interface Loader { load(): Promise<void>; }\n` +
+      `export type ${identifier} = string;\nexport const ${GL_KEYWORD} = true;\n`,
+    0,
+    'TypeScript generic signatures must not disable source-identifier classification'
+  );
   scanCase(
     'src/provider.ts',
     `export const ${GL_KEYWORD}Token = "${identifier};\n`,

@@ -451,6 +451,7 @@ const EXPRESSION_BRACE_PREV = new Set([
   'in',
   'instanceof',
   'of',
+  '...',
 ]);
 
 const JSX_SOURCE_PATH_RE = /\.(?:[cm]?jsx|tsx)$/iu;
@@ -796,6 +797,12 @@ function collectLexicalNonCodeSpans(content, filename = '') {
         continue;
       }
       if (ch === '.') {
+        if (content[index + 1] === '.' && content[index + 2] === '.') {
+          index += 3;
+          regexAllowed = true;
+          lastToken = '...';
+          continue;
+        }
         index += 1;
         regexAllowed = false;
         lastToken = '.';
@@ -809,6 +816,9 @@ function collectLexicalNonCodeSpans(content, filename = '') {
         if (lastToken === '.') {
           regexAllowed = false;
           lastToken = 'value';
+        } else if (word === 'await' && lastToken === 'for') {
+          regexAllowed = false;
+          lastToken = 'for';
         } else if (REGEX_PREFIX_KEYWORDS.has(word)) {
           regexAllowed = true;
           lastToken = word;
@@ -840,25 +850,9 @@ function collectLexicalNonCodeSpans(content, filename = '') {
       }
       if (
         ch === ';' &&
-        [
-          '=',
-          '+',
-          '-',
-          '*',
-          '/',
-          '%',
-          '&',
-          '|',
-          '^',
-          '!',
-          '~',
-          '<',
-          '>',
-          ',',
-          ':',
-          '?',
-          '.',
-        ].includes(lastToken)
+        ['=', '+', '-', '*', '/', '%', '&', '|', '^', '!', '~', '<', ',', ':', '?', '.'].includes(
+          lastToken
+        )
       ) {
         ambiguous = true;
       }
@@ -870,6 +864,8 @@ function collectLexicalNonCodeSpans(content, filename = '') {
 
   scanCode(false);
   if (braceStack.length !== 0 || parenStack.length !== 0) ambiguous = true;
+  // `>` before `;` is a valid TypeScript generic closer, so the semicolon
+  // guard above intentionally does not treat it as a malformed operator.
   if (ambiguous) return null;
   spans.sort((left, right) => left.start - right.start || left.end - right.end);
   return spans;

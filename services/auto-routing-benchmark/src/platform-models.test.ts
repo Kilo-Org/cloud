@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BENCHMARK_CATALOG_BODY_TIMEOUT_MS,
   BenchmarkModelCatalogSchema,
   benchmarkPairUnavailability,
   CATALOG_CONTEXT_TOO_SMALL_REASON,
@@ -541,6 +542,7 @@ describe('platform catalog expansion', () => {
 
   // Native AbortSignal.timeout bypasses Vitest's fake clock; exercise real fetch body cancellation.
   it('bounds stalled catalog body reads before queue work can remain blocked', async () => {
+    expect(BENCHMARK_CATALOG_BODY_TIMEOUT_MS).toBe(10_000);
     let finishBody: ReturnType<typeof setTimeout> | undefined;
     const server = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -552,7 +554,11 @@ describe('platform catalog expansion', () => {
     if (!address || typeof address === 'string') throw new Error('Missing local server port');
     try {
       await expect(
-        fetchBenchmarkModelCatalog({ KILO_WEB_API_BASE_URL: `http://127.0.0.1:${address.port}` })
+        fetchBenchmarkModelCatalog(
+          { KILO_WEB_API_BASE_URL: `http://127.0.0.1:${address.port}` },
+          undefined,
+          { bodyTimeoutMs: 50 }
+        )
       ).rejects.toMatchObject({ name: expect.stringMatching(/^(AbortError|TimeoutError)$/) });
     } finally {
       clearTimeout(finishBody);
@@ -561,7 +567,7 @@ describe('platform catalog expansion', () => {
         server.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 20_000);
+  }, 5_000);
 });
 
 describe('benchmark model catalog cache', () => {

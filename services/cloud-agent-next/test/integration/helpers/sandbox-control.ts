@@ -284,8 +284,8 @@ const envBeforeTest = new WeakMap<object, Map<string, PropertyDescriptor | undef
  * to their values from before the test when it ends, or from before this call when the returned
  * function is called.
  */
-export function setEnv(instance: SandboxControlV2, patch: Record<string, unknown>): () => void {
-  const target = instance['env'] as unknown as Record<string, unknown>;
+export function setEnv(instance: { env: unknown }, patch: Record<string, unknown>): () => void {
+  const target = instance.env as Record<string, unknown>;
   let beforeTest = envBeforeTest.get(target);
   if (beforeTest === undefined) {
     const saved = new Map<string, PropertyDescriptor | undefined>();

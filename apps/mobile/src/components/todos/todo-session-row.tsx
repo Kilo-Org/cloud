@@ -35,12 +35,11 @@ export function TodoSessionRow({ todo, session, onUnlink }: Readonly<TodoSession
   const themedSheet = useThemedActionSheetOptions();
   const { confirm, dialog } = useConfirmDialog();
   const navigateToSession = useAgentSessionNavigator();
-  // This row alone subscribes to the relative-time clock, quantized to the
-  // session's own active unit, so a tick leaves the rest of the detail screen
-  // mounted and untouched unless this row's label would actually change.
-  const now = useRelativeTimeBucketNow(session.linkedAt);
-
   const ownTitle = namedSessionTitle(session.title, session.sessionId);
+  // Named sessions render no relative-time label, so only the untitled path
+  // (which shows `timeAgo`) subscribes to this row's quantized clock.
+  const now = useRelativeTimeBucketNow(ownTitle === undefined ? session.linkedAt : null);
+
   let title = t('todos.item.untitledLinkedSession');
   if (ownTitle !== undefined) {
     title = ownTitle;

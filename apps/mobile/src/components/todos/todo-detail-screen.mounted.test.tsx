@@ -329,4 +329,25 @@ describe('todo detail relative time', () => {
     expect(setIntervalSpy).not.toHaveBeenCalled();
     renderer.unmount();
   });
+
+  it('does not subscribe to a clock for a named session row', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_TIME);
+    const data = linkedTodo(new Date(BASE_TIME).toISOString());
+    const session = data.sessions[0];
+    if (session) {
+      session.title = 'Fix auth';
+    }
+    query.data = data;
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+    const renderer = renderScreen();
+
+    expect(renderer.root.findAll(node => node.type === TodoSessionRow)).toHaveLength(1);
+    expect(texts(renderer)).toContain('Fix auth');
+    expect(texts(renderer)).not.toContain(i18n.t('common.justNow'));
+    expect(nowTicker.calls).toBe(0);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
 });

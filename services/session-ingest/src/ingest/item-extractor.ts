@@ -76,12 +76,14 @@ function isValidUtf8(buf: Uint8Array): boolean {
   return true;
 }
 
-function isAllJsonWhitespace(buf: Uint8Array): boolean {
-  for (let i = 0; i < buf.length; i += 1) {
+function leadingJsonWhitespaceLen(buf: Uint8Array): number {
+  let i = 0;
+  while (i < buf.length) {
     const b = buf[i];
-    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) return false;
+    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break;
+    i += 1;
   }
-  return true;
+  return i;
 }
 
 type ItemExtractorOptions = {
@@ -990,8 +992,11 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       activeTokenizer.write(sub);
       if (parseError) return;
       if (tokenEmittedInWrite) {
-        bytesSinceLastToken = subEnd === toWrite.length ? lexerTokenBytes : 0;
-      } else if (lexerInString || !isAllJsonWhitespace(sub)) {
+        bytesSinceLastToken =
+          subEnd === toWrite.length ? Math.max(0, lexerTokenBytes - utf8Tail.length) : 0;
+      } else if (bytesSinceLastToken === 0) {
+        bytesSinceLastToken += sub.length - leadingJsonWhitespaceLen(sub);
+      } else {
         bytesSinceLastToken += sub.length;
       }
       if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {
@@ -1240,6 +1245,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   function end() {
     if (parseError) return;
+    if (bomState === 1 || bomState === 2) {
+      setParseError('Invalid UTF-8 BOM sequence');
+      return;
+    }
     if (lexerByteSkipping) {
       setParseError('Tokenizer ended in the middle of a token (state: skipped item)');
       return;

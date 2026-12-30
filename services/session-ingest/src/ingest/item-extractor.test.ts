@@ -646,4 +646,66 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.getOversizedItemCount()).toBe(0);
     expect(ext.getSkippedItemCount()).toBe(1);
   });
+
+  it('excludes leading whitespace in a mixed write for exact-budget scalars and oversized strings', () => {
+    // Same-write whitespace + exact-budget scalar
+    const exactScalar = '1'.repeat(MAX_SINGLE_ITEM_BYTES);
+    const extScalar = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    extScalar.tokenizer.write(encoder.encode(`{"data":[   ${exactScalar},{"type":"ok"}]}`));
+    extScalar.tokenizer.end();
+    expect(extScalar.getParseError()).toBeNull();
+    expect(extScalar.pending).toEqual([{ type: 'ok' }]);
+
+    // Same-write whitespace + oversized bare string recovers later sibling
+    const bigStr = 's'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    const extStr = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    extStr.tokenizer.write(encoder.encode(`{"data":[ "${bigStr}",{"type":"small"}]}`));
+    extStr.tokenizer.end();
+    expect(extStr.getParseError()).toBeNull();
+    expect(extStr.pending).toEqual([{ type: 'small' }]);
+  });
+
+  it('does not double-count a buffered UTF-8 tail when skipping an oversized multi-byte string', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    // Chunk 1 ends mid-emoji after emitting a token (1,"); chunk 2 finishes the oversized string.
+    const prefix = encoder.encode('{"data":[1,"🚀');
+    const splitAt = prefix.indexOf(0xf0) + 2; // 2-byte incomplete UTF-8 tail
+    const rest = encoder.encode(`${'a'.repeat(MAX_SINGLE_ITEM_BYTES + 1024)}",{"type":"ok"}]}`);
+    ext.tokenizer.write(prefix.subarray(0, splitAt));
+    ext.tokenizer.write(prefix.subarray(splitAt));
+    ext.tokenizer.write(rest);
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toEqual([{ type: 'ok' }]);
+  });
+
+  it('rejects incomplete UTF-8 BOM prefixes at EOF (including split writes)', () => {
+    for (const chunks of [
+      [new Uint8Array([0xef])],
+      [new Uint8Array([0xef, 0xbb])],
+      [new Uint8Array([0xef]), new Uint8Array([0xbb])],
+    ]) {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      for (const c of chunks) ext.tokenizer.write(c);
+      ext.tokenizer.end();
+      expect(ext.getParseError()).toBeInstanceOf(Error);
+    }
+  });
 });

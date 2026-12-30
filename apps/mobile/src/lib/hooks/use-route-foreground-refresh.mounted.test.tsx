@@ -597,8 +597,8 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
     expect(queryClient.getQueryData(inactiveKey)).toBeDefined();
   });
 
-  it('retains cached pages and restores the start cursor when page one refresh fails', async () => {
-    const queryClient = new QueryClient();
+  it('retains cached pages and trimmed cursors when page one refresh fails', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const key = [['agentBriefing', 'list'], { input: { failed: true }, type: 'infinite' }] as const;
     const calls: number[] = [];
     let fail = false;
@@ -613,23 +613,31 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
       },
       initialPageParam: 0,
       getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+      maxPages: 2,
       staleTime: Infinity,
     });
     observerUnsubscribes.push(observer.subscribe(noop));
     await observer.refetch();
     await observer.fetchNextPage();
     await observer.fetchNextPage();
-    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
     calls.length = 0;
     fail = true;
 
     await renderProbeWithProvider(queryClient, [[['agentBriefing']]]);
 
     backgroundThenActive();
-    await settleAsyncWork();
+    await vi.waitFor(() => {
+      expect(queryClient.getQueryState(key)?.error).toBeTruthy();
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+    });
 
     expect(calls).toEqual([0]);
-    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
-    expect(observer.getCurrentResult().data?.pageParams).toEqual([0, 1, 2]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [{ items: [{ id: 'p1' }] }, { items: [{ id: 'p2' }] }],
+      pageParams: [1, 2],
+    });
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
   });
 });

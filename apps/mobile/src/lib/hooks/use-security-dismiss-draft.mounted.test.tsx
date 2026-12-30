@@ -1110,7 +1110,13 @@ describe('useSecurityDismissFailures refresh', () => {
       retryable: true,
     });
     seedStoredValue('draft:u1', 'security-dismiss:personal:f1', storedFailure);
-    kvMock.getItem.mockImplementation(() => Promise.resolve(storedFailure));
+    kvMock.getItems.mockImplementation(async (_scope, keys) => {
+      const found = new Map<string, string>();
+      if (keys.includes('security-dismiss:personal:f1')) {
+        found.set('security-dismiss:personal:f1', storedFailure);
+      }
+      return found;
+    });
 
     const firstEntries = deferred<{ k: string; updatedAt: number }[]>();
     kvMock.listEntries.mockImplementationOnce(() => firstEntries.promise);

@@ -2481,8 +2481,28 @@ for (const [name, change, expected] of [
     },
     { catalog: 'true', tooling: 'true' },
   ],
+  [
+    'kilo-mcp-catalog workflow itself',
+    ({ repo }) => {
+      mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+      writeFileSync(join(repo, '.github/workflows/kilo-mcp-catalog.yml'), '');
+    },
+    { catalog: 'true', tooling: 'true' },
+  ],
+  [
+    'kilo-mcp-catalog wiring test itself',
+    ({ repo }) => {
+      mkdirSync(join(repo, 'scripts'), { recursive: true });
+      writeFileSync(join(repo, 'scripts/kilo-mcp-catalog.test.mjs'), '');
+    },
+    { catalog: 'true', tooling: 'true' },
+  ],
 ]) {
-  test(`PR change detection classifies ${name}`, { skip: skipShellTests }, () => {
+  // Keep every `tooling: 'true'` classification case ungated so a regression
+  // that emits `tooling=false` for workflow/test/generator edits can never
+  // suppress its own verification.
+  const skip = expected.tooling === 'true' ? false : skipShellTests;
+  test(`PR change detection classifies ${name}`, { skip }, () => {
     assert.deepEqual(detectPrCatalog(change), expected);
   });
 }

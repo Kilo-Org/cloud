@@ -261,10 +261,21 @@ type DbErrorResult =
   | { status: 'query_error'; code: string; message: string };
 
 /** Maps a thrown `pg` failure to the caller's result for the query and explain routes. */
-function pgErrorResult(error: unknown, flags: PgErrorFlags): DbErrorResult {
-  if (flags.hardDeadlineFired) return { status: 'timeout' };
-  if (flags.wireTripped) return { status: 'response_too_large' };
+function pgErrorResult(
+  error: unknown,
+  flags: PgErrorFlags,
+  onErrorCode?: (code: string) => void
+): DbErrorResult {
+  if (flags.hardDeadlineFired) {
+    onErrorCode?.('57014');
+    return { status: 'timeout' };
+  }
+  if (flags.wireTripped) {
+    onErrorCode?.('ROW_TOO_LARGE');
+    return { status: 'response_too_large' };
+  }
   const mapped = mapPgError(error);
+  onErrorCode?.(mapped.code);
   if (mapped.status === 'timeout') return { status: 'timeout' };
   if (mapped.status === 'response_too_large') return { status: 'response_too_large' };
   if (mapped.status === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
@@ -391,10 +402,14 @@ async function withReadOnlyClient<R>(options: {
       runWithReadTimeout,
     });
   } catch (error) {
-    return pgErrorResult(error, {
-      hardDeadlineFired: hardDeadline.fired() || readTimeoutFired,
-      wireTripped: wireLimit?.tripped() ?? false,
-    });
+    return pgErrorResult(
+      error,
+      {
+        hardDeadlineFired: hardDeadline.fired() || readTimeoutFired,
+        wireTripped: wireLimit?.tripped() ?? false,
+      },
+      options.executeOptions.onErrorCode
+    );
   } finally {
     // Only issue ROLLBACK when the transaction actually opened and the transport is still
     // usable and within budget; bound it with a short timer so cleanup can never hang.
@@ -480,6 +495,8 @@ export type ExecuteQueryOptions = {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** Exposes the bounded teardown promise so callers can hold resources until it settles. */
   onTeardown?: (promise: Promise<unknown>) => void;
+  /** Reports the bounded failure code for `query.failed` audit events without changing results. */
+  onErrorCode?: (code: string) => void;
 };
 
 type ExecutedDbQueryInternal = {
@@ -690,6 +707,7 @@ async function executeReadOnlyQueryInternal(
           const rowBytes = rowChunk.byteLength + 1;
           if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
             if (emittedRowCount === 0) {
+              options.onErrorCode?.('ROW_TOO_LARGE');
               earlyOutcome = { result: { status: 'response_too_large' } };
               destroySocket();
               finishOk();
@@ -705,6 +723,7 @@ async function executeReadOnlyQueryInternal(
           const rowBytes = utf8ByteLength(rowJson) + 1;
           if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
             if (emittedRowCount === 0) {
+              options.onErrorCode?.('ROW_TOO_LARGE');
               earlyOutcome = { result: { status: 'response_too_large' } };
               destroySocket();
               finishOk();
@@ -769,6 +788,7 @@ async function executeReadOnlyQueryInternal(
           totalBytes += rowChunks.length - 1; // comma separators between encoded rows
         }
         if (totalBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+          options.onErrorCode?.('ROW_TOO_LARGE');
           return { result: { status: 'response_too_large' } };
         }
         const preEncodedBody = new Uint8Array(totalBytes);

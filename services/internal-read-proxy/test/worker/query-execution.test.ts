@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import {
   INTERNAL_READ_PROXY_PATHS,
   internalReadProxyAuditSource,
+  isInternalReadProxyAuditEvent,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import pg from 'pg';
@@ -333,12 +334,14 @@ describe('runAdmittedQuery outcome audit', () => {
         data: {
           attributes: {
             resultStatus: 'unavailable',
+            errorCode: 'TypeError',
             bytesOut: new TextEncoder().encode(
               JSON.stringify({ status: 'unavailable', retryAfterSeconds: 30 })
             ).byteLength,
           },
         },
       });
+      expect(isInternalReadProxyAuditEvent(auditEvent)).toBe(true);
     } finally {
       errorSpy.mockRestore();
     }
@@ -398,6 +401,137 @@ describe('runAdmittedQuery outcome audit', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe('query.failed audit error codes', () => {
+  const DB_REQUEST_ATTRIBUTES = {
+    sqlSha256: 'a'.repeat(64),
+    sqlLength: 8,
+    sqlPreview: 'SELECT 1',
+  };
+
+  it.each([
+    {
+      name: 'upstream query_error result',
+      service: 'sentry' as const,
+      operation: 'release.get',
+      requestAttributes: REQUEST_ATTRIBUTES,
+      result: { status: 'query_error' as const, code: 'upstream_400', message: 'bad request' },
+      expectedErrorCode: 'upstream_400',
+    },
+    {
+      name: 'database query_error result',
+      service: 'db' as const,
+      operation: 'query',
+      requestAttributes: DB_REQUEST_ATTRIBUTES,
+      result: { status: 'query_error' as const, code: '57014', message: 'Query exceeded timeout' },
+      expectedErrorCode: '57014',
+    },
+  ])(
+    'captures bounded errorCode for $name without changing the HTTP wire body',
+    async ({ service, operation, requestAttributes, result, expectedErrorCode }) => {
+      const record = vi.fn(async (_event: AuditEvent) => undefined);
+      const response = await runAdmittedQuery({
+        config,
+        service,
+        operation,
+        actor: { kind: 'user', id: 'admin-audit-test' },
+        auditTokenId: TOKEN_ID,
+        lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+        dispatch: {
+          kind: 'ready',
+          executor: async () => encodeRouteOutput(result),
+          requestAttributes,
+        },
+        recordAudit: record,
+        releaseLease: async () => ({ outcomeRecorded: false }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toBe(JSON.stringify(result));
+      const auditEvent = record.mock.calls[0]?.[0];
+      expect(auditEvent).toMatchObject({
+        type: 'ai.kilo.internal_read_proxy.query.failed',
+        data: {
+          attributes: {
+            resultStatus: 'query_error',
+            errorCode: expectedErrorCode,
+          },
+        },
+      });
+      expect(auditEvent).toBeDefined();
+      if (auditEvent === undefined) return;
+      expect(isInternalReadProxyAuditEvent(auditEvent)).toBe(true);
+    }
+  );
+
+  it('propagates ExecuteQueryOptions.onErrorCode through the DB route for failed results', async () => {
+    const route = findRoute(INTERNAL_READ_PROXY_PATHS.dbQuery);
+    if (route === undefined) throw new Error('expected DB query route');
+    const parsed = route.parse({ sql: 'SELECT 1' });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const executor = await parsed.request.connect(
+      { DB_REPLICA: { connectionString: 'postgres://localhost/db' } } as never,
+      {
+        executeQuery: async (_connectionString, _body, options) => {
+          expect(typeof options?.onErrorCode).toBe('function');
+          options?.onErrorCode?.('57014');
+          return { status: 'timeout' };
+        },
+      },
+      () => undefined,
+      { kind: 'workload', workload: 'test' } as never
+    );
+    expect(typeof executor).toBe('function');
+    if (typeof executor !== 'function') return;
+    const output = await executor({ hardDeadlineMs: Date.now() + 10_000 });
+    expect(output.status).toBe('timeout');
+    expect(output.errorCode).toBe('57014');
+    expect(new TextDecoder().decode(output.encodedBody)).toBe(
+      JSON.stringify({ status: 'timeout' })
+    );
+  });
+
+  it.each([
+    ['malformed code', 'bad-code'],
+    ['unbounded code', 'A'.repeat(65)],
+    ['credential-shaped code', ['phx_', 'A'.repeat(20)].join('')],
+  ])('omits %s from query.failed audits and route metadata', async (_, invalidCode) => {
+    const result = {
+      status: 'query_error' as const,
+      code: invalidCode,
+      message: 'failure',
+    };
+    const encoded = encodeRouteOutput(result);
+    expect(encoded.errorCode).toBeUndefined();
+    // The wire body still carries the original result unchanged.
+    expect(new TextDecoder().decode(encoded.encodedBody)).toBe(JSON.stringify(result));
+
+    const record = vi.fn(async (_event: AuditEvent) => undefined);
+    const response = await runAdmittedQuery({
+      config,
+      service: 'db',
+      operation: 'query',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({ ...encoded, errorCode: invalidCode }),
+        requestAttributes: DB_REQUEST_ATTRIBUTES,
+      },
+      recordAudit: record,
+      releaseLease: async () => ({ outcomeRecorded: false }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe(JSON.stringify(result));
+    const auditEvent = record.mock.calls[0]?.[0];
+    expect(auditEvent).toMatchObject({
+      type: 'ai.kilo.internal_read_proxy.query.failed',
+      data: { attributes: { resultStatus: 'query_error' } },
+    });
+    expect(auditEvent?.data.attributes).not.toHaveProperty('errorCode');
   });
 });
 

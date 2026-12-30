@@ -154,7 +154,7 @@ enum HomeWidgetRefreshStore {
     var available = false
     let batch: [HomeWidgetRevocationDrain.Claimed] = (try? locked { _ -> [HomeWidgetRevocationDrain.Claimed] in
       available = true
-      guard var queue = try protectedJSON(revocationQuery) else { return [] }
+      guard var queue = try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue else { return [] }
       let claimed = HomeWidgetRevocationDrain.claim(&queue, now: now, limit: limit)
       if !claimed.isEmpty { try writeProtected(revocationQuery, queue) }
       return claimed
@@ -164,7 +164,7 @@ enum HomeWidgetRefreshStore {
 
   private static func reconcileRevocations(_ revoked: [(id: String, token: String)]) {
     _ = try? locked { _ in
-      guard var remaining = try protectedJSON(revocationQuery),
+      guard var remaining = try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue,
             HomeWidgetRevocationDrain.reconcile(&remaining, revoked: revoked) else { return }
       if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
       else { try writeProtected(revocationQuery, remaining) }

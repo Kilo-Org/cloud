@@ -237,7 +237,6 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   const queueBody = swiftBlock(STORE_SOURCE, 'private static func queueRevocationLocked(');
   const releaseBody = swiftBlock(STORE_SOURCE, 'static func releaseRevocationHold(');
   const claimBody = swiftBlock(DRAIN_SOURCE, 'static func claim(');
-  const runBody = swiftBlock(DRAIN_SOURCE, 'static func run(');
   const retireBody = swiftBlock(STORE_SOURCE, 'static func retireLocked(');
 
   // Clear admits the retirement with a hold so a detached configure revocation
@@ -251,11 +250,12 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   // skipped by any drain (app configure or widget refresh) while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
-  const holdIndex = claimBody.indexOf('heldUntil');
-  const revokeIndex = runBody.indexOf('dependencies.revoke(claimed.grant)');
+  const holdIndex = claimBody.indexOf(
+    'grant["heldUntil"] as? Double, heldUntil > now { return nil }'
+  );
+  const mutateIndex = claimBody.indexOf('queue[item.id] = entry');
   expect(holdIndex).toBeGreaterThanOrEqual(0);
-  expect(revokeIndex).toBeGreaterThan(holdIndex);
-  expect(claimBody).toContain('grant["heldUntil"] as? Double, heldUntil > now { return nil }');
+  expect(mutateIndex).toBeGreaterThan(holdIndex);
 
   // Unregister completion explicitly invalidates the hold before revoking.
   expect(releaseBody).toContain('removeValue(forKey: "heldUntil")');
@@ -320,8 +320,14 @@ it('revokes queued grants concurrently and rewrites the queue once per batch', (
   const reconcileIndex = runBody.indexOf('dependencies.reconcile(revoked)');
   expect(reconcileIndex).toBeGreaterThan(groupEnd);
   expect(claimStoreBody).toContain('HomeWidgetRevocationDrain.claim(&queue');
+  expect(claimStoreBody).toContain(
+    'try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue'
+  );
   expect(claimStoreBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
   expect(reconcileStoreBody).toContain('HomeWidgetRevocationDrain.reconcile(&remaining');
+  expect(reconcileStoreBody).toContain(
+    'try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue'
+  );
   expect(reconcileStoreBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
 });
 

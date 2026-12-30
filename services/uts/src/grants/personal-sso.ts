@@ -174,6 +174,22 @@ function runObservePersonalDomainSsoCheck(
   }
 }
 
+function reportObservePersonalDomainSsoTimeout(
+  input: Pick<ObserveDomainWaiter, 'proof' | 'meta'>,
+  timeoutMs: number
+): void {
+  console.warn(
+    JSON.stringify({
+      event: 'uts.grant.personal_domain_sso_timeout',
+      flow: input.meta.flow,
+      mode: 'observe',
+      hasProof: input.proof.connection !== null,
+      clientKind: input.meta.clientKind,
+      timeoutMs,
+    })
+  );
+}
+
 /**
  * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
  * primary-email domain's live authority under a short deadline and runs the mismatch check,
@@ -207,7 +223,10 @@ export async function observePersonalDomainSso(
 
   const backoffUntil = observeDomainBackoff.get(domain);
   if (backoffUntil !== undefined) {
-    if (backoffUntil > now) return;
+    if (backoffUntil > now) {
+      runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
+      return;
+    }
     observeDomainBackoff.delete(domain);
   }
 
@@ -275,16 +294,10 @@ export async function observePersonalDomainSso(
           );
           observeDomainCache.delete(domain);
         }
-        console.warn(
-          JSON.stringify({
-            event: 'uts.grant.personal_domain_sso_timeout',
-            flow: input.meta.flow,
-            mode: 'observe',
-            hasProof: input.proof.connection !== null,
-            clientKind: input.meta.clientKind,
-            timeoutMs,
-          })
-        );
+        reportObservePersonalDomainSsoTimeout(input, timeoutMs);
+        for (const waiter of entry.waiters) {
+          reportObservePersonalDomainSsoTimeout(waiter, timeoutMs);
+        }
         return;
       }
       domainSso = raced;
@@ -310,9 +323,9 @@ export async function observePersonalDomainSso(
         observeDomainBackoff.delete(domain);
       }
       runObservePersonalDomainSsoCheck(domainSso, input);
-      for (const waiter of entry.waiters) {
-        runObservePersonalDomainSsoCheck(domainSso, waiter);
-      }
+    }
+    for (const waiter of entry.waiters) {
+      runObservePersonalDomainSsoCheck(domainSso, waiter);
     }
   } finally {
     if (observeDomainInflight.get(domain)?.token === token) observeDomainInflight.delete(domain);

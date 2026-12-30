@@ -896,6 +896,109 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     );
   });
 
+  it('emits timeout telemetry for coalesced callers when the shared lookup times out', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(async () => stalled.promise);
+    const base = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      timeoutMs: 10,
+    };
+
+    try {
+      const first = observePersonalDomainSso(
+        { sso },
+        { ...base, meta: { flow: 'browser_token', clientKind: 'first_party' } }
+      );
+      const second = observePersonalDomainSso(
+        { sso },
+        { ...base, meta: { flow: 'ticket', clientKind: 'third_party' } }
+      );
+      await second;
+      expect(sso).toHaveBeenCalledTimes(1);
+
+      await first;
+
+      const events = warn.mock.calls.map(call => JSON.parse(String(call[0])));
+      expect(events).toHaveLength(2);
+      expect(events).toEqual(
+        expect.arrayContaining([
+          {
+            event: 'uts.grant.personal_domain_sso_timeout',
+            flow: 'browser_token',
+            mode: 'observe',
+            hasProof: false,
+            clientKind: 'first_party',
+            timeoutMs: 10,
+          },
+          {
+            event: 'uts.grant.personal_domain_sso_timeout',
+            flow: 'ticket',
+            mode: 'observe',
+            hasProof: false,
+            clientKind: 'third_party',
+            timeoutMs: 10,
+          },
+        ])
+      );
+    } finally {
+      stalled.reject(new Error('late failure after timeout'));
+      await Promise.resolve();
+      warn.mockRestore();
+    }
+  });
+
+  it('emits telemetry for waiters of a superseded probe without updating cache state', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let now = 3_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const gateA = Promise.withResolvers<UtsSsoResolveResponse>();
+    const ssoAStarted = Promise.withResolvers<void>();
+    const ssoA = vi.fn(async () => {
+      ssoAStarted.resolve();
+      return gateA.promise;
+    });
+    const ssoB = vi.fn(async () => ({ ...ssoAuthority(), enforcement: 'required' as const }));
+    const base = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      timeoutMs: 5_000,
+    };
+
+    const first = observePersonalDomainSso(
+      { sso: ssoA },
+      { ...base, meta: { flow: 'browser_token', clientKind: 'first_party' } }
+    );
+    await ssoAStarted.promise;
+    await observePersonalDomainSso(
+      { sso: ssoA },
+      { ...base, meta: { flow: 'ticket', clientKind: 'first_party' } }
+    );
+    now += 5_001;
+    await observePersonalDomainSso(
+      { sso: ssoB },
+      { ...base, meta: { flow: 'browser_token', clientKind: 'first_party' } }
+    );
+
+    gateA.resolve({ outcome: 'retry' });
+    await first;
+
+    const events = warn.mock.calls.map(call => JSON.parse(String(call[0])));
+    const unavailable = events.filter(
+      event => event.event === 'uts.grant.personal_domain_sso_unavailable'
+    );
+    expect(unavailable).toHaveLength(1);
+    expect(unavailable[0]).toMatchObject({
+      flow: 'ticket',
+      mode: 'observe',
+      hasProof: false,
+      clientKind: 'first_party',
+    });
+  });
+
   it('a superseded probe cannot clear a newer cached observe answer or impose backoff', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let now = 3_000_000;
@@ -959,15 +1062,18 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     await observePersonalDomainSso({ sso }, input);
     await observePersonalDomainSso({ sso }, input);
     expect(sso).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(warn.mock.calls[1]?.[0]))).toMatchObject({
+      event: 'uts.grant.personal_domain_sso_unavailable',
+    });
 
     now += OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS;
     response = { outcome: 'retry' };
     await observePersonalDomainSso({ sso }, input);
     await observePersonalDomainSso({ sso }, input);
     expect(sso).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(String(warn.mock.calls[1]?.[0]))).toMatchObject({
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(String(warn.mock.calls[3]?.[0]))).toMatchObject({
       event: 'uts.grant.personal_domain_sso_unavailable',
     });
 
@@ -975,7 +1081,7 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     response = ssoAuthority();
     await observePersonalDomainSso({ sso }, input);
     expect(sso).toHaveBeenCalledTimes(3);
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(4);
   });
 
   it('keeps enforce-mode personal domain reads live instead of using the observe cache', async () => {

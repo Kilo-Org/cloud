@@ -200,6 +200,17 @@ function gitLabProjectListPage(ids: number[], headers: Record<string, string> = 
   };
 }
 
+function gitLabBranchListPage(ids: number[], headers: Record<string, string> = {}) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ids.map(id => ({ name: `branch-${id}`, commit: { id: 'abc' } })),
+    headers: {
+      get: (name: string) => headers[name] ?? null,
+    },
+  };
+}
+
 async function flushGitLabProjectRequests(expectedCalls: number) {
   for (let i = 0; i < 50 && mockFetch.mock.calls.length < expectedCalls; i++) {
     await Promise.resolve();
@@ -957,18 +968,65 @@ describe('fetchGitLabProjects', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('treats a non-numeric x-total-pages as a single page', async () => {
-    mockFetch.mockImplementation(() =>
-      Promise.resolve({
-        ok: true,
-        json: async () => [{ name: 'main', commit: { id: 'abc' } }],
-        headers: { get: (name: string) => (name === 'x-total-pages' ? 'not-a-number' : null) },
-      })
-    );
+  it.each([null, '0', '-1', 'not-a-number'])(
+    'treats x-total-pages %p as a single page',
+    async totalPages => {
+      mockFetch.mockImplementation(() =>
+        Promise.resolve({
+          ok: true,
+          json: async () => [{ name: 'main', commit: { id: 'abc' } }],
+          headers: {
+            get: (name: string) => (name === 'x-total-pages' ? totalPages : null),
+          },
+        })
+      );
 
-    const branches = await fetchGitLabBranches('test-token', 123);
-    expect(branches.map(b => b.name)).toEqual(['main']);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+      const branches = await fetchGitLabBranches('test-token', 123);
+      expect(branches.map(b => b.name)).toEqual(['main']);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('fetches remaining branch pages concurrently while preserving page order', async () => {
+    const gates = new Map<number, { promise: Promise<unknown>; resolve: () => void }>();
+    for (const page of [2, 3, 4, 5, 6, 7]) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      gates.set(page, {
+        promise: promise.then(() => gitLabBranchListPage([page])),
+        resolve,
+      });
+    }
+    const requestedPages: number[] = [];
+    mockFetch.mockImplementation((url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      requestedPages.push(page);
+      if (page === 1) {
+        return Promise.resolve(gitLabBranchListPage([1], { 'x-total-pages': '7' }));
+      }
+      return gates.get(page)!.promise;
+    });
+
+    const read = fetchGitLabBranches('test-token', 123);
+    await flushGitLabProjectRequests(6);
+    expect(requestedPages).toEqual([1, 2, 3, 4, 5, 6]);
+
+    gates.get(4)!.resolve();
+    await flushGitLabProjectRequests(7);
+    expect(requestedPages).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+    for (const page of [7, 5, 3, 6, 2]) {
+      gates.get(page)!.resolve();
+    }
+    const branches = await read;
+    expect(branches.map(branch => branch.name)).toEqual([
+      'branch-1',
+      'branch-2',
+      'branch-3',
+      'branch-4',
+      'branch-5',
+      'branch-6',
+      'branch-7',
+    ]);
   });
 
   it('terminates normally when a provider reports a finite x-total-pages', async () => {
@@ -1001,7 +1059,7 @@ describe('fetchGitLabProjects', () => {
     await expect(fetchGitLabBranches('test-token', 123)).rejects.toThrow(
       `GitLab pagination limit exceeded: branch listing returned more than ${MAX_GITLAB_LISTING_BYTES / (1024 * 1024)} MiB`
     );
-    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(mockFetch).toHaveBeenCalledTimes(6);
   });
 });
 

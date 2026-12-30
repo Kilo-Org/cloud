@@ -59,8 +59,18 @@ export function OrganizationGitHubInstallations({
   const githubAppName = getGitHubAppName(
     organization?.githubAppType === 'lite' ? 'lite' : 'standard'
   );
-  const { data: openRouterModels, isLoading: isLoadingModels } =
-    useModelSelectorList(organizationId);
+  const installations = query.data?.installations ?? [];
+  const hasWorkflowModelSelector =
+    !query.isLoading &&
+    !query.isError &&
+    installations.some(
+      installation =>
+        installation.status === 'connected' && installation.connectionRole === 'workflow'
+    );
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    hasWorkflowModelSelector
+  );
   const modelOptions = useMemo<ModelOption[]>(
     () =>
       openRouterModels?.data.map(model => ({
@@ -224,7 +234,6 @@ export function OrganizationGitHubInstallations({
     );
   }
 
-  const installations = query.data?.installations ?? [];
   return (
     <section className="min-w-0" aria-labelledby="github-organizations-heading">
       <Card className="overflow-hidden">

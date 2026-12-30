@@ -2578,7 +2578,7 @@ describe('source adapters', () => {
     },
     lookup_response_payload: { status: 'ok' },
     redeem_response_payload: null,
-    redeemed_at: '2026-03-05T10:00:00.000Z',
+    redeemed_at: new Date('2026-03-05T10:00:00.000Z'),
     kilo_user_id: 'owner-user',
     dedupe_key: 'impact-advocate-reward-redemption:reward-canary-1',
     response_status_code: 200,

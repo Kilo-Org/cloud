@@ -1248,7 +1248,7 @@ const IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS: Record<string, (value: unknown) 
     request_payload: jsonValue,
     lookup_response_payload: jsonValue,
     redeem_response_payload: jsonValue,
-    redeemed_at: warehouseText,
+    redeemed_at: value => nullableTimestamp(value, 'redeemed_at'),
   };
 
 /** Cursor first, then the declared fields. */

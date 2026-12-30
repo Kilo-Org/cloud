@@ -302,6 +302,129 @@ export async function generateGitHubInstallationTokenForMaintenance(
   };
 }
 
+const GITHUB_REPO_VERIFICATION_TOKEN_CACHE_MAX_ENTRIES = 512;
+const GITHUB_REPO_VERIFICATION_TOKEN_CACHE_TTL_MS = 5 * 60_000;
+const GITHUB_REPO_VERIFICATION_TOKEN_EXPIRY_BUFFER_MS = 60_000;
+
+type GitHubRepositoryVerificationTokenScope = {
+  installationId: string;
+  appType: GitHubAppType;
+  integrationId: string;
+  repositoryId: number;
+};
+
+type GitHubRepositoryVerificationTokenEntry = GitHubRepositoryVerificationTokenScope & {
+  token: string;
+  expiresAtMs: number;
+};
+
+export type GitHubRepositoryVerificationTokenCacheScope = {
+  installationId?: string;
+  appType?: GitHubAppType;
+  integrationId?: string;
+  repositoryId?: number;
+};
+
+const repositoryVerificationTokenCache = new Map<string, GitHubRepositoryVerificationTokenEntry>();
+
+function normalizeVerificationAppType(appType: GitHubAppType): GitHubAppType {
+  return appType === 'lite' ? 'lite' : 'standard';
+}
+
+function repositoryVerificationTokenCacheKey(
+  scope: GitHubRepositoryVerificationTokenScope
+): string {
+  return [
+    scope.installationId,
+    normalizeVerificationAppType(scope.appType),
+    scope.integrationId,
+    String(scope.repositoryId),
+  ].join('\u0000');
+}
+
+function readRepositoryVerificationTokenCache(
+  scope: GitHubRepositoryVerificationTokenScope,
+  now: number
+): string | null {
+  const key = repositoryVerificationTokenCacheKey(scope);
+  const entry = repositoryVerificationTokenCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAtMs <= now) {
+    repositoryVerificationTokenCache.delete(key);
+    return null;
+  }
+  repositoryVerificationTokenCache.delete(key);
+  repositoryVerificationTokenCache.set(key, entry);
+  return entry.token;
+}
+
+function writeRepositoryVerificationTokenCache(
+  scope: GitHubRepositoryVerificationTokenScope,
+  tokenData: InstallationToken,
+  now: number
+): void {
+  if (!tokenData.expires_at) return;
+  const expiresAtMs = Date.parse(tokenData.expires_at);
+  if (!Number.isFinite(expiresAtMs)) return;
+  const safetyDeadlineMs = expiresAtMs - GITHUB_REPO_VERIFICATION_TOKEN_EXPIRY_BUFFER_MS;
+  if (safetyDeadlineMs <= now) return;
+  const cacheExpiresAtMs = Math.min(
+    now + GITHUB_REPO_VERIFICATION_TOKEN_CACHE_TTL_MS,
+    safetyDeadlineMs
+  );
+  if (cacheExpiresAtMs <= now) return;
+
+  const normalizedScope: GitHubRepositoryVerificationTokenScope = {
+    ...scope,
+    appType: normalizeVerificationAppType(scope.appType),
+  };
+  const key = repositoryVerificationTokenCacheKey(normalizedScope);
+  repositoryVerificationTokenCache.delete(key);
+  repositoryVerificationTokenCache.set(key, {
+    ...normalizedScope,
+    token: tokenData.token,
+    expiresAtMs: cacheExpiresAtMs,
+  });
+
+  if (repositoryVerificationTokenCache.size <= GITHUB_REPO_VERIFICATION_TOKEN_CACHE_MAX_ENTRIES) {
+    return;
+  }
+  for (const [entryKey, entry] of repositoryVerificationTokenCache) {
+    if (entry.expiresAtMs <= now) {
+      repositoryVerificationTokenCache.delete(entryKey);
+    }
+  }
+  while (repositoryVerificationTokenCache.size > GITHUB_REPO_VERIFICATION_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldestKey = repositoryVerificationTokenCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    repositoryVerificationTokenCache.delete(oldestKey);
+  }
+}
+
+/**
+ * Removes cached repository-verification installation tokens. Called with no scope, it clears
+ * every entry; otherwise it removes only entries matching the supplied fields.
+ */
+export function invalidateGitHubRepositoryVerificationTokenCache(
+  scope?: GitHubRepositoryVerificationTokenCacheScope
+): void {
+  if (!scope) {
+    repositoryVerificationTokenCache.clear();
+    return;
+  }
+  const normalizedAppType =
+    scope.appType === undefined ? undefined : normalizeVerificationAppType(scope.appType);
+  for (const [key, entry] of repositoryVerificationTokenCache) {
+    if (scope.installationId !== undefined && entry.installationId !== scope.installationId) {
+      continue;
+    }
+    if (normalizedAppType !== undefined && entry.appType !== normalizedAppType) continue;
+    if (scope.integrationId !== undefined && entry.integrationId !== scope.integrationId) continue;
+    if (scope.repositoryId !== undefined && entry.repositoryId !== scope.repositoryId) continue;
+    repositoryVerificationTokenCache.delete(key);
+  }
+}
+
 export async function verifyGitHubInstallationRepository(params: {
   installationId: string;
   integrationId: string;
@@ -312,7 +435,20 @@ export async function verifyGitHubInstallationRepository(params: {
   const { installationId, integrationId, appType, repositoryId, repositoryFullName } = params;
   const [owner, repo, extra] = repositoryFullName.split('/');
   if (!owner || !repo || extra !== undefined) return false;
+  const normalizedAppType = normalizeVerificationAppType(appType);
+  const cacheScope: GitHubRepositoryVerificationTokenScope = {
+    installationId,
+    appType: normalizedAppType,
+    integrationId,
+    repositoryId,
+  };
   const signal = AbortSignal.timeout(4000);
+
+  const reposGet = async (token: string) => {
+    const octokit = await installationOctokit(installationId, token);
+    return await octokit.repos.get({ owner, repo, request: { signal } });
+  };
+
   try {
     await assertGitHubInstallationRuntimeAuthorized(
       installationId,
@@ -320,21 +456,67 @@ export async function verifyGitHubInstallationRepository(params: {
       integrationId,
       'workflow'
     );
-    const { token } = await generateGitHubInstallationTokenForMaintenance(
-      installationId,
-      appType,
-      signal,
-      [repositoryId]
-    );
-    const octokit = await installationOctokit(installationId, token);
-    const { data } = await octokit.repos.get({
-      owner,
-      repo,
-      request: { signal },
-    });
-    return data.id === repositoryId && data.full_name === repositoryFullName;
+
+    const cachedToken = readRepositoryVerificationTokenCache(cacheScope, Date.now());
+    let token = cachedToken;
+    let freshToken: InstallationToken | null = null;
+    if (token === null) {
+      freshToken = await generateGitHubInstallationTokenForMaintenance(
+        installationId,
+        appType,
+        signal,
+        [repositoryId]
+      );
+      token = freshToken.token;
+    }
+
+    try {
+      const { data } = await reposGet(token);
+      if (freshToken !== null) {
+        writeRepositoryVerificationTokenCache(cacheScope, freshToken, Date.now());
+      }
+      return data.id === repositoryId && data.full_name === repositoryFullName;
+    } catch (error) {
+      if (cachedToken !== null && isHttpError(error)) {
+        const rateLimit = toGitHubRateLimitError(error);
+        if (rateLimit) throw rateLimit;
+        if (error.status === 401) {
+          invalidateGitHubRepositoryVerificationTokenCache(cacheScope);
+          const retryToken = await generateGitHubInstallationTokenForMaintenance(
+            installationId,
+            appType,
+            signal,
+            [repositoryId]
+          );
+          try {
+            const { data } = await reposGet(retryToken.token);
+            writeRepositoryVerificationTokenCache(cacheScope, retryToken, Date.now());
+            return data.id === repositoryId && data.full_name === repositoryFullName;
+          } catch (retryError) {
+            if (retryError instanceof GitHubRuntimeAuthorizationError) throw retryError;
+            const retryRateLimit = toGitHubRateLimitError(retryError);
+            if (retryRateLimit) throw retryRateLimit;
+            if (isHttpError(retryError) && [401, 403, 404, 422].includes(retryError.status)) {
+              return false;
+            }
+            throw retryError;
+          }
+        }
+        if ([403, 404, 422].includes(error.status)) {
+          invalidateGitHubRepositoryVerificationTokenCache(cacheScope);
+        }
+      }
+      throw error;
+    }
   } catch (error) {
-    if (error instanceof GitHubRuntimeAuthorizationError) return false;
+    if (error instanceof GitHubRuntimeAuthorizationError) {
+      invalidateGitHubRepositoryVerificationTokenCache({
+        installationId,
+        appType: normalizedAppType,
+        integrationId,
+      });
+      return false;
+    }
     const rateLimit = toGitHubRateLimitError(error);
     if (rateLimit) throw rateLimit;
     if (isHttpError(error) && [401, 403, 404, 422].includes(error.status)) return false;
@@ -365,6 +547,10 @@ export async function deleteGitHubInstallation(
 
   await octokit.apps.deleteInstallation({
     installation_id: parseInt(installationId),
+  });
+  invalidateGitHubRepositoryVerificationTokenCache({
+    installationId,
+    appType: normalizeVerificationAppType(appType),
   });
 }
 
@@ -409,6 +595,10 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
       request: { signal: controller.signal },
     });
     if (deleted.status !== 204) throw new Error('GitHub installation deletion not confirmed');
+    invalidateGitHubRepositoryVerificationTokenCache({
+      installationId: params.installationId,
+      appType: normalizeVerificationAppType(params.appType),
+    });
   } finally {
     clearTimeout(timeout);
   }

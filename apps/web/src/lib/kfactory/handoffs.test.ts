@@ -13,7 +13,13 @@ import {
 } from './documents';
 import { readKFactoryJournalPage } from './journal';
 import { applyKFactoryMigrations } from './migrate';
-import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
+import {
+  configurations,
+  contentVersions,
+  taskRevisionUnitConditions,
+  taskRevisionUnits,
+  tasks,
+} from './schema';
 import { createKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
 import { prdDrivenWorkflow } from './workflows.fixture';
@@ -1803,6 +1809,234 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
           );
         }
       }
+    }
+  });
+
+  it('lists handoffs in at most two statement queries without resolving the configuration workflow pin', async () => {
+    const { store } = memoryStore();
+    const ownerId = `list-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+      { id: 'C' },
+    ]);
+    const documentA1 = await createDocument(db, store, ownerId, task.id, {
+      name: 'a1.md',
+      unitId: 'A',
+      content: 'a1 content',
+    });
+    const documentA2 = await createDocument(db, store, ownerId, task.id, {
+      name: 'a2.md',
+      unitId: 'A',
+      content: 'a2 content',
+    });
+    const publicationA1 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: documentA1.currentRevision.id },
+    });
+    const publicationA2 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: documentA2.currentRevision.id },
+    });
+    if (publicationA1.status !== 'applied' || publicationA2.status !== 'applied') {
+      throw new Error('Expected applied publications');
+    }
+    const handoffA = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'a summary',
+        notes: 'a notes',
+        outputPublicationIds: [publicationA2.response.id, publicationA1.response.id],
+      },
+    });
+    const handoffB = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'B',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'b summary',
+        notes: 'b notes',
+      },
+    });
+    const handoffC = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'C',
+        expectedVersion: 0,
+        kind: 'final',
+        summary: 'c summary',
+        notes: 'c notes',
+      },
+    });
+    if (
+      handoffA.status !== 'applied' ||
+      handoffB.status !== 'applied' ||
+      handoffC.status !== 'applied'
+    ) {
+      throw new Error('Expected applied handoffs');
+    }
+
+    const statements: string[] = [];
+    const loggedDb = drizzle(pool!, {
+      logger: { logQuery: query => statements.push(query) },
+    });
+
+    const listed = await listKFactoryHandoffs(loggedDb, ownerId, task.id);
+    expect(listed.status).toBe('ok');
+    if (listed.status !== 'ok') throw new Error('Expected handoff list');
+    expect(listed.handoffs).toHaveLength(3);
+    expect(statements).toHaveLength(2);
+    expect(statements.some(query => query.includes('task_revision_units'))).toBe(false);
+    expect(statements.filter(query => query.includes('handoff_revision_outputs'))).toHaveLength(1);
+    expect(
+      listed.handoffs.find(handoff => handoff.producerUnitId === 'A')?.currentRevision
+        .outputPublicationIds
+    ).toEqual([publicationA2.response.id, publicationA1.response.id]);
+    expect(
+      listed.handoffs.find(handoff => handoff.producerUnitId === 'B')?.currentRevision
+        .outputPublicationIds
+    ).toEqual([]);
+
+    statements.length = 0;
+    const filtered = await listKFactoryHandoffs(loggedDb, ownerId, task.id, { unitId: 'A' });
+    expect(filtered.status).toBe('ok');
+    if (filtered.status === 'ok') {
+      expect(filtered.handoffs.map(handoff => handoff.producerUnitId)).toEqual(['A']);
+    }
+    expect(statements).toHaveLength(2);
+    expect(statements.some(query => query.includes('task_revision_units'))).toBe(true);
+
+    statements.length = 0;
+    const cursorPage = await listKFactoryHandoffs(loggedDb, ownerId, task.id, {
+      cursor: listed.handoffs[0]?.id,
+      limit: 10,
+    });
+    expect(cursorPage.status).toBe('ok');
+    expect(statements).toHaveLength(2);
+
+    const pinnedTask = await createTask(db, store, ownerId, prdDrivenWorkflow, [{ id: 'A' }]);
+    const pinnedHandoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: pinnedTask.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'pinned summary',
+        notes: 'pinned notes',
+      },
+    });
+    if (pinnedHandoff.status !== 'applied') throw new Error('Expected pinned handoff');
+    await db
+      .update(configurations)
+      .set({ ownerId: `foreign-${randomUUID()}` })
+      .where(eq(configurations.id, pinnedTask.configurationId));
+
+    const listedWithoutPin = await listKFactoryHandoffs(db, ownerId, pinnedTask.id);
+    expect(listedWithoutPin.status).toBe('ok');
+    if (listedWithoutPin.status === 'ok') {
+      expect(listedWithoutPin.handoffs.map(handoff => handoff.id)).toEqual([
+        pinnedHandoff.response.id,
+      ]);
+    }
+    expect(await listKFactoryHandoffs(db, ownerId, pinnedTask.id, { unitId: 'A' })).toMatchObject({
+      status: 'ok',
+    });
+    expect(await listKFactoryHandoffs(db, ownerId, pinnedTask.id, { unitId: 'missing' })).toEqual({
+      status: 'not_found',
+    });
+  });
+
+  it('preserves cursor validation, ownership checks and unit filtering for handoff listings', async () => {
+    const { store } = memoryStore();
+    const ownerId = `cursor-owner-${randomUUID()}`;
+    const otherOwnerId = `cursor-other-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+    ]);
+    const handoffA = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'a summary',
+        notes: 'a notes',
+      },
+    });
+    const handoffB = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'B',
+        expectedVersion: 0,
+        kind: 'final',
+        summary: 'b summary',
+        notes: 'b notes',
+      },
+    });
+    if (handoffA.status !== 'applied' || handoffB.status !== 'applied') {
+      throw new Error('Expected applied handoffs');
+    }
+
+    expect(await listKFactoryHandoffs(db, otherOwnerId, task.id)).toEqual({ status: 'not_found' });
+    expect(await listKFactoryHandoffs(db, ownerId, randomUUID())).toEqual({ status: 'not_found' });
+    expect(await listKFactoryHandoffs(db, ownerId, task.id, { unitId: 'missing' })).toEqual({
+      status: 'not_found',
+    });
+    await expect(
+      listKFactoryHandoffs(db, ownerId, task.id, { cursor: 'not-a-uuid' })
+    ).rejects.toThrow(KFactoryHandoffCursorError);
+    await expect(
+      listKFactoryHandoffs(db, ownerId, task.id, { cursor: randomUUID() })
+    ).rejects.toThrow(KFactoryHandoffCursorError);
+    await expect(
+      listKFactoryHandoffs(db, ownerId, task.id, { cursor: handoffA.response.id, kind: 'final' })
+    ).rejects.toThrow(KFactoryHandoffCursorError);
+    await expect(
+      listKFactoryHandoffs(db, ownerId, task.id, { cursor: handoffA.response.id, unitId: 'B' })
+    ).rejects.toThrow(KFactoryHandoffCursorError);
+
+    const page1 = await listKFactoryHandoffs(db, ownerId, task.id, { limit: 1 });
+    expect(page1.status).toBe('ok');
+    if (page1.status !== 'ok') throw new Error('Expected first handoff page');
+    expect(page1.handoffs).toHaveLength(1);
+    expect(page1.nextCursor).toBe(page1.handoffs[0]?.id);
+    const page2 = await listKFactoryHandoffs(db, ownerId, task.id, {
+      limit: 2,
+      cursor: page1.nextCursor,
+    });
+    expect(page2.status).toBe('ok');
+    if (page2.status === 'ok') {
+      expect(page2.handoffs).toHaveLength(1);
+      expect(page2.nextCursor).toBeNull();
+      expect(page2.handoffs[0]?.id).not.toBe(page1.handoffs[0]?.id);
+    }
+
+    const finalOnly = await listKFactoryHandoffs(db, ownerId, task.id, { kind: 'final' });
+    expect(finalOnly.status).toBe('ok');
+    if (finalOnly.status === 'ok') {
+      expect(finalOnly.handoffs.map(handoff => handoff.id)).toEqual([handoffB.response.id]);
+      expect(finalOnly.nextCursor).toBeNull();
     }
   });
 });

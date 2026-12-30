@@ -18,7 +18,7 @@ import {
 } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import { taskRevisionUnitConditions, taskRevisionUnits } from './schema';
+import { taskRevisionUnitConditions, taskRevisionUnits, taskRevisions, tasks } from './schema';
 import { kfactoryHandoffKindSchema, type KFactoryHandoffKind } from './workflows';
 import {
   loadKFactoryArtifactPublicationSummaries,
@@ -741,11 +741,31 @@ export async function listKFactoryHandoffs(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.unitId !== undefined && !context.unitIds.has(input.unitId)) {
-    return { status: 'not_found' };
-  }
+  const parsedCursor =
+    input.cursor !== undefined && input.cursor !== null ? z.uuid().safeParse(input.cursor) : null;
+  const cursorId = parsedCursor?.success ? parsedCursor.data : null;
+
+  const [scope] = await db
+    .select({
+      taskId: tasks.id,
+      unitMember:
+        input.unitId !== undefined
+          ? sql<boolean>`exists (select 1 from factory.task_revision_units current_unit where current_unit.revision_id = ${tasks.currentRevisionId} and current_unit.unit_id = ${input.unitId})`
+          : sql<boolean>`true`,
+      anchorCreatedAt:
+        cursorId !== null
+          ? sql<Date | null>`(select anchor_handoff.created_at from factory.handoffs anchor_handoff inner join factory.handoff_revisions anchor_revision on anchor_revision.id = anchor_handoff.current_revision_id and anchor_revision.handoff_id = anchor_handoff.id and anchor_revision.task_id = anchor_handoff.task_id where anchor_handoff.id = ${cursorId} and anchor_handoff.owner_id = ${ownerId} and anchor_handoff.task_id = ${taskId} and (${input.unitId === undefined ? sql`true` : sql`anchor_handoff.producer_unit_id = ${input.unitId}`}) and (${input.kind === undefined ? sql`true` : sql`anchor_revision.kind = ${input.kind}`}))`
+          : sql<Date | null>`null`,
+    })
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!scope || !scope.unitMember) return { status: 'not_found' };
+  if (parsedCursor && !parsedCursor.success) throw new KFactoryHandoffCursorError();
 
   const baseWhere = and(
     eq(handoffs.ownerId, ownerId),
@@ -755,21 +775,22 @@ export async function listKFactoryHandoffs(
   );
 
   let cursorFilter: SQL | undefined;
-  if (input.cursor !== undefined && input.cursor !== null) {
-    const parsedCursor = z.uuid().safeParse(input.cursor);
-    if (!parsedCursor.success) throw new KFactoryHandoffCursorError();
-    const [anchor] = await db
-      .select({ createdAt: handoffs.createdAt, id: handoffs.id })
-      .from(handoffs)
-      .innerJoin(handoffRevisions, handoffRevisionJoin)
-      .where(and(baseWhere, eq(handoffs.id, parsedCursor.data)))
-      .limit(1);
-    if (!anchor) throw new KFactoryHandoffCursorError();
-    cursorFilter = sql`(${handoffs.createdAt}, ${handoffs.id}) < (${anchor.createdAt}, ${anchor.id})`;
+  if (cursorId !== null) {
+    if (scope.anchorCreatedAt === null) throw new KFactoryHandoffCursorError();
+    const anchorCreatedAt =
+      scope.anchorCreatedAt instanceof Date
+        ? scope.anchorCreatedAt
+        : new Date(scope.anchorCreatedAt);
+    cursorFilter = sql`(${handoffs.createdAt}, ${handoffs.id}) < (${anchorCreatedAt}, ${cursorId})`;
   }
 
   const rows = await db
-    .select(handoffSelection)
+    .select({
+      ...handoffSelection,
+      outputPublicationIds: sql<
+        string[]
+      >`coalesce((select array_agg(output.publication_id::text order by output.position) from factory.handoff_revision_outputs output where output.revision_id = ${handoffRevisions.id}), '{}'::text[])`,
+    })
     .from(handoffs)
     .innerJoin(handoffRevisions, handoffRevisionJoin)
     .where(and(baseWhere, cursorFilter))
@@ -777,16 +798,10 @@ export async function listKFactoryHandoffs(
     .limit(parsedLimit.data + 1);
 
   const page = rows.slice(0, parsedLimit.data);
-  const outputIds = await loadOutputPublicationIds(
-    db,
-    page.map(row => row.currentRevisionRowId)
-  );
   const nextCursor = rows.length > parsedLimit.data ? (page.at(-1)?.id ?? null) : null;
   return {
     status: 'ok',
-    handoffs: page.map(row =>
-      toHandoffSummaryFromCurrent(row, outputIds.get(row.currentRevisionRowId) ?? [])
-    ),
+    handoffs: page.map(row => toHandoffSummaryFromCurrent(row, row.outputPublicationIds ?? [])),
     nextCursor,
   };
 }

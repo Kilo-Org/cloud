@@ -604,6 +604,16 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
   return { keyName, call };
 }
 
+function assertDekBytes(dek: unknown, source: string): asserts dek is Uint8Array<ArrayBuffer> {
+  if (!(dek instanceof Uint8Array)) {
+    throw new GcpKmsFormatError(`${source} returned a non-Uint8Array DEK`);
+  }
+  if (dek.length !== DEK_BYTES) {
+    dek.fill(0);
+    throw new GcpKmsFormatError(`${source} returned a DEK of the wrong length`);
+  }
+}
+
 async function importAesKey(dek: Uint8Array<ArrayBuffer>, usage: 'encrypt' | 'decrypt') {
   return crypto.subtle.importKey('raw', dek, { name: 'AES-GCM' }, false, [usage]);
 }
@@ -1120,13 +1130,7 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
         );
         dek = cache.get(cacheKey);
         if (dek !== undefined) {
-          if (!(dek instanceof Uint8Array)) {
-            throw new GcpKmsFormatError('DEK cache returned a non-Uint8Array DEK');
-          }
-          if (dek.length !== DEK_BYTES) {
-            dek.fill(0);
-            throw new GcpKmsFormatError('DEK cache returned a DEK of the wrong length');
-          }
+          assertDekBytes(dek, 'DEK cache');
         }
       }
 
@@ -1169,7 +1173,9 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
             cache.runInFlight !== undefined
               ? cache.runInFlight(cacheKey, load)
               : singleFlightForStore(cache).runInFlight(cacheKey, undefined, load);
-          dek = await flight.dek;
+          const flightDek: unknown = await flight.dek;
+          assertDekBytes(flightDek, 'DEK single-flight');
+          dek = flightDek;
           commit = value => flight.commit(value);
         } else {
           dek = await load();

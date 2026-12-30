@@ -1370,6 +1370,46 @@ describe('bounded DEK cache', () => {
     expect(mock.calls).toEqual([]);
   });
 
+  test('rejects a runInFlight DEK of the wrong length and zeroes it', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const wrongLength = new Uint8Array(16).fill(5);
+    const store: GcpKmsDekCache = {
+      get: () => undefined,
+      set: () => undefined,
+      runInFlight: () => ({
+        dek: Promise.resolve(wrongLength),
+        commit: () => undefined,
+      }),
+    };
+    mock.calls.length = 0;
+
+    await expect(
+      decrypter(mock, { dekCacheStore: store }).decrypt(raw, AAD)
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(Array.from(wrongLength)).toEqual(Array.from({ length: 16 }, () => 0));
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('rejects a runInFlight non-Uint8Array DEK', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const store: GcpKmsDekCache = {
+      get: () => undefined,
+      set: () => undefined,
+      runInFlight: () => ({
+        dek: Promise.resolve('not-a-dek' as unknown as Uint8Array<ArrayBuffer>),
+        commit: () => undefined,
+      }),
+    };
+    mock.calls.length = 0;
+
+    await expect(
+      decrypter(mock, { dekCacheStore: store }).decrypt(raw, AAD)
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(mock.calls).toEqual([]);
+  });
+
   test('does not fail a valid decrypt when a runInFlight commit throws', async () => {
     const mock = createKmsMock();
     const { raw } = await sampleEnvelope(mock);

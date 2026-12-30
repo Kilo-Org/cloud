@@ -438,6 +438,9 @@ describe('scope and key validation', () => {
     await expect(listKeysByPrefix('s', '\uD800')).rejects.toThrow(TypeError);
     await expect(listKeysByPrefix('s', '\uDC00')).rejects.toThrow(TypeError);
     await expect(listKeysByPrefix('s', 'a\uD83D')).rejects.toThrow(TypeError);
+    await expect(clearScopePrefix('\uD800')).rejects.toThrow(TypeError);
+    await expect(clearScopePrefix('\uDC00')).rejects.toThrow(TypeError);
+    await expect(clearScopePrefix('cache:a\uD83D')).rejects.toThrow(TypeError);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
   });
 
@@ -1717,7 +1720,7 @@ describe('kv behavior', () => {
     await expect(getItem('cache:u2:1', 'a')).resolves.toBe('y');
   });
 
-  it('clearScopePrefix removes every scope starting with the prefix (LIKE semantics)', async () => {
+  it('clearScopePrefix removes every scope starting with the prefix', async () => {
     await setItem('cache:u1:1', 'a', 'x');
     await setItem('cache:u12:1', 'a', 'y');
     await setItem('draft:u1', 'b', 'z');
@@ -1725,6 +1728,72 @@ describe('kv behavior', () => {
     await expect(getItem('cache:u1:1', 'a')).resolves.toBeNull();
     await expect(getItem('cache:u12:1', 'a')).resolves.toBeNull();
     await expect(getItem('draft:u1', 'b')).resolves.toBe('z');
+  });
+
+  it('clearScopePrefix deletes in one primary-key range statement without a full scan', async () => {
+    await setItem('cache:u1:1', 'a', 'x');
+    await setItem('cache:u12:1', 'a', 'y');
+    await setItem('draft:u1', 'b', 'z');
+    sqlLog.length = 0;
+
+    await clearScopePrefix('cache:u1');
+
+    expect(sqlLog).toHaveLength(1);
+    const deleteSql = sqlLog[0] ?? '';
+    expect(deleteSql.toLowerCase()).not.toContain('like');
+    const paramCount = (deleteSql.match(/\?/g) ?? []).length;
+    const rows = currentHandle()
+      .prepare(`EXPLAIN QUERY PLAN ${deleteSql}`)
+      .all(...(['cache:u1', 'cache:u2'] as const).slice(0, paramCount));
+    const plan = rows.map(row => (row as { detail?: string }).detail ?? '').join('\n');
+    expect(plan).toContain('sqlite_autoindex_kv_1');
+    expect(plan).not.toContain('SCAN');
+  });
+
+  it('clearScopePrefix matches SQL wildcard characters literally', async () => {
+    await setItem('cache:a%:one', 'k', 'x');
+    await setItem('cache:ax:one', 'k', 'keep');
+    await setItem('cache:a_:one', 'k', 'y');
+    await setItem('cache:ay:one', 'k', 'keep');
+
+    await clearScopePrefix('cache:a%:');
+    await expect(getItem('cache:a%:one', 'k')).resolves.toBeNull();
+    await expect(getItem('cache:ax:one', 'k')).resolves.toBe('keep');
+
+    await clearScopePrefix('cache:a_:');
+    await expect(getItem('cache:a_:one', 'k')).resolves.toBeNull();
+    await expect(getItem('cache:ay:one', 'k')).resolves.toBe('keep');
+  });
+
+  it('clearScopePrefix matches scopes case-sensitively', async () => {
+    await setItem('Cache:u1:1', 'k', 'upper');
+    await setItem('cache:u1:1', 'k', 'lower');
+
+    await clearScopePrefix('cache:u1');
+
+    await expect(getItem('cache:u1:1', 'k')).resolves.toBeNull();
+    await expect(getItem('Cache:u1:1', 'k')).resolves.toBe('upper');
+  });
+
+  it('clearScopePrefix handles Unicode boundaries and the maximum code point', async () => {
+    await setItem('\u{D7FF}a', 'k', 'x');
+    await setItem('\u{E000}a', 'k', 'keep');
+    await clearScopePrefix('\u{D7FF}');
+    await expect(getItem('\u{D7FF}a', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{E000}a', 'k')).resolves.toBe('keep');
+
+    await setItem('\u{10FFFF}a', 'k', 'x');
+    await setItem('\u{10FFFF}', 'k', 'y');
+    await setItem('\u{FFFD}', 'k', 'keep');
+    await setItem('\u{1F600}a', 'k', 'astral');
+    await clearScopePrefix('\u{10FFFF}');
+    await expect(getItem('\u{10FFFF}a', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{10FFFF}', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{FFFD}', 'k')).resolves.toBe('keep');
+    await expect(getItem('\u{1F600}a', 'k')).resolves.toBe('astral');
+    await clearScopePrefix('\u{1F600}');
+    await expect(getItem('\u{1F600}a', 'k')).resolves.toBeNull();
+    await expect(getItem('\u{FFFD}', 'k')).resolves.toBe('keep');
   });
 
   it('clearScopePrefix on a user prefix clears every schema version, and nothing else', async () => {

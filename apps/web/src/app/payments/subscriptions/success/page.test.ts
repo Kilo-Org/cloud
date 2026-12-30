@@ -133,6 +133,25 @@ describe('SubscriptionSuccessPage', () => {
     expect(mockGetByStripeSessionId).not.toHaveBeenCalled();
   });
 
+  test('rejects a non-RFC UUID organizationId before looking up the session', async () => {
+    await expect(
+      renderPage({ organizationId: '00000000-0000-0000-0000-000000000001' })
+    ).rejects.toBeInstanceOf(RedirectSignal);
+
+    expect(mockRedirect).toHaveBeenCalledTimes(1);
+    expect(mockRedirect).toHaveBeenCalledWith('/organizations');
+    expect(mockGetByStripeSessionId).not.toHaveBeenCalled();
+  });
+
+  test('canonicalizes an uppercase organizationId before lookup and redirect', async () => {
+    await expect(
+      renderPage({ organizationId: organizationId.toUpperCase() })
+    ).rejects.toBeInstanceOf(RedirectSignal);
+
+    expect(mockGetByStripeSessionId).toHaveBeenCalledWith({ organizationId, sessionId });
+    expect(mockRedirect).toHaveBeenCalledWith(`/organizations/${organizationId}`);
+  });
+
   test('keeps the client retry surface on a non-tRPC transport failure', async () => {
     mockGetByStripeSessionId.mockRejectedValue(new Error('Stripe connection reset'));
 

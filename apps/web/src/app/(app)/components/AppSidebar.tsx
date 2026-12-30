@@ -62,7 +62,7 @@ export default function AppSidebar({
     pathname,
   });
   const { data: organizations, isPending: isOrganizationsPending } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       enabled: useOrgSidebarForFooterRoute,
       trpc: { context: { skipBatch: true } },
     })

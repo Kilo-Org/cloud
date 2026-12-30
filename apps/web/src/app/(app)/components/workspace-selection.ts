@@ -46,7 +46,7 @@ export function resolveActiveWorkspaceOrganization<T extends WorkspaceOrganizati
 export function getDefaultWorkspaceOrganization<T extends WorkspaceMembership>(
   organizations: readonly T[] | undefined
 ): T | undefined {
-  // organizations.list already returns memberships in defaultOrganizationOrderBy
+  // organizations.listSidebar already returns memberships in defaultOrganizationOrderBy
   // order, so the first entry is the canonical default used by redirects too.
   return organizations?.[0];
 }

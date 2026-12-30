@@ -78,7 +78,7 @@ export default function OrganizationSwitcher({ organizationId = null }: Organiza
     isError,
     refetch,
   } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       trpc: {
         context: {
           skipBatch: true,

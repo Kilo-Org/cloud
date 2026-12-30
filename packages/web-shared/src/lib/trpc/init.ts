@@ -8,6 +8,7 @@ import {
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
   type GetAuthResponse,
+  type VerifiedCloudAgentBearerAuth,
 } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
@@ -139,6 +140,11 @@ export type TRPCContext = {
   user: User;
   deviceSessionId?: string;
   cloudAgentAuthority?: CloudAgentAuthority;
+  /**
+   * The verified Cloud Agent bearer proof for this request, reusable by its control-token
+   * issuance without repeating the bearer, primary user and direct membership reads.
+   */
+  verifiedCloudAgentAuth?: VerifiedCloudAgentBearerAuth;
   // Admin audit signals threaded from the auth layer so `adminProcedure` can
   // emit IP-independent, identity-attributed access telemetry. Optional so the
   // many existing `{ user }` context constructors (tests, scripts) keep working;
@@ -450,6 +456,28 @@ export function contextAuthRefusal(
   });
 }
 
+const WORKSPACE_FOLDERS_GRANT_STATUS_PATH = 'workspaceFolders.grantStatus';
+
+/**
+ * Whether this request is exclusively the `workspaceFolders.grantStatus` query, whose procedure
+ * reuses the verified Cloud Agent bearer proof. Mixed batches and every other procedure keep the
+ * ordinary auth path.
+ */
+function isWorkspaceFoldersGrantStatusQuery(opts: {
+  requestPathname: string | undefined;
+  info?: ControlPlaneRequestInfo;
+}): boolean {
+  if (opts.info?.type !== undefined && opts.info.type !== 'query') return false;
+  const calls = opts.info?.calls;
+  if (calls !== undefined) {
+    if (calls.length !== 1) return false;
+    const callPath = calls[0]?.path;
+    return callPath?.split('?')[0] === WORKSPACE_FOLDERS_GRANT_STATUS_PATH;
+  }
+  const pathname = opts.requestPathname ?? opts.info?.url?.pathname;
+  return pathname === `/api/trpc/${WORKSPACE_FOLDERS_GRANT_STATUS_PATH}`;
+}
+
 /**
  * The context's authentication read, inside the control-plane budget. A REST
  * handler that builds its own REST context reads through it so its auth read
@@ -463,6 +491,7 @@ export function readContextAuth(opts: {
   uts?: KiloApiUtsPolicy;
   resolvedAuth?: GetAuthResponse;
 }) {
+  const verifyBearerForPolicy = opts.uts === undefined && isWorkspaceFoldersGrantStatusQuery(opts);
   return withControlPlaneBudget({
     path: controlPlanePathFromInfo(opts.info),
     type: controlPlaneTypeFromInfo(opts.info),
@@ -480,6 +509,7 @@ export function readContextAuth(opts: {
             // in contextAuthRefusal.
             allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
             ...(opts.uts !== undefined && { uts: opts.uts }),
+            ...(verifyBearerForPolicy && { verifyBearerForPolicy: true }),
           }),
     startedAt: opts.startedAt,
     surface: 'context',
@@ -504,6 +534,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     deviceSessionId,
     tokenSource,
     cloudAgentAuthority,
+    verifiedCloudAgentAuth,
     internalApiUse,
     webSessionId,
     webSessionPepper,
@@ -570,6 +601,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     user,
     deviceSessionId,
     cloudAgentAuthority,
+    ...(verifiedCloudAgentAuth !== undefined && { verifiedCloudAgentAuth }),
     authViaToken,
     credential: deriveContextCredential({
       authViaToken,

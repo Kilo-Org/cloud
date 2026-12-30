@@ -33,7 +33,7 @@ export function MobileWorkspaceIndicator({
   const { data: user } = useUser();
   const { toggleSidebar } = useSidebar();
   const { data: organizations } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       trpc: {
         context: {
           skipBatch: true,

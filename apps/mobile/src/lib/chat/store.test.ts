@@ -19,6 +19,7 @@ import {
   rememberChat,
   renameChat,
   scopeOfChat,
+  summaryOfChat,
   toolsOfSession,
   wipeChats,
 } from './store';
@@ -301,6 +302,98 @@ describe('listChats', () => {
       .map(row => String(row.detail));
     expect(details.filter(detail => detail.includes('parts'))).toEqual([
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+    ]);
+    expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);
+    expect(details.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+  });
+});
+
+describe('summaryOfChat', () => {
+  it('reads only the requested chat of the scope, with no preview', async () => {
+    await write(conversation('s1', 'kilo/one', 'first question'));
+    await write(conversation('s2', 'kilo/two', 'second question'));
+    await write(conversation('s3', 'kilo/one', 'other scope'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    rememberChat(db, { sessionId: 's2', scope: 'me:personal', at: 200 });
+    rememberChat(db, { sessionId: 's3', scope: 'me:acme', at: 300 });
+
+    const rows: unknown[] = [];
+    const recording: ChatDatabase = {
+      ...chatDatabase(database),
+      getAllSync: <T>(source: string, params: (string | number)[]) => {
+        const result = chatDatabase(database).getAllSync<T>(source, params);
+        rows.push(...result);
+        return result;
+      },
+    };
+    const result = summaryOfChat(recording, 'me:personal', 's2');
+
+    expect(result).toEqual({ sessionId: 's2', title: 'second question' });
+    expect(result === null ? [] : Object.keys(result).sort()).toEqual(['sessionId', 'title']);
+    expect(rows).toHaveLength(1);
+  });
+
+  it('answers absent for a missing session or one in another scope', async () => {
+    await write(conversation('s1', 'kilo/one', 'mine'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    rememberChat(db, { sessionId: 'ghost', scope: 'me:personal', at: 100 });
+
+    expect(summaryOfChat(db, 'me:personal', 'missing')).toBeNull();
+    expect(summaryOfChat(db, 'you:personal', 's1')).toBeNull();
+    expect(summaryOfChat(db, 'me:personal', 'ghost')).toBeNull();
+  });
+
+  it('keeps a stored name exactly and preserves an explicit empty title', async () => {
+    await write(conversation('named', 'kilo/one', 'a long derived title'));
+    rememberChat(db, { sessionId: 'named', scope: 'me:personal', at: 100 });
+
+    expect(summaryOfChat(db, 'me:personal', 'named')?.title).toBe('a long derived title');
+    renameChat(db, 'named', '  Composer notes  ');
+    expect(summaryOfChat(db, 'me:personal', 'named')?.title).toBe('  Composer notes  ');
+    renameChat(db, 'named', '');
+    expect(summaryOfChat(db, 'me:personal', 'named')?.title).toBe('');
+  });
+
+  it('derives the first user text in the same bounded form as the list', async () => {
+    const long = `${'tell me about the composer '.repeat(200)}\nand then some`;
+    await write(
+      Effect.gen(function* conversing() {
+        const store = yield* SessionStore;
+        yield* store.create({ id: 'long', system: 'be brief', model: 'kilo/one' });
+        yield* store.append({
+          sessionId: 'long',
+          turns: [said('long', 'user', long), said('long', 'assistant', 'ok')],
+          prompted: 10,
+        });
+        yield* store.flush();
+      })
+    );
+    rememberChat(db, { sessionId: 'long', scope: 'me:personal', at: 1 });
+
+    const title = summaryOfChat(db, 'me:personal', 'long')?.title ?? '';
+    expect(title).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    expect(title.startsWith('tell me about the composer')).toBe(true);
+    expect(title.endsWith('…')).toBe(true);
+  });
+
+  it('answers from the parts session index without scanning or sorting', () => {
+    const recording = recordingDatabase(database);
+    summaryOfChat(recording.db, 'me:personal', 'missing');
+
+    expect(recording.queries).toHaveLength(1);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the summary did not query the database');
+    }
+    const details = database
+      .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
+      .all(...query.params)
+      .map(row => String(row.detail));
+    expect(
+      details.some(detail => detail.includes('SEARCH chats') || detail.includes('SCAN chats'))
+    ).toBe(true);
+    expect(details.filter(detail => detail.includes('parts'))).toEqual([
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
     ]);
     expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);

@@ -5,9 +5,11 @@ import {
   forgetState,
   moveState,
   notifyChatsChanged,
+  notifyChatSummaryChanged,
   snapshotOf,
   watch,
   watchChats,
+  watchChatSummary,
 } from './state';
 
 const tick = () =>
@@ -120,6 +122,61 @@ describe('chat list invalidations', () => {
 
     await tick();
     expect(listWatcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies only the summary watcher of the chat that changed', async () => {
+    const changed = vi.fn<() => void>();
+    const unrelated = vi.fn<() => void>();
+    cleanups.push(watchChatSummary(trackSession('summary-changed'), changed));
+    cleanups.push(watchChatSummary(trackSession('summary-unrelated'), unrelated));
+
+    change('summary-changed', { status: 'working' });
+    await tick();
+
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(unrelated).not.toHaveBeenCalled();
+  });
+
+  it('does not reread a summary for streamed deltas or unrelated state changes', async () => {
+    const watcher = vi.fn<() => void>();
+    const sessionId = trackSession('summary-deltas');
+    cleanups.push(watchChatSummary(sessionId, watcher));
+
+    change(sessionId, { status: 'idle' });
+    change(sessionId, { status: 'working' });
+    await tick();
+    watcher.mockClear();
+
+    change(sessionId, { asked: 'a question' });
+    change(sessionId, { model: 'kilo/other' });
+    await tick();
+    expect(watcher).not.toHaveBeenCalled();
+
+    change(sessionId, { status: 'idle' });
+    await tick();
+    expect(watcher).toHaveBeenCalledTimes(1);
+    watcher.mockClear();
+
+    change(sessionId, { status: 'working' });
+    change(sessionId, { status: 'working' });
+    await tick();
+    expect(watcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a chat across chained moves and coalesces its summary notifications', async () => {
+    const watcher = vi.fn<() => void>();
+    const from = trackSession('summary-move-from');
+    const middle = trackSession('summary-move-middle');
+    const to = trackSession('summary-move-to');
+    cleanups.push(watchChatSummary(from, watcher));
+
+    moveState(from, middle);
+    moveState(middle, to);
+    notifyChatSummaryChanged(to);
+
+    expect(watcher).not.toHaveBeenCalled();
+    await tick();
+    expect(watcher).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a per-session watcher receiving updates across chained moves', () => {

@@ -623,7 +623,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf, watchChats } = await import('./state');
+const { change, snapshotOf, watchChats, watchChatSummary } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -2606,6 +2606,62 @@ describe('a chat that moved', () => {
 });
 
 describe('the chat list', () => {
+  it('tells only the new chat summary watcher when a chat is created', async () => {
+    await releaseChat(opened);
+    const created = vi.fn<() => void>();
+    const unrelated = vi.fn<() => void>();
+    const stopCreated = watchChatSummary('s1', created);
+    const stopUnrelated = watchChatSummary('other-session', unrelated);
+    try {
+      opened = await startChat(place, { model: 'kilo/one', effort: null });
+      await settled();
+
+      expect(created).toHaveBeenCalled();
+      expect(unrelated).not.toHaveBeenCalled();
+    } finally {
+      stopCreated();
+      stopUnrelated();
+    }
+  });
+
+  it('tells only the moved chat summary watcher when a chat moves', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    const moved = vi.fn<() => void>();
+    const unrelated = vi.fn<() => void>();
+    const stopMoved = watchChatSummary(opened, moved);
+    const stopUnrelated = watchChatSummary('other-session', unrelated);
+    try {
+      await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(snapshotOf(opened).sessionId).toBe('s2');
+      expect(moved).toHaveBeenCalled();
+      expect(unrelated).not.toHaveBeenCalled();
+    } finally {
+      stopMoved();
+      stopUnrelated();
+    }
+  });
+
+  it('tells only the affected summary watcher when a first send fails', async () => {
+    const failed = vi.fn<() => void>();
+    const unrelated = vi.fn<() => void>();
+    const stopFailed = watchChatSummary(opened, failed);
+    const stopUnrelated = watchChatSummary('other-session', unrelated);
+    failCloneFor = opened;
+    try {
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/two', effort: null });
+      await settled();
+
+      expect(await firstQuestionIn(opened)).toBe('first');
+      expect(failed).toHaveBeenCalled();
+      expect(unrelated).not.toHaveBeenCalled();
+    } finally {
+      stopFailed();
+      stopUnrelated();
+    }
+  });
+
   it('tells the list when an idle chat moves onto another session', async () => {
     storedTools = [...BASE, ...SETTINGS];
     const listWatcher = vi.fn<() => void>();

@@ -66,6 +66,8 @@ const state = vi.hoisted(() => ({
     prompted: 0,
     effort: null,
   },
+  summary: null as { readonly sessionId: string; readonly title: string } | null,
+  renameSummary: vi.fn<(title: string) => Promise<void>>(() => Promise.resolve()),
 }));
 
 type AlertAction = { onPress?: () => void };
@@ -183,7 +185,7 @@ vi.mock('@/lib/chat/use-chat', async () => {
         selectTarget: state.selectTarget,
       };
     },
-    useChatList: () => ({ chats: [], rename: vi.fn() }),
+    useChatSummary: () => ({ summary: state.summary, rename: state.renameSummary }),
   };
 });
 vi.mock('@/lib/chat/turns', () => ({
@@ -370,6 +372,9 @@ beforeEach(() => {
     }
   };
   state.images = false;
+  state.summary = null;
+  state.renameSummary.mockReset();
+  state.renameSummary.mockResolvedValue(undefined);
   keyboard.progress = 0;
   device.fontScale = 1;
   state.send.mockClear();
@@ -630,6 +635,38 @@ describe('the chat header', () => {
     // Below the compact width the name no longer fits beside the cluster, so
     // the controls take their own row instead of painting over a lone glyph.
     expect(shouldStackHeaderActions(320, 1, widths)).toBe(true);
+  });
+
+  it('names the header from the single-chat summary and renames that chat', async () => {
+    state.status = 'idle';
+    state.summary = { sessionId: 's1', title: 'Stored name' };
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    expect(header.props.title).toBe('Stored name');
+    const title = header.props.titleContent as ReactElement<{
+      readonly initialValue: string;
+      readonly canRename: boolean;
+      readonly onRename: (name: string) => Promise<void>;
+    }>;
+    expect(title.props.initialValue).toBe('Stored name');
+    expect(title.props.canRename).toBe(true);
+    await act(async () => {
+      await title.props.onRename('New name');
+    });
+    expect(state.renameSummary).toHaveBeenCalledWith('New name');
+  });
+
+  it('keeps the default title and cannot rename when the chat has no summary row', async () => {
+    state.status = 'idle';
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    expect(header.props.title).toBe(i18n.t('common.chat'));
+    const title = header.props.titleContent as ReactElement<{
+      readonly initialValue: string;
+      readonly canRename: boolean;
+    }>;
+    expect(title.props.initialValue).toBe('');
+    expect(title.props.canRename).toBe(false);
   });
 
   it('reserves the cluster at the scale its readings paint at', async () => {

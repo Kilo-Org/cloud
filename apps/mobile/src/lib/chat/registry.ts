@@ -28,6 +28,7 @@ import {
   moveState,
   NOTHING,
   notifyChatsChanged,
+  notifyChatSummaryChanged,
   type Question,
   resolveSessionId,
   snapshotOf,
@@ -490,6 +491,7 @@ export async function startChat(
       record,
     });
     notifyChatsChanged();
+    notifyChatSummaryChanged(handle.id);
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);
@@ -1087,6 +1089,7 @@ async function askInTurn(
        leaves the chat idle, so the working transition cannot tell the list. */
     if (firstQuestionRemembered) {
       notifyChatsChanged();
+      notifyChatSummaryChanged(current);
     }
   }
 }

@@ -13,7 +13,7 @@ import {
 
 import { EFFORTS } from './effort';
 import { type ChatTarget, type Displaced, type Question } from './state';
-import { type ChatSummary } from './store';
+import { type ChatSummary, type ChatSummaryTitle } from './store';
 import { derivedChatText } from './title';
 
 /**
@@ -455,6 +455,57 @@ export async function moveQuestions(from: string, to: string): Promise<void> {
 }
 
 /**
+ * Answers the stored, kept, or waiting fallback for each untitled session,
+ * stage by stage, reading only the keys of the sessions still unresolved.
+ */
+async function askedTitleFallbacks(sessionIds: readonly string[]): Promise<Map<string, string>> {
+  const fallbacks = new Map<string, string>();
+  if (sessionIds.length === 0) {
+    return fallbacks;
+  }
+  const names = await getItems(NAME_SCOPE, sessionIds);
+  let pending = sessionIds.filter(sessionId => {
+    const name = names.get(sessionId);
+    if (name === undefined) {
+      return true;
+    }
+    fallbacks.set(sessionId, name);
+    return false;
+  });
+  if (pending.length > 0) {
+    const kept = await getItems(KEPT_SCOPE, pending);
+    for (const [sessionId, stored] of kept) {
+      /* Only the lightweight list is read here; image rows are never loaded to
+         name a chat. */
+      const text = parseKeptStored(stored)[0]?.text;
+      if (text !== undefined) {
+        fallbacks.set(sessionId, text);
+      }
+    }
+    pending = pending.filter(sessionId => !fallbacks.has(sessionId));
+  }
+  if (pending.length > 0) {
+    const asked = await getItems(SCOPE, pending);
+    const storedAsked = pending.flatMap(sessionId => {
+      const stored = asked.get(sessionId);
+      return stored === undefined ? [] : [{ sessionId, stored }];
+    });
+    const parsedAsked = await Promise.all(
+      storedAsked.map(async ({ sessionId, stored }) => ({
+        sessionId,
+        parsed: await readAskedRecord(sessionId, stored),
+      }))
+    );
+    for (const { sessionId, parsed } of parsedAsked) {
+      if (parsed !== null) {
+        fallbacks.set(sessionId, parsed.text);
+      }
+    }
+  }
+  return fallbacks;
+}
+
+/**
  * Names each row that has no name yet with the first question it holds. A chat
  * whose only question failed has no stored turn to take a title from, and it
  * read as untitled although the person can see what they asked.
@@ -476,47 +527,23 @@ export async function titledByAsked(chats: readonly ChatSummary[]): Promise<Chat
   if (untitledIds.length === 0) {
     return [...chats];
   }
-  const names = await getItems(NAME_SCOPE, untitledIds);
-  const keptTexts = new Map<string, string>();
-  let pending = untitledIds.filter(sessionId => names.get(sessionId) === undefined);
-  if (pending.length > 0) {
-    const kept = await getItems(KEPT_SCOPE, pending);
-    for (const [sessionId, stored] of kept) {
-      /* Only the lightweight list is read here; image rows are never loaded to
-         name a chat. */
-      const text = parseKeptStored(stored)[0]?.text;
-      if (text !== undefined) {
-        keptTexts.set(sessionId, text);
-      }
-    }
-    pending = pending.filter(sessionId => !keptTexts.has(sessionId));
-  }
-  const askedTexts = new Map<string, string>();
-  if (pending.length > 0) {
-    const asked = await getItems(SCOPE, pending);
-    const storedAsked = pending.flatMap(sessionId => {
-      const stored = asked.get(sessionId);
-      return stored === undefined ? [] : [{ sessionId, stored }];
-    });
-    const parsedAsked = await Promise.all(
-      storedAsked.map(async ({ sessionId, stored }) => ({
-        sessionId,
-        parsed: await readAskedRecord(sessionId, stored),
-      }))
-    );
-    for (const { sessionId, parsed } of parsedAsked) {
-      if (parsed !== null) {
-        askedTexts.set(sessionId, parsed.text);
-      }
-    }
-  }
+  const fallbacks = await askedTitleFallbacks(untitledIds);
   return chats.map(chat => {
     if (chat.title !== '') {
       return chat;
     }
-    const name = names.get(chat.sessionId);
-    const kept = keptTexts.get(chat.sessionId);
-    const asked = askedTexts.get(chat.sessionId);
-    return { ...chat, title: derivedChatText(name ?? kept ?? asked ?? '') };
+    return { ...chat, title: derivedChatText(fallbacks.get(chat.sessionId) ?? '') };
   });
+}
+
+/**
+ * Names one chat with the same fallback precedence as the list, reading only
+ * that chat's keys and stopping at the first fallback it finds.
+ */
+export async function titledChat(chat: ChatSummaryTitle): Promise<ChatSummaryTitle> {
+  if (chat.title !== '') {
+    return chat;
+  }
+  const fallbacks = await askedTitleFallbacks([chat.sessionId]);
+  return { ...chat, title: derivedChatText(fallbacks.get(chat.sessionId) ?? '') };
 }

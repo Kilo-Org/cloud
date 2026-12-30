@@ -14,6 +14,7 @@ import {
   rememberFirstQuestion,
   replaceKept,
   titledByAsked,
+  titledChat,
 } from './pending';
 import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
 
@@ -485,6 +486,113 @@ describe('titledByAsked', () => {
 
     expect(titled?.title).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
     expect(titled?.title.endsWith('…')).toBe(true);
+  });
+});
+
+describe('titledChat', () => {
+  it('reads no keys for an already titled chat', async () => {
+    expect(await titledChat({ sessionId: 'titled', title: 'Existing' })).toEqual({
+      sessionId: 'titled',
+      title: 'Existing',
+    });
+    expect(kvReads.getItems).toBe(0);
+  });
+
+  it('reads at most one key per fallback stage and stops at the first answer', async () => {
+    await rememberFirstQuestion('named', 'the name');
+    await replaceKept('named', [
+      {
+        id: 'k1',
+        text: 'kept words',
+        images: [],
+        model: 'kilo/one',
+        effort: null,
+        afterTurns: 0,
+        outcome: 'failed',
+      },
+    ]);
+    await rememberAsked('named', {
+      text: 'asked words',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    kvReads.getItems = 0;
+    kvReads.chunkSizes.length = 0;
+
+    expect(await titledChat({ sessionId: 'named', title: '' })).toEqual({
+      sessionId: 'named',
+      title: 'the name',
+    });
+    expect(kvReads.getItems).toBe(1);
+    expect(kvReads.chunkSizes).toEqual([1]);
+  });
+
+  it('reads only kept and pending fallbacks for one chat when the name is absent', async () => {
+    await replaceKept('kept', [
+      {
+        id: 'k1',
+        text: 'kept words',
+        images: [],
+        model: 'kilo/one',
+        effort: null,
+        afterTurns: 0,
+        outcome: 'failed',
+      },
+    ]);
+    await rememberAsked('asked', {
+      text: 'asked words',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    kvReads.getItems = 0;
+    kvReads.chunkSizes.length = 0;
+
+    expect(await titledChat({ sessionId: 'kept', title: '' })).toEqual({
+      sessionId: 'kept',
+      title: 'kept words',
+    });
+    expect(kvReads.getItems).toBe(2);
+    expect(kvReads.chunkSizes).toEqual([1, 1]);
+
+    kvReads.getItems = 0;
+    kvReads.chunkSizes.length = 0;
+    expect(await titledChat({ sessionId: 'asked', title: '' })).toEqual({
+      sessionId: 'asked',
+      title: 'asked words',
+    });
+    expect(kvReads.getItems).toBe(3);
+    expect(kvReads.chunkSizes).toEqual([1, 1, 1]);
+  });
+
+  it('preserves an empty remembered name over later fallbacks', async () => {
+    await rememberFirstQuestion('empty', '');
+    await rememberAsked('empty', {
+      text: 'asked later',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+
+    expect(await titledChat({ sessionId: 'empty', title: '' })).toEqual({
+      sessionId: 'empty',
+      title: '',
+    });
+  });
+
+  it('drops an unreadable pending record instead of rejecting the title', async () => {
+    stored.set('chat-asked-target:corrupt-chat', 'not json');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await titledChat({ sessionId: 'corrupt-chat', title: '' })).toEqual({
+        sessionId: 'corrupt-chat',
+        title: '',
+      });
+      expect(stored.has('chat-asked-target:corrupt-chat')).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

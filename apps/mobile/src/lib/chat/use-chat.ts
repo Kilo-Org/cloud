@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
@@ -22,12 +22,22 @@ import {
   type ChatState,
   type ChatTarget,
   type Displaced,
+  notifyChatSummaryChanged,
+  resolveSessionId,
   snapshotOf,
   watch,
   watchChats,
+  watchChatSummary,
 } from './state';
-import { forgetQuestions, titledByAsked } from './pending';
-import { type ChatSummary, deleteChat, listChats, renameChat } from './store';
+import { forgetQuestions, titledByAsked, titledChat } from './pending';
+import {
+  type ChatSummary,
+  type ChatSummaryTitle,
+  deleteChat,
+  listChats,
+  renameChat,
+  summaryOfChat,
+} from './store';
 
 /**
  * The chat surface, as React sees it.
@@ -69,6 +79,20 @@ export type ChatList = {
   readonly rename: (sessionId: string, title: string) => Promise<void>;
 };
 
+async function renameStoredChat(sessionId: string, title: string): Promise<void> {
+  const current = snapshotOf(sessionId).sessionId;
+  renameChat(await encryptedDatabase(), current, title);
+  notifyChatSummaryChanged(current);
+}
+
+async function removeStoredChat(sessionId: string): Promise<void> {
+  const current = snapshotOf(sessionId).sessionId;
+  await releaseChat(current);
+  await forgetQuestions(current);
+  deleteChat(await encryptedDatabase(), current);
+  notifyChatSummaryChanged(current);
+}
+
 export function useChatList(place: ChatPlace | null): ChatList {
   const scope = place?.chatScope ?? null;
   const client = useQueryClient();
@@ -98,17 +122,14 @@ export function useChatList(place: ChatPlace | null): ChatList {
 
   const remove = useCallback(
     async (sessionId: string) => {
-      const current = snapshotOf(sessionId).sessionId;
-      await releaseChat(current);
-      await forgetQuestions(current);
-      deleteChat(await encryptedDatabase(), current);
+      await removeStoredChat(sessionId);
       await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
     },
     [client, scope]
   );
   const rename = useCallback(
     async (sessionId: string, title: string) => {
-      renameChat(await encryptedDatabase(), snapshotOf(sessionId).sessionId, title);
+      await renameStoredChat(sessionId, title);
       await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
     },
     [client, scope]
@@ -124,6 +145,109 @@ export function useChatList(place: ChatPlace | null): ChatList {
     remove,
     rename,
   };
+}
+
+/** The open chat's header summary, as a screen reads it. */
+export type ChatSummaryView = {
+  readonly summary: ChatSummaryTitle | null;
+  readonly rename: (title: string) => Promise<void>;
+};
+
+type HeldSummary = {
+  readonly scope: string;
+  readonly summary: ChatSummaryTitle;
+};
+
+/**
+ * One chat's row, read when the screen opens it and again only when that
+ * chat's row or title changes. The state is mounted-instance state rather than
+ * a persistent cache, so a late read from an earlier scope, session, or
+ * invalidation is discarded before it can paint.
+ */
+export function useChatSummary(place: ChatPlace | null, sessionId: string): ChatSummaryView {
+  const scope = place?.chatScope ?? null;
+  const client = useQueryClient();
+  const [held, setHeld] = useState<HeldSummary | null>(null);
+  const [revision, setRevision] = useState(0);
+  const watcher = useRef(0);
+
+  useEffect(() => {
+    watcher.current += 1;
+    const token = watcher.current;
+    const stop = watchChatSummary(sessionId, () => {
+      if (token === watcher.current) {
+        setRevision(count => count + 1);
+      }
+    });
+    return () => {
+      watcher.current += 1;
+      stop();
+    };
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (place === null) {
+      setHeld(null);
+      return undefined;
+    }
+    let active = true;
+    const isActive = () => active;
+    const read = async () => {
+      try {
+        await prepareChats(place);
+        if (!isActive()) {
+          return;
+        }
+        const db = await encryptedDatabase();
+        if (!isActive()) {
+          return;
+        }
+        const current = resolveSessionId(sessionId);
+        const row = summaryOfChat(db, place.chatScope, current);
+        const titled = row === null ? null : await titledChat(row);
+        if (!isActive()) {
+          return;
+        }
+        setHeld(previous => {
+          if (titled === null) {
+            return null;
+          }
+          if (
+            previous?.scope === place.chatScope &&
+            previous.summary.sessionId === titled.sessionId &&
+            previous.summary.title === titled.title
+          ) {
+            return previous;
+          }
+          return { scope: place.chatScope, summary: titled };
+        });
+      } catch {
+        if (isActive()) {
+          setHeld(null);
+        }
+      }
+    };
+    void read();
+    return () => {
+      active = false;
+    };
+  }, [place, sessionId, revision]);
+
+  const target = resolveSessionId(sessionId);
+  const summary =
+    held !== null && scope !== null && held.scope === scope && held.summary.sessionId === target
+      ? held.summary
+      : null;
+
+  const rename = useCallback(
+    async (title: string) => {
+      await renameStoredChat(sessionId, title);
+      await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
+    },
+    [client, scope, sessionId]
+  );
+
+  return { summary, rename };
 }
 
 /**

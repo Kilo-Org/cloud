@@ -121,6 +121,62 @@ export function listChats(db: ChatDatabase, scope: string): ChatSummary[] {
   }));
 }
 
+/** What one chat's header needs of its row, without the rest of the list. */
+export type ChatSummaryTitle = {
+  readonly sessionId: string;
+  /** The name the person gave it, else the first thing they said, else empty. */
+  readonly title: string;
+};
+
+type TitleRow = {
+  readonly session_id: string;
+  /** The name the person gave the chat, and nothing else: null until they set one. */
+  readonly stored_title: string | null;
+  readonly title: string | null;
+};
+
+/**
+ * One chat of a scope, titled the same way the list titles its rows.
+ *
+ * The screen showing a conversation needs only its own name and whether it has
+ * a row, not every chat in the scope: both predicates run on the primary key,
+ * the sessions join is kept so a session the SDK never wrote is absent, and
+ * only the stored or first user title is read, never a preview.
+ */
+const SUMMARY = `
+  select
+    chats.session_id,
+    chats.title as stored_title,
+    coalesce(chats.title, (
+      select substr(parts.body, 1, ${DERIVED_CHAT_TEXT_SOURCE_WINDOW}) from parts
+      join turns on parts.turn_id = turns.id
+      where turns.session_id = chats.session_id
+        and parts.session_id = chats.session_id
+        and turns.role = 'user' and parts.kind = 'text'
+      order by parts.id limit 1
+    )) as title
+  from chats
+  join sessions on sessions.id = chats.session_id
+  where chats.scope = ? and chats.session_id = ?
+`;
+
+export function summaryOfChat(
+  db: ChatDatabase,
+  scope: string,
+  sessionId: string
+): ChatSummaryTitle | null {
+  const [row] = db.getAllSync<TitleRow>(SUMMARY, [scope, sessionId]);
+  if (row === undefined) {
+    return null;
+  }
+  return {
+    sessionId: row.session_id,
+    // A name someone gave the chat is shown as typed; a derived one is reduced
+    // to one short line the same way the list reduces it.
+    title: row.stored_title ?? derivedChatText(row.title ?? ''),
+  };
+}
+
 /** The scope a chat belongs to, or null when the chat is not one of ours. */
 export function scopeOfChat(db: ChatDatabase, sessionId: string): string | null {
   const rows = db.getAllSync<{ scope: string }>('select scope from chats where session_id = ?', [

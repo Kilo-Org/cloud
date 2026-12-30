@@ -265,6 +265,59 @@ export function watchChats(watcher: () => void): () => void {
 }
 
 /**
+ * Who draws one chat's header, rather than the list of them.
+ *
+ * A summary watcher follows only the chat it named, including through moves,
+ * so another chat's streamed deltas or working transitions never make it read
+ * its row again.
+ */
+const summaryWatchers = new Map<string, Set<() => void>>();
+
+const pendingSummaryWatchers = new Set<() => void>();
+
+let summaryNotificationScheduled = false;
+
+function scheduleSummaryNotification(sessionId: string): void {
+  const target = resolveSessionId(sessionId);
+  for (const [watchedId, watchersOfId] of summaryWatchers) {
+    if (resolveSessionId(watchedId) === target) {
+      for (const watcher of watchersOfId) {
+        pendingSummaryWatchers.add(watcher);
+      }
+    }
+  }
+  if (summaryNotificationScheduled) {
+    return;
+  }
+  summaryNotificationScheduled = true;
+  queueMicrotask(() => {
+    summaryNotificationScheduled = false;
+    const pending = [...pendingSummaryWatchers];
+    pendingSummaryWatchers.clear();
+    for (const watcher of pending) {
+      watcher();
+    }
+  });
+}
+
+/** Tells one chat's summary to read again after its row or title changed. */
+export function notifyChatSummaryChanged(sessionId: string): void {
+  scheduleSummaryNotification(sessionId);
+}
+
+export function watchChatSummary(sessionId: string, watcher: () => void): () => void {
+  const held = summaryWatchers.get(sessionId) ?? new Set<() => void>();
+  held.add(watcher);
+  summaryWatchers.set(sessionId, held);
+  return () => {
+    held.delete(watcher);
+    if (held.size === 0) {
+      summaryWatchers.delete(sessionId);
+    }
+  };
+}
+
+/**
  * The copy a chat shows when it is not one this place may read: the app's own
  * key for something that is no longer here.
  *
@@ -328,6 +381,7 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
     previous.status !== next.status && (previous.status === 'working' || next.status === 'working');
   if (startedOrStoppedWorking) {
     scheduleListNotification();
+    scheduleSummaryNotification(target);
   }
 }
 
@@ -345,6 +399,7 @@ export function moveState(from: string, to: string): void {
   reindexWatchers();
   publish(from);
   scheduleListNotification();
+  scheduleSummaryNotification(to);
 }
 
 /** The state a screen draws, whether or not the chat has opened yet. */

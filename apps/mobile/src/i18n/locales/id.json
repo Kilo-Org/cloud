@@ -5030,8 +5030,8 @@
       "workspaceSelectionDescription": "Pemilik organisasi atau manajer penagihan harus memilih workspace Bitbucket di web sebelum akses repositori tersedia.",
       "guidance": {
         "oauth": "Koneksi OAuth Bitbucket tidak dapat menggunakan kredensialnya saat ini. {{nextStep}}",
-        "oauthManageStep": "Putuskan Bitbucket dari Kilo, lalu hubungkan kembali dengan OAuth.",
-        "oauthReadOnlyStep": "Minta pemilik organisasi atau manajer penagihan untuk memutuskan Bitbucket dan menghubungkannya kembali dengan OAuth.",
+        "oauthManageStep": "Putuskan Bitbucket dari Kilo, lalu hubungkan kembali dengan OAuth di web.",
+        "oauthReadOnlyStep": "Minta pemilik atau manajer penagihan organisasi untuk memutuskan Bitbucket dan menghubungkannya kembali dengan OAuth di web.",
         "expired": "Token telah kedaluwarsa.",
         "providerRejected": "Bitbucket menolak token.",
         "workspaceMismatch": "Token tidak lagi cocok dengan workspace ini.",

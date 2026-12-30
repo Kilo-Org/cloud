@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Depo erişimi kullanıma açılmadan önce bir kuruluş sahibi veya faturalandırma yöneticisinin web üzerinden Bitbucket çalışma alanını seçmesi gerekir.",
       "guidance": {
         "oauth": "Bitbucket OAuth bağlantısı mevcut kimlik bilgisini kullanamıyor. {{nextStep}}",
-        "oauthManageStep": "Kilo'daki Bitbucket bağlantısını kesin, ardından OAuth ile yeniden bağlayın.",
-        "oauthReadOnlyStep": "Bir kuruluş sahibinden veya faturalandırma yöneticisinden Bitbucket bağlantısını kesip OAuth ile yeniden bağlamasını isteyin.",
+        "oauthManageStep": "Bitbucket bağlantısını Kilo'dan kesin, ardından web üzerinden OAuth ile yeniden bağlayın.",
+        "oauthReadOnlyStep": "Bitbucket bağlantısını kesip web üzerinden OAuth ile yeniden bağlaması için bir kuruluş sahibine veya faturalandırma yöneticisine başvurun.",
         "expired": "Belirtecin süresi doldu.",
         "providerRejected": "Bitbucket belirteci reddetti.",
         "workspaceMismatch": "Belirteç artık bu çalışma alanıyla eşleşmiyor.",

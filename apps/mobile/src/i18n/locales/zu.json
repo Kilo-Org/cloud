@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Umnikazi wenhlangano noma umphathi wokukhokha kufanele akhethe i-workspace ye-Bitbucket kuwebhu ngaphambi kokuba ukufinyelela kumarepository kutholakale.",
       "guidance": {
         "oauth": "Ukuxhumana kwe-Bitbucket OAuth akukwazi ukusebenzisa ubufakazi bayo bamanje. {{nextStep}}",
-        "oauthManageStep": "Nqamula i-Bitbucket ku-Kilo, bese uyixhuma futhi nge-OAuth.",
-        "oauthReadOnlyStep": "Cela umnikazi wenhlangano noma umphathi wokukhokha ukuthi anqamule i-Bitbucket bese eyixhuma futhi nge-OAuth.",
+        "oauthManageStep": "Nqamula i-Bitbucket ku-Kilo, bese uyixhuma futhi nge-OAuth kuwebhu.",
+        "oauthReadOnlyStep": "Cela umnikazi wenhlangano noma umphathi wokukhokha ukuthi anqamule i-Bitbucket bese eyixhuma futhi nge-OAuth kuwebhu.",
         "expired": "Ithokheni isiphelelwe yisikhathi.",
         "providerRejected": "I-Bitbucket yankaba ithokheni.",
         "workspaceMismatch": "Ithokheni ayisahambisani nale workspace.",

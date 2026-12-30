@@ -5208,8 +5208,8 @@
       "workspaceSelectionDescription": "Vlasnik organizacije ili menadžer za naplatu mora odabrati Bitbucket radni prostor na webu prije nego što pristup repozitorijima postane dostupan.",
       "guidance": {
         "oauth": "Bitbucket OAuth veza ne može koristiti trenutne akreditacije. {{nextStep}}",
-        "oauthManageStep": "Prekinite vezu Bitbucketa s Kilom, zatim ga ponovo povežite putem OAutha.",
-        "oauthReadOnlyStep": "Zamolite vlasnika organizacije ili menadžera za naplatu da prekine vezu Bitbucketa i ponovo ga poveže putem OAutha.",
+        "oauthManageStep": "Prekinite vezu Bitbucketa s Kilom, a zatim ga ponovo povežite putem OAutha na webu.",
+        "oauthReadOnlyStep": "Zamolite vlasnika organizacije ili menadžera za naplatu da prekine vezu s Bitbucketom i ponovo ga poveže putem OAutha na webu.",
         "expired": "Token je istekao.",
         "providerRejected": "Bitbucket je odbio token.",
         "workspaceMismatch": "Token više ne odgovara ovom radnom prostoru.",

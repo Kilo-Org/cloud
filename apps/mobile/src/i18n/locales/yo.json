@@ -5034,8 +5034,8 @@
       "workspaceSelectionDescription": "Ẹni tó ni àjọ tàbí olùṣàkóso ìsanwó gbọ́dọ̀ yan wọ́kísípésì Bitbucket lórí wẹ́ẹ̀bù kí ìráyèsí àkójọpọ̀ tó wà.",
       "guidance": {
         "oauth": "Ìsopọ̀ Bitbucket OAuth kò lè lo ẹ̀rí rẹ̀ tó wà lọ́wọ́lọ́wọ́. {{nextStep}}",
-        "oauthManageStep": "Já ìsopọ̀ Bitbucket mọ́ Kilo, lẹ́yìn náà tún un so pọ̀ pẹ̀lú OAuth.",
-        "oauthReadOnlyStep": "Bèèrè lọ́wọ́ ẹni tó ni àjọ tàbí olùṣàkóso ìsanwó láti já ìsopọ̀ Bitbucket kí ó sì tún un so pọ̀ pẹ̀lú OAuth.",
+        "oauthManageStep": "Já ìsopọ̀ Bitbucket kúrò ní Kilo, lẹ́yìn náà tún un so pọ̀ pẹ̀lú OAuth lórí wẹ́ẹ̀bù.",
+        "oauthReadOnlyStep": "Bèèrè lọ́wọ́ ẹni tó ni àjọ tàbí olùṣàkóso ìsanwó láti já ìsopọ̀ Bitbucket kí ó sì tún un so pọ̀ pẹ̀lú OAuth lórí wẹ́ẹ̀bù.",
         "expired": "Tọ́kẹ̀nì náà ti parí.",
         "providerRejected": "Bitbucket kọ tọ́kẹ̀nì náà.",
         "workspaceMismatch": "Tọ́kẹ̀nì náà kò bá wọ́kísípésì yìí mu mọ́.",

@@ -5302,8 +5302,8 @@
       "workspaceSelectionDescription": "Vlastník organizácie alebo správca fakturácie musí pred sprístupnením repozitárov vybrať pracovný priestor Bitbucket na webe.",
       "guidance": {
         "oauth": "Pripojenie Bitbucket OAuth nemôže použiť svoj aktuálny prihlasovací údaj. {{nextStep}}",
-        "oauthManageStep": "Odpojte Bitbucket z aplikácie Kilo a potom ho znova pripojte cez OAuth.",
-        "oauthReadOnlyStep": "Požiadajte vlastníka organizácie alebo správcu fakturácie, aby odpojil Bitbucket a znova ho pripojil cez OAuth.",
+        "oauthManageStep": "Odpojte Bitbucket od Kilo a potom ho znova pripojte cez OAuth na webe.",
+        "oauthReadOnlyStep": "Požiadajte vlastníka organizácie alebo správcu fakturácie, aby odpojil Bitbucket a znova ho pripojil cez OAuth na webe.",
         "expired": "Token vypršal.",
         "providerRejected": "Bitbucket odmietol token.",
         "workspaceMismatch": "Token už nezodpovedá tomuto pracovnému priestoru.",

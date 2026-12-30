@@ -5396,8 +5396,8 @@
       "workspaceSelectionDescription": "Ní mór d'úinéir eagraíochta nó bainisteoir billeála spás oibre Bitbucket a roghnú ar an ngréasán sula mbeidh rochtain ar stórais ar fáil.",
       "guidance": {
         "oauth": "Ní féidir le ceangal OAuth Bitbucket a chreidiúntas reatha a úsáid. {{nextStep}}",
-        "oauthManageStep": "Dícheangail Bitbucket ó Kilo, ansin ceangail arís é le OAuth.",
-        "oauthReadOnlyStep": "Iarr ar úinéir eagraíochta nó ar bhainisteoir billeála Bitbucket a dhícheangal agus é a athcheangal le OAuth.",
+        "oauthManageStep": "Dícheangail Bitbucket ó Kilo, ansin athcheangail é le OAuth ar an ngréasán.",
+        "oauthReadOnlyStep": "Iarr ar úinéir eagraíochta nó bainisteoir billeála Bitbucket a dhícheangal agus é a athcheangal le OAuth ar an ngréasán.",
         "expired": "Tá an comhartha imithe in éag.",
         "providerRejected": "Dhiúltaigh Bitbucket don chomhartha.",
         "workspaceMismatch": "Ní mheaitseálann an comhartha an spás oibre seo a thuilleadh.",

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "En ägare eller faktureringsansvarig i organisationen måste välja Bitbucket-arbetsyta på webben innan åtkomst till repositorier är tillgänglig.",
       "guidance": {
         "oauth": "Bitbucket OAuth-anslutningen kan inte använda sin nuvarande autentiseringsuppgift. {{nextStep}}",
-        "oauthManageStep": "Koppla från Bitbucket från Kilo och anslut det sedan igen med OAuth.",
-        "oauthReadOnlyStep": "Be en ägare eller faktureringsansvarig i organisationen att koppla från Bitbucket och ansluta det igen med OAuth.",
+        "oauthManageStep": "Koppla från Bitbucket från Kilo och anslut det igen med OAuth på webben.",
+        "oauthReadOnlyStep": "Be en ägare i organisationen eller faktureringsansvarig att koppla från Bitbucket och ansluta det igen med OAuth på webben.",
         "expired": "Token har gått ut.",
         "providerRejected": "Bitbucket avvisade token.",
         "workspaceMismatch": "Token matchar inte längre den här arbetsytan.",

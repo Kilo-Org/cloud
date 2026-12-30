@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "En organisationsejer eller faktureringsansvarlig skal vælge Bitbucket-arbejdsområdet på web, før repository-adgang er tilgængelig.",
       "guidance": {
         "oauth": "Bitbucket OAuth-forbindelsen kan ikke bruge sin nuværende legitimationsoplysning. {{nextStep}}",
-        "oauthManageStep": "Afbryd forbindelsen til Bitbucket fra Kilo, og opret den derefter igen med OAuth.",
-        "oauthReadOnlyStep": "Bed en organisationsejer eller faktureringsansvarlig om at afbryde forbindelsen til Bitbucket og oprette den igen med OAuth.",
+        "oauthManageStep": "Afbryd forbindelsen mellem Bitbucket og Kilo, og opret den derefter igen med OAuth på nettet.",
+        "oauthReadOnlyStep": "Bed en ejer eller faktureringsansvarlig i organisationen om at afbryde forbindelsen til Bitbucket og oprette den igen med OAuth på nettet.",
         "expired": "Tokenet er udløbet.",
         "providerRejected": "Bitbucket afviste tokenet.",
         "workspaceMismatch": "Tokenet matcher ikke længere dette arbejdsområde.",

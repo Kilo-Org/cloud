@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Pronari i organizatës ose menaxheri i faturimit duhet të zgjedhë hapësirën e punës të Bitbucket në ueb para se aksesi në depo të jetë i disponueshëm.",
       "guidance": {
         "oauth": "Lidhja OAuth e Bitbucket nuk mund të përdorë kredencialin aktual. {{nextStep}}",
-        "oauthManageStep": "Shkëput Bitbucket nga Kilo, pastaj lidhe përsëri me OAuth.",
-        "oauthReadOnlyStep": "Kërkoji një pronari të organizatës ose një menaxheri faturimi të shkëputë Bitbucket dhe ta lidhë përsëri me OAuth.",
+        "oauthManageStep": "Shkëput Bitbucket nga Kilo, më pas lidhe sërish me OAuth në web.",
+        "oauthReadOnlyStep": "Kërkoji një pronari ose menaxheri faturimit të organizatës të shkëputë Bitbucket dhe ta lidhë sërish me OAuth në web.",
         "expired": "Tokeni ka skaduar.",
         "providerRejected": "Bitbucket e refuzoi tokenin.",
         "workspaceMismatch": "Tokeni nuk përputhet më me këtë hapësirë pune.",

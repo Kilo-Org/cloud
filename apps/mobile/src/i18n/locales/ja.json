@@ -5027,8 +5027,8 @@
       "workspaceSelectionDescription": "リポジトリへのアクセスが利用可能になる前に、組織のオーナー、または請求管理者が Web 上で Bitbucket ワークスペースを選択する必要があります。",
       "guidance": {
         "oauth": "Bitbucket OAuth 接続は現在の認証情報を使用できません。{{nextStep}}",
-        "oauthManageStep": "Kilo から Bitbucket の接続を解除してから、OAuth で再度接続してください。",
-        "oauthReadOnlyStep": "組織のオーナー、または請求管理者に、Bitbucket の接続を解除して OAuth で再度接続するよう依頼してください。",
+        "oauthManageStep": "Kilo から Bitbucket の接続を解除してから、Web で OAuth を使用して再度接続してください。",
+        "oauthReadOnlyStep": "組織のオーナー、または請求管理者に、Bitbucket の接続を解除して Web で OAuth を使用して再度接続するよう依頼してください。",
         "expired": "トークンの有効期限が切れています。",
         "providerRejected": "Bitbucket がトークンを拒否しました。",
         "workspaceMismatch": "トークンがこのワークスペースと一致しなくなりました。",

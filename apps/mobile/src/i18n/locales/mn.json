@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Репозиторид хандах боломжтой болохын өмнө байгууллагын эзэмшигч эсвэл төлбөрийн менежер вэб дээр Bitbucket ажлын талбарыг сонгох ёстой.",
       "guidance": {
         "oauth": "Bitbucket OAuth холболт одоогийн итгэмжлэлээ ашиглаж чадахгүй байна. {{nextStep}}",
-        "oauthManageStep": "Kilo-оос Bitbucket холболтыг салгаад, OAuth-оор дахин холбоно уу.",
-        "oauthReadOnlyStep": "Байгууллагын эзэмшигч эсвэл төлбөрийн менежерээс Bitbucket холболтыг салгаж, OAuth-оор дахин холбохыг хүснэ үү.",
+        "oauthManageStep": "Bitbucket-ийг Kilo-оос салгаад, дараа нь вэб дээр OAuth-оор дахин холбоно уу.",
+        "oauthReadOnlyStep": "Bitbucket-ийг салгаж, вэб дээр OAuth-оор дахин холбохыг байгууллагын эзэмшигч эсвэл төлбөрийн менежерээс хүснэ үү.",
         "expired": "Токены хугацаа дууссан.",
         "providerRejected": "Bitbucket токеныг няцаасан.",
         "workspaceMismatch": "Токен энэ ажлын талбартай цаашид таарахгүй байна.",

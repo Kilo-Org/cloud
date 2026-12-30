@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Ein Inhaber der Organisation oder Abrechnungsmanager muss den Bitbucket-Workspace im Web auswählen, bevor der Repository-Zugriff verfügbar ist.",
       "guidance": {
         "oauth": "Die Bitbucket-OAuth-Verbindung kann ihre aktuellen Anmeldedaten nicht verwenden. {{nextStep}}",
-        "oauthManageStep": "Trenne Bitbucket von Kilo und verbinde es dann erneut mit OAuth.",
-        "oauthReadOnlyStep": "Bitte einen Inhaber der Organisation oder Abrechnungsmanager, Bitbucket zu trennen und erneut mit OAuth zu verbinden.",
+        "oauthManageStep": "Trenne Bitbucket von Kilo und verbinde es dann im Web über OAuth erneut.",
+        "oauthReadOnlyStep": "Bitte einen Inhaber der Organisation oder Abrechnungsmanager, Bitbucket zu trennen und es im Web über OAuth erneut zu verbinden.",
         "expired": "Das Token ist abgelaufen.",
         "providerRejected": "Bitbucket hat das Token abgelehnt.",
         "workspaceMismatch": "Das Token passt nicht mehr zu diesem Workspace.",

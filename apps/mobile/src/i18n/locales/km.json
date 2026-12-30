@@ -5027,8 +5027,8 @@
       "workspaceSelectionDescription": "ម្ចាស់ស្ថាប័ន ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ត្រូវជ្រើសរើសកន្លែងការងារ Bitbucket នៅលើគេហទំព័រ មុនពេលការចូលប្រើឃ្លាំងកូដមាន។",
       "guidance": {
         "oauth": "ការភ្ជាប់ Bitbucket OAuth មិនអាចប្រើប្រាស់ព័ត៌មានសម្គាល់បច្ចុប្បន្នរបស់ខ្លួនបានទេ។ {{nextStep}}",
-        "oauthManageStep": "ផ្ដាច់ Bitbucket ពី Kilo បន្ទាប់មកភ្ជាប់វាឡើងវិញដោយ OAuth។",
-        "oauthReadOnlyStep": "សូមស្នើម្ចាស់ស្ថាប័ន ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ ឱ្យផ្ដាច់ Bitbucket ហើយភ្ជាប់វាឡើងវិញដោយ OAuth។",
+        "oauthManageStep": "ផ្ដាច់ Bitbucket ពី Kilo បន្ទាប់មកភ្ជាប់វាឡើងវិញដោយ OAuth នៅលើគេហទំព័រ។",
+        "oauthReadOnlyStep": "សូមស្នើម្ចាស់ស្ថាប័ន ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ ឱ្យផ្ដាច់ Bitbucket ហើយភ្ជាប់វាឡើងវិញដោយ OAuth នៅលើគេហទំព័រ។",
         "expired": "តូខេនបានផុតកំណត់។",
         "providerRejected": "Bitbucket បានបដិសេធតូខេន។",
         "workspaceMismatch": "តូខេនលែងត្រូវគ្នានឹងកន្លែងការងារនេះទៀតហើយ។",

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "مالک سازمان یا مدیر صورتحساب باید پیش از فراهم شدن دسترسی به مخازن، فضای کاری Bitbucket را در وب انتخاب کند.",
       "guidance": {
         "oauth": "اتصال OAuth Bitbucket نمی‌تواند از اعتبارنامهٔ فعلی خود استفاده کند. {{nextStep}}",
-        "oauthManageStep": "Bitbucket را از Kilo قطع کنید، سپس آن را دوباره با OAuth متصل کنید.",
-        "oauthReadOnlyStep": "از مالک سازمان یا مدیر صورتحساب بخواهید Bitbucket را قطع کند و دوباره با OAuth متصل کند.",
+        "oauthManageStep": "اتصال Bitbucket را از Kilo قطع کنید، سپس آن را دوباره با OAuth در وب متصل کنید.",
+        "oauthReadOnlyStep": "از مالک یا مدیر صورتحساب سازمان بخواهید اتصال Bitbucket را قطع کند و آن را دوباره با OAuth در وب متصل کند.",
         "expired": "توکن منقضی شده است.",
         "providerRejected": "Bitbucket توکن را رد کرد.",
         "workspaceMismatch": "توکن دیگر با این فضای کاری مطابقت ندارد.",

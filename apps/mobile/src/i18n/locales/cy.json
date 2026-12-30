@@ -5490,8 +5490,8 @@
       "workspaceSelectionDescription": "Rhaid i berchennog y sefydliad neu reolwr bilio ddewis y gweithle Bitbucket ar y we cyn bod mynediad i storfeydd ar gael.",
       "guidance": {
         "oauth": "Ni all y cysylltiad OAuth Bitbucket ddefnyddio ei fanylion dilysu presennol. {{nextStep}}",
-        "oauthManageStep": "Datgysylltwch Bitbucket oddi wrth Kilo, yna cysylltwch ef eto gyda OAuth.",
-        "oauthReadOnlyStep": "Gofynnwch i berchennog y sefydliad neu reolwr bilio ddatgysylltu Bitbucket a'i gysylltu eto gyda OAuth.",
+        "oauthManageStep": "Datgysylltwch Bitbucket oddi wrth Kilo, yna cysylltwch ef eto drwy OAuth ar y we.",
+        "oauthReadOnlyStep": "Gofynnwch i berchennog y sefydliad neu reolwr bilio ddatgysylltu Bitbucket a'i gysylltu eto drwy OAuth ar y we.",
         "expired": "Mae'r tocyn wedi dod i ben.",
         "providerRejected": "Gwrthododd Bitbucket y tocyn.",
         "workspaceMismatch": "Nid yw'r tocyn yn cyfateb i'r gweithle hwn mwyach.",

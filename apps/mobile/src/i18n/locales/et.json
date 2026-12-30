@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Organisatsiooni omanik või arveldushaldur peab enne hoidlate juurdepääsu saamist valima Bitbucketi tööruumi veebis.",
       "guidance": {
         "oauth": "Bitbucket OAuthi ühendus ei saa oma praegust volitust kasutada. {{nextStep}}",
-        "oauthManageStep": "Katkesta Bitbucket ühendus Kiloga, seejärel ühenda see uuesti OAuthi kaudu.",
-        "oauthReadOnlyStep": "Palu organisatsiooni omanikul või arveldushalduril Bitbucket ühendus katkestada ja see uuesti OAuthi kaudu ühendada.",
+        "oauthManageStep": "Katkesta Bitbucketi ühendus Kiloga ja ühenda see seejärel veebis OAuthi kaudu uuesti.",
+        "oauthReadOnlyStep": "Palu organisatsiooni omanikul või arveldushalduril Bitbucketi ühendus katkestada ja see veebis OAuthi kaudu uuesti ühendada.",
         "expired": "Luba on aegunud.",
         "providerRejected": "Bitbucket lükkas loa tagasi.",
         "workspaceMismatch": "Luba ei vasta enam sellele tööruumile.",

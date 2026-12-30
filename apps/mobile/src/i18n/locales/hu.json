@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "A szervezet egyik tulajdonosának vagy számlázási felelősének a weben kell kiválasztania a Bitbucket-munkaterületet, mielőtt az adattárak elérhetők lesznek.",
       "guidance": {
         "oauth": "A Bitbucket OAuth-kapcsolat nem tudja használni a jelenlegi hitelesítő adatot. {{nextStep}}",
-        "oauthManageStep": "Válaszd le a Bitbucketet a Kilo-fiókból, majd csatlakoztasd újra OAuth használatával.",
-        "oauthReadOnlyStep": "Kérd meg a szervezet egyik tulajdonosát vagy számlázási felelősét, hogy válassza le a Bitbucketet, majd csatlakoztassa újra OAuth használatával.",
+        "oauthManageStep": "A Kilóban válaszd le a Bitbucketet, majd csatlakoztasd újra OAuth-val a webes felületen.",
+        "oauthReadOnlyStep": "Kérd meg egy szervezet tulajdonosát vagy számlázási felelősét, hogy válassza le a Bitbucketet, majd csatlakoztassa újra OAuth-val a webes felületen.",
         "expired": "A token lejárt.",
         "providerRejected": "A Bitbucket elutasította a tokent.",
         "workspaceMismatch": "A token már nem egyezik ezzel a munkaterülettel.",

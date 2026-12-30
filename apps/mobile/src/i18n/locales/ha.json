@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Dole ne mai ƙungiya ko manajan biyan kuɗi ya zaɓi wurin aikin Bitbucket a yanar gizo kafin a samu damar ma'ajiya.",
       "guidance": {
         "oauth": "Haɗin Bitbucket OAuth ba zai iya amfani da takardar izininsa na yanzu ba. {{nextStep}}",
-        "oauthManageStep": "Cire haɗin Bitbucket daga Kilo, sannan sake haɗa shi da OAuth.",
-        "oauthReadOnlyStep": "Ka roƙi mai ƙungiya ko manajan biyan kuɗi ya cire haɗin Bitbucket kuma ya sake haɗa shi da OAuth.",
+        "oauthManageStep": "Cire haɗin Bitbucket daga Kilo, sannan ka sake haɗa shi da OAuth a yanar gizo.",
+        "oauthReadOnlyStep": "Ka roƙi Mai ƙungiya ko Manajan biyan kuɗi ya cire haɗin Bitbucket kuma ya sake haɗa shi da OAuth a yanar gizo.",
         "expired": "Token ɗin ya ƙare.",
         "providerRejected": "Bitbucket ya ƙi token ɗin.",
         "workspaceMismatch": "Token ɗin ba ya dacewa da wannan wurin aiki kuma.",

@@ -5490,8 +5490,8 @@
       "workspaceSelectionDescription": "يجب على مالك المؤسسة أو مدير الفوترة اختيار مساحة عمل Bitbucket على الويب قبل أن يتوفر الوصول إلى المستودعات.",
       "guidance": {
         "oauth": "لا يمكن لاتصال Bitbucket OAuth استخدام بيانات الاعتماد الحالية. {{nextStep}}",
-        "oauthManageStep": "اقطع اتصال Bitbucket من Kilo، ثم أعد الاتصال به عبر OAuth.",
-        "oauthReadOnlyStep": "اطلب من مالك المؤسسة أو مدير الفوترة قطع اتصال Bitbucket وإعادة الاتصال به عبر OAuth.",
+        "oauthManageStep": "اقطع اتصال Bitbucket بـ Kilo، ثم أعد الاتصال به عبر OAuth على الويب.",
+        "oauthReadOnlyStep": "اطلب من مالك المؤسسة أو مدير الفوترة قطع اتصال Bitbucket وإعادة الاتصال به عبر OAuth على الويب.",
         "expired": "انتهت صلاحية الرمز.",
         "providerRejected": "رفض Bitbucket الرمز.",
         "workspaceMismatch": "لم يعد الرمز مطابقًا لمساحة العمل هذه.",

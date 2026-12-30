@@ -5028,8 +5028,8 @@
       "workspaceSelectionDescription": "Pemilik organisasi atau pengurus pengebilan mesti memilih ruang kerja Bitbucket di web sebelum akses repositori tersedia.",
       "guidance": {
         "oauth": "Sambungan OAuth Bitbucket tidak dapat menggunakan kredensial semasanya. {{nextStep}}",
-        "oauthManageStep": "Putuskan sambungan Bitbucket daripada Kilo, kemudian sambungkannya semula dengan OAuth.",
-        "oauthReadOnlyStep": "Minta pemilik organisasi atau pengurus pengebilan memutuskan sambungan Bitbucket dan menyambungkannya semula dengan OAuth.",
+        "oauthManageStep": "Putuskan sambungan Bitbucket daripada Kilo, kemudian sambungkannya semula dengan OAuth di web.",
+        "oauthReadOnlyStep": "Minta pemilik organisasi atau pengurus pengebilan untuk memutuskan sambungan Bitbucket dan menyambungkannya semula dengan OAuth di web.",
         "expired": "Token telah tamat tempoh.",
         "providerRejected": "Bitbucket menolak token.",
         "workspaceMismatch": "Token tidak lagi sepadan dengan ruang kerja ini.",

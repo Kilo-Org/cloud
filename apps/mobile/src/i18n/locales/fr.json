@@ -5208,8 +5208,8 @@
       "workspaceSelectionDescription": "Un propriétaire de l'organisation ou un responsable de la facturation doit choisir l'espace de travail Bitbucket sur le web avant que l'accès aux dépôts soit disponible.",
       "guidance": {
         "oauth": "La connexion Bitbucket OAuth ne peut pas utiliser ses identifiants actuels. {{nextStep}}",
-        "oauthManageStep": "Déconnectez Bitbucket de Kilo, puis reconnectez-le avec OAuth.",
-        "oauthReadOnlyStep": "Demandez à un propriétaire de l'organisation ou à un responsable de la facturation de déconnecter Bitbucket et de le reconnecter avec OAuth.",
+        "oauthManageStep": "Déconnectez Bitbucket de Kilo, puis reconnectez-le avec OAuth sur le web.",
+        "oauthReadOnlyStep": "Demandez à un propriétaire de l'organisation ou à un responsable de la facturation de déconnecter Bitbucket et de le reconnecter avec OAuth sur le web.",
         "expired": "Le jeton a expiré.",
         "providerRejected": "Bitbucket a refusé le jeton.",
         "workspaceMismatch": "Le jeton ne correspond plus à cet espace de travail.",

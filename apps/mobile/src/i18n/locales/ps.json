@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "د سازمان مالک یا د بلونو مدیر باید په وېب کې Bitbucket کاري ځای انتخاب کړي مخکې لدې چې د زېرمې لاسرسی شتون ولري.",
       "guidance": {
         "oauth": "د Bitbucket OAuth اړیکه نشي کولی خپله اوسنۍ اعتبارنامه وکاروي. {{nextStep}}",
-        "oauthManageStep": "Bitbucket له Kilo څخه جلا کړئ، بیا یې د OAuth له لارې بیا ونښلوئ.",
-        "oauthReadOnlyStep": "د سازمان له مالک یا د بلونو له مدیر څخه وغواړئ چې Bitbucket اړیکه پرې کړي او بیا یې د OAuth له لارې ونښلوي.",
+        "oauthManageStep": "له Kilo سره د Bitbucket اړیکه پرې کړئ، او بیا یې په ویب کې د OAuth له لارې ونښلوئ.",
+        "oauthReadOnlyStep": "د سازمان له مالک، یا د بلونو له مدیر څخه وغواړئ چې د Bitbucket اړیکه پرې کړي او بیا یې په ویب کې د OAuth له لارې ونښلوي.",
         "expired": "ټوکن پای ته رسیدلی دی.",
         "providerRejected": "Bitbucket ټوکن رد کړ.",
         "workspaceMismatch": "ټوکن نور له دې کاري ځای سره سمون نه لري.",

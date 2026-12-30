@@ -5302,8 +5302,8 @@
       "workspaceSelectionDescription": "Organizacijos savininkas arba atsiskaitymų administratorius turi svetainėje pasirinkti Bitbucket darbo sritį, kad saugyklų prieiga būtų pasiekiama.",
       "guidance": {
         "oauth": "Bitbucket OAuth ryšys negali naudoti dabartinio kredencialo. {{nextStep}}",
-        "oauthManageStep": "Atjunkite Bitbucket nuo Kilo, tada vėl prijunkite jį naudodami OAuth.",
-        "oauthReadOnlyStep": "Paprašykite organizacijos savininko arba atsiskaitymų administratoriaus atjungti Bitbucket ir vėl jį prijungti naudojant OAuth.",
+        "oauthManageStep": "Atjunkite Bitbucket nuo Kilo, tada prijunkite jį iš naujo žiniatinklyje naudodami OAuth.",
+        "oauthReadOnlyStep": "Paprašykite organizacijos savininko ar atsiskaitymų administratoriaus atjungti Bitbucket ir prijungti jį iš naujo žiniatinklyje naudodami OAuth.",
         "expired": "Prieigos raktui baigėsi galiojimas.",
         "providerRejected": "Bitbucket atmetė prieigos raktą.",
         "workspaceMismatch": "Prieigos raktas nebeatitinka šios darbo srities.",

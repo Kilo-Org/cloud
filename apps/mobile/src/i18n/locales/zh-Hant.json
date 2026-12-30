@@ -5027,8 +5027,8 @@
       "workspaceSelectionDescription": "必須由組織擁有者或帳單管理員在網頁上選擇 Bitbucket 工作區，才能使用儲存庫存取。",
       "guidance": {
         "oauth": "Bitbucket OAuth 連結無法使用目前的憑證。{{nextStep}}",
-        "oauthManageStep": "從 Kilo 中斷 Bitbucket 連結，然後使用 OAuth 重新連結。",
-        "oauthReadOnlyStep": "請組織擁有者或帳單管理員中斷 Bitbucket 連結，並使用 OAuth 重新連結。",
+        "oauthManageStep": "從 Kilo 中斷與 Bitbucket 的連結，然後在網頁上使用 OAuth 重新連結。",
+        "oauthReadOnlyStep": "請組織擁有者或帳單管理員中斷與 Bitbucket 的連結，並在網頁上使用 OAuth 重新連結。",
         "expired": "權杖已過期。",
         "providerRejected": "Bitbucket 拒絕了權杖。",
         "workspaceMismatch": "權杖已不再符合此工作區。",

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Repo... mavjud bo‘lishidan oldin tashkilot egasi yoki to‘lov menejeri vebda Bitbucket ish maydonini tanlashi kerak.",
       "guidance": {
         "oauth": "Bitbucket OAuth ulanishi joriy hisob ma’lumotlaridan foydalana olmaydi. {{nextStep}}",
-        "oauthManageStep": "Bitbucketni Kilodan uzing, so‘ng uni OAuth orqali qayta ulang.",
-        "oauthReadOnlyStep": "Tashkilot egasi yoki to‘lov menejeridan Bitbucketni uzib, uni OAuth orqali qayta ulashni so‘rang.",
+        "oauthManageStep": "Bitbucket xizmatini Kilo dan uzing, so‘ngra vebda OAuth orqali uni qayta ulang.",
+        "oauthReadOnlyStep": "Tashkilot egasi yoki to‘lov menejeridan Bitbucket xizmatini uzishni va vebda OAuth orqali qayta ulashni so‘rang.",
         "expired": "Token muddati tugagan.",
         "providerRejected": "Bitbucket tokenni rad etdi.",
         "workspaceMismatch": "Token endi bu ish maydoniga mos kelmaydi.",

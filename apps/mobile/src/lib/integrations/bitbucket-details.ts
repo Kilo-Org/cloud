@@ -66,7 +66,8 @@ function recoveryProblemKey(invalidationReason: string | null): RecoveryProblemK
 
 /**
  * The recovery sentence for a workspace that needs attention, matching the web
- * integration page's guidance while naming only actions the mobile app can take.
+ * integration page's guidance while pointing OAuth reconnection to the web,
+ * where the mobile app cannot reconnect.
  */
 export function bitbucketRecoveryGuidance(
   t: TFunction,

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "የሪፖዚተሪ መዳረሻ ከመገኘቱ በፊት የድርጅቱ ባለቤት ወይም የክፍያ አስተዳዳሪ በድረ-ገጹ ላይ የBitbucket ሥራ ቦታን መምረጥ አለበት።",
       "guidance": {
         "oauth": "የBitbucket OAuth ግንኙነት የአሁኑን መረጃ መጠቀም አይችልም። {{nextStep}}",
-        "oauthManageStep": "የBitbucketን ከKilo ጋር ያለውን ግንኙነት ያቋርጡ፣ ከዚያም በOAuth እንደገና ያገናኙት።",
-        "oauthReadOnlyStep": "የድርጅቱን ባለቤት ወይም የክፍያ አስተዳዳሪ Bitbucketን እንዲያቋርጡ እና በOAuth እንደገና እንዲያገናኙ ይጠይቁ።",
+        "oauthManageStep": "የBitbucketን ግንኙነት ከKilo ያቋርጡ፣ ከዚያም በድር ላይ በOAuth እንደገና ያገናኙት።",
+        "oauthReadOnlyStep": "የድርጅቱን ባለቤት ወይም የክፍያ አስተዳዳሪ Bitbucketን እንዲያቋርጡ እና በድር ላይ በOAuth እንደገና እንዲያገናኙት ይጠይቁ።",
         "expired": "ቶክኑ ጊዜው አልፎበታል።",
         "providerRejected": "Bitbucket ቶክኑን ውድቅ አድርጓል።",
         "workspaceMismatch": "ቶክኑ ከዚህ የሥራ ቦታ ጋር ከእንግዲህ አይዛመድም።",

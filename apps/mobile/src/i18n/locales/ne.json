@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "रिपोजिटरी पहुँच उपलब्ध हुनुअघि संस्थाका मालिक वा बिलिङ व्यवस्थापकले वेबमा Bitbucket कार्यक्षेत्र छनोट गर्नुपर्छ।",
       "guidance": {
         "oauth": "Bitbucket OAuth जडानले यसको हालको प्रमाणपत्र प्रयोग गर्न सक्दैन। {{nextStep}}",
-        "oauthManageStep": "Kilo बाट Bitbucket विच्छेद गर्नुहोस्, त्यसपछि OAuth प्रयोग गरेर यसलाई फेरि जोड्नुहोस्।",
-        "oauthReadOnlyStep": "संस्थाका मालिक वा बिलिङ व्यवस्थापकलाई Bitbucket विच्छेद गरेर OAuth प्रयोग गरेर फेरि जोड्न अनुरोध गर्नुहोस्।",
+        "oauthManageStep": "Kilo बाट Bitbucket विच्छेद गर्नुहोस्, त्यसपछि यसलाई वेबमा OAuth सँग पुनः जोड्नुहोस्।",
+        "oauthReadOnlyStep": "संस्थाका मालिक वा बिलिङ व्यवस्थापकलाई Bitbucket विच्छेद गरी वेबमा OAuth सँग पुनः जोड्न अनुरोध गर्नुहोस्।",
         "expired": "टोकनको म्याद सकिएको छ।",
         "providerRejected": "Bitbucket ले टोकन अस्वीकार गरेको छ।",
         "workspaceMismatch": "टोकन अब यो कार्यक्षेत्रसँग मेल खाँदैन।",

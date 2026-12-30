@@ -5032,8 +5032,8 @@
       "workspaceSelectionDescription": "Onye nwe nzukọ ma ọ bụ onye njikwa ịgba ụgwọ ga-ahọrọ ebe ọrụ Bitbucket na web tupu ohere ịnweta ebe nchekwa adị.",
       "guidance": {
         "oauth": "Njikọ OAuth Bitbucket enweghị ike iji njirimara ya ugbu a. {{nextStep}}",
-        "oauthManageStep": "Kwụsị njikọ Bitbucket na Kilo, wee jikọọ ya ọzọ na OAuth.",
-        "oauthReadOnlyStep": "Gwa onye nwe nzukọ ma ọ bụ onye njikwa ịgba ụgwọ ka ha kwụsị njikọ Bitbucket ma jikọọ ya ọzọ na OAuth.",
+        "oauthManageStep": "Kwụsị njikọ Bitbucket na Kilo, wee jikọọ ya ọzọ site na OAuth na web.",
+        "oauthReadOnlyStep": "Gwa onye nwe nzukọ ma ọ bụ onye njikwa ịgba ụgwọ ka ha kwụsị njikọ Bitbucket ma jikọọ ya ọzọ site na OAuth na web.",
         "expired": "Token ahụ agwụla.",
         "providerRejected": "Bitbucket jụrụ token ahụ.",
         "workspaceMismatch": "Token ahụ adabaghịzi na ebe ọrụ a.",

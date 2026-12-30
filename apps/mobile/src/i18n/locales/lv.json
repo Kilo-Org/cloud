@@ -5208,8 +5208,8 @@
       "workspaceSelectionDescription": "Organizācijas īpašniekam vai norēķinu pārvaldniekam tīmeklī jāizvēlas Bitbucket darbvieta, lai būtu pieejama repozitoriju piekļuve.",
       "guidance": {
         "oauth": "Bitbucket OAuth savienojums nevar izmantot savus pašreizējos akreditācijas datus. {{nextStep}}",
-        "oauthManageStep": "Atvienojiet Bitbucket no Kilo, pēc tam pievienojiet to vēlreiz, izmantojot OAuth.",
-        "oauthReadOnlyStep": "Lūdziet organizācijas īpašniekam vai norēķinu pārvaldniekam atvienot Bitbucket un pievienot to vēlreiz, izmantojot OAuth.",
+        "oauthManageStep": "Atvienojiet Bitbucket no Kilo, pēc tam atkārtoti pievienojiet to ar OAuth tīmeklī.",
+        "oauthReadOnlyStep": "Lūdziet organizācijas īpašniekam vai norēķinu pārvaldniekam atvienot Bitbucket un atkārtoti pievienot to ar OAuth tīmeklī.",
         "expired": "Pilnvaras termiņš ir beidzies.",
         "providerRejected": "Bitbucket noraidīja pilnvaru.",
         "workspaceMismatch": "Pilnvara vairs neatbilst šai darbvietai.",

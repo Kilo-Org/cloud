@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Een eigenaar of factuurbeheerder van de organisatie moet de Bitbucket-werkruimte op het web kiezen voordat repositorytoegang beschikbaar is.",
       "guidance": {
         "oauth": "De Bitbucket OAuth-koppeling kan de huidige inloggegevens niet gebruiken. {{nextStep}}",
-        "oauthManageStep": "Ontkoppel Bitbucket van Kilo en koppel het daarna opnieuw met OAuth.",
-        "oauthReadOnlyStep": "Vraag een eigenaar of factuurbeheerder van de organisatie om Bitbucket te ontkoppelen en opnieuw te koppelen met OAuth.",
+        "oauthManageStep": "Ontkoppel Bitbucket van Kilo en koppel het daarna opnieuw met OAuth op het web.",
+        "oauthReadOnlyStep": "Vraag een eigenaar of factuurbeheerder van de organisatie om Bitbucket te ontkoppelen en het opnieuw te koppelen met OAuth op het web.",
         "expired": "Het token is verlopen.",
         "providerRejected": "Bitbucket heeft het token geweigerd.",
         "workspaceMismatch": "Het token komt niet meer overeen met deze werkruimte.",

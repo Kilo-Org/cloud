@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "ਰਿਪੋਜ਼ਟਰੀ ਪਹੁੰਚ ਉਪਲਬਧ ਹੋਣ ਤੋਂ ਪਹਿਲਾਂ ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਨੂੰ ਵੈੱਬ 'ਤੇ Bitbucket ਵਰਕਸਪੇਸ ਚੁਣਨਾ ਪਵੇਗਾ।",
       "guidance": {
         "oauth": "Bitbucket OAuth ਕਨੈਕਸ਼ਨ ਆਪਣਾ ਮੌਜੂਦਾ ਕ੍ਰੈਡੈਂਸ਼ਲ ਵਰਤ ਨਹੀਂ ਸਕਦਾ। {{nextStep}}",
-        "oauthManageStep": "Bitbucket ਨੂੰ Kilo ਤੋਂ ਡਿਸਕਨੈਕਟ ਕਰੋ, ਫਿਰ ਇਸਨੂੰ OAuth ਨਾਲ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰੋ।",
-        "oauthReadOnlyStep": "ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਨੂੰ Bitbucket ਡਿਸਕਨੈਕਟ ਕਰਕੇ ਇਸਨੂੰ OAuth ਨਾਲ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰਨ ਲਈ ਕਹੋ।",
+        "oauthManageStep": "Bitbucket ਨੂੰ Kilo ਤੋਂ ਡਿਸਕਨੈਕਟ ਕਰੋ, ਫਿਰ ਇਸ ਨੂੰ ਵੈੱਬ ਉੱਤੇ OAuth ਨਾਲ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰੋ।",
+        "oauthReadOnlyStep": "Bitbucket ਨੂੰ ਡਿਸਕਨੈਕਟ ਕਰਨ ਅਤੇ ਇਸ ਨੂੰ ਵੈੱਬ ਉੱਤੇ OAuth ਨਾਲ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰਨ ਲਈ ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਨੂੰ ਕਹੋ।",
         "expired": "ਟੋਕਨ ਦੀ ਮਿਆਦ ਖਤਮ ਹੋ ਗਈ ਹੈ।",
         "providerRejected": "Bitbucket ਨੇ ਟੋਕਨ ਨੂੰ ਅਸਵੀਕਾਰ ਕਰ ਦਿੱਤਾ।",
         "workspaceMismatch": "ਟੋਕਨ ਹੁਣ ਇਸ ਵਰਕਸਪੇਸ ਨਾਲ ਮੇਲ ਨਹੀਂ ਖਾਂਦਾ।",

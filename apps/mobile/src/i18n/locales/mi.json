@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Me whiriwhiri te rangatira o te rōpū, te kaiwhakahaere utu rānei i te wāhi mahi Bitbucket i te pae tukutuku kia puta ai te urunga pūranga.",
       "guidance": {
         "oauth": "Kāore e taea e te hononga Bitbucket OAuth te whakamahi i tana tohu whakamana o nāianei. {{nextStep}}",
-        "oauthManageStep": "Wetekia a Bitbucket i Kilo, kātahi ka hono anō mā OAuth.",
-        "oauthReadOnlyStep": "Tonoa tētahi rangatira o te rōpū, kaiwhakahaere utu rānei kia wetekia a Bitbucket, kia hono anō mā OAuth.",
+        "oauthManageStep": "Wetekia a Bitbucket mai i Kilo, kātahi ka hono anō mā te OAuth i te paetukutuku.",
+        "oauthReadOnlyStep": "Tonoa tētahi rangatira, kaiwhakahaere utu rānei o te rōpū kia wetekia a Bitbucket, ā, kia hono anō mā te OAuth i te paetukutuku.",
         "expired": "Kua pau te mana o te tohu.",
         "providerRejected": "I whakakore a Bitbucket i te tohu.",
         "workspaceMismatch": "Kāore te tohu i te hāngai ki tēnei wāhi mahi ināianei.",

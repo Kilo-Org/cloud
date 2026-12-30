@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Mulkiilaha ururka ama maareeyaha biilasha waa inuu bogga web-ka ku doorto Workspace-ka Bitbucket ka hor inta aan helitaanka keydka la helin.",
       "guidance": {
         "oauth": "Isku-xidhka Bitbucket OAuth ma isticmaali karo aqoonsiga hadda. {{nextStep}}",
-        "oauthManageStep": "Ka goo Bitbucket Kilo, kadibna mar kale ku xidh OAuth.",
-        "oauthReadOnlyStep": "Weydii mulkiilaha ururka ama maareeyaha biilasha inuu ka gooyo Bitbucket oo mar kale ku xidho OAuth.",
+        "oauthManageStep": "Ka goo Bitbucket Kilo, kadibna dib ugu xidh OAuth web-ka.",
+        "oauthReadOnlyStep": "Weydii milkiile ama maareeyaha biilasha ururka si ay u gooyaan Bitbucket oo ay dib ugu xidhaan OAuth web-ka.",
         "expired": "Token-ku wuu dhacay.",
         "providerRejected": "Bitbucket wuu diiday token-ka.",
         "workspaceMismatch": "Token-ku hadda kuma habboona Workspace-kan.",

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Organisaation omistajan tai laskutusvastaavan on valittava Bitbucket-työtila verkossa, ennen kuin tietovarastoihin pääsy on käytettävissä.",
       "guidance": {
         "oauth": "Bitbucket OAuth -yhteys ei voi käyttää nykyistä tunnistetietoaan. {{nextStep}}",
-        "oauthManageStep": "Katkaise Bitbucket-yhteys Kilosta ja yhdistä se sitten uudelleen OAuthilla.",
-        "oauthReadOnlyStep": "Pyydä organisaation omistajaa tai laskutusvastaavaa katkaisemaan Bitbucket-yhteys ja yhdistämään se uudelleen OAuthilla.",
+        "oauthManageStep": "Katkaise Bitbucket-yhteys Kilosta ja yhdistä se sitten uudelleen OAuthin kautta verkossa.",
+        "oauthReadOnlyStep": "Pyydä organisaation omistajaa tai laskutusvastaavaa katkaisemaan Bitbucket-yhteys ja yhdistämään se sitten uudelleen OAuthin kautta verkossa.",
         "expired": "Tunnus on vanhentunut.",
         "providerRejected": "Bitbucket hylkäsi tunnuksen.",
         "workspaceMismatch": "Tunnus ei enää vastaa tätä työtilaa.",

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "रिपॉझिटरी प्रवेश उपलब्ध होण्यापूर्वी संस्थेच्या मालक किंवा बिलिंग व्यवस्थापकाने वेबवर Bitbucket वर्कस्पेस निवडणे आवश्यक आहे.",
       "guidance": {
         "oauth": "Bitbucket OAuth कनेक्शन त्याचे सध्याचे क्रेडेन्शियल वापरू शकत नाही. {{nextStep}}",
-        "oauthManageStep": "Kilo वरून Bitbucket डिस्कनेक्ट करा, नंतर ते OAuth सह पुन्हा कनेक्ट करा.",
-        "oauthReadOnlyStep": "संस्थेच्या मालक किंवा बिलिंग व्यवस्थापकाला Bitbucket डिस्कनेक्ट करून OAuth सह पुन्हा कनेक्ट करण्यास सांगा.",
+        "oauthManageStep": "Kilo वरून Bitbucket डिस्कनेक्ट करा, नंतर वेबवर OAuth वापरून ते पुन्हा कनेक्ट करा.",
+        "oauthReadOnlyStep": "संस्थेच्या मालक किंवा बिलिंग व्यवस्थापकाला Bitbucket डिस्कनेक्ट करण्यास आणि वेबवर OAuth वापरून ते पुन्हा कनेक्ट करण्यास सांगा.",
         "expired": "टोकनची मुदत संपली आहे.",
         "providerRejected": "Bitbucket ने टोकन नाकारले.",
         "workspaceMismatch": "टोकन आता या वर्कस्पेसशी जुळत नाही.",

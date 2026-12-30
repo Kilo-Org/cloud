@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Kuusaan dhaqqabamuu dura, abbaan dhaabbataa ykn bulchaan kaffaltii bakka hojii Bitbucket weeb irratti filachuu qaba.",
       "guidance": {
         "oauth": "Walitti hidhamiinsi OAuth Bitbucket ragaa ammaa isaa fayyaduu hin danda'u. {{nextStep}}",
-        "oauthManageStep": "Bitbucket Kilo irraa addaan kuti, sana booda OAuth waliin irra deebi'ii walitti hidhi.",
-        "oauthReadOnlyStep": "Abbaa dhaabbataa ykn bulchaa kaffaltii Bitbucket addaan kutuu fi OAuth waliin irra deebi'ee walitti hidhuu gaafadhu.",
+        "oauthManageStep": "Bitbucket Kilo irraa addaan kuti, sana booda weeb irratti OAuth waliin irra deebitee walitti hidhi.",
+        "oauthReadOnlyStep": "Abbaa dhaabbataa ykn bulchaa kaffaltii akka Bitbucket addaan kutanii weeb irratti OAuth waliin irra deebi'anii walitti hidhan gaafadhu.",
         "expired": "Token yeroon darbeera.",
         "providerRejected": "Bitbucket tokniin fudhachuu didde.",
         "workspaceMismatch": "Tokniin bakka hojii kana waliin hin walsimu.",

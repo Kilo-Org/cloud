@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Yon pwopriyetè òganizasyon oswa yon responsab faktirasyon dwe chwazi espas travay Bitbucket sou wèb la anvan aksè depo disponib.",
       "guidance": {
         "oauth": "Koneksyon Bitbucket OAuth la pa ka itilize kredansyèl li kounye a. {{nextStep}}",
-        "oauthManageStep": "Dekonekte Bitbucket nan Kilo, epi rekonekte l ak OAuth.",
-        "oauthReadOnlyStep": "Mande yon pwopriyetè òganizasyon oswa yon responsab faktirasyon pou dekonekte Bitbucket epi rekonekte l ak OAuth.",
+        "oauthManageStep": "Dekonekte Bitbucket ak Kilo, epi konekte li ankò ak OAuth sou wèb la.",
+        "oauthReadOnlyStep": "Mande yon pwopriyetè òganizasyon oswa yon responsab faktirasyon pou dekonekte Bitbucket epi konekte li ankò ak OAuth sou wèb la.",
         "expired": "Jeton an ekspire.",
         "providerRejected": "Bitbucket rejte jeton an.",
         "workspaceMismatch": "Jeton an pa koresponn ak espas travay sa a ankò.",

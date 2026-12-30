@@ -5208,8 +5208,8 @@
       "workspaceSelectionDescription": "בעלים של הארגון או מנהל חיובים חייב לבחור את מרחב העבודה של Bitbucket באינטרנט לפני שגישה למאגרים תהיה זמינה.",
       "guidance": {
         "oauth": "חיבור ה-OAuth של Bitbucket לא יכול להשתמש בפרטי הזיהוי הנוכחיים שלו. {{nextStep}}",
-        "oauthManageStep": "נתק את Bitbucket מ-Kilo, ולאחר מכן חבר אותו שוב באמצעות OAuth.",
-        "oauthReadOnlyStep": "בקש מבעלים של הארגון או ממנהל חיובים לנתק את Bitbucket ולחבר אותו שוב באמצעות OAuth.",
+        "oauthManageStep": "נתק את Bitbucket מ-Kilo, ולאחר מכן חבר אותו מחדש באמצעות OAuth באינטרנט.",
+        "oauthReadOnlyStep": "בקש מבעלים של הארגון או ממנהל חיובים לנתק את Bitbucket ולחבר אותו מחדש באמצעות OAuth באינטרנט.",
         "expired": "תוקף האסימון פג.",
         "providerRejected": "Bitbucket דחה את האסימון.",
         "workspaceMismatch": "האסימון כבר אינו תואם את מרחב העבודה הזה.",

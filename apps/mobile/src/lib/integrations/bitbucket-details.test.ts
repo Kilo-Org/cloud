@@ -10,6 +10,7 @@ import {
   bitbucketRefreshFeedbackCopy,
   bitbucketStatusBadge,
 } from './bitbucket-details';
+import en from '@/i18n/locales/en.json';
 
 /** The key plus its variables, so a case can see what interpolation it received. */
 const translate = ((key: string, values?: Readonly<Record<string, unknown>>) =>
@@ -38,6 +39,37 @@ describe('bitbucketStatusBadge', () => {
       labelKey: 'integrations.bitbucketDetails.statusActionRequired',
       tone: 'warn',
     });
+  });
+});
+
+describe('OAuth recovery guidance copy', () => {
+  it('points OAuth recovery to the web because mobile cannot reconnect with OAuth', () => {
+    const english = ((key: string, values?: Readonly<Record<string, unknown>>) => {
+      let value: unknown = en;
+      for (const part of key.split('.')) {
+        value =
+          typeof value === 'object' && value !== null
+            ? (value as Record<string, unknown>)[part]
+            : undefined;
+      }
+      if (typeof value !== 'string') {
+        throw new TypeError(`Missing English copy for ${key}`);
+      }
+      return value.replaceAll(/\{\{(\w+)\}\}/g, (_, name: string) => {
+        const replacement = values?.[name];
+        return typeof replacement === 'string' ? replacement : '';
+      });
+    }) as unknown as TFunction;
+
+    for (const canManage of [true, false]) {
+      const guidance = bitbucketRecoveryGuidance(english, {
+        method: 'oauth',
+        recoveryAction: 'disconnect_and_connect',
+        invalidationReason: null,
+        canManage,
+      });
+      expect(guidance).toContain('OAuth on the web');
+    }
   });
 });
 

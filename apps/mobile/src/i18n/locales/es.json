@@ -5208,8 +5208,8 @@
       "workspaceSelectionDescription": "Un propietario de la organización o un gestor de facturación debe elegir el espacio de trabajo de Bitbucket en la web antes de que el acceso a los repositorios esté disponible.",
       "guidance": {
         "oauth": "La conexión OAuth de Bitbucket no puede usar su credencial actual. {{nextStep}}",
-        "oauthManageStep": "Desconecta Bitbucket de Kilo y vuelve a conectarlo con OAuth.",
-        "oauthReadOnlyStep": "Pide a un propietario de la organización o a un gestor de facturación que desconecte Bitbucket y lo vuelva a conectar con OAuth.",
+        "oauthManageStep": "Desconecta Bitbucket de Kilo y vuelve a conectarlo con OAuth en la web.",
+        "oauthReadOnlyStep": "Pide a un propietario o un gestor de facturación de la organización que desconecte Bitbucket y vuelva a conectarlo con OAuth en la web.",
         "expired": "El token ha caducado.",
         "providerRejected": "Bitbucket rechazó el token.",
         "workspaceMismatch": "El token ya no coincide con este espacio de trabajo.",

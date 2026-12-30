@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Tsy maintsy mifidy toerana fiasana Bitbucket ao amin'ny tranokala ny tompon'ny fikambanana na mpitantana faktiora alohan'ny ahazoana repo.",
       "guidance": {
         "oauth": "Tsy afaka mampiasa ny fahazoan-dalana ankehitriny ny fifandraisana OAuth Bitbucket. {{nextStep}}",
-        "oauthManageStep": "Esory amin'i Kilo ny Bitbucket, dia ampifandraiso indray amin'ny OAuth.",
-        "oauthReadOnlyStep": "Angataho amin'ny tompon'ny fikambanana na mpitantana faktiora hanapaka ny fifandraisana Bitbucket ary hampifandray indray amin'ny OAuth.",
+        "oauthManageStep": "Esory amin'i Kilo ny Bitbucket, dia ampifandraiso indray amin'ny OAuth ao amin'ny tranokala.",
+        "oauthReadOnlyStep": "Angataho amin'ny tompon'ny fikambanana na mpitantana faktiora hanapaka ny fifandraisana amin'i Bitbucket ary hampifandray indray amin'ny OAuth ao amin'ny tranokala izy.",
         "expired": "Lany andro ny token.",
         "providerRejected": "Nolavin'i Bitbucket ny token.",
         "workspaceMismatch": "Tsy mifanaraka amin'ity toerana fiasana ity intsony ny token.",

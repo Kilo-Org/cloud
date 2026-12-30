@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "خاوەنێکی ڕێکخراو یان بەڕێوەبەرێکی پارەدان دەبێت شوێنی کاری Bitbucket لە وێب هەڵبژێرێت پێش ئەوەی دەستگەیشتن بە کۆگا بەردەست بێت.",
       "guidance": {
         "oauth": "پەیوەندی Bitbucket OAuth ناتوانێت ئێستا بەڵگەنامەی مۆڵەتی خۆی بەکاربهێنێت. {{nextStep}}",
-        "oauthManageStep": "Bitbucket لە Kilo بپچڕێنە، پاشان دووبارە بە OAuth پەیوەستی بکەوە.",
-        "oauthReadOnlyStep": "داوا لە خاوەنێکی ڕێکخراو یان بەڕێوەبەرێکی پارەدان بکە Bitbucket بپچڕێنێت و دووبارە بە OAuth پەیوەستی بکاتەوە.",
+        "oauthManageStep": "Bitbucket لە Kilo بپچڕێنە، پاشان لە وێب دووبارە بە OAuth پەیوەستی بکەوە.",
+        "oauthReadOnlyStep": "داوا لە خاوەنێکی ڕێکخراو یان بەڕێوەبەرێکی پارەدان بکە کە Bitbucket بپچڕێنێت و لە وێب دووبارە بە OAuth پەیوەستی بکاتەوە.",
         "expired": "تۆکنەکە بەسەرچووە.",
         "providerRejected": "Bitbucket تۆکنەکەی ڕەتکردەوە.",
         "workspaceMismatch": "تۆکنەکە چیتر لەگەڵ ئەم شوێنی کار گونجاو نییە.",

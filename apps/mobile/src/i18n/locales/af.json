@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "'n Organisasie-eienaar of faktureringsbestuurder moet die Bitbucket-werkspasie op die web kies voordat bergplektoegang beskikbaar is.",
       "guidance": {
         "oauth": "Die Bitbucket OAuth-koppeling kan nie sy huidige geloofsbrief gebruik nie. {{nextStep}}",
-        "oauthManageStep": "Ontkoppel Bitbucket van Kilo, en koppel dit dan weer met OAuth.",
-        "oauthReadOnlyStep": "Vra 'n organisasie-eienaar of faktureringsbestuurder om Bitbucket te ontkoppel en dit weer met OAuth te koppel.",
+        "oauthManageStep": "Ontkoppel Bitbucket van Kilo, en koppel dit dan weer met OAuth op die web.",
+        "oauthReadOnlyStep": "Vra 'n organisasie-eienaar of faktureringsbestuurder om Bitbucket te ontkoppel en dit weer met OAuth op die web te koppel.",
         "expired": "Die token het verval.",
         "providerRejected": "Bitbucket het die token verwerp.",
         "workspaceMismatch": "Die token stem nie meer met hierdie werkspasie ooreen nie.",

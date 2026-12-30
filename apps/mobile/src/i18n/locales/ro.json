@@ -5208,8 +5208,8 @@
       "workspaceSelectionDescription": "Un proprietar al organizației sau un manager de facturare trebuie să aleagă spațiul de lucru Bitbucket pe web înainte ca accesul la repository-uri să fie disponibil.",
       "guidance": {
         "oauth": "Conexiunea Bitbucket OAuth nu poate folosi acreditarea actuală. {{nextStep}}",
-        "oauthManageStep": "Deconectează Bitbucket de la Kilo, apoi conectează-l din nou cu OAuth.",
-        "oauthReadOnlyStep": "Cere unui proprietar al organizației sau unui manager de facturare să deconecteze Bitbucket și să îl reconecteze cu OAuth.",
+        "oauthManageStep": "Deconectează Bitbucket de la Kilo, apoi conectează-l din nou cu OAuth pe web.",
+        "oauthReadOnlyStep": "Cere unui proprietar al organizației sau unui manager de facturare să deconecteze Bitbucket și să îl conecteze din nou cu OAuth pe web.",
         "expired": "Tokenul a expirat.",
         "providerRejected": "Bitbucket a respins tokenul.",
         "workspaceMismatch": "Tokenul nu mai corespunde acestui spațiu de lucru.",

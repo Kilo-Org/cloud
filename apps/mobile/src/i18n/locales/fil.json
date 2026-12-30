@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Dapat pumili ang isang may-ari ng organisasyon o tagapamahala ng pagsingil ng Bitbucket workspace sa web bago maging available ang access sa repository.",
       "guidance": {
         "oauth": "Hindi magagamit ng koneksyon sa Bitbucket OAuth ang kasalukuyang kredensyal nito. {{nextStep}}",
-        "oauthManageStep": "Idiskonekta ang Bitbucket mula sa Kilo, pagkatapos ay ikonekta muli ito gamit ang OAuth.",
-        "oauthReadOnlyStep": "Hilingin sa isang may-ari ng organisasyon o tagapamahala ng pagsingil na idiskonekta ang Bitbucket at ikonekta muli ito gamit ang OAuth.",
+        "oauthManageStep": "Idiskonekta ang Bitbucket mula sa Kilo, pagkatapos ay ikonekta muli ito gamit ang OAuth sa web.",
+        "oauthReadOnlyStep": "Hilingin sa isang may-ari ng organisasyon o tagapamahala ng pagsingil na idiskonekta ang Bitbucket at ikonekta muli ito gamit ang OAuth sa web.",
         "expired": "Nag-expire na ang token.",
         "providerRejected": "Tinanggihan ng Bitbucket ang token.",
         "workspaceMismatch": "Hindi na tumutugma ang token sa workspace na ito.",

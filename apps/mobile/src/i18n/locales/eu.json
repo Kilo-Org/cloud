@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Erakundearen jabe edo fakturazio-kudeatzaile batek Bitbucket lan-eremua webgunean hautatu behar du biltegietarako sarbidea erabilgarri izan aurretik.",
       "guidance": {
         "oauth": "Bitbucket OAuth konexioak ezin du bere uneko kredentziala erabili. {{nextStep}}",
-        "oauthManageStep": "Deskonektatu Bitbucket Kilotik, eta gero konektatu berriro OAuth bidez.",
-        "oauthReadOnlyStep": "Eskatu erakundearen jabe edo fakturazio-kudeatzaile bati Bitbucket deskonekta dezan eta berriro OAuth bidez konekta dezan.",
+        "oauthManageStep": "Deskonektatu Bitbucket Kilotik, eta gero konektatu berriro OAuth bidez webgunean.",
+        "oauthReadOnlyStep": "Eskatu erakundearen jabe edo fakturazio-kudeatzaile bati Bitbucket deskonekta dezan eta OAuth bidez webgunean berriro konekta dezan.",
         "expired": "Tokena iraungi da.",
         "providerRejected": "Bitbucket-ek tokena baztertu du.",
         "workspaceMismatch": "Tokenak jada ez du lan-eremu honekin bat egiten.",

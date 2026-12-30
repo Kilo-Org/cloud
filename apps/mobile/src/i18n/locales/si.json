@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "ගබඩා ප්‍රවේශය ලබා ගැනීමට පෙර සංවිධාන හිමිකරුවෙකු හෝ බිල්පත් කළමනාකරුවෙකු වෙබයේ Bitbucket වැඩබිම තෝරා ගත යුතුය.",
       "guidance": {
         "oauth": "Bitbucket OAuth සම්බන්ධතාවට එහි වර්තමාන සත්‍යාපන දත්ත භාවිත කළ නොහැක. {{nextStep}}",
-        "oauthManageStep": "Kilo වෙතින් Bitbucket විසන්ධි කර, පසුව OAuth සමඟ නැවත සම්බන්ධ කරන්න.",
-        "oauthReadOnlyStep": "සංවිධාන හිමිකරුවෙකුගෙන් හෝ බිල්පත් කළමනාකරුවෙකුගෙන් Bitbucket විසන්ධි කර OAuth සමඟ නැවත සම්බන්ධ කරන ලෙස ඉල්ලා සිටින්න.",
+        "oauthManageStep": "Kilo වෙතින් Bitbucket විසන්ධි කර, ඉන්පසු වෙබයේ OAuth සමඟ නැවත සම්බන්ධ කරන්න.",
+        "oauthReadOnlyStep": "Bitbucket විසන්ධි කර වෙබයේ OAuth සමඟ නැවත සම්බන්ධ කිරීමට සංවිධානයේ හිමිකරුවෙකුගෙන් හෝ බිල්පත් කළමනාකරුවෙකුගෙන් ඉල්ලා සිටින්න.",
         "expired": "ටෝකනය කල් ඉකුත් වී ඇත.",
         "providerRejected": "Bitbucket ටෝකනය ප්‍රතික්ෂේප කළේය.",
         "workspaceMismatch": "ටෝකනය තවදුරටත් මෙම වැඩබිමට ගැළපෙන්නේ නැත.",

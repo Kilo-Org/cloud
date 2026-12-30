@@ -5302,8 +5302,8 @@
       "workspaceSelectionDescription": "Lastnik organizacije ali skrbnik obračunavanja mora v spletnem vmesniku izbrati delovni prostor Bitbucket, preden je dostop do repozitorijev na voljo.",
       "guidance": {
         "oauth": "Povezava Bitbucket OAuth ne more uporabljati trenutne poverilnice. {{nextStep}}",
-        "oauthManageStep": "Prekini povezavo med Bitbucketom in Kilom, nato jo znova vzpostavi z OAuth.",
-        "oauthReadOnlyStep": "Prosite lastnika organizacije ali skrbnika obračunavanja, naj prekine povezavo z Bitbucketom in jo znova vzpostavi z OAuth.",
+        "oauthManageStep": "Prekini povezavo Bitbucketa s Kilom, nato ga znova poveži z OAuth na spletu.",
+        "oauthReadOnlyStep": "Prosite lastnika organizacije ali skrbnika obračunavanja, naj prekine povezavo Bitbucketa in ga znova poveže z OAuth na spletu.",
         "expired": "Žeton je potekel.",
         "providerRejected": "Bitbucket je zavrnil žeton.",
         "workspaceMismatch": "Žeton se ne ujema več s tem delovnim prostorom.",

@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "ریپوزٹری تک رسائی دستیاب ہونے سے پہلے تنظیم کے مالک یا بلنگ مینیجر کو ویب پر Bitbucket ورک اسپیس منتخب کرنا ہوگا۔",
       "guidance": {
         "oauth": "Bitbucket OAuth کنکشن اپنی موجودہ اسناد استعمال نہیں کر سکتا۔ {{nextStep}}",
-        "oauthManageStep": "Bitbucket کو Kilo سے منقطع کریں، پھر اسے OAuth کے ساتھ دوبارہ منسلک کریں۔",
-        "oauthReadOnlyStep": "تنظیم کے مالک یا بلنگ مینیجر سے کہیں کہ Bitbucket کو منقطع کر کے OAuth کے ساتھ دوبارہ منسلک کریں۔",
+        "oauthManageStep": "Bitbucket کو Kilo سے منقطع کریں، پھر اسے ویب پر OAuth کے ذریعے دوبارہ منسلک کریں۔",
+        "oauthReadOnlyStep": "تنظیم کے کسی مالک یا بلنگ مینیجر سے کہیں کہ Bitbucket کو منقطع کریں اور اسے ویب پر OAuth کے ذریعے دوبارہ منسلک کریں۔",
         "expired": "ٹوکن کی مدت ختم ہو گئی ہے۔",
         "providerRejected": "Bitbucket نے ٹوکن مسترد کر دیا۔",
         "workspaceMismatch": "ٹوکن اب اس ورک اسپیس سے مماثل نہیں۔",

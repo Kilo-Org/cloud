@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Repozitoriyalara giriş əlçatan olmazdan əvvəl təşkilat sahibi və ya ödəniş meneceri veb versiyasında Bitbucket iş sahəsini seçməlidir.",
       "guidance": {
         "oauth": "Bitbucket OAuth bağlantısı cari etimad məlumatından istifadə edə bilmir. {{nextStep}}",
-        "oauthManageStep": "Bitbucket bağlantısını Kilodan kəsin, sonra onu OAuth ilə yenidən qoşun.",
-        "oauthReadOnlyStep": "Təşkilat sahibindən və ya ödəniş menecerindən Bitbucket bağlantısını kəsməyi və onu OAuth ilə yenidən qoşmağı xahiş edin.",
+        "oauthManageStep": "Bitbucket bağlantısını Kilo ilə kəsin, sonra vebdə OAuth vasitəsilə yenidən qoşun.",
+        "oauthReadOnlyStep": "Təşkilat sahibindən və ya ödəniş menecerindən Bitbucket bağlantısını kəsməyi və vebdə OAuth vasitəsilə yenidən qoşmağı xahiş edin.",
         "expired": "Tokenin vaxtı bitib.",
         "providerRejected": "Bitbucket tokeni rədd etdi.",
         "workspaceMismatch": "Token artıq bu iş sahəsi ilə uyğun gəlmir.",

@@ -5396,8 +5396,8 @@
       "workspaceSelectionDescription": "Sid tal-organizzazzjoni jew maniġer tal-ħlasijiet irid jagħżel il-workspace ta' Bitbucket fuq il-web qabel ma jkun disponibbli aċċess għar-repożitorji.",
       "guidance": {
         "oauth": "Il-konnessjoni OAuth ta' Bitbucket ma tistax tuża l-kredenzjali attwali tagħha. {{nextStep}}",
-        "oauthManageStep": "Skonnettja Bitbucket minn Kilo, imbagħad erġa' qabbadha bl-OAuth.",
-        "oauthReadOnlyStep": "Itlob lis-sid tal-organizzazzjoni jew lill-maniġer tal-ħlasijiet biex jiskonnettja Bitbucket u jerġa' jqabbadha bl-OAuth.",
+        "oauthManageStep": "Skonnettja Bitbucket minn Kilo, imbagħad erġa' ikkonnettjaha fuq il-web b'OAuth.",
+        "oauthReadOnlyStep": "Itlob lis-sid ta' organizzazzjoni jew lill-maniġer tal-ħlasijiet biex jiskonnettja Bitbucket u jerġa' jikkonnettjaha fuq il-web b'OAuth.",
         "expired": "It-token skada.",
         "providerRejected": "Bitbucket irrifjuta t-token.",
         "workspaceMismatch": "It-token m'għadux jaqbel ma' dan il-workspace.",

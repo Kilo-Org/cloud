@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Eigandi stofnunarinnar eða innheimtustjóri verður að velja Bitbucket-vinnusvæðið á vefnum áður en aðgangur að hugbúnaðarsöfnum verður tiltækur.",
       "guidance": {
         "oauth": "Bitbucket OAuth-tengingin getur ekki notað núverandi skilríki sín. {{nextStep}}",
-        "oauthManageStep": "Aftengdu Bitbucket frá Kilo og tengdu það síðan aftur með OAuth.",
-        "oauthReadOnlyStep": "Biddu eiganda stofnunarinnar eða innheimtustjóra að aftengja Bitbucket og tengja það aftur með OAuth.",
+        "oauthManageStep": "Aftengdu Bitbucket frá Kilo og tengdu það síðan aftur með OAuth á vefnum.",
+        "oauthReadOnlyStep": "Biddu eiganda eða innheimtustjóra stofnunarinnar um að aftengja Bitbucket og tengja það aftur með OAuth á vefnum.",
         "expired": "Aðgangslykillinn er útrunninn.",
         "providerRejected": "Bitbucket hafnaði aðgangslyklinum.",
         "workspaceMismatch": "Aðgangslykillinn samsvarar ekki lengur þessu vinnusvæði.",

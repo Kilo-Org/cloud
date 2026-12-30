@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải chọn không gian làm việc Bitbucket trên web trước khi quyền truy cập kho lưu trữ khả dụng.",
       "guidance": {
         "oauth": "Kết nối Bitbucket OAuth không thể sử dụng thông tin xác thực hiện tại. {{nextStep}}",
-        "oauthManageStep": "Ngắt kết nối Bitbucket khỏi Kilo, rồi kết nối lại bằng OAuth.",
-        "oauthReadOnlyStep": "Hãy yêu cầu chủ sở hữu tổ chức hoặc người quản lý thanh toán ngắt kết nối Bitbucket và kết nối lại bằng OAuth.",
+        "oauthManageStep": "Ngắt kết nối Bitbucket khỏi Kilo, sau đó kết nối lại bằng OAuth trên web.",
+        "oauthReadOnlyStep": "Hãy yêu cầu chủ sở hữu tổ chức hoặc người quản lý thanh toán ngắt kết nối Bitbucket và kết nối lại bằng OAuth trên web.",
         "expired": "Token đã hết hạn.",
         "providerRejected": "Bitbucket đã từ chối token.",
         "workspaceMismatch": "Token không còn khớp với không gian làm việc này.",

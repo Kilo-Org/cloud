@@ -5302,8 +5302,8 @@
       "workspaceSelectionDescription": "Właściciel organizacji lub osoba zarządzająca rozliczeniami musi wybrać obszar roboczy Bitbucketa w wersji webowej, zanim dostęp do repozytoriów stanie się dostępny.",
       "guidance": {
         "oauth": "Połączenie OAuth z Bitbucketem nie może użyć bieżącego poświadczenia. {{nextStep}}",
-        "oauthManageStep": "Odłącz Bitbucket od Kilo, a następnie połącz go ponownie przez OAuth.",
-        "oauthReadOnlyStep": "Poproś właściciela organizacji lub osobę zarządzającą rozliczeniami o odłączenie Bitbucketa i ponowne połączenie przez OAuth.",
+        "oauthManageStep": "Odłącz Bitbucket od Kilo, a następnie połącz go ponownie przez OAuth w przeglądarce.",
+        "oauthReadOnlyStep": "Poproś właściciela organizacji lub osobę zarządzającą rozliczeniami o odłączenie Bitbucketa i ponowne połączenie go przez OAuth w przeglądarce.",
         "expired": "Token wygasł.",
         "providerRejected": "Bitbucket odrzucił token.",
         "workspaceMismatch": "Token nie pasuje już do tego obszaru roboczego.",

@@ -5031,8 +5031,8 @@
       "workspaceSelectionDescription": "ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ໃນເວັບກ່ອນການເຂົ້າເຖິງຣີໂພຊິຕໍຣີຈະມີ.",
       "guidance": {
         "oauth": "ການເຊື່ອມຕໍ່ Bitbucket OAuth ບໍ່ສາມາດໃຊ້ຂໍ້ມູນຮັບຮອງປັດຈຸບັນໄດ້. {{nextStep}}",
-        "oauthManageStep": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ຈາກ Kilo, ແລ້ວເຊື່ອມຕໍ່ຄືນດ້ວຍ OAuth.",
-        "oauthReadOnlyStep": "ຂໍໃຫ້ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕັດການເຊື່ອມຕໍ່ Bitbucket ແລະ ເຊື່ອມຕໍ່ຄືນດ້ວຍ OAuth.",
+        "oauthManageStep": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ຈາກ Kilo, ແລ້ວເຊື່ອມຕໍ່ຄືນດ້ວຍ OAuth ໃນເວັບ.",
+        "oauthReadOnlyStep": "ຂໍໃຫ້ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕັດການເຊື່ອມຕໍ່ Bitbucket ແລ້ວເຊື່ອມຕໍ່ຄືນດ້ວຍ OAuth ໃນເວັບ.",
         "expired": "ໂທເຄັນໝົດອາຍຸແລ້ວ.",
         "providerRejected": "Bitbucket ປະຕິເສດໂທເຄັນ.",
         "workspaceMismatch": "ໂທເຄັນບໍ່ກົງກັບພື້ນທີ່ເຮັດວຽກນີ້ອີກຕໍ່ໄປ.",

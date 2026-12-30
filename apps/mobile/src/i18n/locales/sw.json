@@ -5114,8 +5114,8 @@
       "workspaceSelectionDescription": "Mmiliki wa shirika au msimamizi wa bili lazima achague nafasi ya kazi ya Bitbucket kwenye wavuti kabla ya ufikiaji wa hazina kupatikana.",
       "guidance": {
         "oauth": "Muunganisho wa Bitbucket OAuth hauwezi kutumia kithibitishaji chake cha sasa. {{nextStep}}",
-        "oauthManageStep": "Tenganisha Bitbucket na Kilo, kisha iunganishe tena kwa OAuth.",
-        "oauthReadOnlyStep": "Mwombe mmiliki wa shirika au msimamizi wa bili atenganishe Bitbucket na kuiunganisha tena kwa OAuth.",
+        "oauthManageStep": "Tenganisha Bitbucket na Kilo, kisha uiunganishe tena kwa OAuth kwenye wavuti.",
+        "oauthReadOnlyStep": "Mwombe mmiliki wa shirika au msimamizi wa bili atenganishe Bitbucket na kuiunganisha tena kwa OAuth kwenye wavuti.",
         "expired": "Tokeni imeisha muda wake.",
         "providerRejected": "Bitbucket imekataa tokeni.",
         "workspaceMismatch": "Tokeni hailingani tena na nafasi hii ya kazi.",

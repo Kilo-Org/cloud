@@ -5133,8 +5133,8 @@
       "workspaceSelectionDescription": "An organization owner or billing manager must choose the Bitbucket workspace on the web before repository access is available.",
       "guidance": {
         "oauth": "The Bitbucket OAuth connection cannot use its current credential. {{nextStep}}",
-        "oauthManageStep": "Disconnect Bitbucket from Kilo, then connect it again with OAuth.",
-        "oauthReadOnlyStep": "Ask an organization owner or billing manager to disconnect Bitbucket and connect it again with OAuth.",
+        "oauthManageStep": "Disconnect Bitbucket from Kilo, then connect it again with OAuth on the web.",
+        "oauthReadOnlyStep": "Ask an organization owner or billing manager to disconnect Bitbucket and connect it again with OAuth on the web.",
         "expired": "The token has expired.",
         "providerRejected": "Bitbucket rejected the token.",
         "workspaceMismatch": "The token no longer matches this workspace.",

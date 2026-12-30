@@ -5026,8 +5026,8 @@
       "workspaceSelectionDescription": "组织所有者或账单管理员必须在网页端选择 Bitbucket 工作区，之后才能访问仓库。",
       "guidance": {
         "oauth": "Bitbucket OAuth 连接无法使用当前凭据。{{nextStep}}",
-        "oauthManageStep": "在 Kilo 中断开 Bitbucket 的连接，然后使用 OAuth 重新连接。",
-        "oauthReadOnlyStep": "请组织所有者或账单管理员断开 Bitbucket 的连接，并使用 OAuth 重新连接。",
+        "oauthManageStep": "在 Kilo 中断开 Bitbucket 的连接，然后在网页上通过 OAuth 重新连接。",
+        "oauthReadOnlyStep": "请让组织所有者或账单管理员断开 Bitbucket 的连接，然后在网页上通过 OAuth 重新连接。",
         "expired": "令牌已过期。",
         "providerRejected": "Bitbucket 拒绝了该令牌。",
         "workspaceMismatch": "该令牌不再与此工作区匹配。",

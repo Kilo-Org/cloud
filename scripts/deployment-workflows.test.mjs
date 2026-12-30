@@ -88,21 +88,28 @@ const kwfMainEventsFastRunner = fallback =>
   `\${{ ${kwfCanonicalMainEventsGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
 const kwfMergeGroupFastRunner = fallback =>
   `\${{ ${kwfMergeGroupGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMainEventsColdSpotGuard =
+  "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'";
+const kwfColdSpotRunners = new Set([
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-4vcpu' || (${kwfFallbacks[0]}) }}`,
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-8vcpu' || (${kwfFallbacks[2]}) }}`,
+]);
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
 const x64Fallback = kwfFallbacks[3];
 const canonicalKwfRunner = runner =>
   typeof runner === 'string' &&
-  kwfFallbacks.some(fallback => {
-    const allowed = [
-      kwfMixedRunner('fast', fallback),
-      kwfMixedRunner('warm', fallback),
-      kwfMainEventsFastRunner(fallback),
-      kwfMergeGroupFastRunner(fallback),
-    ];
-    return allowed.includes(runner);
-  });
+  (kwfColdSpotRunners.has(runner) ||
+    kwfFallbacks.some(fallback => {
+      const allowed = [
+        kwfMixedRunner('fast', fallback),
+        kwfMixedRunner('warm', fallback),
+        kwfMainEventsFastRunner(fallback),
+        kwfMergeGroupFastRunner(fallback),
+      ];
+      return allowed.includes(runner);
+    }));
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a

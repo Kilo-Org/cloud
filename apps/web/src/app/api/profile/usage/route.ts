@@ -9,7 +9,6 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { captureException } from '@sentry/nextjs';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   loadEffectiveMembershipSsoRows,
@@ -25,44 +24,17 @@ import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
-
-const ROUTE = '/api/profile/usage';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+import { reportProfileRouteError } from '../error-reporting';
 
 const refusalHeaders = { 'Cache-Control': 'no-store' };
 
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
-function rawErrorCode(error: unknown): unknown {
-  if (typeof error !== 'object' || error === null) return undefined;
-  if ('code' in error && error.code !== undefined) return error.code;
-  const cause = 'cause' in error ? error.cause : undefined;
-  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
-  return undefined;
-}
-
-function sanitizedErrorCode(error: unknown): string | undefined {
-  const code = rawErrorCode(error);
-  if (code === undefined || code === null) return undefined;
-  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
-}
-
 function reportScopeLookupError(error: unknown, operation: string): void {
-  const errorCode = sanitizedErrorCode(error);
-  console.error(
-    JSON.stringify({
-      event: 'profile.usage.scope_lookup_error',
-      route: ROUTE,
-      operation,
-      errorName: sanitizedErrorName(error),
-      ...(errorCode !== undefined && { errorCode }),
-    })
-  );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  reportProfileRouteError({
+    event: 'profile.usage.scope_lookup_error',
+    route: '/api/profile/usage',
+    operation,
+    error,
+  });
 }
 
 function refusal(error: string, status: number) {

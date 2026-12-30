@@ -194,12 +194,20 @@ describe('presignArtifactDownloads', () => {
     await new Promise<void>(resolve => {
       setTimeout(resolve, 0);
     });
-    expect(presignAttachmentDownload).toHaveBeenCalledTimes(count);
+    const deps = await result;
+    // The second chunk waits until a worker asks for a URL it holds.
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(MAX_PRESIGN_BATCH_SIZE);
 
+    const second = deps.presignAttachmentDownload({
+      filename: `file-${MAX_PRESIGN_BATCH_SIZE}.png`,
+      messageUuid: `00000000-0000-4000-8000-${String(count).padStart(12, '0')}`,
+    });
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(count);
     for (const resolve of pending.splice(0)) {
       resolve({ signedUrl: SIGNED_URL });
     }
-    const deps = await result;
+    await expect(second).resolves.toEqual({ signedUrl: SIGNED_URL });
+
     expect(
       await deps.presignAttachmentDownload({
         filename: 'file-0.png',
@@ -207,6 +215,70 @@ describe('presignArtifactDownloads', () => {
       })
     ).toEqual({ signedUrl: SIGNED_URL });
     expect(presignAttachmentDownload).toHaveBeenCalledTimes(count);
+  });
+
+  it('refreshes a cached signed URL whose server-reported expiry has lapsed', async () => {
+    const artifacts = [{ id: 'f0', mime: 'image/png', url: sandboxUrlFor(0) }];
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    const future = new Date(Date.now() + 900_000).toISOString();
+    const presignAttachmentDownload = vi
+      .fn<ArtifactCrawlDeps['presignAttachmentDownload']>()
+      .mockResolvedValueOnce({ expiresAt: expired, signedUrl: SIGNED_URL })
+      .mockResolvedValueOnce({ expiresAt: future, signedUrl: `${SIGNED_URL}&fresh=1` });
+
+    const deps = await presignArtifactDownloads(artifacts, { presignAttachmentDownload });
+
+    await expect(
+      deps.presignAttachmentDownload({
+        filename: 'file-0.png',
+        messageUuid: '00000000-0000-4000-8000-000000000001',
+      })
+    ).resolves.toEqual({ expiresAt: future, signedUrl: `${SIGNED_URL}&fresh=1` });
+    // A fresh expiry is reused rather than refreshed again.
+    await expect(
+      deps.presignAttachmentDownload({
+        filename: 'file-0.png',
+        messageUuid: '00000000-0000-4000-8000-000000000001',
+      })
+    ).resolves.toEqual({ expiresAt: future, signedUrl: `${SIGNED_URL}&fresh=1` });
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops starting later presign chunks when the run fence trips', async () => {
+    const count = MAX_PRESIGN_BATCH_SIZE + 1;
+    const artifacts = Array.from({ length: count }, (_, index) => ({
+      id: `f${index}`,
+      mime: 'image/png',
+      url: sandboxUrlFor(index),
+    }));
+    const pending: ((value: { signedUrl: string }) => void)[] = [];
+    const presignAttachmentDownload = vi.fn(
+      (_input: { filename: string; messageUuid: string }) =>
+        new Promise<{ signedUrl: string }>(resolve => {
+          pending.push(resolve);
+        })
+    );
+    let current = true;
+
+    const result = presignArtifactDownloads(
+      artifacts,
+      { presignAttachmentDownload },
+      { shouldContinue: () => current }
+    );
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(MAX_PRESIGN_BATCH_SIZE);
+    for (const resolve of pending.splice(0)) {
+      resolve({ signedUrl: SIGNED_URL });
+    }
+    const deps = await result;
+
+    current = false;
+    await expect(
+      deps.presignAttachmentDownload({
+        filename: `file-${MAX_PRESIGN_BATCH_SIZE}.png`,
+        messageUuid: `00000000-0000-4000-8000-${String(count).padStart(12, '0')}`,
+      })
+    ).rejects.toThrow('Artifact presign aborted');
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(MAX_PRESIGN_BATCH_SIZE);
   });
 
   it('returns the same deps object when no sandbox refs need presigning', async () => {

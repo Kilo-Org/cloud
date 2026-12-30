@@ -668,23 +668,43 @@ async function materializePage(
     }
   }
 
-  // Issue every eligible sandbox presign before any download slot starts, in
+  // Check the session folder before any authenticated presign runs: when there
+  // is no browsable container (or it cannot be created) no artifact can be
+  // written, so a page retried on every run must not spend presign mutations.
+  const staging = candidates.length > 0 ? preflightSessionStaging(advance) : null;
+  if (staging !== null && staging.kind !== 'ready') {
+    for (const candidate of candidates) {
+      candidate.note =
+        staging.kind === 'failed' ? artifactNote({ failed: 1, retryable: true }) : artifactNote();
+    }
+  }
+
+  // Issue the eligible sandbox presigns before any download slot starts, in
   // synchronous chunks so tRPC's batch link coalesces the page's presigns into
   // one HTTP batch request per chunk instead of one per download wave. The run
-  // budget bounds the work and an already-tripped fence skips it entirely.
+  // budget bounds the chunk and the first candidates, later chunks are fetched
+  // only as workers reach them, and a tripped fence skips new chunks.
   if (!canPublish(advance.epoch)) {
     return { ...outcome, discarded: true };
   }
   let pageDeps = advance.deps;
   if (
-    candidates.length > 0 &&
+    staging?.kind === 'ready' &&
     advance.budget.artifacts > 0 &&
     advance.budget.bytes >= MAX_ARTIFACT_BYTES
   ) {
     const eligible = candidates.slice(0, advance.budget.artifacts);
     pageDeps = await presignArtifactDownloads(
       eligible.map(entry => entry.artifact),
-      advance.deps
+      advance.deps,
+      {
+        chunkSize: () =>
+          Math.max(
+            MAX_CONCURRENT_ARTIFACT_DOWNLOADS,
+            Math.floor(advance.budget.bytes / MAX_ARTIFACT_BYTES)
+          ),
+        shouldContinue: () => canPublish(advance.epoch),
+      }
     );
     if (!canPublish(advance.epoch)) {
       return { ...outcome, discarded: true };
@@ -744,8 +764,11 @@ async function materializePage(
   }
 
   function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
+    if (staging?.kind !== 'ready') {
+      return null;
+    }
     try {
-      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      const staged = mirrorStagedTarget(staging.directory, candidate.artifact, advance);
       if (staged === null) {
         candidate.note = artifactNote();
       }
@@ -900,25 +923,46 @@ function commitDownload(entry: PageArtifact, advance: SessionAdvance): ArtifactN
 /** This run's private staging file, plus the canonical path it becomes. */
 type StagedTarget = { canonical: File; staging: File };
 
+/** Whether the session folder can accept artifacts, is missing, or failed. */
+type StagingPreflight =
+  | { directory: Directory; kind: 'ready' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed' };
+
 /**
- * The target files for one artifact, with its session folder created first
- * because a run materializes before the snapshot creates the layout. Null means
- * this build has nowhere browsable to put the bytes. Filesystem errors throw so
- * the caller holds the page for a retry instead of treating it as a no-op.
+ * Resolve and create the session folder once per page before any presign work.
+ * Null is a build with nowhere browsable to put the bytes; a filesystem error
+ * throws so the page is held for a retry instead of treated as a no-op.
+ */
+function preflightSessionStaging(advance: SessionAdvance): StagingPreflight {
+  if (!isSafeMirrorPathSegment(advance.sessionId)) {
+    return { kind: 'unavailable' };
+  }
+  try {
+    const directory = advance.deps.mirrorSessionDir(advance.sessionId);
+    if (directory === null) {
+      return { kind: 'unavailable' };
+    }
+    directory.create({ idempotent: true, intermediates: true });
+    return { directory, kind: 'ready' };
+  } catch {
+    return { kind: 'failed' };
+  }
+}
+
+/**
+ * The target files for one artifact in the preflighted session folder. Null
+ * means the artifact id cannot name a file; the folder itself was already
+ * created by {@link preflightSessionStaging}.
  */
 function mirrorStagedTarget(
-  sessionId: string,
+  directory: Directory,
   artifact: CrawledArtifact,
   advance: SessionAdvance
 ): StagedTarget | null {
-  if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
+  if (!isSafeMirrorPathSegment(artifact.id)) {
     return null;
   }
-  const directory = advance.deps.mirrorSessionDir(sessionId);
-  if (directory === null) {
-    return null;
-  }
-  directory.create({ idempotent: true, intermediates: true });
   return {
     canonical: new File(directory, artifact.id),
     staging: new File(directory, stagingFileName(artifact.id, advance.generation)),

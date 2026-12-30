@@ -562,6 +562,74 @@ describe('syncArtifactMirror crawling', () => {
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual([]);
   });
 
+  it('does not presign sandbox attachments when the session folder is unavailable', async () => {
+    const presignAttachmentDownload = vi.fn(async () => ({
+      signedUrl: `${STORAGE_ORIGIN}/signed`,
+    }));
+    const h = harness({ mirrorSessionDir: () => null, presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    h.pages.set('s1', {
+      messages: [
+        {
+          parts: [
+            {
+              id: 'f1',
+              mime: 'image/png',
+              type: 'file',
+              url: 'file:///tmp/attachments/s1/user-1/00000000-0000-4000-8000-000000000041/shot.png',
+            },
+          ],
+        },
+      ],
+      nextCursor: null,
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      failed: 0,
+      files: 0,
+    });
+    expect(presignAttachmentDownload).not.toHaveBeenCalled();
+    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual([]);
+  });
+
+  it('does not presign sandbox attachments when session folder creation fails', async () => {
+    const directory = new Directory('file:///mirror/sessions/s1');
+    vi.spyOn(directory, 'create').mockImplementation(() => {
+      throw new Error('temporary filesystem failure');
+    });
+    const presignAttachmentDownload = vi.fn(async () => ({
+      signedUrl: `${STORAGE_ORIGIN}/signed`,
+    }));
+    const h = harness({ mirrorSessionDir: () => directory, presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    h.pages.set('s1', {
+      messages: [
+        {
+          parts: [
+            {
+              id: 'f1',
+              mime: 'image/png',
+              type: 'file',
+              url: 'file:///tmp/attachments/s1/user-1/00000000-0000-4000-8000-000000000042/shot.png',
+            },
+          ],
+        },
+      ],
+      nextCursor: null,
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      failed: 1,
+      files: 0,
+    });
+    expect(presignAttachmentDownload).not.toHaveBeenCalled();
+    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(storedSession(h.store, 's1').done).toBe(false);
+  });
+
   it('keeps the previous mirror when a download fails and retries it next run', async () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });
@@ -1295,6 +1363,51 @@ describe('syncArtifactMirror concurrent materialization', () => {
 
     expect(presignAttachmentDownload).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
     expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
+    expect(storedSession(h.store, 's1').done).toBe(false);
+  });
+
+  it('does not presign sandbox candidates the byte budget cannot attempt', async () => {
+    const presignAttachmentDownload = vi.fn(async (input: { filename: string }) => ({
+      signedUrl: `${STORAGE_ORIGIN}/${input.filename}`,
+    }));
+    const h = harness({ presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = Array.from({ length: MAX_ARTIFACTS_PER_RUN }, (_, index) => {
+      const uuid = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+      const filename = `f${index}.png`;
+      return {
+        filename,
+        id: `f${index}`,
+        url: `file:///tmp/attachments/s1/user-1/${uuid}/${filename}`,
+      };
+    });
+    h.pages.set('s1', {
+      messages: [
+        {
+          parts: files.map(file => ({
+            id: file.id,
+            mime: 'image/png',
+            type: 'file',
+            url: file.url,
+          })),
+        },
+      ],
+      nextCursor: null,
+    });
+    for (const file of files) {
+      h.downloads.set(`${STORAGE_ORIGIN}/${file.filename}`, async () =>
+        downloaded(MAX_ARTIFACT_BYTES)
+      );
+    }
+    const attemptable = Math.floor(MIRROR_BYTE_BUDGET / MAX_ARTIFACT_BYTES);
+
+    expect(await syncArtifactMirror({ force: true, deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: attemptable,
+      failed: 0,
+    });
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(attemptable);
+    expect(h.downloadFile).toHaveBeenCalledTimes(attemptable);
     expect(storedSession(h.store, 's1').done).toBe(false);
   });
 

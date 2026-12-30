@@ -1,4 +1,4 @@
-import * as Sentry from '@sentry/nextjs';
+import { headers } from 'next/headers';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -9,10 +9,9 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { rootRouter } from '@/routers/root-router';
+import { reportServerPrefetchError } from '@/lib/trpc/server-prefetch';
+import { runReviewPagePrefetch } from './prefetch';
 import { ReviewAgentPageClient } from './ReviewAgentPageClient';
-
-/** A slow backend must not hold the page; the client loads what the server did not. */
-const REVIEW_PAGE_PREFETCH_TIMEOUT_MS = 1500;
 
 export const metadata = { itunes: smartAppBannerItunes('/code-reviews') };
 
@@ -39,12 +38,16 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   // requests. A failed or slow prefetch is non-fatal: the client queries still
   // fetch and retry, and the repository list loads client-side.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const deadlineAt = Date.now() + REVIEW_PAGE_PREFETCH_TIMEOUT_MS;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const prefetch = (async () => {
+  // Client-side navigations re-render the page while the mounted client already
+  // owns these queries, so only prefetch on initial document loads. Auth has
+  // already resolved above, so redirects still run for RSC requests.
+  const isRscRequest = (await headers()).get('rsc') === '1';
+  await runReviewPagePrefetch({
+    isRscRequest,
+    queryClient,
+    prefetch: async ({ isTimedOut, deadlineAt }) => {
       const ctx = await createTRPCContext({ resolvedAuth: auth });
-      if (Date.now() >= deadlineAt) return;
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.personalReviewAgent.getGitHubStatus.queryOptions()),
@@ -58,20 +61,10 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
         ),
       ]);
       for (const result of results) {
-        if (result.status === 'rejected') Sentry.captureException(result.reason);
+        if (result.status === 'rejected') reportServerPrefetchError(result.reason);
       }
-    })();
-    await Promise.race([
-      prefetch,
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, REVIEW_PAGE_PREFETCH_TIMEOUT_MS);
-      }),
-    ]);
-  } catch (error) {
-    Sentry.captureException(error);
-  } finally {
-    clearTimeout(timeout);
-  }
+    },
+  });
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>

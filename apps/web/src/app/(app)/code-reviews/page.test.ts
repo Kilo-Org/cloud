@@ -1,5 +1,6 @@
 import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const mockResolvedAuth = {
@@ -20,10 +21,17 @@ const mockListGitHubRepositoriesQueryOptions = jest.fn(() => {
 const mockListGitLabRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
-const mockSelectorListQueryOptions = jest.fn((_input: unknown) => ({
-  queryKey: ['models'],
-  queryFn: () => Promise.resolve({ data: [] }),
-}));
+const mockSelectorListQueryOptions = jest.fn(
+  (
+    _input: unknown
+  ): {
+    queryKey: string[];
+    queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+  } => ({
+    queryKey: ['models'],
+    queryFn: () => Promise.resolve({ data: [] }),
+  })
+);
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   models: {
     selectorList: {
@@ -61,6 +69,10 @@ const mockCaptureException = jest.fn();
 const mockSmartAppBannerItunes = jest.fn((path: string) => `banner:${path}`);
 const mockIsLocalCodeReviewDevelopmentEnabled = jest.fn(() => false);
 let mockIsInAutomatedTest = false;
+let mockRscHeader: string | null = null;
+const mockHeaders = jest.fn(async () => ({
+  get: (name: string) => (name === 'rsc' ? mockRscHeader : null),
+}));
 const mockReviewAgentPageClient = jest.fn(() => null);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -84,6 +96,7 @@ function hydratedQueryData(node: React.ReactNode, key: string[]): unknown {
 }
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -118,6 +131,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     jest.clearAllMocks();
     mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
     mockIsInAutomatedTest = false;
+    mockRscHeader = null;
     mockGetServerComponentUserOrRedirect.mockResolvedValue({
       auth: mockResolvedAuth,
       user: { id: 'user-1', google_user_name: 'Test User' },
@@ -195,6 +209,124 @@ describe('PersonalReviewAgentPage prefetch', () => {
       element => element.type === mockReviewAgentPageClient
     );
     expect(automatedClient?.props).toMatchObject({ localCodeReviewDevelopmentEnabled: false });
+  });
+
+  it('skips prefetch on RSC navigations while still rendering the client', async () => {
+    mockRscHeader = '1';
+    const PersonalReviewAgentPage = await loadPage();
+
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ platform: 'gitlab', success: 'connected' }),
+    });
+
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(mockSelectorListQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['models'])).toBeUndefined();
+    const client = collectElements(page).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(client?.props).toMatchObject({
+      userId: 'user-1',
+      userName: 'Test User',
+      initialPlatform: 'gitlab',
+      successMessage: 'connected',
+    });
+  });
+
+  it('runs the auth redirect before reading request headers on RSC navigations', async () => {
+    mockRscHeader = '1';
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(new Error('redirect'));
+    const PersonalReviewAgentPage = await loadPage();
+
+    await expect(PersonalReviewAgentPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      'redirect'
+    );
+
+    expect(mockHeaders).not.toHaveBeenCalled();
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+  });
+
+  it('cancels in-flight prefetch queries when the timeout elapses', async () => {
+    jest.useFakeTimers();
+    try {
+      let signalAborted = false;
+      mockSelectorListQueryOptions.mockImplementationOnce(() => ({
+        queryKey: ['models'],
+        queryFn: ({ signal }: { signal: AbortSignal }) => {
+          const { promise, reject } = Promise.withResolvers<unknown>();
+          signal.addEventListener('abort', () => {
+            signalAborted = true;
+            reject(new Error('aborted'));
+          });
+          return promise;
+        },
+      }));
+      const PersonalReviewAgentPage = await loadPage();
+      const pagePromise = PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(signalAborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
+      expect(hydratedQueryData(page, ['models'])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports a late context rejection after timeout without breaking render', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (error: Error) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const PersonalReviewAgentPage = await loadPage();
+      const pagePromise = PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      const lateError = new Error('late context failure');
+      rejectContext(lateError);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCaptureException).toHaveBeenCalledWith(lateError);
+      const client = collectElements(page).find(
+        element => element.type === mockReviewAgentPageClient
+      );
+      expect(client?.props).toMatchObject({ userId: 'user-1' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not report expected auth refusals from prefetched queries', async () => {
+    mockSelectorListQueryOptions.mockImplementationOnce(() => ({
+      queryKey: ['models'],
+      queryFn: () => Promise.reject(new TRPCError({ code: 'UNAUTHORIZED' })),
+    }));
+    const PersonalReviewAgentPage = await loadPage();
+
+    const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, ['models'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
   });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {

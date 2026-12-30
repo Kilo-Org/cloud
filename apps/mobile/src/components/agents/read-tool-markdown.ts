@@ -198,12 +198,74 @@ function buildFooter(display: ReadFileDisplay): string | undefined {
   return i18n.t('agentChat.readToolMarkdown.linesOf', { start: a, end: b, total: n });
 }
 
+export const READ_DISPLAY_CACHE_MAX_ENTRIES = 256;
+export const READ_DISPLAY_CACHE_TTL_MS = 30_000;
+
+type ReadDisplayCacheEntry = {
+  display: ReadFileDisplay | undefined;
+  createdAt: number;
+  partRef: WeakRef<ToolPart>;
+};
+
+let readDisplayCache = new WeakMap<ToolPart, ReadDisplayCacheEntry>();
+const readDisplayRecency: ReadDisplayCacheEntry[] = [];
+
+function removeFromRecency(entry: ReadDisplayCacheEntry): void {
+  const index = readDisplayRecency.indexOf(entry);
+  if (index !== -1) {
+    readDisplayRecency.splice(index, 1);
+  }
+}
+
+function cacheReadDisplay(part: ToolPart, display: ReadFileDisplay | undefined): void {
+  const existing = readDisplayCache.get(part);
+  if (existing) {
+    removeFromRecency(existing);
+  }
+  const entry: ReadDisplayCacheEntry = {
+    display,
+    createdAt: Date.now(),
+    partRef: new WeakRef(part),
+  };
+  readDisplayCache.set(part, entry);
+  readDisplayRecency.push(entry);
+  while (readDisplayRecency.length > READ_DISPLAY_CACHE_MAX_ENTRIES) {
+    const oldest = readDisplayRecency.shift();
+    if (oldest) {
+      const oldestPart = oldest.partRef.deref();
+      if (oldestPart && readDisplayCache.get(oldestPart) === oldest) {
+        readDisplayCache.delete(oldestPart);
+      }
+    }
+  }
+}
+
+/** Clears every cached completed-read display and its recency list. */
+export function invalidateReadDisplayCache(): void {
+  readDisplayCache = new WeakMap<ToolPart, ReadDisplayCacheEntry>();
+  readDisplayRecency.length = 0;
+}
+
 /** Shared completed-status display lookup for the markdown and code bodies. */
 function resolveReadDisplay(part: ToolPart): ReadFileDisplay | undefined {
   if (part.state.status !== 'completed') {
     return undefined;
   }
-  return parseReadFileDisplay(part.state.metadata) ?? parseReadOutputFallback(part.state.output);
+  const cached = readDisplayCache.get(part);
+  if (cached) {
+    const now = Date.now();
+    if (now - cached.createdAt < READ_DISPLAY_CACHE_TTL_MS) {
+      removeFromRecency(cached);
+      readDisplayRecency.push(cached);
+      return cached.display;
+    }
+    readDisplayCache.delete(part);
+    removeFromRecency(cached);
+  }
+  const display =
+    parseReadFileDisplay(part.state.metadata) ?? parseReadOutputFallback(part.state.output);
+  cacheReadDisplay(part, display);
+  return display;
 }
 
 export function resolveMarkdownBody(part: ToolPart): MarkdownBody | undefined {

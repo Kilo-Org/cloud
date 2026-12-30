@@ -17,7 +17,7 @@ import {
 } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents, taskRevisionMilestones } from './schema';
+import { contentVersions, documentRevisions, documents, taskRevisionMilestones } from './schema';
 import {
   loadKFactoryTaskContext,
   lockKFactoryTaskContext,
@@ -209,6 +209,11 @@ export const kfactoryDocumentRevisionSchema: z.ZodType<KFactoryDocumentRevision>
 
 export type KFactoryDocumentDownload = {
   stream: ReadableStream<Uint8Array>;
+  fileName: string;
+  mediaType: string;
+};
+
+export type KFactoryDocumentDownloadMetadata = {
   fileName: string;
   mediaType: string;
 };
@@ -648,6 +653,50 @@ export async function readKFactoryDocumentRevision(
     createdBy: row.createdBy,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+export async function getKFactoryDocumentRevisionDownloadMetadata(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+): Promise<KFactoryDocumentDownloadMetadata | null> {
+  const [row] = await db
+    .select({
+      mediaType: documentRevisions.mediaType,
+      name: documents.name,
+    })
+    .from(documentRevisions)
+    .innerJoin(
+      documents,
+      and(
+        eq(documents.id, documentRevisions.documentId),
+        eq(documents.taskId, documentRevisions.taskId),
+        eq(documents.ownerId, ownerId)
+      )
+    )
+    .innerJoin(
+      contentVersions,
+      and(
+        eq(contentVersions.id, documentRevisions.contentId),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    )
+    .where(
+      and(
+        eq(documentRevisions.id, revisionId),
+        eq(documentRevisions.documentId, documentId),
+        eq(documentRevisions.taskId, taskId),
+        eq(documents.id, documentId),
+        eq(documents.taskId, taskId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  const fileName = row.name.split('/').at(-1) ?? 'document.txt';
+  return { fileName, mediaType: row.mediaType };
 }
 
 export async function downloadKFactoryDocumentRevision(

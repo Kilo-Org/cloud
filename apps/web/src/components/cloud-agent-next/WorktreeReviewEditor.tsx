@@ -34,7 +34,11 @@ import {
   type WorktreeReviewAnnotationItem,
   type WorktreeFileReviewBindings,
 } from './worktree-review-bindings';
-import { validateWorktreeReviewRenderedRange } from './worktree-review-selection';
+import {
+  buildWorktreeReviewRenderedIndex,
+  validateWorktreeReviewRenderedRange,
+  type WorktreeReviewRenderedIndex,
+} from './worktree-review-selection';
 
 export type WorktreeReviewDiffProps = Pick<
   FileDiffProps<WorktreeReviewAnnotationItem[]>,
@@ -61,6 +65,7 @@ export function WorktreeReviewEditor({
   const [selectionError, setSelectionError] = useState<string>();
   const opening = useRef(false);
   const renderedRoot = useRef<ShadowRoot | null>(null);
+  const renderedIndex = useRef<WorktreeReviewRenderedIndex | null>(null);
   const reviewRef = useRef(review);
   reviewRef.current = review;
   const stableCaptureRef = useRef(capture);
@@ -177,6 +182,7 @@ export function WorktreeReviewEditor({
   useEffect(
     () => () => {
       renderedRoot.current = null;
+      renderedIndex.current = null;
     },
     []
   );
@@ -194,7 +200,9 @@ export function WorktreeReviewEditor({
       }
       const root = renderedRoot.current;
       if (!root?.host.isConnected) return;
-      applySelection(validateWorktreeReviewRenderedRange(root, selection));
+      applySelection(
+        validateWorktreeReviewRenderedRange(root, selection, renderedIndex.current ?? undefined)
+      );
     },
     [applySelection]
   );
@@ -204,7 +212,11 @@ export function WorktreeReviewEditor({
       if (opening.current || newCommentDisabled || !diff) return;
       const root = renderedRoot.current;
       if (!root?.host.isConnected) return;
-      const rendered = validateWorktreeReviewRenderedRange(root, selection);
+      const rendered = validateWorktreeReviewRenderedRange(
+        root,
+        selection,
+        renderedIndex.current ?? undefined
+      );
       if (!rendered.ok || !rendered.value) {
         applySelection(rendered);
         return;
@@ -238,8 +250,15 @@ export function WorktreeReviewEditor({
         if (!selection) setDraggedLines(null);
       },
       onPostRender: (node, _instance, phase) => {
-        renderedRoot.current = phase === 'unmount' ? null : node.shadowRoot;
-        if (phase === 'unmount') applySelection({ ok: true, value: null });
+        if (phase === 'unmount') {
+          renderedRoot.current = null;
+          renderedIndex.current = null;
+          applySelection({ ok: true, value: null });
+          return;
+        }
+        const root = node.shadowRoot;
+        renderedRoot.current = root;
+        renderedIndex.current = root ? buildWorktreeReviewRenderedIndex(root) : null;
       },
     }),
     [applySelection, highlightCSS, newCommentDisabled, openComment, selectLines]

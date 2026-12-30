@@ -164,6 +164,7 @@ class TestListeners {
 class TestRoot extends TestNode {
   host = { isConnected: true };
   activeElement: TestElement | null = null;
+  queries = 0;
   events = new TestListeners();
   documentEvents = new TestListeners();
   ownerDocument = {
@@ -174,6 +175,7 @@ class TestRoot extends TestNode {
   addEventListener = this.events.addEventListener;
   removeEventListener = this.events.removeEventListener;
   querySelectorAll(selector: string): TestElement[] {
+    this.queries += 1;
     const elements: TestElement[] = [];
     const visit = (node: TestNode) => {
       if (node instanceof TestElement && node.matches(selector)) elements.push(node);
@@ -863,6 +865,68 @@ describe('worktree review rendering readiness', () => {
     assert.equal(typeof props.options?.onLineSelectionChange, 'function');
     assert.equal(typeof props.options?.onLineSelectionEnd, 'function');
     assert.equal(typeof props.options?.onPostRender, 'function');
+  });
+
+  it('queries rendered rows once per render and reuses the index during selection callbacks', () => {
+    const editors: WorktreeFileReviewBindings['editor'][] = [];
+    const { props } = renderReview('ready', null, editor => editors.push(editor));
+    const first = renderedRows([
+      [4, 'change-addition'],
+      [5, 'change-addition'],
+    ]);
+    const node = { shadowRoot: first.root.dom } as HTMLElement;
+    const instance = {} as import('@pierre/diffs').FileDiff<WorktreeReviewAnnotationItem[]>;
+    props.options?.onPostRender?.(node, instance, 'mount');
+    assert.equal(first.root.queries, 1);
+    const range: SelectedLineRange = { side: 'additions', start: 4, end: 5 };
+    props.options?.onLineSelectionStart?.(range);
+    props.options?.onLineSelectionChange?.(range);
+    props.options?.onGutterUtilityClick?.(range);
+    assert.equal(first.root.queries, 1);
+    assert.equal(editors.length, 1);
+    assert.deepEqual(editors[0]?.anchor.range, { side: 'additions', startLine: 4, endLine: 5 });
+
+    const refreshed = renderedRows([
+      [4, 'change-addition'],
+      [5, 'change-addition'],
+    ]);
+    const refreshedEditors: WorktreeFileReviewBindings['editor'][] = [];
+    const refreshedReview = renderReview('ready', null, editor => refreshedEditors.push(editor));
+    const beforeRefresh = renderedRows([
+      [3, 'change-addition'],
+      [4, 'change-addition'],
+    ]);
+    const refreshedNode = { shadowRoot: refreshed.root.dom } as HTMLElement;
+    refreshedReview.props.options?.onPostRender?.(
+      { shadowRoot: beforeRefresh.root.dom } as HTMLElement,
+      instance,
+      'mount'
+    );
+    assert.equal(beforeRefresh.root.queries, 1);
+    refreshedReview.props.options?.onPostRender?.(refreshedNode, instance, 'mount');
+    assert.equal(refreshed.root.queries, 1);
+    refreshedReview.props.options?.onGutterUtilityClick?.({ side: 'additions', start: 3, end: 4 });
+    assert.equal(refreshed.root.queries, 1);
+    assert.equal(refreshedEditors.length, 0);
+    refreshedReview.props.options?.onLineSelectionStart?.({ side: 'additions', start: 3, end: 4 });
+    refreshedReview.props.options?.onLineSelectionChange?.({ side: 'additions', start: 3, end: 4 });
+    assert.equal(refreshed.root.queries, 1);
+    refreshedReview.props.options?.onGutterUtilityClick?.(range);
+    assert.equal(refreshed.root.queries, 1);
+    assert.equal(refreshedEditors.length, 1);
+    assert.deepEqual(refreshedEditors[0]?.anchor.range, {
+      side: 'additions',
+      startLine: 4,
+      endLine: 5,
+    });
+
+    refreshedReview.props.options?.onPostRender?.(refreshedNode, instance, 'unmount');
+    refreshedReview.props.options?.onLineSelectionStart?.(range);
+    refreshedReview.props.options?.onLineSelectionChange?.(range);
+    refreshedReview.props.options?.onGutterUtilityClick?.(range);
+    assert.equal(refreshed.root.queries, 1);
+    assert.equal(refreshedEditors.length, 1);
+    props.options?.onPostRender?.(node, instance, 'unmount');
   });
 
   it('opens feedback once on native completion and quotes saved source, never rendered text', () => {

@@ -14,6 +14,25 @@ function codeRows(root: ShadowRoot): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(rowSelector));
 }
 
+export type WorktreeReviewRenderedIndex = {
+  rows: HTMLElement[];
+  endpoints: Map<string, number>;
+};
+
+function endpointKey(side: string | undefined, line: number) {
+  return `${side}:${line}`;
+}
+
+export function buildWorktreeReviewRenderedIndex(root: ShadowRoot): WorktreeReviewRenderedIndex {
+  const rows = codeRows(root);
+  const endpoints = new Map<string, number>();
+  rows.forEach((row, index) => {
+    const key = endpointKey(rowSide(row), Number(row.getAttribute('data-line')));
+    if (!endpoints.has(key)) endpoints.set(key, index);
+  });
+  return { rows, endpoints };
+}
+
 function rowSide(row: HTMLElement) {
   const lineType = row.getAttribute('data-line-type');
   if (lineType === 'change-deletion') return 'deletions';
@@ -78,21 +97,17 @@ function rangeForRows(rows: HTMLElement[], start: number, end: number): Selectio
 
 export function validateWorktreeReviewRenderedRange(
   root: ShadowRoot,
-  selection: SelectedLineRange
+  selection: SelectedLineRange,
+  renderedIndex?: WorktreeReviewRenderedIndex
 ): SelectionResult {
   const selectionError = getSelectionError(selection);
   if (selectionError) return { ok: false, error: selectionError };
-  const rows = codeRows(root);
-  const start = rows.findIndex(
-    row =>
-      rowSide(row) === selection.side && Number(row.getAttribute('data-line')) === selection.start
-  );
+  const index = renderedIndex ?? buildWorktreeReviewRenderedIndex(root);
+  const start = index.endpoints.get(endpointKey(selection.side, selection.start)) ?? -1;
   const endSide = selection.endSide ?? selection.side;
-  const end = rows.findIndex(
-    row => rowSide(row) === endSide && Number(row.getAttribute('data-line')) === selection.end
-  );
+  const end = index.endpoints.get(endpointKey(endSide, selection.end)) ?? -1;
   if (start < 0 || end < 0) {
     return { ok: false, error: 'Select lines in the displayed saved diff.' };
   }
-  return rangeForRows(rows, start, end);
+  return rangeForRows(index.rows, start, end);
 }

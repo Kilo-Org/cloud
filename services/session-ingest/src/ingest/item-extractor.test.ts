@@ -493,4 +493,105 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.pending).toEqual([]);
     expect(ext.getParseError()?.message).toBe('Malformed data array outside tracked byte budget');
   });
+
+  it('rejects excessive nesting depth immediately during full-chunk lexer scan', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    // Single 1 MiB chunk of '[' must fail at depth 65 without pushing 1M lexer frames.
+    ext.tokenizer.write(encoder.encode('['.repeat(1024 * 1024)));
+    expect(ext.getParseError()?.message).toMatch(/nesting depth/i);
+  });
+
+  it('preserves 4-byte UTF-8 emojis and UTF-8 BOM across 1-byte and 2-byte external chunk splits', () => {
+    const emoji = '🚀';
+    const payload = `{"data":[{"type":"utf8","text":"${'a'.repeat(10)}${emoji}${'b'.repeat(10)}"}]}`;
+    const bodyBytes = encoder.encode(payload);
+    const withBom = new Uint8Array(3 + bodyBytes.length);
+    withBom.set([0xef, 0xbb, 0xbf], 0);
+    withBom.set(bodyBytes, 3);
+    const emojiOffset = withBom.indexOf(0xf0);
+    expect(emojiOffset).toBeGreaterThan(3);
+
+    for (const splitAfterLead of [1, 2, 3]) {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      // Split the BOM (1 byte + 2 bytes) and split inside the 4-byte emoji.
+      ext.tokenizer.write(withBom.subarray(0, 1));
+      ext.tokenizer.write(withBom.subarray(1, emojiOffset + splitAfterLead));
+      ext.tokenizer.write(withBom.subarray(emojiOffset + splitAfterLead));
+      ext.tokenizer.end();
+
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.pending).toEqual([
+        { type: 'utf8', text: `${'a'.repeat(10)}${emoji}${'b'.repeat(10)}` },
+      ]);
+    }
+  });
+
+  it('does not misclassify a bare scalar at the exact MAX_SINGLE_ITEM_BYTES budget as oversized', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const exactScalar = '1'.repeat(MAX_SINGLE_ITEM_BYTES);
+      const payload = `{"data":[${exactScalar},{"type":"after"}]}`;
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: true,
+        validateStructure: true,
+      });
+      writePayload(ext, payload);
+      expect(ext.getParseError()).toBeNull();
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(ext.pending).toEqual([{ type: 'after' }]);
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.getOversizedItemCount()).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('rejects malformed JSON grammar inside skipped oversized objects and scalars under validateStructure', () => {
+    const bigPad = 'x'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    const badPayloads = [
+      // Missing colon after key past the byte cap
+      `{"data":[{"pad":"${bigPad}","a" 1}]}`,
+      // Leading-zero invalid JSON number past the byte cap
+      `{"data":[{"pad":"${bigPad}","x":01}]}`,
+      // Oversized bare scalar with invalid leading zero
+      `{"data":[0${'1'.repeat(MAX_SINGLE_ITEM_BYTES + 1024)}]}`,
+      // Missing comma before an oversized bare string under validateStructure
+      `{"data":[{"type":"ok"}"${bigPad}"]}`,
+    ];
+    for (const payload of badPayloads) {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      writePayload(ext, payload);
+      expect(ext.getParseError()).toBeInstanceOf(Error);
+    }
+  });
+
+  it('flushes preceding valid items in the same chunk when a later item crosses the byte cap', () => {
+    const bigPad = 'z'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    const payload = `{"data":[{"type":"first"},{"type":"second"},{"type":"huge","pad":"${bigPad}"},{"type":"third"}]}`;
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    // Deliver the entire payload in a single write to verify batched items before the skip are retained.
+    ext.tokenizer.write(encoder.encode(payload));
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'first' }, { type: 'second' }, { type: 'third' }]);
+  });
 });

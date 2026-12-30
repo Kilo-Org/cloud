@@ -129,10 +129,143 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerItemStarts = 0;
   let lexerByteSkipping = false;
   let lexerSkipKind: LexItemType | null = null;
+  let lexerTrackedDataArray = false;
+  let lexerItemMissingComma = false;
+  // Lightweight JSON scalar grammar state for skipped oversized items (numbers + literals).
+  type ScalarPhase =
+    | 'none'
+    | 'neg'
+    | 'zero'
+    | 'int'
+    | 'dot'
+    | 'frac'
+    | 'exp_sign'
+    | 'exp_digit'
+    | 'exp'
+    | 'lit'
+    | 'invalid';
+  let lexerScalarPhase: ScalarPhase = 'none';
+  let lexerScalarLiteral: string | null = null;
+  let lexerScalarLitPos = 0;
   let bytesSinceLastToken = 0;
   let tokenEmittedInWrite = false;
+  const EMPTY_BYTES = new Uint8Array(0);
+  let utf8Tail: Uint8Array = EMPTY_BYTES;
 
   let activeTokenizer: Tokenizer | null = null;
+
+  function trailingIncompleteUtf8Len(buf: Uint8Array): number {
+    const len = buf.length;
+    if (len === 0) return 0;
+    let cont = 0;
+    while (cont < 3 && cont < len && (buf[len - 1 - cont] & 0xc0) === 0x80) {
+      cont += 1;
+    }
+    if (cont >= len) return 0;
+    const lead = buf[len - 1 - cont];
+    let expected = 0;
+    if (lead >= 0xc2 && lead <= 0xdf) expected = 2;
+    else if (lead >= 0xe0 && lead <= 0xef) expected = 3;
+    else if (lead >= 0xf0 && lead <= 0xf4) expected = 4;
+    else return 0;
+    const have = cont + 1;
+    return have < expected ? have : 0;
+  }
+
+  function startScalarGrammar(byte: number) {
+    lexerScalarLiteral = null;
+    lexerScalarLitPos = 0;
+    if (byte === 0x2d) {
+      lexerScalarPhase = 'neg';
+    } else if (byte === 0x30) {
+      lexerScalarPhase = 'zero';
+    } else if (byte >= 0x31 && byte <= 0x39) {
+      lexerScalarPhase = 'int';
+    } else if (byte === 0x74) {
+      lexerScalarPhase = 'lit';
+      lexerScalarLiteral = 'true';
+      lexerScalarLitPos = 1;
+    } else if (byte === 0x66) {
+      lexerScalarPhase = 'lit';
+      lexerScalarLiteral = 'false';
+      lexerScalarLitPos = 1;
+    } else if (byte === 0x6e) {
+      lexerScalarPhase = 'lit';
+      lexerScalarLiteral = 'null';
+      lexerScalarLitPos = 1;
+    } else {
+      lexerScalarPhase = 'invalid';
+    }
+  }
+
+  function stepScalarGrammar(byte: number) {
+    const isDigit = byte >= 0x30 && byte <= 0x39;
+    switch (lexerScalarPhase) {
+      case 'neg':
+        if (byte === 0x30) lexerScalarPhase = 'zero';
+        else if (byte >= 0x31 && byte <= 0x39) lexerScalarPhase = 'int';
+        else lexerScalarPhase = 'invalid';
+        return;
+      case 'zero':
+        if (byte === 0x2e) lexerScalarPhase = 'dot';
+        else if (byte === 0x65 || byte === 0x45) lexerScalarPhase = 'exp_sign';
+        else lexerScalarPhase = 'invalid';
+        return;
+      case 'int':
+        if (isDigit) return;
+        if (byte === 0x2e) lexerScalarPhase = 'dot';
+        else if (byte === 0x65 || byte === 0x45) lexerScalarPhase = 'exp_sign';
+        else lexerScalarPhase = 'invalid';
+        return;
+      case 'dot':
+        lexerScalarPhase = isDigit ? 'frac' : 'invalid';
+        return;
+      case 'frac':
+        if (isDigit) return;
+        if (byte === 0x65 || byte === 0x45) lexerScalarPhase = 'exp_sign';
+        else lexerScalarPhase = 'invalid';
+        return;
+      case 'exp_sign':
+        if (byte === 0x2b || byte === 0x2d) lexerScalarPhase = 'exp_digit';
+        else if (isDigit) lexerScalarPhase = 'exp';
+        else lexerScalarPhase = 'invalid';
+        return;
+      case 'exp_digit':
+        lexerScalarPhase = isDigit ? 'exp' : 'invalid';
+        return;
+      case 'exp':
+        if (!isDigit) lexerScalarPhase = 'invalid';
+        return;
+      case 'lit':
+        if (
+          lexerScalarLiteral &&
+          lexerScalarLitPos < lexerScalarLiteral.length &&
+          byte === lexerScalarLiteral.charCodeAt(lexerScalarLitPos)
+        ) {
+          lexerScalarLitPos += 1;
+        } else {
+          lexerScalarPhase = 'invalid';
+        }
+        return;
+      default:
+        lexerScalarPhase = 'invalid';
+    }
+  }
+
+  function isScalarGrammarComplete(): boolean {
+    if (
+      lexerScalarPhase === 'zero' ||
+      lexerScalarPhase === 'int' ||
+      lexerScalarPhase === 'frac' ||
+      lexerScalarPhase === 'exp'
+    ) {
+      return true;
+    }
+    if (lexerScalarPhase === 'lit' && lexerScalarLiteral !== null) {
+      return lexerScalarLitPos === lexerScalarLiteral.length;
+    }
+    return false;
+  }
 
   function startItemParser() {
     itemParser = new TokenParser({ paths: ['$'], keepStack: false });
@@ -342,13 +475,25 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     // Not currently inside a string.
     if (lexerTokenKind === 'scalar') {
       if (!isScalarDelimiter(byte)) {
+        stepScalarGrammar(byte);
+        if (validate && lexerScalarPhase === 'invalid') {
+          setParseError('Invalid JSON scalar inside skipped oversized item');
+          streamPos += 1;
+          return false;
+        }
         lexerTokenBytes += 1;
         if (lexerItemActive) lexerItemBytes += 1;
         streamPos += 1;
         return false;
       }
+      if (validate && !isScalarGrammarComplete()) {
+        setParseError('Incomplete JSON scalar inside skipped oversized item');
+        streamPos += 1;
+        return false;
+      }
       lexerTokenKind = 'none';
       lexerTokenBytes = 0;
+      lexerScalarPhase = 'none';
       if (lexerItemActive && lexerItemType === 'scalar') {
         endLexerItem();
         // A scalar element ends before its delimiter; process the delimiter
@@ -372,6 +517,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         top.isDataArray &&
         (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
       ) {
+        lexerItemMissingComma = top.state === 'comma_or_end';
         top.state = 'comma_or_end';
         startLexerItem('string');
         lexerInString = true;
@@ -384,6 +530,17 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         lexerRootKeyCapture = false;
         streamPos += 1;
         return false;
+      }
+      if (validate && top) {
+        const validKey = top.kind === '{' && (top.state === 'key_or_end' || top.state === 'key');
+        const validVal =
+          (top.kind === '{' && top.state === 'value') ||
+          (top.kind === '[' && (top.state === 'value_or_end' || top.state === 'value'));
+        if (!validKey && !validVal) {
+          setParseError('Unexpected string inside skipped oversized item');
+          streamPos += 1;
+          return false;
+        }
       }
       if (itemWasActive) lexerItemBytes += 1;
       if (
@@ -427,7 +584,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     }
 
     if (byte === LEFT_BRACE || byte === LEFT_BRACKET) {
-      if (validate && lexerStack.length >= MAX_JSON_NESTING_DEPTH) {
+      if (lexerStack.length >= MAX_JSON_NESTING_DEPTH) {
         structureInvalid = true;
         setParseError(`JSON nesting depth exceeds maximum of ${MAX_JSON_NESTING_DEPTH}`);
         streamPos += 1;
@@ -439,6 +596,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         top.isDataArray &&
         (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
       ) {
+        lexerItemMissingComma = top.state === 'comma_or_end';
         top.state = 'comma_or_end';
         const type: LexItemType = byte === LEFT_BRACE ? 'object' : 'array';
         startLexerItem(type);
@@ -452,12 +610,23 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         streamPos += 1;
         return false;
       }
+      if (validate && top) {
+        const validOpen =
+          (top.kind === '{' && top.state === 'value') ||
+          (top.kind === '[' && (top.state === 'value_or_end' || top.state === 'value'));
+        if (!validOpen) {
+          setParseError('Unexpected container inside skipped oversized item');
+          streamPos += 1;
+          return false;
+        }
+      }
       if (itemWasActive) lexerItemBytes += 1;
       let isDataArray = false;
       if (top && top.kind === '{' && (top.state === 'value' || top.state === 'colon')) {
         top.state = 'comma_or_end';
         if (lexerStack.length === 1 && top.pendingKeyIsData && byte === LEFT_BRACKET) {
           isDataArray = true;
+          lexerTrackedDataArray = true;
         }
         top.pendingKeyIsData = false;
       } else if (
@@ -480,13 +649,25 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (byte === RIGHT_BRACE || byte === RIGHT_BRACKET) {
       if (itemWasActive) lexerItemBytes += 1;
       streamPos += 1;
-      if (lexerStack.length === 0) return false;
+      if (lexerStack.length === 0) {
+        if (validate) setParseError('Unexpected JSON closing token');
+        return false;
+      }
       const expectedKind = byte === RIGHT_BRACE ? '{' : '[';
       const popped = lexerStack.pop();
       if (!popped) {
         return false;
       }
-      if (validate && popped.kind !== expectedKind) {
+      if (popped.isDataArray) {
+        lexerTrackedDataArray = false;
+      }
+      if (
+        validate &&
+        (popped.kind !== expectedKind ||
+          popped.state === 'key' ||
+          popped.state === 'colon' ||
+          popped.state === 'value')
+      ) {
         setParseError('Unexpected JSON closing token');
         return false;
       }
@@ -502,6 +683,11 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     }
 
     if (byte === COMMA) {
+      if (validate && (!top || top.state !== 'comma_or_end')) {
+        setParseError('Unexpected comma inside skipped oversized item');
+        streamPos += 1;
+        return false;
+      }
       if (itemWasActive) lexerItemBytes += 1;
       if (top && top.kind === '{' && top.state === 'comma_or_end') top.state = 'key';
       else if (top && top.kind === '[' && top.state === 'comma_or_end') top.state = 'value';
@@ -510,6 +696,11 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     }
 
     if (byte === COLON) {
+      if (validate && (!top || top.kind !== '{' || top.state !== 'colon')) {
+        setParseError('Unexpected colon inside skipped oversized item');
+        streamPos += 1;
+        return false;
+      }
       if (itemWasActive) lexerItemBytes += 1;
       if (top && top.kind === '{' && top.state === 'colon') top.state = 'value';
       streamPos += 1;
@@ -517,12 +708,25 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     }
 
     // Scalar start (number/literal).
+    startScalarGrammar(byte);
+    if (validate) {
+      const validPos =
+        !top ||
+        (top.kind === '{' && top.state === 'value') ||
+        (top.kind === '[' && (top.state === 'value_or_end' || top.state === 'value'));
+      if (!validPos || lexerScalarPhase === 'invalid') {
+        setParseError('Invalid JSON token inside skipped oversized item');
+        streamPos += 1;
+        return false;
+      }
+    }
     if (
       top &&
       top.kind === '[' &&
       top.isDataArray &&
       (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
     ) {
+      lexerItemMissingComma = top.state === 'comma_or_end';
       top.state = 'comma_or_end';
       startLexerItem('scalar');
       lexerTokenKind = 'scalar';
@@ -624,7 +828,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       depth++;
 
       if (foundDataArray && depth === 3 && token === TokenType.LEFT_BRACE) {
-        if (!lexerItemActive) {
+        if (!lexerTrackedDataArray) {
           activeTokenizer = null;
           itemParser = null;
           setParseError('Malformed data array outside tracked byte budget');
@@ -677,16 +881,87 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   function createTokenizer(): Tokenizer {
     bytesSinceLastToken = 0;
+    utf8Tail = EMPTY_BYTES;
     const tokenizer = new Tokenizer({ stringBufferSize: 64 * 1024 });
     tokenizer.onToken = handleToken;
     tokenizer.onError = handleTokenizerError;
     return tokenizer;
   }
 
+  function writeSliceToTokenizer(slice: Uint8Array) {
+    if (slice.length === 0 || parseError) return;
+    if (!activeTokenizer) activeTokenizer = createTokenizer();
+    let combined = slice;
+    if (utf8Tail.length > 0) {
+      const merged = new Uint8Array(utf8Tail.length + slice.length);
+      merged.set(utf8Tail, 0);
+      merged.set(slice, utf8Tail.length);
+      utf8Tail = EMPTY_BYTES;
+      combined = merged;
+    }
+    const tailLen = trailingIncompleteUtf8Len(combined);
+    let toWrite = combined;
+    if (tailLen > 0) {
+      utf8Tail = combined.slice(combined.length - tailLen);
+      toWrite = combined.subarray(0, combined.length - tailLen);
+    }
+    if (toWrite.length === 0) return;
+
+    let slicePos = 0;
+    while (slicePos < toWrite.length && !parseError) {
+      let subEnd = Math.min(slicePos + MAX_SINGLE_ITEM_BYTES, toWrite.length);
+      while (
+        subEnd > slicePos + 1 &&
+        subEnd < toWrite.length &&
+        (toWrite[subEnd] & 0xc0) === 0x80
+      ) {
+        subEnd -= 1;
+      }
+      const sub = toWrite.subarray(slicePos, subEnd);
+      const parserBefore = itemParser;
+      tokenEmittedInWrite = false;
+      activeTokenizer.write(sub);
+      if (parseError) return;
+      if (!tokenEmittedInWrite) {
+        bytesSinceLastToken += sub.length;
+        if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {
+          activeTokenizer = null;
+          itemParser = null;
+          setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
+          return;
+        }
+      }
+      if (itemParser !== null && parserBefore !== null && itemParser === parserBefore) {
+        activeItemRawBytes += sub.length;
+        if (activeItemRawBytes > MAX_SINGLE_ITEM_BYTES) {
+          activeTokenizer = null;
+          itemParser = null;
+          setParseError('Oversized malformed item');
+          return;
+        }
+      }
+      slicePos = subEnd;
+    }
+  }
+
   activeTokenizer = createTokenizer();
 
   function beginByteSkip() {
     const type = lexerItemType;
+    if (options.validateStructure && (lexerItemMissingComma || structureInvalid)) {
+      activeTokenizer = null;
+      itemParser = null;
+      utf8Tail = EMPTY_BYTES;
+      setParseError('Malformed JSON separator before oversized item');
+      return;
+    }
+    if (type === 'scalar' && lexerScalarPhase === 'invalid') {
+      activeTokenizer = null;
+      itemParser = null;
+      utf8Tail = EMPTY_BYTES;
+      setParseError('Invalid JSON scalar inside skipped oversized item');
+      return;
+    }
     // Non-object elements were already counted as skipped when they started.
     if (type === 'object') {
       skippedItemCount += 1;
@@ -699,20 +974,22 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         maxBytes: MAX_SINGLE_ITEM_BYTES,
       });
     }
+    const tokenizerSawItem = itemParser !== null || (type === 'array' && skippingItem);
     skippingItem = true;
     itemParser = null;
     activeTokenizer = null;
+    utf8Tail = EMPTY_BYTES;
     lexerByteSkipping = true;
     lexerSkipKind = type;
-    if (type === 'string' || type === 'scalar') {
-      // No item container was pushed by the tokenizer for a bare string/scalar
-      // token; the data-array container is the baseline to truncate back to.
+    if (!tokenizerSawItem || type === 'string' || type === 'scalar') {
+      // No item container was pushed by the tokenizer yet (either a bare
+      // string/scalar or an item that exceeded the cap in its opening chunk);
+      // keep the data-array container as the baseline.
       itemContainerBaseline = containers.length;
     }
   }
 
   function finishByteSkip() {
-    const kind = lexerSkipKind;
     lexerByteSkipping = false;
     lexerSkipKind = null;
     skippingItem = false;
@@ -732,11 +1009,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     depth = 2;
     if (containers.length > itemContainerBaseline) containers.length = itemContainerBaseline;
 
-    if (
-      (kind === 'string' || kind === 'scalar') &&
-      !structureInvalid &&
-      (options.validateStructure || options.observeStructure)
-    ) {
+    if (!structureInvalid && (options.validateStructure || options.observeStructure)) {
       const parent = containers.at(-1);
       if (parent?.type === 'array' && parent.state !== 'comma_or_end') {
         parent.state = 'comma_or_end';
@@ -783,11 +1056,23 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           const byte = chunk[i];
           if (lexerSkipKind === 'scalar') {
             if (isScalarDelimiter(byte)) {
+              if (!isScalarGrammarComplete()) {
+                setParseError('Incomplete JSON scalar inside skipped oversized item');
+                cursor = i + 1;
+                return;
+              }
               lexerTokenKind = 'none';
               lexerTokenBytes = 0;
+              lexerScalarPhase = 'none';
               if (lexerItemActive && lexerItemType === 'scalar') endLexerItem();
               finishByteSkip();
               break;
+            }
+            stepScalarGrammar(byte);
+            if (lexerScalarPhase === 'invalid') {
+              setParseError('Invalid JSON scalar inside skipped oversized item');
+              cursor = i + 1;
+              return;
             }
             lexerTokenBytes += 1;
             lexerItemBytes += 1;
@@ -813,15 +1098,19 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       const segmentEnd = chunk.length;
       let i = cursor;
       let boundary: 'none' | 'item' | 'token' = 'none';
+      let lastItemStartOffset = cursor;
+      let closingDataArray = false;
 
       while (i < segmentEnd) {
         const byte = chunk[i];
         if (isIgnoredBomByte(byte)) {
           streamPos += 1;
           i += 1;
+          if (i - 1 === cursor) cursor = i;
           continue;
         }
-        if (lexerItemActive && lexerItemBytes + 1 > MAX_SINGLE_ITEM_BYTES) {
+        const extendsItem = !(lexerItemType === 'scalar' && isScalarDelimiter(byte));
+        if (lexerItemActive && extendsItem && lexerItemBytes + 1 > MAX_SINGLE_ITEM_BYTES) {
           boundary = 'item';
           break;
         }
@@ -833,16 +1122,31 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           }
         }
         const itemStartsBefore = lexerItemStarts;
-        const itemActiveBefore = lexerItemActive;
+        const trackedDataBefore = lexerTrackedDataArray;
+        const itemOffset = i;
         stepLexerByte(byte, false);
+        if (parseError) return;
         i += 1;
-        // End the tokenizer slice on item open/close (both ASCII delimiters) so
-        // per-item byte accounting never mixes bytes from adjacent items or splits
-        // inside a multi-byte UTF-8 character.
-        if (lexerItemStarts !== itemStartsBefore || (itemActiveBefore && !lexerItemActive)) break;
+        if (lexerItemStarts !== itemStartsBefore) {
+          lastItemStartOffset = itemOffset;
+        }
+        // Only split at the tracked $.data array open/close (at most twice per
+        // stream) so tiny items stay batched in one tokenizer write per chunk.
+        if (lexerTrackedDataArray !== trackedDataBefore) {
+          if (trackedDataBefore && !lexerTrackedDataArray) {
+            // Keep lexerTrackedDataArray true while flushing the items that preceded `]`.
+            lexerTrackedDataArray = true;
+            closingDataArray = true;
+          }
+          break;
+        }
       }
 
       if (boundary === 'item') {
+        if (lastItemStartOffset > cursor) {
+          writeSliceToTokenizer(chunk.subarray(cursor, lastItemStartOffset));
+          if (parseError) return;
+        }
         beginByteSkip();
         cursor = i;
         continue;
@@ -850,65 +1154,18 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       if (boundary === 'token') {
         activeTokenizer = null;
         itemParser = null;
+        utf8Tail = EMPTY_BYTES;
         setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
         return;
       }
 
       if (i > cursor) {
-        if (itemParser !== null && activeItemRawBytes + (i - cursor) > MAX_SINGLE_ITEM_BYTES) {
-          if (lexerItemActive) {
-            beginByteSkip();
-            cursor = i;
-            continue;
-          }
-          activeTokenizer = null;
-          itemParser = null;
-          setParseError('Oversized malformed item');
-          return;
-        }
-        if (!activeTokenizer) activeTokenizer = createTokenizer();
-        const slice = chunk.subarray(cursor, i);
-        let slicePos = 0;
-        while (slicePos < slice.length && !parseError) {
-          let subEnd = Math.min(slicePos + MAX_SINGLE_ITEM_BYTES, slice.length);
-          // Align any cap split to a UTF-8 character boundary.
-          while (
-            subEnd > slicePos + 1 &&
-            subEnd < slice.length &&
-            (slice[subEnd] & 0xc0) === 0x80
-          ) {
-            subEnd -= 1;
-          }
-          const sub = slice.subarray(slicePos, subEnd);
-          const parserBefore = itemParser;
-          tokenEmittedInWrite = false;
-          activeTokenizer.write(sub);
-          if (parseError) return;
-          if (!tokenEmittedInWrite) {
-            bytesSinceLastToken += sub.length;
-            if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {
-              activeTokenizer = null;
-              itemParser = null;
-              setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
-              return;
-            }
-          }
-          if (itemParser !== null && parserBefore !== null && itemParser === parserBefore) {
-            activeItemRawBytes += sub.length;
-            if (activeItemRawBytes > MAX_SINGLE_ITEM_BYTES) {
-              if (lexerItemActive) {
-                beginByteSkip();
-                break;
-              }
-              activeTokenizer = null;
-              itemParser = null;
-              setParseError('Oversized malformed item');
-              return;
-            }
-          }
-          slicePos = subEnd;
-        }
+        writeSliceToTokenizer(chunk.subarray(cursor, i));
+        if (closingDataArray) lexerTrackedDataArray = false;
+        if (parseError) return;
         cursor = i;
+      } else if (closingDataArray) {
+        lexerTrackedDataArray = false;
       }
     }
   }
@@ -918,6 +1175,12 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (lexerByteSkipping) {
       setParseError('Tokenizer ended in the middle of a token (state: skipped item)');
       return;
+    }
+    if (utf8Tail.length > 0 && activeTokenizer) {
+      const leftover = utf8Tail;
+      utf8Tail = EMPTY_BYTES;
+      activeTokenizer.write(leftover);
+      if (parseError) return;
     }
     activeTokenizer?.end();
   }

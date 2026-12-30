@@ -675,7 +675,7 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
     expect(body(DEADLINE, 'private fun expire(')).toMatch(
-      /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
+      /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\s*\)\s*\{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
   });
 
@@ -696,7 +696,7 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     const guard = replace.indexOf('if (snapshot != null && storedGeneration != null');
     expect(guard).toBeGreaterThan(-1);
     expect(replace.slice(guard, replace.indexOf('val generation = UUID.randomUUID()'))).toMatch(
-      /snapshot != null && storedGeneration != null && storedDeadline == deadline &&\s+\(deadline == 0L \|\| deadline > System\.currentTimeMillis\(\)\)/
+      /snapshot != null && storedGeneration != null && storedArmed &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| deadline > System\.currentTimeMillis\(\)\)/
     );
     expect(replace.slice(guard)).toMatch(
       /if \(!preferences\.edit\(\)\.putString\(SNAPSHOT, snapshot\)\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+\}\s+return/
@@ -709,6 +709,17 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     expect(replace.match(/UUID\.randomUUID\(\)/g)).toHaveLength(1);
     expect(replace.match(/PendingIntent\.getBroadcast/g)).toHaveLength(1);
     expect(replace.match(/alarms\.cancel/g)).toHaveLength(1);
+  });
+
+  it('only reuses the alarm after arming completed, so a failed or interrupted arm re-arms', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    expect(replace).toContain('val storedArmed = preferences.getBoolean("$action-$ARMED", false)');
+    expect(replace).toContain('.putBoolean("$action-$ARMED", false)');
+    const armDone = replace.indexOf('alarmWhileIdle(alarms, deadline, operation)');
+    const markArmed = replace.indexOf('putBoolean("$action-$ARMED", true)');
+    expect(armDone).toBeGreaterThan(replace.indexOf('if (!editor.commit())'));
+    expect(markArmed).toBeGreaterThan(armDone);
+    expect(body(DEADLINE, 'private fun expire(')).toContain('.remove("$action-$ARMED")');
   });
 
   it('bypasses the reuse guard for snapshot-less callers so boot restore re-arms', () => {

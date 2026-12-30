@@ -36,6 +36,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     private const val WIDGET = "widget-expiry"
     private const val NOTIFICATION = "notification-expiry"
     private const val GENERATION = "generation"
+    private const val ARMED = "armed"
     private const val DEADLINE = "deadline"
     internal const val NOTIFICATION_ID = 1001
 
@@ -61,7 +62,9 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // callers must take the full path so boot restore still re-arms a lost alarm.
       val storedGeneration = preferences.getString("$action-$GENERATION", null)
       val storedDeadline = preferences.getLong(action, 0)
-      if (snapshot != null && storedGeneration != null && storedDeadline == deadline &&
+      val storedArmed = preferences.getBoolean("$action-$ARMED", false)
+      if (snapshot != null && storedGeneration != null && storedArmed &&
+        storedDeadline == deadline &&
         (deadline == 0L || deadline > System.currentTimeMillis())
       ) {
         if (!preferences.edit().putString(SNAPSHOT, snapshot).commit()) {
@@ -74,6 +77,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       val editor = preferences.edit()
         .putLong(action, deadline)
         .putString("$action-$GENERATION", generation)
+        .putBoolean("$action-$ARMED", false)
       if (snapshot != null) editor.putString(SNAPSHOT, snapshot)
       // Commit before returning across the bridge so process exit cannot lose a blank,
       // and report a refused commit instead of throwing: the callers are the JS bridge
@@ -95,9 +99,15 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       alarms.cancel(operation)
       if (deadline <= System.currentTimeMillis()) {
         operation.cancel()
-        return
+      } else {
+        alarmWhileIdle(alarms, deadline, operation)
       }
-      alarmWhileIdle(alarms, deadline, operation)
+      // Record that the alarm reached its final state only after the AlarmManager calls
+      // succeed. A process death or arming failure between the commit above and here leaves
+      // this false, so the next same-deadline update re-arms instead of trusting the prefs.
+      if (!preferences.edit().putBoolean("$action-$ARMED", true).commit()) {
+        Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+      }
     }
 
     @Synchronized
@@ -127,7 +137,12 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
 
       // A refused consume is logged, not thrown: the deadline then still reads as
       // expired, and the next delivery or restore retries it.
-      if (!preferences.edit().remove(action).remove("$action-$GENERATION").commit()) {
+      if (!preferences.edit()
+        .remove(action)
+        .remove("$action-$GENERATION")
+        .remove("$action-$ARMED")
+        .commit()
+      ) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")
         return
       }

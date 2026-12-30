@@ -847,6 +847,22 @@ describe('StoredSessionRow long-press preview', () => {
     expect(prefetchSessionTranscript).toHaveBeenCalledTimes(2);
   });
 
+  it('prefetches from a touch gesture after a rotor manage action without a release', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onAccessibilityAction?.({
+        nativeEvent: { actionName: 'manage' },
+      });
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(2);
+  });
+
   it('cancels a pending hold on unmount', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const renderer = mount(managedRow());

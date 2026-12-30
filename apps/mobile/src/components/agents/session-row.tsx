@@ -298,6 +298,9 @@ export function StoredSessionRow({
 
   const handlePressIn = canManage
     ? () => {
+        // A fresh press starts a new gesture even if the previous one ended
+        // through the rotor manage action without an onPressOut.
+        prefetchIntent.reset();
         prefetchIntent.start(prefetchTranscript);
       }
     : undefined;

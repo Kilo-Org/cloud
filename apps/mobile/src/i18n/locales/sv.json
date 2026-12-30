@@ -465,7 +465,11 @@
         "disableConfirm": "Använd leverantörens modell-ID:n",
         "enabled": "Nyckeln tillhandahåller nu Kilo-katalogens modell-ID:n",
         "disabled": "Nyckeln tillhandahåller nu leverantörens modell-ID:n"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flytta {{provider}} uppåt",
+      "moveDown": "Flytta {{provider}} nedåt",
+      "reordered": "{{provider}} har flyttats till prioritet {{position}} av {{total}}."
     },
     "dataExport": {
       "title": "Dina data",
@@ -1647,6 +1651,83 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "excludedBranches": {
+      "title": "Överhoppade basgrenar",
+      "hint": "Code Reviewer granskar inte automatiskt pull requests från dessa grenar i något kodarkiv. Namnen är exakta och skiftlägeskänsliga.",
+      "fieldLabel": "Grennamn",
+      "placeholder": "grennamn",
+      "listLabel": "Överhoppade grenar",
+      "add": "Lägg till",
+      "remove": "Ta bort {{branch}}",
+      "emptyTitle": "Inga överhoppade grenar",
+      "invalid": "Använd ett grennamn på 1–255 tecken utan blanksteg eller styrtecken.",
+      "limit": "Du kan hoppa över upp till {{max}} grenar totalt i alla kodarkiv.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grenar"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-anslutning",
+      "attentionTitle": "Bitbucket-åtkomsten behöver åtgärdas",
+      "attentionOverviewDescription": "Den här Bitbucket-anslutningen behöver åtgärdas innan kodarkiv blir tillgängliga.",
+      "reconnectDescription": "Bitbucket OAuth-anslutningen kan inte använda sin nuvarande inloggningsuppgift. Koppla bort Bitbucket från Kilo och anslut det sedan igen med OAuth.",
+      "readOnlyTitle": "Skrivskyddad organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kan visa Bitbucket-anslutningen. En organisationsägare eller faktureringsansvarig måste välja en arbetsyta innan åtkomst till kodarkiv blir tillgänglig.",
+      "readOnlyReconnect": "Du kan visa Bitbucket-anslutningen. En organisationsägare eller faktureringsansvarig måste koppla bort Bitbucket och ansluta det igen med OAuth.",
+      "waitingOtherUserTitle": "Val av arbetsyta väntar på en annan användare",
+      "waitingOtherUserDescription": "Endast användaren som anslöt Bitbucket kan välja arbetsytan. Be dem välja den innan åtkomst till kodarkiv blir tillgänglig.",
+      "noWorkspacesTitle": "Inga Bitbucket-arbetsytor tillgängliga",
+      "noWorkspacesDescription": "Koppla bort Bitbucket och anslut sedan OAuth igen med ett konto som har åtkomst till arbetsytan.",
+      "chooseWorkspaceTitle": "Välj arbetsyta",
+      "chooseWorkspaceDescription": "Välj den Bitbucket-arbetsyta som den här Kilo-organisationen ska använda.",
+      "workspaceGroupLabel": "Bitbucket-arbetsyta",
+      "selectWorkspace": "Välj arbetsyta",
+      "selectFailed": "Det gick inte att välja Bitbucket-arbetsytan. Försök igen.",
+      "manageConnection": "Hantera anslutning",
+      "disconnectTitle": "Koppla bort Bitbucket?",
+      "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
+      "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Den hanterade webhooken kunde inte tas bort automatiskt. Ta bort den i GitLab eller synkronisera om webhooks.",
+      "followUp": "Åtgärda åtkomst eller projektinställningar i GitLab och välj dem sedan igen och spara.",
+      "toast_other": "Code Reviewer har aktiverats; {{count}} kodarkiv stängdes av. Granska informationen nedan.",
+      "title_other": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades",
+      "description_one": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkivet nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "description_other": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkiven nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "toast_one": "Code Reviewer aktiverades; {{count}} kodarkiv stängdes av. Granska detaljerna nedan.",
+      "title_one": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades"
+    },
+    "compute": {
+      "description": "Välj den maskin som varje kodgranskning körs på. Kilos standardalternativ använder den dedikerade beräkningsresursen för granskning.",
+      "kiloDefaultDescription": "Dedikerad beräkningsresurs för granskning",
+      "rowTitle": "Tilldelning",
+      "rowLabel": "Beräkningsresurs: {{value}}",
+      "savedUnavailable": "Den sparade beräkningstilldelningen är inte tillgänglig. Välj Kilos standard eller ett annat alternativ.",
+      "loadFailed": "Kunde inte läsa in beräkningsalternativ.",
+      "reason": {
+        "kiloHosted": "Kilo-värdbaserade containerstorlekar är inte tillgängliga för kodgranskningar. Välj Kilos standardalternativ eller en BYOC-allokering.",
+        "unsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilos standardalternativ eller en BYOC-allokering som stöds.",
+        "disabled": "Beräkningsval är inte aktiverat för den här organisationen.",
+        "notOffered": "Den här beräkningsallokeringen erbjuds inte längre."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valda beräkningsresursen är inte tillgänglig",
+      "fallbackDefaultReason": "Den valda beräkningsallokeringen är inte tillgänglig.",
+      "fallbackRunsOnDefault": "Kodgranskningar körs på Kilos standardberäkning.",
+      "byocTitle": "Kodgranskningar använder dina beräkningsresurser i molnet",
+      "byocDescription": "Varje kodgranskning körs på {{compute}}. Din molnleverantör fakturerar den beräkningsresursen till ditt konto; Kilo-krediter täcker endast modellanvändningen.",
+      "errorTitle": "Prissättning för Cloud Agents är inte tillgänglig",
+      "errorDescription": "Kodgranskningar använder Cloud Agents. Vi kunde inte verifiera beräkningsfaktureringen för det här kontot.",
+      "policyTitle": "Beräkningsresurs för kodgranskning",
+      "policyIncluded": "Ingår",
+      "policyRollout": "Ingen kostnad (utrullning)",
+      "policyUnavailable": "Inte tillgänglig för kodgranskningar",
+      "paidTitle": "Kodgranskningar använder betalda Cloud Agents",
+      "paidDescription": "Varje kodgranskning använder Cloud Agent-beräkning, en betald resurs.",
+      "paidUsage": "Beräkningsanvändning: {{rate}}. Beräkningskostnader debiteras dina Kilo-krediter, separat från modellanvändningen.",
+      "priceUnavailable": "Priset är inte tillgängligt"
     }
   },
   "securityAgent": {
@@ -2649,7 +2730,13 @@
         "header": "Rubrik",
         "question": "Fråga",
         "options": "Alternativ"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fel",
+      "loadingFullOutput": "Visar en förhandsvisning. Läser in hela utdatan…",
+      "fullOutputUnavailable": "Hela utdatan är inte längre tillgänglig. Visar en förhandsvisning.",
+      "fullOutputTooLarge": "Hela utdatan är för stor för att visas här. Visar en förhandsvisning.",
+      "fullOutputFailed": "Det gick inte att läsa in hela utdatan. Visar en förhandsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."
@@ -3116,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "runtimeContinuation": {
+      "title": "Fortsatte automatiskt",
+      "interrupted": "Det föregående svaret avbröts.",
+      "restarted": "Servern startades om medan agenten arbetade.",
+      "output-limit": "Svaret nådde gränsen för utdatatoken."
     }
   },
   "bootstrap": {
@@ -3332,7 +3425,51 @@
     "productsUnavailablePlay": "Google Play-produkter är inte tillgängliga",
     "purchaseDifferentAccountPlay": "Detta Google Play-köp är inte kopplat till ditt Kilo-konto. Logga in på Google-kontot som användes för köpet och försök igen.",
     "purchaseMissingPurchaseToken": "Google Play-köpet innehöll ingen köptoken.",
-    "shareReferral": "Dela värvning"
+    "shareReferral": "Dela värvning",
+    "referrals": {
+      "appliedBonusValue": "Tillämpat bonusvärde",
+      "appliedRewards": "Tillämpade belöningar",
+      "eligibilityActiveDescription": "Du kan dela nu. Intjänade belöningar förblir väntande tills nästa giltiga personliga månatliga basutgivning av Kilo Pass, sedan tillämpas den äldsta väntande belöningen automatiskt.",
+      "eligibilityActiveTitle": "Redo för din nästa giltiga månadsutgivning.",
+      "eligibilityInactiveDescription": "Du kan fortsätta dela. Intjänade belöningar förblir väntande tills en giltig personlig månatlig basutgivning av Kilo Pass skapas, sedan tillämpas den äldsta väntande belöningen automatiskt.",
+      "eligibilityInactiveTitle": "Belöningar förblir väntande tills ditt månatliga Kilo Pass aktiveras.",
+      "eligibilityLabel": "Behörighet",
+      "eligibilityNoPassDescription": "Varje belöning tillämpas automatiskt på din nästa giltiga månatliga kreditbonus när du har ett aktivt månatligt Kilo Pass.",
+      "eligibilityNoPassTitle": "Alla Kilo-användare kan värva — en belöning kräver ett aktivt Kilo Pass.",
+      "eligibilityPausedDescription": "Avslutade eller pausade planer håller intjänade belöningar väntande tills ditt månatliga Kilo Pass återupptas eller förnyas med en giltig basutgivning, sedan tillämpas den äldsta väntande belöningen automatiskt.",
+      "eligibilityPausedTitle": "Belöningar väntar på din nästa giltiga månadsutgivning.",
+      "eligibilityYearlyDescription": "Du kan fortsätta dela och tjäna in. Väntande belöningar tillämpas automatiskt endast på en framtida giltig månatlig utgivning av Kilo Pass.",
+      "eligibilityYearlyTitle": "Årsplaner kan inte tillämpa värvningsbelöningar än.",
+      "errorTitle": "Kunde inte läsa in värvningsbelöningar",
+      "historyLabel": "Belöningshistorik",
+      "loadingLabel": "Läser in Kilo Pass-värvningsbelöningar",
+      "noRewardsDescription": "Dela din Kilo Pass-värvningslänk för att tjäna en framtida månadsbonus som förblir väntande tills den tillämpas automatiskt.",
+      "noRewardsTitle": "Inga värvningsbelöningar än",
+      "pendingBonusValue": "Väntande bonusvärde",
+      "pendingRewards": "Väntande belöningar",
+      "referrerCapReachedDescription": "{{granted}} av {{limit}} värvarbelöningar tilldelade. Du kan fortsätta dela — berättigade värvade kan fortfarande tjäna sin belöning, men du tjänar inte in någon ytterligare värvarbelöning.",
+      "referrerCapReachedTitle": "Gränsen för värvningsbelöningar är nådd",
+      "referrerRewardsGranted": "Tilldelade värvarbelöningar",
+      "referrerRewardsGrantedValue": "{{granted}} av {{limit}}",
+      "rewardApplied": "Tillämpad {{date}}",
+      "rewardEarned": "Intjänad {{date}}",
+      "rewardExpires": "Går ut {{date}}",
+      "rewardReviewRequired": "Supportgranskning krävs innan den här belöningen ändras.",
+      "roleReferee": "Värvning du använde",
+      "roleReferrer": "Värvning du delade",
+      "rowTitle": "Värvningsbelöningar",
+      "statusApplied": "Tillämpad",
+      "statusCanceled": "Belöning avbruten",
+      "statusExpired": "Utgången belöning",
+      "statusPending": "Väntar på utgivning",
+      "statusReviewRequired": "Granskning krävs",
+      "statusReversed": "Återkallad",
+      "summaryLabel": "Belöningssammanfattning",
+      "tierUnknown": "Kilo Pass-plan",
+      "title": "Kilo Pass-värvningar",
+      "totalBonusValue": "Totalt bonusvärde",
+      "totalRewards": "Totalt antal belöningar"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4985,7 +5122,8 @@
     "metadataFailureProvider": "leverantörsfel",
     "metadataFailureTool": "verktygsfel",
     "metadataStopped": "Förra omgången stoppades",
-    "metadataFailureOther": "ospecificerat fel"
+    "metadataFailureOther": "ospecificerat fel",
+    "capped": "Visar de senaste rapporterna."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunde inte öppna det här sökresultatet"
@@ -5074,7 +5212,28 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "activeUsers": "Aktiva användare",
+    "activeBots": "Aktiva botar",
+    "activeBotsCount_one": "+{{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} botar",
+    "featureAdoption": {
+      "title": "Funktionsinförande",
+      "description": "Se vilka organisationsfunktioner som är konfigurerade eller har använts.",
+      "featuresAdopted": "införda funktioner",
+      "progressA11y": "{{percent}} % av funktionerna införda",
+      "emptyTitle": "Inga data om funktionsinförande ännu",
+      "emptyDescription": "Information om införande visas när organisationen konfigurerar eller använder en Enterprise-funktion.",
+      "notEnabled": "Inte aktiverad",
+      "notUsed": "Inte använd",
+      "sourceControlTitle": "Källkodshantering",
+      "sourceControlDescription": "Anslut GitHub eller GitLab för att föra in lagringsplatser och utvecklingsflöden i Kilo.",
+      "codeReviewerDescription": "Kör AI-assisterade granskningar av pull requests eller merge requests.",
+      "securityAgentDescription": "Övervaka lagringsplatser för säkerhetsfynd och åtgärdsmöjligheter.",
+      "teamWorkflowTitle": "Teamarbetsflöde",
+      "teamWorkflowDescription": "Anslut Slack, Discord eller Linear för att föra in Kilo i teamets arbetsflöde.",
+      "cloudAgentDescription": "Starta en Cloud Agent-session för organisationens utvecklingsarbete."
+    }
   },
   "integrations": {
     "title": "Integrationer",
@@ -5130,6 +5289,7 @@
     "triggers": {
       "title": "Utlösare och webhooks",
       "subtitle": "Automatisera Cloud Agent-körningar från ett webhookanrop eller enligt ett schema.",
+      "capped": "Visar de senaste utlösarna.",
       "new": "Ny utlösare",
       "create": "Skapa utlösare",
       "emptyTitle": "Inga utlösare än",
@@ -5207,7 +5367,18 @@
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
-      }
+      },
+      "skipIfRunning": "Hoppa över om en tidigare körning fortfarande pågår",
+      "skipIfRunningDescriptionWebhook": "Webhookbegäranden bekräftas och hoppas över medan en körning pågår.",
+      "skipIfRunningDescriptionScheduled": "Schemalagda körningar hoppas över tills den aktuella körningen har slutförts.",
+      "sandboxHelp": "Automatisk använder standardinställningarna för ditt Cloud Agent-förråd och din organisation. Val av sandlåda kan påverka Compute-kostnaderna.",
+      "sandboxLoading": "Läser in sandlådealternativ...",
+      "sandboxLoadFailed": "Det gick inte att läsa in sandlådealternativen. Försök igen för att byta sandlåda eller välj Automatisk.",
+      "sandboxUnavailableSaved": "Den sparade sandlådan erbjuds inte längre. Den behålls om du inte väljer en annan sandlåda eller Automatisk.",
+      "sandboxUnavailableSelected": "Vald sandlåda är inte tillgänglig. Välj en annan sandlåda eller Automatisk.",
+      "sandboxRetry": "Försök igen med sandlådealternativen",
+      "sandboxDedicatedLegacy": "Dedikerad standard (äldre)",
+      "sandboxUnavailableSuffix": "(inte tillgänglig)"
     }
   },
   "sessionShare": {
@@ -5336,7 +5507,28 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "enableNewModels": "Aktivera nya modeller som standard",
+    "enableNewModelsNote": "Medlemmar kan använda nya modeller så snart en aktiverad leverantör erbjuder dem.",
+    "disableNewModelsNote": "Nya modeller förblir inaktiverade tills en administratör aktiverar dem på fliken Modeller. Varje ny modell visas i granskningsloggen.",
+    "newModelsAutoTierRefusal": "Ersätt alla Organization Auto-nivåer som används som rutt eller reserv innan du inaktiverar nya modeller som standard.",
+    "providersFilteredEmpty": "Inga leverantörer matchar de här filtren.",
+    "providerFiltersTitle": "Leverantörsfilter",
+    "providerFiltersOpen": "Filter",
+    "providerFilterNoTraining": "Ingen träning",
+    "providerFilterZdr": "Ingen datalagring (ZDR)",
+    "providerFilterReported": "Rapporterat",
+    "providerFilterNotGuaranteed": "Inte garanterat",
+    "providerFilterLocation": "Huvudkontor",
+    "providerFilterLocationEmpty": "Ingen information om huvudkontor är tillgänglig.",
+    "providerFilterChipNoTraining": "Ingen träning: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Plats: {{value}}",
+    "providerFilterRemove": "Ta bort {{filter}}",
+    "providerMetadataError": "Leverantörsdetaljer kunde inte läsas in.",
+    "providerMetadataErrorDescription": "Försök igen för att se policymärken och huvudkontorsfilter.",
+    "providerBadgeSafetyOnly": "Endast säkerhet",
+    "providerBadgeByokRequired": "BYOK krävs"
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",
@@ -5369,7 +5561,14 @@
     "billingDateRenewsAt": "Förnyas den",
     "attentionPastDue": "Betalningen måste regleras före {{date}}.",
     "attentionPendingCancellation": "Åtkomsten är aktiv till och med {{date}}.",
-    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner."
+    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner.",
+    "cancelDialogTitle": "Avbryta {{plan}}?",
+    "cancelDialogMessage": "Ditt {{plan}}-abonnemang är aktivt till och med {{date}}. Därefter upphör faktureringen, Kilo tar bort den installerade {{provider}}-nyckeln om du inte har ersatt den, och återkallar autentiseringsuppgiften som utfärdats för det här abonnemanget.",
+    "cancelAtPeriodEnd": "Avbryt vid periodens slut",
+    "keepSubscription": "Behåll abonnemanget",
+    "cancelled": "Kodningsplansabonnemanget avbryts vid periodens slut",
+    "detailEmptyTitle": "Abonnemanget hittades inte",
+    "detailEmptyDescription": "Det här kodningsplansabonnemanget är inte längre tillgängligt."
   },
   "ssh": {
     "title": "SSH",

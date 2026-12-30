@@ -51,6 +51,7 @@ export {
   parseGcpKmsEnvelope,
   createGcpKmsEncrypter,
   createGcpKmsDecrypter,
+  createGcpKmsDekSingleFlight,
   isLegacyRsaEnvelope,
   isGcpKmsEnvelope,
   classifyEnvelope,
@@ -89,6 +90,9 @@ export type {
   GcpKmsDecrypterOptions,
   GcpKmsDekCacheOptions,
   GcpKmsDekCache,
+  GcpKmsDekFlight,
+  GcpKmsDekSingleFlightOptions,
+  GcpKmsDekSingleFlight,
   EnvelopeClassification,
   DualEnvelopeDecryptOptions,
 } from './gcp-kms';

@@ -67,7 +67,11 @@ import {
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
 import { CODE_REVIEW_COUNCIL_FLAG } from '@kilocode/app-shared/feature-flags';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import {
+  getModelVariants,
+  resolveThinkingEffort,
+  thinkingEffortLabel,
+} from '@/lib/code-reviews/core/model-variants';
 import {
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
@@ -135,19 +139,14 @@ function selectInitialManualJobThinkingEffort(
   configuredThinkingEffort: string | null | undefined,
   modelSlug: string,
   modelOptions: ModelOption[],
-  isLoadingModels: boolean
+  isCatalogLoaded: boolean
 ): string | null {
-  if (!configuredThinkingEffort) {
-    return null;
-  }
-  if (isLoadingModels) {
-    return configuredThinkingEffort;
-  }
-  return modelOptions
-    .find(model => model.id === modelSlug)
-    ?.variants?.includes(configuredThinkingEffort)
-    ? configuredThinkingEffort
-    : null;
+  return resolveThinkingEffort({
+    thinkingEffort: configuredThinkingEffort,
+    modelSlug,
+    modelOptions,
+    catalogLoaded: isCatalogLoaded,
+  });
 }
 
 export function CodeReviewJobsCard({
@@ -191,22 +190,22 @@ export function CodeReviewJobsCard({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { modelOptions, isLoadingModels, defaultModel } = useOrganizationModels(
+  const manualJobSupported = capabilities.manualReview;
+  const { modelOptions, isLoadingModels, isCatalogLoaded, defaultModel } = useOrganizationModels(
     organizationId,
-    'shared_services'
+    'shared_services',
+    manualJobSupported && manualJobDialogOpen
   );
 
   const offset = (currentPage - 1) * PAGE_SIZE;
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
   const platformLabel = capabilities.label;
-  const manualJobSupported = capabilities.manualReview;
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
       : 'https://github.com/owner/repo/pull/123';
-  const manualJobAvailableThinkingEfforts =
-    modelOptions.find(model => model.id === manualJobModelSlug)?.variants ?? [];
+  const manualJobAvailableThinkingEfforts = getModelVariants(modelOptions, manualJobModelSlug);
   const manualJobUrlError = isManualReviewPlatform(platform)
     ? getManualJobUrlError(manualJobUrl, platform, localCodeReviewDevelopmentEnabled)
     : null;
@@ -280,16 +279,19 @@ export function CodeReviewJobsCard({
     manualJobCouncilBelowMin;
 
   useEffect(() => {
-    if (isLoadingModels) return;
+    if (!manualJobDialogOpen || !isCatalogLoaded) return;
     if (
       manualJobThinkingEffort &&
-      !modelOptions
-        .find(model => model.id === manualJobModelSlug)
-        ?.variants?.includes(manualJobThinkingEffort)
+      !manualJobAvailableThinkingEfforts.includes(manualJobThinkingEffort)
     ) {
       setManualJobThinkingEffort(null);
     }
-  }, [isLoadingModels, manualJobModelSlug, manualJobThinkingEffort, modelOptions]);
+  }, [
+    isCatalogLoaded,
+    manualJobAvailableThinkingEfforts,
+    manualJobDialogOpen,
+    manualJobThinkingEffort,
+  ]);
 
   useEffect(() => {
     if (!manualJobDialogOpen || modelOptions.length === 0 || manualJobModelAllowed) {
@@ -307,14 +309,14 @@ export function CodeReviewJobsCard({
         defaultThinkingEffort,
         nextModelSlug,
         modelOptions,
-        isLoadingModels
+        isCatalogLoaded
       )
     );
   }, [
     defaultModel,
     defaultModelSlug,
     defaultThinkingEffort,
-    isLoadingModels,
+    isCatalogLoaded,
     manualJobDialogOpen,
     manualJobModelAllowed,
     modelOptions,
@@ -334,7 +336,7 @@ export function CodeReviewJobsCard({
         defaultThinkingEffort,
         nextModelSlug,
         modelOptions,
-        isLoadingModels
+        isCatalogLoaded
       )
     );
     setManualJobInstructions('');
@@ -607,6 +609,7 @@ export function CodeReviewJobsCard({
                       onChange={setManualJobCouncilSelections}
                       modelOptions={modelOptions}
                       isLoadingModels={isLoadingModels}
+                      isCatalogLoaded={isCatalogLoaded}
                       disabled={isManualJobSubmitting}
                       defaultModelSlug={manualJobModelSlug}
                       modal
@@ -809,9 +812,15 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
+                platform: review.platform,
+                organizationId,
+              });
               const failureRecovery = actionRequiredReason
                 ? null
-                : getCodeReviewFailureRecovery(review.error_message, organizationId);
+                : (getCodeReviewFailureRecovery(review.error_message, organizationId) ??
+                  terminalReasonCopy?.recovery ??
+                  null);
               const repositoryUrl = toSafeHttpUrl(
                 getCodeReviewRepositoryUrl(platform, review.pr_url)
               );
@@ -913,11 +922,10 @@ export function CodeReviewJobsCard({
                           plainly and nothing is broken on our side. Cancelled
                           and interrupted rows get the same treatment. */}
                       {(() => {
-                        const reasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason);
-                        if (reasonCopy) {
+                        if (terminalReasonCopy) {
                           return (
                             <div className="text-muted-foreground mt-1 text-xs">
-                              {reasonCopy.label}: {reasonCopy.message}
+                              {terminalReasonCopy.label}: {terminalReasonCopy.message}
                             </div>
                           );
                         }
@@ -1041,7 +1049,14 @@ export function CodeReviewJobsCard({
 
                   {/* Streaming View (Expanded) */}
                   {isExpanded && canShowStream && (
-                    <CodeReviewStreamView reviewId={review.id} onComplete={handleStreamComplete} />
+                    <CodeReviewStreamView
+                      reviewId={review.id}
+                      reviewStatusHint={review.status}
+                      agentVersionHint={review.agent_version}
+                      organizationIdHint={review.owned_by_organization_id ?? undefined}
+                      isOrganizationReviewHint={Boolean(review.owned_by_organization_id)}
+                      onComplete={handleStreamComplete}
+                    />
                   )}
                 </div>
               );

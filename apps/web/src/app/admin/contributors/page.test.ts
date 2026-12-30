@@ -77,6 +77,15 @@ const mockSearchKiloUserQueryStates: Array<{ enabled?: boolean; query?: string }
 const mockInvalidateQueries = jest.fn();
 const mockMutateCalls: unknown[] = [];
 const mockMutateAsyncCalls: unknown[] = [];
+const mockMutationOptions: Record<
+  string,
+  { onSuccess?: (value?: unknown, variables?: unknown) => void }
+> = {};
+let mockLeaderboardData = [...mockEnrolledRows, ...mockReviewRows, ...mockZeroContributionRows];
+const mockSetQueryData =
+  jest.fn<
+    (key: unknown, updater: (actual: typeof mockLeaderboardData | undefined) => unknown) => unknown
+  >();
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@tanstack/react-query', () => ({
@@ -86,25 +95,31 @@ jest.mock('@tanstack/react-query', () => ({
       mockSearchKiloUserQueryStates.push({ enabled: options.enabled, query: options.query });
     }
     return {
-      data:
-        options.queryKey?.[0] === 'contributor-leaderboard'
-          ? [...mockEnrolledRows, ...mockReviewRows, ...mockZeroContributionRows]
-          : [],
+      data: options.queryKey?.[0] === 'contributor-leaderboard' ? mockLeaderboardData : [],
       isLoading: false,
     };
   },
-  useMutation: (options: { onSuccess?: (value?: unknown) => void }) => ({
-    isPending: false,
-    mutate: (value?: unknown) => {
-      mockMutateCalls.push(value);
-      options?.onSuccess?.(value);
-    },
-    mutateAsync: async (value?: unknown) => {
-      mockMutateAsyncCalls.push(value);
-      options?.onSuccess?.(value);
-    },
+  useMutation: (options: {
+    name?: string;
+    onSuccess?: (value?: unknown, variables?: unknown) => void;
+  }) => {
+    if (options.name) mockMutationOptions[options.name] = options;
+    return {
+      isPending: false,
+      mutate: (value?: unknown) => {
+        mockMutateCalls.push(value);
+        options?.onSuccess?.(value, value);
+      },
+      mutateAsync: async (value?: unknown) => {
+        mockMutateAsyncCalls.push(value);
+        options?.onSuccess?.(value, value);
+      },
+    };
+  },
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    setQueryData: mockSetQueryData,
   }),
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -131,11 +146,17 @@ jest.mock('@/lib/trpc/utils', () => ({
             return { queryKey: ['contributor-user-search'], query: input?.query };
           },
         },
-        syncNow: { mutationOptions: (options: object) => options },
-        enroll: { mutationOptions: (options: object) => options },
-        upgradeTier: { mutationOptions: (options: object) => options },
-        manualEnroll: { mutationOptions: (options: object) => options },
-        setSelectedTier: { mutationOptions: (options: object) => options },
+        syncNow: { mutationOptions: (options: object) => ({ ...options, name: 'syncNow' }) },
+        enroll: { mutationOptions: (options: object) => ({ ...options, name: 'enroll' }) },
+        upgradeTier: {
+          mutationOptions: (options: object) => ({ ...options, name: 'upgradeTier' }),
+        },
+        manualEnroll: {
+          mutationOptions: (options: object) => ({ ...options, name: 'manualEnroll' }),
+        },
+        setSelectedTier: {
+          mutationOptions: (options: object) => ({ ...options, name: 'setSelectedTier' }),
+        },
       },
     },
   }),
@@ -215,8 +236,10 @@ describe('ContributorChampionsAdminPage credit grants', () => {
     mockSearchKiloUserCalls.length = 0;
     mockSearchKiloUserQueryStates.length = 0;
     mockInvalidateQueries.mockClear();
+    mockSetQueryData.mockReset();
     mockMutateCalls.length = 0;
     mockMutateAsyncCalls.length = 0;
+    mockLeaderboardData = [...mockEnrolledRows, ...mockReviewRows, ...mockZeroContributionRows];
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
@@ -416,6 +439,177 @@ describe('ContributorChampionsAdminPage credit grants', () => {
 
     expect(buttonContaining('Sync now').disabled).toBe(false);
     expect(buttonContaining('ambassador').disabled).toBe(false);
+  });
+
+  it('patches only the target leaderboard row when selecting a tier', () => {
+    mockPermission.canManageCredits = true;
+    mockPermission.isPermissionResolved = true;
+    render();
+
+    const onSuccess = mockMutationOptions.setSelectedTier.onSuccess;
+    if (!onSuccess) throw new Error('setSelectedTier mutation options missing');
+    const previous = [...mockLeaderboardData] as typeof mockLeaderboardData;
+    mockSetQueryData.mockImplementation(
+      (_key: unknown, updater: (actual: typeof mockLeaderboardData | undefined) => unknown) =>
+        updater(previous)
+    );
+    mockInvalidateQueries.mockClear();
+
+    act(() =>
+      onSuccess(undefined, { contributorId: 'contributor-review', selectedTier: 'champion' })
+    );
+
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+    expect(mockSetQueryData).toHaveBeenCalledTimes(1);
+    expect(mockSetQueryData.mock.calls[0]?.[0]).toEqual(['contributor-leaderboard']);
+    const updated = mockSetQueryData.mock.results[0]?.value as typeof mockLeaderboardData;
+    expect(updated).not.toBe(previous);
+    expect(updated.find(row => row.contributorId === 'contributor-review')?.selectedTier).toBe(
+      'champion'
+    );
+    expect(updated.find(row => row.contributorId === 'contributor-enrolled')).toEqual(previous[0]);
+    expect(previous.find(row => row.contributorId === 'contributor-review')?.selectedTier).toBe(
+      'ambassador'
+    );
+  });
+
+  it('leaves the cache untouched when the tier already matches or the row is absent', () => {
+    mockPermission.canManageCredits = true;
+    mockPermission.isPermissionResolved = true;
+    render();
+
+    const onSuccess = mockMutationOptions.setSelectedTier.onSuccess;
+    if (!onSuccess) throw new Error('setSelectedTier mutation options missing');
+    const previous = [...mockLeaderboardData] as typeof mockLeaderboardData;
+
+    expect(
+      onSuccess(undefined, { contributorId: 'contributor-review', selectedTier: 'ambassador' })
+    ).toBeUndefined();
+    const updater = mockSetQueryData.mock.calls[0]?.[1] as (
+      actual: typeof mockLeaderboardData | undefined
+    ) => unknown;
+    expect(updater(previous)).toBe(previous);
+    expect(updater(undefined)).toBeUndefined();
+
+    expect(
+      onSuccess(undefined, { contributorId: 'missing', selectedTier: 'champion' })
+    ).toBeUndefined();
+    const missingUpdater = mockSetQueryData.mock.calls[1]?.[1] as (
+      actual: typeof mockLeaderboardData | undefined
+    ) => unknown;
+    expect(missingUpdater(previous)).toBe(previous);
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('filters case-insensitively and preserves sorted order when filtering', () => {
+    mockLeaderboardData = [
+      {
+        ...mockEnrolledRows[0],
+        contributorId: 'contributor-zeta',
+        githubLogin: 'Zeta-Dev',
+        email: 'Zeta@example.com',
+      },
+      {
+        ...mockEnrolledRows[0],
+        contributorId: 'contributor-alpha',
+        githubLogin: 'alpha-dev',
+        email: 'alpha@example.com',
+        contributionsAllTime: 10,
+      },
+      {
+        ...mockEnrolledRows[0],
+        contributorId: 'contributor-beta',
+        githubLogin: 'Beta-Dev',
+        email: 'beta@example.com',
+        contributionsAllTime: 7,
+      },
+    ];
+    mockPermission.canManageCredits = false;
+    mockPermission.isPermissionResolved = true;
+    render();
+
+    const enrolled = section('Enrolled');
+    const githubSort = Array.from(enrolled.querySelectorAll('button')).find(
+      button => button.textContent === 'GitHub'
+    );
+    if (!githubSort) throw new Error('GitHub sort button missing');
+    act(() => githubSort.click());
+    act(() => githubSort.click());
+
+    const loginOrder = () =>
+      Array.from(enrolled.querySelectorAll('a'))
+        .map(link => link.textContent ?? '')
+        .filter(text => text.startsWith('@'))
+        .map(text => text.slice(1));
+    expect(loginOrder()).toEqual(['alpha-dev', 'Beta-Dev', 'Zeta-Dev']);
+
+    const input = enrolled.querySelector<HTMLInputElement>('input[placeholder="Filter GitHub…"]');
+    if (!input) throw new Error('GitHub filter input missing');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (!setter) throw new Error('Input value setter missing');
+    act(() => {
+      setter.call(input, 'DEV');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(loginOrder()).toEqual(['alpha-dev', 'Beta-Dev', 'Zeta-Dev']);
+    expect(enrolled.textContent).toContain('Showing 1–3 of 3');
+
+    act(() => {
+      setter.call(input, 'BET');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(loginOrder()).toEqual(['Beta-Dev']);
+    expect(enrolled.textContent).toContain('Showing 1–1 of 1');
+  });
+
+  it('clamps pagination when leaderboard data shrinks while on a later page', () => {
+    const makeRows = (
+      base: (typeof mockEnrolledRows)[number] | (typeof mockReviewRows)[number],
+      prefix: string,
+      count: number
+    ) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...base,
+        contributorId: `${prefix}-${index + 1}`,
+        githubLogin: `${prefix}-${index + 1}`,
+        email: `${prefix}-${index + 1}@example.com`,
+        contributionsAllTime: 100 - index,
+      }));
+    mockLeaderboardData = [
+      ...makeRows(mockEnrolledRows[0], 'enrolled', 12),
+      ...makeRows(mockReviewRows[0], 'review', 12),
+    ];
+    mockPermission.canManageCredits = false;
+    mockPermission.isPermissionResolved = true;
+    render();
+
+    const nextPageButton = (heading: string) => {
+      const match = Array.from(section(heading).querySelectorAll('button')).find(button =>
+        (button.textContent ?? '').includes('Go to next page')
+      );
+      if (!match) throw new Error(`Next page button for ${heading} missing`);
+      return match;
+    };
+
+    act(() => nextPageButton('Enrolled').click());
+    act(() => nextPageButton('Review Queue').click());
+    expect(section('Enrolled').textContent).toContain('Showing 11–12 of 12');
+    expect(section('Enrolled').textContent).toContain('Page 2 of 2');
+    expect(section('Review Queue').textContent).toContain('Showing 11–12 of 12');
+    expect(section('Review Queue').textContent).toContain('Page 2 of 2');
+
+    mockLeaderboardData = [
+      ...makeRows(mockEnrolledRows[0], 'enrolled', 10),
+      ...makeRows(mockReviewRows[0], 'review', 10),
+    ];
+    render();
+
+    for (const heading of ['Enrolled', 'Review Queue']) {
+      const text = section(heading).textContent ?? '';
+      expect(text).toContain('Showing 1–10 of 10');
+      expect(text).toContain('Page 1 of 1');
+      expect(text).toContain(`${heading === 'Enrolled' ? 'enrolled' : 'review'}-1`);
+    }
   });
 
   it('debounces manual-enrollment email search until input settles', () => {

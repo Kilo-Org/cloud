@@ -8,7 +8,8 @@ import {
   kilocode_users,
   stytch_fingerprints,
 } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type * as Stytch from 'stytch';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client } from 'stytch';
@@ -170,6 +171,26 @@ describe('Stytch Fingerprint Functions', () => {
       const result = await isKnownFingerprintOfOtherUser(user2.id, 'visitor-fp-123');
 
       expect(result).toBe(true);
+    });
+
+    test('filters the other user and limits to one row in SQL', async () => {
+      const limit = jest.fn().mockResolvedValue([]);
+      const where = jest.fn().mockReturnValue({ limit });
+      const from = jest.fn().mockReturnValue({ where });
+      const select = jest.fn().mockReturnValue({ from });
+
+      const result = await isKnownFingerprintOfOtherUser('current-user', 'visitor-fp-123', {
+        select,
+      } as unknown as Parameters<typeof isKnownFingerprintOfOtherUser>[2]);
+
+      expect(result).toBe(false);
+      expect(select).toHaveBeenCalledWith({ matched: expect.anything() });
+      expect(from).toHaveBeenCalledWith(stytch_fingerprints);
+      expect(limit).toHaveBeenCalledWith(1);
+      const query = new PgDialect().sqlToQuery(where.mock.calls[0]?.[0] as SQL);
+      expect(query.sql).toContain('"stytch_fingerprints"."visitor_fingerprint" = $1');
+      expect(query.sql).toContain('"stytch_fingerprints"."kilo_user_id" <> $2');
+      expect(query.params).toEqual(['visitor-fp-123', 'current-user']);
     });
 
     test('should return true when fingerprint belongs to both current user and other users', async () => {

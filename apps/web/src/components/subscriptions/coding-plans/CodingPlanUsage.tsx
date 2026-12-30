@@ -18,7 +18,37 @@ import {
   isCodingPlanQuotaLow,
 } from './coding-plan-usage-format';
 
+export type CodingPlanUsageQueryState = {
+  data: { subscription: { windows: CodingPlanQuotaWindow[] } } | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  error: unknown;
+  refetch: () => unknown;
+};
+
+export type CodingPlanUsageViewState =
+  | { status: 'loading' }
+  | { status: 'error'; onRetry?: () => void; isFetching?: boolean }
+  | { status: 'ready'; windows: readonly CodingPlanQuotaWindow[] };
+
 export function CodingPlanUsage({
+  subscriptionId,
+  variant,
+  query,
+}: {
+  subscriptionId: string;
+  variant: 'compact' | 'full';
+  query?: CodingPlanUsageQueryState;
+}) {
+  if (query) {
+    return <CodingPlanUsageContent variant={variant} usageQuery={query} />;
+  }
+
+  return <CodingPlanUsageQuery subscriptionId={subscriptionId} variant={variant} />;
+}
+
+function CodingPlanUsageQuery({
   subscriptionId,
   variant,
 }: {
@@ -28,11 +58,53 @@ export function CodingPlanUsage({
   const trpc = useTRPC();
   const usageQuery = useQuery(trpc.codingPlans.getUsage.queryOptions({ subscriptionId }));
 
+  return <CodingPlanUsageContent variant={variant} usageQuery={usageQuery} />;
+}
+
+function CodingPlanUsageContent({
+  variant,
+  usageQuery,
+}: {
+  variant: 'compact' | 'full';
+  usageQuery: CodingPlanUsageQueryState;
+}) {
   if (usageQuery.isLoading) {
-    return <CodingPlanUsageSkeleton variant={variant} />;
+    return <CodingPlanUsageView variant={variant} state={{ status: 'loading' }} />;
   }
 
   if (usageQuery.isError || !usageQuery.data) {
+    return (
+      <CodingPlanUsageView
+        variant={variant}
+        state={{
+          status: 'error',
+          onRetry: () => void usageQuery.refetch(),
+          isFetching: usageQuery.isFetching,
+        }}
+      />
+    );
+  }
+
+  return (
+    <CodingPlanUsageView
+      variant={variant}
+      state={{ status: 'ready', windows: usageQuery.data.subscription.windows }}
+    />
+  );
+}
+
+export function CodingPlanUsageView({
+  variant,
+  state,
+}: {
+  variant: 'compact' | 'full';
+  state: CodingPlanUsageViewState;
+}) {
+  if (state.status === 'loading') {
+    return <CodingPlanUsageSkeleton variant={variant} />;
+  }
+
+  if (state.status === 'error') {
     if (variant === 'compact') {
       return <p className="text-muted-foreground text-sm">Current quota unavailable.</p>;
     }
@@ -51,11 +123,11 @@ export function CodingPlanUsage({
               <span>Current quota is temporarily unavailable.</span>
               <Button
                 variant="outline"
-                onClick={() => void usageQuery.refetch()}
-                disabled={usageQuery.isFetching}
-                aria-busy={usageQuery.isFetching}
+                onClick={() => state.onRetry?.()}
+                disabled={state.isFetching}
+                aria-busy={state.isFetching}
               >
-                {usageQuery.isFetching ? 'Retrying...' : 'Retry'}
+                {state.isFetching ? 'Retrying...' : 'Retry'}
               </Button>
             </AlertDescription>
           </Alert>
@@ -64,7 +136,7 @@ export function CodingPlanUsage({
     );
   }
 
-  const windows = usageQuery.data.subscription.windows;
+  const { windows } = state;
 
   if (variant === 'compact') {
     return (

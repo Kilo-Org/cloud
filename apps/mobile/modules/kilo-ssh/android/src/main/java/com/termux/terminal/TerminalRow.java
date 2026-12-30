@@ -48,16 +48,24 @@ public final class TerminalRow {
 
     /** NOTE: The sourceX2 is exclusive. */
     public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
+        if (!mHasNonOneWidthOrSurrogateChars && !line.mHasNonOneWidthOrSurrogateChars) {
+            int length = sourceX2 - sourceX1;
+            System.arraycopy(line.mText, sourceX1, mText, destinationX, length);
+            System.arraycopy(line.mStyle, sourceX1, mStyle, destinationX, length);
+            return;
+        }
         mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;
         if (mHasNonOneWidthOrSurrogateChars) ensureMetadata();
         final int x1 = line.findStartOfColumn(sourceX1);
         final int x2 = line.findStartOfColumn(sourceX2);
         boolean startingFromSecondHalfOfWideChar = (sourceX1 > 0 && line.wideDisplayCharacterStartingAt(sourceX1 - 1));
-        final char[] sourceChars = (this == line) ? Arrays.copyOf(line.mText, line.mText.length) : line.mText;
+        final boolean sameRow = (this == line);
+        final char[] sourceChars = sameRow ? Arrays.copyOfRange(line.mText, x1, x2) : line.mText;
+        final int sourceBase = sameRow ? x1 : 0;
         int latestNonCombiningWidth = 0;
         for (int i = x1; i < x2; i++) {
-            char sourceChar = sourceChars[i];
-            int codePoint = Character.isHighSurrogate(sourceChar) ? Character.toCodePoint(sourceChar, sourceChars[++i]) : sourceChar;
+            char sourceChar = sourceChars[i - sourceBase];
+            int codePoint = Character.isHighSurrogate(sourceChar) ? Character.toCodePoint(sourceChar, sourceChars[++i - sourceBase]) : sourceChar;
             if (startingFromSecondHalfOfWideChar) {
                 // Just treat copying second half of wide char as copying whitespace.
                 codePoint = ' ';

@@ -1,7 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
@@ -9,13 +11,7 @@ import { addToImportSelection, countNewModels } from '@/lib/byok/private-provide
 import { PRIVATE_PROVIDER_ENDPOINT_LABELS } from '@/lib/byok/private-provider-kind';
 import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 
-function matchesSearch(model: ImportedByokPrivateModel, search: string) {
-  const query = search.trim().toLowerCase();
-  if (!query) return true;
-  return [model.id, model.internal_id, model.name ?? ''].some(value =>
-    value.toLowerCase().includes(query)
-  );
-}
+const PAGE_SIZE = 50;
 
 /**
  * A searchable list of models to pick from, selected by upstream id, with a limit on how many can
@@ -39,14 +35,47 @@ export function ByokPrivateProviderModelSelection({
   listClassName?: string;
 }) {
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
 
-  const visible = models.filter(model => matchesSearch(model, search));
-  const selectable = visible;
-  const selectedVisible = selectable.filter(model => selected.has(model.internal_id)).length;
-  const allVisibleSelected = selectable.length > 0 && selectedVisible === selectable.length;
-  const atCapacity = countNewModels(selected, listedInternalIds) >= capacity;
-  const canSelectMore = selectable.some(
-    model => listedInternalIds.has(model.internal_id) || !atCapacity
+  const indexedModels = useMemo(
+    () =>
+      models.map(model => ({
+        model,
+        searchable: [model.id, model.internal_id, model.name ?? ''].map(value =>
+          value.toLowerCase()
+        ),
+      })),
+    [models]
+  );
+  const query = search.trim().toLowerCase();
+  const matching = useMemo(() => {
+    if (!query) return models;
+    return indexedModels
+      .filter(entry => entry.searchable.some(value => value.includes(query)))
+      .map(entry => entry.model);
+  }, [indexedModels, models, query]);
+
+  const totalPages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageModels = matching.slice(pageStart, pageStart + PAGE_SIZE);
+
+  const selectedMatchingCount = useMemo(
+    () => matching.reduce((count, model) => count + (selected.has(model.internal_id) ? 1 : 0), 0),
+    [matching, selected]
+  );
+  const allMatchingSelected = matching.length > 0 && selectedMatchingCount === matching.length;
+  const atCapacity = useMemo(
+    () => countNewModels(selected, listedInternalIds) >= capacity,
+    [capacity, listedInternalIds, selected]
+  );
+  const canSelectMore = useMemo(
+    () => matching.some(model => listedInternalIds.has(model.internal_id) || !atCapacity),
+    [atCapacity, listedInternalIds, matching]
   );
 
   const toggle = (internalId: string, checked: boolean) => {
@@ -59,12 +88,12 @@ export function ByokPrivateProviderModelSelection({
     onSelectedChange(next);
   };
 
-  const toggleAllVisible = (checked: boolean) => {
+  const toggleAllMatching = (checked: boolean) => {
     if (checked) {
       onSelectedChange(
         addToImportSelection(
           selected,
-          selectable.map(model => model.internal_id),
+          matching.map(model => model.internal_id),
           capacity,
           listedInternalIds
         )
@@ -72,7 +101,7 @@ export function ByokPrivateProviderModelSelection({
       return;
     }
     const next = new Set(selected);
-    for (const model of selectable) next.delete(model.internal_id);
+    for (const model of matching) next.delete(model.internal_id);
     onSelectedChange(next);
   };
 
@@ -81,25 +110,30 @@ export function ByokPrivateProviderModelSelection({
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Input
           value={search}
-          onChange={e => setSearch(e.target.value)}
+          onChange={e => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
           placeholder="Search models"
           aria-label="Search models"
           className="sm:flex-1"
         />
         <label className="flex items-center gap-2 text-sm">
           <Checkbox
-            checked={allVisibleSelected ? true : selectedVisible > 0 ? 'indeterminate' : false}
-            onCheckedChange={checked => toggleAllVisible(checked === true)}
-            disabled={selectable.length === 0 || (selectedVisible === 0 && !canSelectMore)}
+            checked={
+              allMatchingSelected ? true : selectedMatchingCount > 0 ? 'indeterminate' : false
+            }
+            onCheckedChange={checked => toggleAllMatching(checked === true)}
+            disabled={matching.length === 0 || (selectedMatchingCount === 0 && !canSelectMore)}
           />
           Select all{search.trim() ? ' matching' : ''}
         </label>
       </div>
       <ul className={cn('min-h-0 flex-1 overflow-y-auto border-y', listClassName)}>
-        {visible.length === 0 ? (
+        {matching.length === 0 ? (
           <li className="text-muted-foreground py-6 text-center text-sm">No models match.</li>
         ) : (
-          visible.map(model => {
+          pageModels.map(model => {
             const listed = listedInternalIds.has(model.internal_id);
             const route = model.endpoint && PRIVATE_PROVIDER_ENDPOINT_LABELS[model.endpoint];
             return (
@@ -131,6 +165,41 @@ export function ByokPrivateProviderModelSelection({
           })
         )}
       </ul>
+      {matching.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span className="text-muted-foreground tabular-nums">
+            Showing {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, matching.length)} of{' '}
+            {matching.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Previous page"
+              onClick={() => setPage(Math.max(1, currentPage - 1))}
+              disabled={currentPage <= 1}
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Previous
+            </Button>
+            <span className="text-muted-foreground tabular-nums">
+              Page {currentPage} of {totalPages}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Next page"
+              onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+              disabled={currentPage >= totalPages}
+            >
+              Next
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

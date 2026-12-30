@@ -217,8 +217,8 @@ async function loadSessionFailureDetail(
     await assertOrganizationSso(ctx, cliRow.organizationId);
   }
 
-  const sessionRow = (
-    await db
+  const [sessionRows, runRows] = await Promise.all([
+    db
       .select({
         sandboxId: cloud_agent_sessions.sandbox_id,
         createdAt: cloud_agent_sessions.created_at,
@@ -232,37 +232,37 @@ async function loadSessionFailureDetail(
       })
       .from(cloud_agent_sessions)
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
-      .limit(1)
-  )[0];
-
-  const runRows = await db
-    .select({
-      messageId: cloud_agent_session_runs.message_id,
-      status: cloud_agent_session_runs.status,
-      queuedAt: cloud_agent_session_runs.queued_at,
-      dispatchAcceptedAt: cloud_agent_session_runs.dispatch_accepted_at,
-      agentActivityObservedAt: cloud_agent_session_runs.agent_activity_observed_at,
-      terminalAt: cloud_agent_session_runs.terminal_at,
-      failureStage: cloud_agent_session_runs.failure_stage,
-      failureCode: cloud_agent_session_runs.failure_code,
-      failureResponsibility: cloud_agent_session_runs.failure_responsibility,
-      failureReason: cloud_agent_session_runs.failure_reason,
-      errorMessageRedacted: cloud_agent_session_runs.error_message_redacted,
-      errorExpiresAt: cloud_agent_session_runs.error_expires_at,
-      wrapperRunId: cloud_agent_session_runs.wrapper_run_id,
-    })
-    .from(cloud_agent_session_runs)
-    .where(
-      and(
-        eq(cloud_agent_session_runs.cloud_agent_session_id, cloudAgentSessionId),
-        sql`coalesce(${cloud_agent_session_runs.queued_at}, ${cloud_agent_session_runs.terminal_at}) >= now() - make_interval(days => ${RUN_RETENTION_DAYS})`
+      .limit(1),
+    db
+      .select({
+        messageId: cloud_agent_session_runs.message_id,
+        status: cloud_agent_session_runs.status,
+        queuedAt: cloud_agent_session_runs.queued_at,
+        dispatchAcceptedAt: cloud_agent_session_runs.dispatch_accepted_at,
+        agentActivityObservedAt: cloud_agent_session_runs.agent_activity_observed_at,
+        terminalAt: cloud_agent_session_runs.terminal_at,
+        failureStage: cloud_agent_session_runs.failure_stage,
+        failureCode: cloud_agent_session_runs.failure_code,
+        failureResponsibility: cloud_agent_session_runs.failure_responsibility,
+        failureReason: cloud_agent_session_runs.failure_reason,
+        errorMessageRedacted: cloud_agent_session_runs.error_message_redacted,
+        errorExpiresAt: cloud_agent_session_runs.error_expires_at,
+        wrapperRunId: cloud_agent_session_runs.wrapper_run_id,
+      })
+      .from(cloud_agent_session_runs)
+      .where(
+        and(
+          eq(cloud_agent_session_runs.cloud_agent_session_id, cloudAgentSessionId),
+          sql`coalesce(${cloud_agent_session_runs.queued_at}, ${cloud_agent_session_runs.terminal_at}) >= now() - make_interval(days => ${RUN_RETENTION_DAYS})`
+        )
       )
-    )
-    .orderBy(
-      sql`${cloud_agent_session_runs.queued_at} desc nulls last`,
-      sql`${cloud_agent_session_runs.terminal_at} desc nulls last`
-    )
-    .limit(runLimit);
+      .orderBy(
+        sql`${cloud_agent_session_runs.queued_at} desc nulls last`,
+        sql`${cloud_agent_session_runs.terminal_at} desc nulls last`
+      )
+      .limit(runLimit),
+  ]);
+  const sessionRow = sessionRows[0];
 
   const failureAt = isoOrNull(sessionRow?.failureAt);
   const hasSetupFailureEvidence =

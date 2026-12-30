@@ -165,6 +165,31 @@ describe('final delivery attempt', () => {
     expect(lines()[0]).not.toContain(enkryptRecord.kiloUserId);
   });
 
+  it.each([
+    ['enkrypt_usage', enkryptRecord],
+    ['exa_usage', exaRecord],
+  ])('logs trace_id for a traced final-attempt %s envelope', async (kind, record) => {
+    const { lines } = setup();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const final = message(
+      {
+        kind,
+        v: 1,
+        record,
+        trace_context: { traceparent: `00-${traceId}-00f067aa0ba902b7-01` },
+      },
+      21
+    );
+    await deliver([final]);
+    expect(final.retry).toHaveBeenCalledOnce();
+    expect(JSON.parse(lines()[0])).toMatchObject({
+      usage_kind: kind,
+      usage_id: record.id,
+      trace_id: traceId,
+      delivery_attempts: 21,
+    });
+  });
+
   it('carries usage_kind and the validated usage ID for Exa usage', async () => {
     const { lines } = setup();
     const final = message({ kind: 'exa_usage', v: 1, record: exaRecord }, 21);

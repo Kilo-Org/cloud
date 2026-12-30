@@ -56,6 +56,14 @@ import {
   type SecurityNotificationOwnerKey,
 } from './notifications/recipients';
 import { redactedRepoRef } from './log-redaction.js';
+import {
+  extractQueueTraceContext,
+  parseTraceContext,
+  toQueueTraceCarrier,
+  traceLogFields,
+  tracedGitHubEgress,
+  type TraceContext,
+} from './trace.js';
 
 type SecurityCommandLedgerIntent = Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
 
@@ -73,6 +81,9 @@ const SecuritySyncMessageSchema = z
     dispatchedAt: z.string().datetime(),
     actor: SecuritySyncActorSchema.optional(),
     repoFullName: z.string().min(1).optional(),
+    trace_context: z
+      .object({ traceparent: z.string(), tracestate: z.string().optional() })
+      .optional(),
   })
   .refine(message => message.trigger === 'scheduled' || Boolean(message.commandId), {
     message: 'commandId is required for manual sync commands',
@@ -85,6 +96,9 @@ const SecurityDismissMessageSchema = ManualFindingDismissalCommandSchema.extend(
   runId: z.string().uuid(),
   messageId: z.string().min(1),
   dispatchedAt: z.string().datetime(),
+  trace_context: z
+    .object({ traceparent: z.string(), tracestate: z.string().optional() })
+    .optional(),
 });
 
 export type SecuritySyncMessage = z.infer<typeof SecuritySyncMessageSchema>;
@@ -186,7 +200,8 @@ type KeyedEnqueueIds = { commandId: string; runId: string; messageId: string };
 function buildManualSyncQueueMessage(
   command: ManualSecuritySyncCommand,
   ids: KeyedEnqueueIds,
-  ownerKey: string
+  ownerKey: string,
+  trace: TraceContext | undefined
 ): MessageSendRequest<SecuritySyncQueueMessage> {
   return {
     body: {
@@ -202,6 +217,7 @@ function buildManualSyncQueueMessage(
       dispatchedAt: new Date().toISOString(),
       actor: command.actor,
       repoFullName: command.repoFullName,
+      ...toQueueTraceCarrier(trace),
     },
     contentType: 'json',
   };
@@ -209,7 +225,8 @@ function buildManualSyncQueueMessage(
 
 function buildDismissQueueMessage(
   command: ManualFindingDismissalCommand,
-  ids: KeyedEnqueueIds
+  ids: KeyedEnqueueIds,
+  trace: TraceContext | undefined
 ): MessageSendRequest<SecurityDismissMessage> {
   return {
     body: {
@@ -219,6 +236,7 @@ function buildDismissQueueMessage(
       runId: ids.runId,
       messageId: ids.messageId,
       dispatchedAt: new Date().toISOString(),
+      ...toQueueTraceCarrier(trace),
     },
     contentType: 'json',
   };
@@ -240,6 +258,7 @@ async function enqueueSecurityCommand<T>(
     create: CreateSecurityAgentCommandInput;
     runId: string;
     messageId: string;
+    trace?: TraceContext;
     buildMessage: (ids: KeyedEnqueueIds) => MessageSendRequest<T>;
   }
 ): Promise<KeyedEnqueueIds> {
@@ -270,6 +289,7 @@ async function enqueueSecurityCommand<T>(
       command_type: params.create.commandType,
       operation_key: params.operationKey,
       command_id: command.id,
+      ...traceLogFields(params.trace),
     });
     return ids;
   }
@@ -287,7 +307,8 @@ async function enqueueSecurityCommand<T>(
 async function enqueueManualSyncCommand(
   db: WorkerDb,
   queue: Queue<SecuritySyncQueueMessage>,
-  command: ManualSecuritySyncCommand
+  command: ManualSecuritySyncCommand,
+  trace: TraceContext | undefined
 ): Promise<KeyedEnqueueIds> {
   const runId = crypto.randomUUID();
   const ownerKey = createOwnerKey(command.owner);
@@ -302,14 +323,16 @@ async function enqueueManualSyncCommand(
     },
     runId,
     messageId: `${runId}:${ownerKey}:manual`,
-    buildMessage: ids => buildManualSyncQueueMessage(command, ids, ownerKey),
+    trace,
+    buildMessage: ids => buildManualSyncQueueMessage(command, ids, ownerKey, trace),
   });
 }
 
 async function enqueueDismissFindingCommand(
   db: WorkerDb,
   queue: Queue<SecurityDismissMessage>,
-  command: ManualFindingDismissalCommand
+  command: ManualFindingDismissalCommand,
+  trace: TraceContext | undefined
 ): Promise<KeyedEnqueueIds> {
   const runId = crypto.randomUUID();
 
@@ -323,7 +346,8 @@ async function enqueueDismissFindingCommand(
     },
     runId,
     messageId: `${runId}:${command.findingId}:dismiss`,
-    buildMessage: ids => buildDismissQueueMessage(command, ids),
+    trace,
+    buildMessage: ids => buildDismissQueueMessage(command, ids, trace),
   });
 }
 
@@ -379,7 +403,8 @@ type CommandCorrelation = {
 };
 
 function commandCorrelation(body: unknown): CommandCorrelation {
-  const dismiss = SecurityDismissMessageSchema.safeParse(body);
+  const correlationBody = extractQueueTraceContext(body).body;
+  const dismiss = SecurityDismissMessageSchema.safeParse(correlationBody);
   if (dismiss.success) {
     return {
       commandId: dismiss.data.commandId,
@@ -392,7 +417,7 @@ function commandCorrelation(body: unknown): CommandCorrelation {
       },
     };
   }
-  const sync = SecuritySyncMessageSchema.safeParse(body);
+  const sync = SecuritySyncMessageSchema.safeParse(correlationBody);
   if (!sync.success || !sync.data.commandId) return {};
   const correlation: CommandCorrelation = {
     commandId: sync.data.commandId,
@@ -510,7 +535,9 @@ async function processSecurityDismissMessage(
   env: Env,
   ctx: ExecutionContext | undefined
 ): Promise<boolean> {
-  const parsed = SecurityDismissMessageSchema.safeParse(message.body);
+  const extracted = extractQueueTraceContext(message.body);
+  const trace = extracted.trace;
+  const parsed = SecurityDismissMessageSchema.safeParse(extracted.body);
   if (!parsed.success) return false;
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
@@ -526,6 +553,7 @@ async function processSecurityDismissMessage(
       owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
       result_code: running.command?.result_code,
       attempts: message.attempts,
+      ...traceLogFields(trace),
     });
     await settleSecurityLedgerForTerminalCommand(db, running.command, {
       actor: parsed.data.actor,
@@ -539,8 +567,10 @@ async function processSecurityDismissMessage(
     db,
     gitTokenService: gitTokenServiceWithAuth(env, ctx),
     message: parsed.data,
-    githubEgress: () =>
-      gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
+    githubEgress: tracedGitHubEgress(
+      () => gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
+      trace
+    ),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -561,6 +591,7 @@ async function processSecurityDismissMessage(
     owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
     result_code: result.resultCode,
     attempts: message.attempts,
+    ...traceLogFields(trace),
   });
   message.ack();
   return true;
@@ -571,9 +602,14 @@ async function processSecuritySyncMessage(
   env: Env,
   ctx: ExecutionContext | undefined
 ): Promise<void> {
-  const parsed = SecuritySyncMessageSchema.safeParse(message.body);
+  const extracted = extractQueueTraceContext(message.body);
+  const trace = extracted.trace;
+  const parsed = SecuritySyncMessageSchema.safeParse(extracted.body);
   if (!parsed.success) {
-    console.error('Invalid security sync queue message', { errors: parsed.error.issues });
+    console.error('Invalid security sync queue message', {
+      errors: parsed.error.issues,
+      ...traceLogFields(trace),
+    });
     message.ack();
     return;
   }
@@ -584,11 +620,15 @@ async function processSecuritySyncMessage(
     runId: body.runId,
     ownerKey: body.ownerKey,
     messageId: body.messageId,
+    ...traceLogFields(trace),
   });
 
   const owner = resolveOwner(body.owner);
   if (!owner) {
-    console.error('Owner has neither organizationId nor userId', { messageId: body.messageId });
+    console.error('Owner has neither organizationId nor userId', {
+      messageId: body.messageId,
+      ...traceLogFields(trace),
+    });
     message.ack();
     return;
   }
@@ -607,6 +647,7 @@ async function processSecuritySyncMessage(
         owner_type: body.owner.organizationId ? 'org' : 'user',
         result_code: running.command?.result_code,
         attempts: message.attempts,
+        ...traceLogFields(trace),
       });
       const released = await releaseOwnerSyncLease(db, owner, body.runId, body.chunkIndex);
       if (released.released) {
@@ -614,12 +655,14 @@ async function processSecuritySyncMessage(
           runId: body.runId,
           chunkIndex: body.chunkIndex,
           reason: 'command_terminal',
+          ...traceLogFields(trace),
         });
       } else {
         console.info('Security sync lease release rejected', {
           runId: body.runId,
           holderRunId: null,
           reason: 'command_terminal',
+          ...traceLogFields(trace),
         });
       }
       if (!body.actor) throw new Error('Manual security sync command has no actor');
@@ -643,12 +686,15 @@ async function processSecuritySyncMessage(
     repoFullName: body.repoFullName,
     chunkIndex: body.chunkIndex,
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
-    githubEgress: () =>
-      gitHubEgressFetchForOrganization(
-        env,
-        db,
-        'organizationId' in owner ? owner.organizationId : null
-      ),
+    githubEgress: tracedGitHubEgress(
+      () =>
+        gitHubEgressFetchForOrganization(
+          env,
+          db,
+          'organizationId' in owner ? owner.organizationId : null
+        ),
+      trace
+    ),
   });
 
   if (result.staleChunk) {
@@ -660,6 +706,7 @@ async function processSecuritySyncMessage(
       ownerKey: body.ownerKey,
       chunkIndex: body.chunkIndex,
       attempts: message.attempts,
+      ...traceLogFields(trace),
     });
     message.ack();
     return;
@@ -699,6 +746,7 @@ async function processSecuritySyncMessage(
       ownerKey: body.ownerKey,
       chunkIndex: body.chunkIndex,
       attempts: message.attempts,
+      ...traceLogFields(trace),
     });
     message.ack();
     return;
@@ -717,6 +765,7 @@ async function processSecuritySyncMessage(
               ? `${body.runId}:${body.ownerKey}:manual:${nextChunkIndex}`
               : `${body.runId}:${body.ownerKey}:${nextChunkIndex}`,
           dispatchedAt: new Date().toISOString(),
+          ...toQueueTraceCarrier(trace),
         },
         contentType: 'json',
       },
@@ -730,6 +779,7 @@ async function processSecuritySyncMessage(
       chunkIndex: nextChunkIndex,
       remainingRepoCount: result.remainingRepoCount,
       attempts: message.attempts,
+      ...traceLogFields(trace),
     });
     message.ack();
     return;
@@ -764,6 +814,7 @@ async function processSecuritySyncMessage(
     errors: result.errors,
     staleRepos: result.staleRepos.map(redactedRepoRef),
     durationMs: Date.now() - startTime,
+    ...traceLogFields(trace),
   });
 
   message.ack();
@@ -840,8 +891,9 @@ export default {
         );
       }
 
+      const trace = parseTraceContext(request.headers);
       const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
-      const accepted = await enqueueManualSyncCommand(db, env.SYNC_QUEUE, parsed.data);
+      const accepted = await enqueueManualSyncCommand(db, env.SYNC_QUEUE, parsed.data, trace);
       const response: SecuritySyncCommandAcceptedResponse = {
         success: true,
         accepted: true,
@@ -873,8 +925,14 @@ export default {
         );
       }
 
+      const trace = parseTraceContext(request.headers);
       const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
-      const accepted = await enqueueDismissFindingCommand(db, env.DISMISS_QUEUE, parsed.data);
+      const accepted = await enqueueDismissFindingCommand(
+        db,
+        env.DISMISS_QUEUE,
+        parsed.data,
+        trace
+      );
       const response: SecuritySyncCommandAcceptedResponse = {
         success: true,
         accepted: true,
@@ -1009,8 +1067,10 @@ export default {
         }
         await processSecuritySyncMessage(message, env, ctx);
       } catch (error) {
-        const correlation = commandCorrelation(message.body);
-        const syncBody = SecuritySyncMessageSchema.safeParse(message.body);
+        const extracted = extractQueueTraceContext(message.body);
+        const trace = extracted.trace;
+        const correlation = commandCorrelation(extracted.body);
+        const syncBody = SecuritySyncMessageSchema.safeParse(extracted.body);
         if (message.attempts >= SECURITY_SYNC_COMMAND_MAX_ATTEMPTS && syncBody.success) {
           const syncLeaseOwner = resolveOwner(syncBody.data.owner);
           if (syncLeaseOwner) {
@@ -1029,12 +1089,14 @@ export default {
                   runId: syncBody.data.runId,
                   chunkIndex: syncBody.data.chunkIndex,
                   reason: 'retries_exhausted',
+                  ...traceLogFields(trace),
                 });
               } else {
                 console.info('Security sync lease release rejected', {
                   runId: syncBody.data.runId,
                   holderRunId: null,
                   reason: 'retries_exhausted',
+                  ...traceLogFields(trace),
                 });
               }
             } catch (releaseError) {
@@ -1044,6 +1106,7 @@ export default {
                 holderRunId: null,
                 reason: 'retries_exhausted',
                 error_type: releaseError instanceof Error ? releaseError.name : 'UnknownError',
+                ...traceLogFields(trace),
               });
             }
           }
@@ -1070,6 +1133,7 @@ export default {
                 owner_type: correlation.ownerType,
                 result_code: exhaustionOutcome.command?.result_code,
                 attempts: message.attempts,
+                ...traceLogFields(trace),
               });
               message.ack();
               continue;
@@ -1081,6 +1145,7 @@ export default {
               owner_type: correlation.ownerType,
               attempts: message.attempts,
               error_type: transitionError instanceof Error ? transitionError.name : 'UnknownError',
+              ...traceLogFields(trace),
             });
           }
         }
@@ -1091,6 +1156,7 @@ export default {
           attempts: message.attempts,
           result_code: exhaustionOutcome?.transitioned ? 'QUEUE_RETRIES_EXHAUSTED' : undefined,
           error_type: error instanceof Error ? error.name : 'UnknownError',
+          ...traceLogFields(trace),
         });
         message.retry();
       }

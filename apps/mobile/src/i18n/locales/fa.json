@@ -465,7 +465,11 @@
         "disableConfirm": "استفاده از شناسه‌های مدل ارائه‌دهنده",
         "enabled": "این کلید اکنون شناسه‌های مدل کاتالوگ Kilo را ارائه می‌دهد",
         "disabled": "این کلید اکنون شناسه‌های مدل ارائه‌دهنده را ارائه می‌دهد"
-      }
+      },
+      "priority": "اولویت {{position}}",
+      "moveUp": "انتقال {{provider}} به بالا",
+      "moveDown": "انتقال {{provider}} به پایین",
+      "reordered": "{{provider}} به اولویت {{position}} از {{total}} منتقل شد."
     },
     "dataExport": {
       "title": "داده‌های شما",
@@ -1647,6 +1651,83 @@
       "title": "حل رشته‌های بازبینی رفع‌شده",
       "githubSubtitle": "وقتی یک بازبینی بعدی تأیید کند که یک یافتهٔ قبلی Kilo رفع شده است، آن رشتهٔ بازبینی را حل کنید. این شامل بازبینی دستی‌ای می‌شود که در PR منتشر می‌شود. رشته‌هایی که پاسخ دارند، رشته‌های نویسندگان دیگر، و یافته‌هایی که شواهد قطعی ندارند باز می‌مانند.",
       "gitlabSubtitle": "وقتی یک بازبینی بعدی تأیید کند که یک یافتهٔ قبلی Kilo رفع شده است، آن رشتهٔ بازبینی را حل کنید. فقط بازبینی‌های خودکار رشته‌ها را حل می‌کنند؛ بازبینی دستی آن‌ها را باز می‌گذارد. رشته‌هایی که پاسخ دارند، رشته‌های نویسندگان دیگر، و یافته‌هایی که شواهد قطعی ندارند باز می‌مانند."
+    },
+    "excludedBranches": {
+      "title": "شاخه‌های پایهٔ رد شده",
+      "hint": "بازبین کد به‌طور خودکار PRهای این شاخه‌ها را در هیچ مخزنی بررسی نمی‌کند. نام‌ها دقیق و به حروف بزرگ و کوچک حساس هستند.",
+      "fieldLabel": "نام شاخه",
+      "placeholder": "نام-شاخه",
+      "listLabel": "شاخه‌های رد شده",
+      "add": "افزودن",
+      "remove": "حذف {{branch}}",
+      "emptyTitle": "هیچ شاخهٔ رد شده‌ای وجود ندارد",
+      "invalid": "از نام شاخه‌ای با 1-255 کاراکتر و بدون فاصله یا کاراکتر کنترلی استفاده کنید.",
+      "limit": "می‌توانید در همهٔ مخزن‌ها حداکثر {{max}} شاخه را رد کنید.",
+      "count_one": "{{displayCount}} شاخه",
+      "count_other": "{{displayCount}} شاخه"
+    },
+    "bitbucketOAuth": {
+      "title": "اتصال Bitbucket",
+      "attentionTitle": "دسترسی Bitbucket نیاز به بررسی دارد",
+      "attentionOverviewDescription": "این اتصال Bitbucket پیش از در دسترس قرار گرفتن مخزن‌ها نیاز به بررسی دارد.",
+      "reconnectDescription": "اتصال OAuth Bitbucket نمی‌تواند از اعتبارنامهٔ فعلی خود استفاده کند. Bitbucket را از Kilo قطع کنید، سپس دوباره آن را با OAuth متصل کنید.",
+      "readOnlyTitle": "یکپارچه‌سازی سازمانی فقط‌خواندنی",
+      "readOnlyWorkspaceSelection": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، یک فضای کاری انتخاب کند.",
+      "readOnlyReconnect": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید Bitbucket را قطع کند و دوباره آن را با OAuth متصل کند.",
+      "waitingOtherUserTitle": "انتخاب فضای کاری در انتظار کاربر دیگری است",
+      "waitingOtherUserDescription": "فقط کاربری که Bitbucket را متصل کرده است می‌تواند فضای کاری را انتخاب کند. از او بخواهید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، آن را انتخاب کند.",
+      "noWorkspacesTitle": "هیچ فضای کاری Bitbucket در دسترس نیست",
+      "noWorkspacesDescription": "Bitbucket را قطع کنید، سپس دوباره OAuth را با حسابی که به فضای کاری دسترسی دارد متصل کنید.",
+      "chooseWorkspaceTitle": "انتخاب فضای کاری",
+      "chooseWorkspaceDescription": "فضای کاری Bitbucket را انتخاب کنید که این سازمان Kilo باید از آن استفاده کند.",
+      "workspaceGroupLabel": "فضای کاری Bitbucket",
+      "selectWorkspace": "انتخاب فضای کاری",
+      "selectFailed": "انتخاب فضای کاری Bitbucket ممکن نشد. دوباره تلاش کنید.",
+      "manageConnection": "مدیریت اتصال",
+      "disconnectTitle": "اتصال Bitbucket قطع شود؟",
+      "disconnectMessage": "Kilo دیگر درخواست‌های ادغام Bitbucket را برای این سازمان بررسی نخواهد کرد. می‌توانید هر زمان دوباره متصل شوید.",
+      "disconnectFailed": "قطع اتصال Bitbucket ممکن نشد. دوباره تلاش کنید."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "وب‌هوک مدیریت‌شده به‌طور خودکار حذف نشد؛ آن را در GitLab حذف کنید یا وب‌هوک‌ها را دوباره همگام‌سازی کنید.",
+      "followUp": "دسترسی یا تنظیمات پروژه را در GitLab اصلاح کنید، سپس آن‌ها را دوباره انتخاب کرده و ذخیره کنید.",
+      "toast_other": "بازبین کد فعال شد؛ {{count}} مخزن غیرفعال شدند. جزئیات را در زیر بررسی کنید.",
+      "title_other": "هنگام فعال‌سازی بازبین کد، {{count}} مخزن خاموش شدند",
+      "description_one": "بازبین کد برای سایر مخازن انتخاب‌شدهٔ شما فعال است. مخزن زیر راه‌اندازی نشد و از انتخاب‌های شما حذف شد:",
+      "description_other": "بازبین کد برای سایر مخازن انتخاب‌شدهٔ شما فعال است. مخازن زیر راه‌اندازی نشدند و از انتخاب‌های شما حذف شدند:",
+      "toast_one": "بازبین کد فعال شد؛ {{count}} مخزن خاموش شد. جزئیات را در زیر بررسی کنید.",
+      "title_one": "هنگام فعال‌سازی بازبین کد، {{count}} مخزن خاموش شد"
+    },
+    "compute": {
+      "description": "دستگاهی را که هر بازبینی کد روی آن اجرا می‌شود انتخاب کنید. پیش‌فرض Kilo از محاسبات اختصاصی بازبینی استفاده می‌کند.",
+      "kiloDefaultDescription": "محاسبات اختصاصی بازبینی",
+      "rowTitle": "تخصیص",
+      "rowLabel": "محاسبات: {{value}}",
+      "savedUnavailable": "تخصیص محاسباتی ذخیره‌شده در دسترس نیست. پیش‌فرض Kilo یا گزینهٔ دیگری را انتخاب کنید.",
+      "loadFailed": "بارگذاری گزینه‌های محاسبات ممکن نشد.",
+      "reason": {
+        "kiloHosted": "اندازه‌های کانتینر میزبانی‌شده توسط Kilo برای بازبینی‌های کد در دسترس نیستند. پیش‌فرض Kilo یا یک تخصیص BYOC را انتخاب کنید.",
+        "unsupportedProvider": "این ارائه‌دهنده محاسبات برای بازبینی‌های کد در دسترس نیست. پیش‌فرض Kilo یا یک تخصیص BYOC پشتیبانی‌شده را انتخاب کنید.",
+        "disabled": "انتخاب محاسبات برای این سازمان فعال نیست.",
+        "notOffered": "این تخصیص محاسبات دیگر ارائه نمی‌شود."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "منبع محاسباتی انتخاب‌شده در دسترس نیست",
+      "fallbackDefaultReason": "تخصیص محاسباتی انتخاب‌شده در دسترس نیست.",
+      "fallbackRunsOnDefault": "بازبینی‌های کد روی محاسبات پیش‌فرض Kilo اجرا می‌شوند.",
+      "byocTitle": "بازبینی‌های کد از محاسبات ابری شما استفاده می‌کنند",
+      "byocDescription": "هر بازبینی کد روی {{compute}} اجرا می‌شود. ارائه‌دهنده ابری شما آن محاسبات را به حساب شما صورت‌حساب می‌کند؛ اعتبارهای Kilo فقط هزینه استفاده از مدل را پوشش می‌دهند.",
+      "errorTitle": "قیمت‌گذاری عامل ابری در دسترس نیست",
+      "errorDescription": "بازبینی‌های کد از عامل‌های ابری استفاده می‌کنند. نتوانستیم صورت‌حساب محاسبات را برای این حساب تأیید کنیم.",
+      "policyTitle": "محاسبات بازبینی کد",
+      "policyIncluded": "شامل‌شده",
+      "policyRollout": "بدون هزینه (عرضه تدریجی)",
+      "policyUnavailable": "برای بازبینی کد در دسترس نیست",
+      "paidTitle": "بازبینی‌های کد از عامل‌های ابری پولی استفاده می‌کنند",
+      "paidDescription": "هر بازبینی کد از محاسبات عامل ابری استفاده می‌کند که منبعی پولی است.",
+      "paidUsage": "استفاده محاسباتی: {{rate}}. هزینه‌های محاسبات جدا از استفاده از مدل از اعتبارهای Kilo شما کسر می‌شوند.",
+      "priceUnavailable": "قیمت در دسترس نیست"
     }
   },
   "securityAgent": {
@@ -2649,7 +2730,13 @@
         "header": "عنوان",
         "question": "پرسش",
         "options": "گزینه‌ها"
-      }
+      },
+      "fileDiagnostics": "تشخیص‌های فایل",
+      "diagnosticError": "خطا",
+      "loadingFullOutput": "در حال نمایش پیش‌نمایش. در حال بارگذاری خروجی کامل…",
+      "fullOutputUnavailable": "خروجی کامل دیگر در دسترس نیست. در حال نمایش پیش‌نمایش.",
+      "fullOutputTooLarge": "خروجی کامل برای نمایش در اینجا بیش از حد بزرگ است. در حال نمایش پیش‌نمایش.",
+      "fullOutputFailed": "بارگذاری خروجی کامل ممکن نشد. در حال نمایش پیش‌نمایش."
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -3116,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "runtimeContinuation": {
+      "title": "به‌صورت خودکار ادامه یافت",
+      "interrupted": "پاسخ قبلی قطع شد.",
+      "restarted": "سرور هنگام کار ایجنت راه‌اندازی مجدد شد.",
+      "output-limit": "پاسخ به محدودیت توکن خروجی رسید."
     }
   },
   "bootstrap": {
@@ -3332,7 +3425,51 @@
     "productsUnavailablePlay": "محصولات Google Play در دسترس نیستند",
     "purchaseDifferentAccountPlay": "این خرید Google Play به حساب Kilo شما متصل نیست. با Google Account مورد استفاده برای خرید وارد شوید، سپس دوباره تلاش کنید.",
     "purchaseMissingPurchaseToken": "خرید Google Play شامل توکن خرید نبود.",
-    "shareReferral": "اشتراک‌گذاری معرفی"
+    "shareReferral": "اشتراک‌گذاری معرفی",
+    "referrals": {
+      "appliedBonusValue": "ارزش پاداش اعمال‌شده",
+      "appliedRewards": "پاداش‌های اعمال‌شده",
+      "eligibilityActiveDescription": "اکنون می‌توانید به اشتراک بگذارید. پاداش‌های کسب‌شده تا صدور پایهٔ ماهانهٔ شخصی واجد شرایط بعدی Kilo Pass در حالت در انتظار می‌مانند، سپس قدیمی‌ترین پاداش در انتظار به‌طور خودکار اعمال می‌شود.",
+      "eligibilityActiveTitle": "آماده برای صدور ماهانهٔ واجد شرایط بعدی شما.",
+      "eligibilityInactiveDescription": "می‌توانید به اشتراک‌گذاری ادامه دهید. پاداش‌های کسب‌شده تا ایجاد یک صدور پایهٔ ماهانهٔ شخصی واجد شرایط Kilo Pass در حالت در انتظار می‌مانند، سپس قدیمی‌ترین پاداش در انتظار به‌طور خودکار اعمال می‌شود.",
+      "eligibilityInactiveTitle": "پاداش‌ها تا فعال شدن پاس ماهانهٔ شما در حالت در انتظار می‌مانند.",
+      "eligibilityLabel": "واجد شرایط بودن",
+      "eligibilityNoPassDescription": "هر پاداش به‌طور خودکار به پاداش اعتباری ماهانهٔ واجد شرایط بعدی شما اعمال می‌شود، هنگامی که Kilo Pass ماهانهٔ فعال دارید.",
+      "eligibilityNoPassTitle": "هر کاربر Kilo می‌تواند معرفی کند — پاداش به Kilo Pass فعال نیاز دارد.",
+      "eligibilityPausedDescription": "طرح‌های لغوشده یا متوقف‌شده پاداش‌های کسب‌شده را تا ازسرگیری یا تمدید پاس ماهانه با یک صدور پایهٔ واجد شرایط در حالت در انتظار نگه می‌دارند، سپس قدیمی‌ترین پاداش در انتظار به‌طور خودکار اعمال می‌شود.",
+      "eligibilityPausedTitle": "پاداش‌ها منتظر صدور ماهانهٔ واجد شرایط بعدی شما می‌مانند.",
+      "eligibilityYearlyDescription": "می‌توانید به اشتراک‌گذاری و کسب پاداش ادامه دهید. پاداش‌های در انتظار فقط به صدور ماهانهٔ واجد شرایط آیندهٔ Kilo Pass به‌طور خودکار اعمال می‌شوند.",
+      "eligibilityYearlyTitle": "طرح‌های سالانه هنوز نمی‌توانند پاداش‌های معرفی را اعمال کنند.",
+      "errorTitle": "بارگذاری پاداش‌های معرفی ممکن نشد",
+      "historyLabel": "تاریخچهٔ پاداش",
+      "loadingLabel": "در حال بارگذاری پاداش‌های معرفی Kilo Pass",
+      "noRewardsDescription": "پیوند معرفی Kilo Pass خود را به اشتراک بگذارید تا پاداش ماهانهٔ آینده‌ای کسب کنید که تا اعمال خودکار در حالت در انتظار می‌ماند.",
+      "noRewardsTitle": "هنوز پاداش معرفی وجود ندارد",
+      "pendingBonusValue": "ارزش پاداش در انتظار",
+      "pendingRewards": "پاداش‌های در انتظار",
+      "referrerCapReachedDescription": "{{granted}} از {{limit}} پاداش معرف اعطا شد. می‌توانید به اشتراک‌گذاری ادامه دهید — معرفی‌شدگان واجد شرایط همچنان می‌توانند پاداش خود را کسب کنند، اما شما پاداش معرف دیگری کسب نخواهید کرد.",
+      "referrerCapReachedTitle": "به سقف پاداش معرفی رسیدید",
+      "referrerRewardsGranted": "پاداش‌های معرف اعطاشده",
+      "referrerRewardsGrantedValue": "{{granted}} از {{limit}}",
+      "rewardApplied": "اعمال‌شده {{date}}",
+      "rewardEarned": "کسب‌شده {{date}}",
+      "rewardExpires": "انقضا {{date}}",
+      "rewardReviewRequired": "پیش از تغییر این پاداش، بازبینی پشتیبانی لازم است.",
+      "roleReferee": "معرفی‌ای که استفاده کردید",
+      "roleReferrer": "معرفی‌ای که به اشتراک گذاشتید",
+      "rowTitle": "پاداش‌های معرفی",
+      "statusApplied": "اعمال‌شده",
+      "statusCanceled": "پاداش لغو شد",
+      "statusExpired": "پاداش منقضی‌شده",
+      "statusPending": "در انتظار صدور",
+      "statusReviewRequired": "نیازمند بازبینی",
+      "statusReversed": "برگشت‌خورده",
+      "summaryLabel": "خلاصهٔ پاداش",
+      "tierUnknown": "طرح Kilo Pass",
+      "title": "معرفی‌های Kilo Pass",
+      "totalBonusValue": "ارزش کل پاداش",
+      "totalRewards": "کل پاداش‌ها"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4985,7 +5122,8 @@
     "metadataFailureProvider": "خطای ارائهدهنده",
     "metadataFailureTool": "خطای ابزار",
     "metadataStopped": "آخرین نوبت متوقف شد",
-    "metadataFailureOther": "خطای نامشخص"
+    "metadataFailureOther": "خطای نامشخص",
+    "capped": "جدیدترین گزارش‌ها نمایش داده می‌شوند."
   },
   "systemSearch": {
     "couldNotOpenResult": "باز کردن این نتیجه جست‌وجو ممکن نشد"
@@ -5074,7 +5212,28 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "activeUsers": "کاربران فعال",
+    "activeBots": "ربات‌های فعال",
+    "activeBotsCount_one": "+ {{displayCount}} ربات",
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "description": "ببینید کدام قابلیت‌های سازمان پیکربندی شده یا استفاده شده‌اند.",
+      "featuresAdopted": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده‌اند",
+      "emptyTitle": "هنوز داده‌ای از پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "جزئیات پذیرش زمانی نمایش داده می‌شود که سازمان یک قابلیت Enterprise را پیکربندی یا استفاده کند.",
+      "notEnabled": "فعال نشده",
+      "notUsed": "استفاده نشده",
+      "sourceControlTitle": "کنترل منبع",
+      "sourceControlDescription": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo بیاورید.",
+      "codeReviewerDescription": "بازبینی‌های کمک‌شده با هوش مصنوعی را روی pull requestها یا merge requestها اجرا کنید.",
+      "securityAgentDescription": "مخازن را برای یافته‌های امنیتی و فرصت‌های رفع مشکل پایش کنید.",
+      "teamWorkflowTitle": "جریان کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
+      "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",
@@ -5130,6 +5289,7 @@
     "triggers": {
       "title": "تریگرها و وب‌هوک‌ها",
       "subtitle": "اجراهای Cloud Agent را از طریق فراخوانی وب‌هوک یا زمان‌بندی خودکار کنید.",
+      "capped": "جدیدترین تریگرها نمایش داده می‌شوند.",
       "new": "تریگر جدید",
       "create": "ساخت تریگر",
       "emptyTitle": "هنوز تریگری وجود ندارد",
@@ -5207,7 +5367,18 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "skipIfRunning": "در صورت در حال انجام بودن اجرای قبلی، نادیده گرفته شود",
+      "skipIfRunningDescriptionWebhook": "هنگام در حال انجام بودن یک اجرا، درخواست‌های وب‌هوک تأیید شده و نادیده گرفته می‌شوند.",
+      "skipIfRunningDescriptionScheduled": "اجراهای زمان‌بندی‌شده تا پایان اجرای فعلی نادیده گرفته می‌شوند.",
+      "sandboxHelp": "حالت خودکار از پیش‌فرض‌های مخزن Cloud Agent و سازمان شما استفاده می‌کند. انتخاب سندباکس ممکن است بر هزینه‌های منابع پردازشی تأثیر بگذارد.",
+      "sandboxLoading": "در حال بارگذاری گزینه‌های سندباکس...",
+      "sandboxLoadFailed": "گزینه‌های سندباکس بارگذاری نشد. برای تغییر سندباکس دوباره تلاش کنید یا خودکار را انتخاب کنید.",
+      "sandboxUnavailableSaved": "سندباکس ذخیره‌شده دیگر ارائه نمی‌شود. تا زمانی که سندباکس دیگری یا خودکار را انتخاب نکنید، حفظ می‌شود.",
+      "sandboxUnavailableSelected": "سندباکس انتخاب‌شده در دسترس نیست. سندباکس دیگری یا خودکار را انتخاب کنید.",
+      "sandboxRetry": "تلاش دوباره برای گزینه‌های سندباکس",
+      "sandboxDedicatedLegacy": "استاندارد اختصاصی (قدیمی)",
+      "sandboxUnavailableSuffix": "(در دسترس نیست)"
     }
   },
   "sessionShare": {
@@ -5336,7 +5507,28 @@
     "autoRoutingModeDescription": "بهترین دقت به ازای هر دلار، بهترین دقت یا ارزان‌ترین را انتخاب کنید، یا حالت هر عضو را به ارث ببرید.",
     "customRoutersTitle": "مسیریاب‌های سفارشی",
     "customRoutersDescription": "درخواست‌ها را در میان مجموعه‌ای از مدل‌های انتخابی شما مسیریابی کنید، همراه با وضعیت ورودی و پیشرفت بنچمارک.",
-    "openAutoRouting": "باز کردن مسیریابی خودکار"
+    "openAutoRouting": "باز کردن مسیریابی خودکار",
+    "enableNewModels": "فعال‌سازی مدل‌های جدید به‌طور پیش‌فرض",
+    "enableNewModelsNote": "اعضا می‌توانند به‌محض اینکه ارائه‌دهندهٔ فعالی آن‌ها را ارائه کند، از مدل‌های جدید استفاده کنند.",
+    "disableNewModelsNote": "مدل‌های جدید غیرفعال می‌مانند تا زمانی که یک مدیر آن‌ها را در زبانهٔ مدل‌ها فعال کند. هر مدل جدید در گزارش ممیزی درج می‌شود.",
+    "newModelsAutoTierRefusal": "پیش از غیرفعال کردن مدل‌های جدید به‌طور پیش‌فرض، هر سطح Organization Auto را که به‌عنوان مسیر یا جایگزین استفاده می‌شود جایگزین کنید.",
+    "providersFilteredEmpty": "هیچ ارائه‌دهنده‌ای با این فیلترها مطابقت ندارد.",
+    "providerFiltersTitle": "فیلترهای ارائه‌دهنده",
+    "providerFiltersOpen": "فیلترها",
+    "providerFilterNoTraining": "بدون آموزش",
+    "providerFilterZdr": "عدم نگهداری داده (ZDR)",
+    "providerFilterReported": "گزارش‌شده",
+    "providerFilterNotGuaranteed": "تضمین‌نشده",
+    "providerFilterLocation": "دفتر مرکزی",
+    "providerFilterLocationEmpty": "هیچ اطلاعاتی دربارهٔ دفتر مرکزی در دسترس نیست.",
+    "providerFilterChipNoTraining": "بدون آموزش: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "مکان: {{value}}",
+    "providerFilterRemove": "حذف {{filter}}",
+    "providerMetadataError": "جزئیات ارائه‌دهنده بارگیری نشد.",
+    "providerMetadataErrorDescription": "برای دیدن نشان‌های سیاست و فیلترهای دفتر مرکزی دوباره تلاش کنید.",
+    "providerBadgeSafetyOnly": "فقط ایمنی",
+    "providerBadgeByokRequired": "BYOK الزامی است"
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",
@@ -5369,7 +5561,14 @@
     "billingDateRenewsAt": "تمدید در",
     "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
     "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
-    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
+    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد.",
+    "cancelDialogTitle": "{{plan}} لغو شود؟",
+    "cancelDialogMessage": "اشتراک {{plan}} شما تا {{date}} فعال باقی می‌ماند. در آن زمان، صورت‌حساب متوقف می‌شود، اگر آن را جایگزین نکرده باشید Kilo کلید نصب‌شدهٔ {{provider}} را حذف می‌کند، و اعتبارنامهٔ صادرشده برای این اشتراک را باطل می‌کند.",
+    "cancelAtPeriodEnd": "لغو در پایان دوره",
+    "keepSubscription": "نگه‌داشتن اشتراک",
+    "cancelled": "اشتراک طرح کدنویسی در پایان دوره لغو می‌شود",
+    "detailEmptyTitle": "اشتراک یافت نشد",
+    "detailEmptyDescription": "این اشتراک طرح کدنویسی دیگر در دسترس نیست."
   },
   "ssh": {
     "title": "SSH",

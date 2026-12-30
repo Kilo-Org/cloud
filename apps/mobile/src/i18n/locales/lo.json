@@ -464,7 +464,11 @@
         "disableConfirm": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ",
         "enabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
         "disabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ"
-      }
+      },
+      "priority": "ລຳດັບຄວາມສຳຄັນ {{position}}",
+      "moveUp": "ຍ້າຍ {{provider}} ຂຶ້ນ",
+      "moveDown": "ຍ້າຍ {{provider}} ລົງ",
+      "reordered": "{{provider}} ຖືກຍ້າຍໄປຢູ່ລຳດັບຄວາມສຳຄັນ {{position}} ຈາກທັງໝົດ {{total}}."
     },
     "dataExport": {
       "title": "ຂໍ້ມູນຂອງທ່ານ",
@@ -1622,6 +1626,79 @@
       "title": "ປິດຫົວຂໍ້ການກວດສອບທີ່ແກ້ໄຂແລ້ວ",
       "githubSubtitle": "ເມື່ອການກວດສອບພາຍຫຼັງຢືນຢັນວ່າບັນຫາທີ່ Kilo ພົບກ່ອນໜ້ານີ້ໄດ້ຮັບການແກ້ໄຂແລ້ວ ໃຫ້ປິດຫົວຂໍ້ການກວດສອບນັ້ນ. ສິ່ງນີ້ລວມເຖິງການກວດສອບດ້ວຍມືທີ່ເຜີຍແຜ່ໃສ່ PR. ຫົວຂໍ້ທີ່ມີການຕອບກັບ, ຫົວຂໍ້ຈາກຜູ້ຂຽນອື່ນ, ແລະ ບັນຫາທີ່ບໍ່ມີຫຼັກຖານທີ່ແນ່ນອນ ຈະຍັງເປີດຢູ່.",
       "gitlabSubtitle": "ເມື່ອການກວດສອບພາຍຫຼັງຢືນຢັນວ່າບັນຫາທີ່ Kilo ພົບກ່ອນໜ້ານີ້ໄດ້ຮັບການແກ້ໄຂແລ້ວ ໃຫ້ປິດຫົວຂໍ້ການກວດສອບນັ້ນ. ສະເພາະການກວດສອບອັດຕະໂນມັດເທົ່ານັ້ນທີ່ຈະປິດຫົວຂໍ້; ການກວດສອບດ້ວຍມືຈະປ່ອຍໃຫ້ເປີດຢູ່. ຫົວຂໍ້ທີ່ມີການຕອບກັບ, ຫົວຂໍ້ຈາກຜູ້ຂຽນອື່ນ, ແລະ ບັນຫາທີ່ບໍ່ມີຫຼັກຖານທີ່ແນ່ນອນ ຈະຍັງເປີດຢູ່."
+    },
+    "excludedBranches": {
+      "title": "ສາຂາພື້ນຖານທີ່ຂ້າມໄວ້",
+      "hint": "ຜູ້ກວດສອບໂຄ້ດຈະບໍ່ກວດທານຄຳຂໍດຶງຈາກສາຂາເຫຼົ່ານີ້ໃນຄັງໂຄ້ດໃດໆໂດຍອັດຕະໂນມັດ. ຊື່ຕ້ອງກົງກັນຢ່າງແທ້ຈິງ ແລະ ຂຶ້ນກັບຕົວພິມນ້ອຍ-ໃຫຍ່.",
+      "fieldLabel": "ຊື່ສາຂາ",
+      "placeholder": "ຊື່ສາຂາ",
+      "listLabel": "ສາຂາທີ່ຂ້າມໄວ້",
+      "add": "ເພີ່ມ",
+      "remove": "ລຶບ {{branch}}",
+      "emptyTitle": "ບໍ່ມີສາຂາທີ່ຂ້າມໄວ້",
+      "invalid": "ໃຊ້ຊື່ສາຂາທີ່ມີ 1-255 ຕົວອັກສອນ ໂດຍບໍ່ມີຊ່ອງຫວ່າງ ຫຼື ຕົວອັກສອນຄວບຄຸມ.",
+      "limit": "ເຈົ້າສາມາດຂ້າມໄດ້ສູງສຸດ {{max}} ສາຂາໃນທຸກຄັງໂຄ້ດ.",
+      "count_other": "{{displayCount}} ສາຂາ"
+    },
+    "bitbucketOAuth": {
+      "title": "ການເຊື່ອມຕໍ່ Bitbucket",
+      "attentionTitle": "ການເຂົ້າເຖິງ Bitbucket ຕ້ອງການການເອົາໃຈໃສ່",
+      "attentionOverviewDescription": "ການເຊື່ອມຕໍ່ Bitbucket ນີ້ຕ້ອງການການເອົາໃຈໃສ່ ກ່ອນທີ່ຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "reconnectDescription": "ການເຊື່ອມຕໍ່ Bitbucket OAuth ບໍ່ສາມາດນຳໃຊ້ຂໍ້ມູນຢືນຢັນປັດຈຸບັນໄດ້. ຕັດການເຊື່ອມຕໍ່ Bitbucket ອອກຈາກ Kilo, ແລ້ວເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "readOnlyTitle": "ການເຊື່ອມໂຍງອົງກອນແບບອ່ານໄດ້ຢ່າງດຽວ",
+      "readOnlyWorkspaceSelection": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງເລືອກພື້ນທີ່ເຮັດວຽກ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "readOnlyReconnect": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງຕັດການເຊື່ອມຕໍ່ Bitbucket ແລະ ເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "waitingOtherUserTitle": "ການເລືອກພື້ນທີ່ເຮັດວຽກກຳລັງລໍຖ້າຜູ້ໃຊ້ອື່ນ",
+      "waitingOtherUserDescription": "ມີພຽງຜູ້ໃຊ້ທີ່ເຊື່ອມຕໍ່ Bitbucket ເທົ່ານັ້ນທີ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກໄດ້. ຂໍໃຫ້ເຂົາເລືອກມັນ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "noWorkspacesTitle": "ບໍ່ມີພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ໃຊ້ໄດ້",
+      "noWorkspacesDescription": "ຕັດການເຊື່ອມຕໍ່ Bitbucket, ແລ້ວເຊື່ອມຕໍ່ OAuth ອີກຄັ້ງດ້ວຍບັນຊີທີ່ສາມາດເຂົ້າເຖິງພື້ນທີ່ເຮັດວຽກໄດ້.",
+      "chooseWorkspaceTitle": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "chooseWorkspaceDescription": "ເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ອົງກອນ Kilo ນີ້ຄວນໃຊ້.",
+      "workspaceGroupLabel": "ພື້ນທີ່ເຮັດວຽກ Bitbucket",
+      "selectWorkspace": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "selectFailed": "ບໍ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ໄດ້. ລອງອີກຄັ້ງ.",
+      "manageConnection": "ຈັດການການເຊື່ອມຕໍ່",
+      "disconnectTitle": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ບໍ?",
+      "disconnectMessage": "Kilo ຈະຢຸດກວດທານ PR ຂອງ Bitbucket ສຳລັບອົງກອນນີ້. ເຈົ້າສາມາດເຊື່ອມຕໍ່ອີກຄັ້ງໄດ້ທຸກເວລາ.",
+      "disconnectFailed": "ບໍ່ສາມາດຕັດການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ລອງອີກຄັ້ງ."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "ບໍ່ສາມາດລຶບ webhook ທີ່ລະບົບຈັດການອອກໂດຍອັດຕະໂນມັດໄດ້; ລຶບມັນໃນ GitLab ຫຼື ຊິງຄ໌ webhook ໃໝ່.",
+      "followUp": "ແກ້ໄຂສິດເຂົ້າເຖິງ ຫຼື ການຕັ້ງຄ່າໂຄງການໃນ GitLab, ຈາກນັ້ນເລືອກພວກມັນອີກຄັ້ງ ແລະ ບັນທຶກ.",
+      "toast_other": "ຜູ້ກວດສອບໂຄ້ດເປີດໃຊ້ງານແລ້ວ; {{count}} ຄັງໂຄ້ດຖືກປິດ. ກວດເບິ່ງລາຍລະອຽດຂ້າງລຸ່ມ.",
+      "title_other": "{{count}} ຄັງໂຄ້ດຖືກປິດໃນຂະນະທີ່ເປີດໃຊ້ຜູ້ກວດສອບໂຄ້ດ",
+      "description_other": "ຜູ້ກວດສອບໂຄ້ດເປີດໃຊ້ງານແລ້ວສຳລັບຄັງໂຄ້ດອື່ນໆທີ່ເຈົ້າເລືອກ. ຄັງໂຄ້ດຂ້າງລຸ່ມນີ້ບໍ່ສາມາດຕັ້ງຄ່າໄດ້ ແລະ ຖືກລຶບອອກຈາກການເລືອກຂອງເຈົ້າ:"
+    },
+    "compute": {
+      "description": "ເລືອກເຄື່ອງຈັກທີ່ການກວດທານໂຄ້ດແຕ່ລະຄັ້ງດຳເນີນການຢູ່. ຄ່າເລີ່ມຕົ້ນຂອງ Kilo ໃຊ້ການປະມວນຜົນການກວດທານແບບສະເພາະ.",
+      "kiloDefaultDescription": "ການປະມວນຜົນການກວດທານແບບສະເພາະ",
+      "rowTitle": "ການຈັດສັນ",
+      "rowLabel": "ການປະມວນຜົນ: {{value}}",
+      "savedUnavailable": "ການຈັດສັນຄອມພິວທີ່ບັນທຶກໄວ້ບໍ່ສາມາດໃຊ້ໄດ້. ເລືອກຄ່າເລີ່ມຕົ້ນຂອງ Kilo ຫຼື ທາງເລືອກອື່ນ.",
+      "loadFailed": "ບໍ່ສາມາດໂຫຼດຕົວເລືອກການປະມວນຜົນໄດ້.",
+      "reason": {
+        "kiloHosted": "ຂະໜາດຄອນເທນເນີທີ່ Kilo ໂຮສບໍ່ສາມາດໃຊ້ໄດ້ສຳລັບການກວດທານໂຄ້ດ. ເລືອກຄ່າເລີ່ມຕົ້ນຂອງ Kilo ຫຼື ການຈັດສັນ BYOC.",
+        "unsupportedProvider": "ຜູ້ໃຫ້ບໍລິການການປະມວນຜົນນີ້ບໍ່ສາມາດໃຊ້ໄດ້ສຳລັບການກວດທານໂຄ້ດ. ເລືອກຄ່າເລີ່ມຕົ້ນຂອງ Kilo ຫຼື ການຈັດສັນ BYOC ທີ່ຮອງຮັບ.",
+        "disabled": "ການເລືອກການປະມວນຜົນບໍ່ໄດ້ເປີດໃຊ້ສຳລັບອົງກອນນີ້.",
+        "notOffered": "ການຈັດສັນການປະມວນຜົນນີ້ບໍ່ມີສະເໜີອີກຕໍ່ໄປແລ້ວ."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ການປະມວນຜົນທີ່ເລືອກບໍ່ສາມາດໃຊ້ໄດ້",
+      "fallbackDefaultReason": "ການຈັດສັນການປະມວນຜົນທີ່ເລືອກບໍ່ສາມາດໃຊ້ໄດ້.",
+      "fallbackRunsOnDefault": "ການກວດທານໂຄ້ດເຮັດວຽກເທິງການປະມວນຜົນຄ່າເລີ່ມຕົ້ນຂອງ Kilo.",
+      "byocTitle": "ການກວດທານໂຄ້ດໃຊ້ການປະມວນຜົນເທິງຄລາວຂອງເຈົ້າ",
+      "byocDescription": "ແຕ່ລະການກວດທານໂຄ້ດເຮັດວຽກເທິງ {{compute}}. ຜູ້ໃຫ້ບໍລິການຄລາວຂອງເຈົ້າຈະຄິດຄ່າການປະມວນຜົນນັ້ນໃສ່ບັນຊີຂອງເຈົ້າ; ເຄຣດິດ Kilo ກວມເອົາການໃຊ້ໂມເດວເທົ່ານັ້ນ.",
+      "errorTitle": "ລາຄາ Cloud Agent ບໍ່ສາມາດໃຊ້ໄດ້",
+      "errorDescription": "ການກວດທານໂຄ້ດໃຊ້ Cloud Agents. ພວກເຮົາບໍ່ສາມາດຢືນຢັນການຄິດຄ່າການປະມວນຜົນສຳລັບບັນຊີນີ້ໄດ້.",
+      "policyTitle": "ການປະມວນຜົນສຳລັບການກວດທານໂຄ້ດ",
+      "policyIncluded": "ລວມຢູ່ແລ້ວ",
+      "policyRollout": "ບໍ່ມີຄ່າໃຊ້ຈ່າຍ (ໄລຍະເປີດໃຊ້ງານ)",
+      "policyUnavailable": "ບໍ່ສາມາດໃຊ້ໄດ້ສຳລັບການກວດທານໂຄ້ດ",
+      "paidTitle": "ການກວດທານໂຄ້ດໃຊ້ Cloud Agents ແບບເສຍຄ່າ",
+      "paidDescription": "ແຕ່ລະການກວດທານໂຄ້ດໃຊ້ການປະມວນຜົນ Cloud Agent ເຊິ່ງເປັນຊັບພະຍາກອນແບບເສຍຄ່າ.",
+      "paidUsage": "ການໃຊ້ການປະມວນຜົນ: {{rate}}. ຄ່າໃຊ້ຈ່າຍການປະມວນຜົນຖືກຄິດຈາກເຄຣດິດ Kilo ຂອງເຈົ້າ ແຍກຕ່າງຫາກຈາກການໃຊ້ໂມເດວ.",
+      "priceUnavailable": "ບໍ່ມີລາຄາ"
     }
   },
   "securityAgent": {
@@ -2605,7 +2682,13 @@
         "header": "ຫົວຂໍ້",
         "question": "ຄຳຖາມ",
         "options": "ຕົວເລືອກ"
-      }
+      },
+      "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
+      "diagnosticError": "ຂໍ້ຜິດພາດ",
+      "loadingFullOutput": "ກຳລັງສະແດງຕົວຢ່າງ. ກຳລັງໂຫຼດຜົນລັບທັງໝົດ…",
+      "fullOutputUnavailable": "ຜົນລັບທັງໝົດບໍ່ມີໃຫ້ໃຊ້ແລ້ວ. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputTooLarge": "ຜົນລັບທັງໝົດໃຫຍ່ເກີນໄປທີ່ຈະສະແດງຢູ່ນີ້. ກຳລັງສະແດງຕົວຢ່າງ.",
+      "fullOutputFailed": "ບໍ່ສາມາດໂຫຼດຜົນລັບທັງໝົດໄດ້. ກຳລັງສະແດງຕົວຢ່າງ."
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -3065,6 +3148,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "runtimeContinuation": {
+      "title": "ສືບຕໍ່ອັດຕະໂນມັດ",
+      "interrupted": "ການຕອບສະໜອງກ່ອນໜ້າຖືກຂັດຈັງຫວະ.",
+      "restarted": "ເຊີບເວີໄດ້ເລີ່ມຕົ້ນໃໝ່ຂະນະທີ່ຕົວແທນກຳລັງເຮັດວຽກ.",
+      "output-limit": "ການຕອບສະໜອງຮອດຂີດຈຳກັດໂທເຄັນຜົນລັບ."
     }
   },
   "bootstrap": {
@@ -3279,7 +3368,51 @@
     "productsUnavailablePlay": "ບໍ່ສາມາດໃຊ້ຜະລິດຕະພັນ Google Play ໄດ້",
     "purchaseDifferentAccountPlay": "ການຊື້ Google Play ນີ້ບໍ່ກ່ຽວຂ້ອງກັບບັນຊີ Kilo ຂອງທ່ານ. ເຂົ້າສູ່ລະບົບບັນຊີ Google ທີ່ໃຊ້ສຳລັບການຊື້, ຈາກນັ້ນລອງອີກຄັ້ງ.",
     "purchaseMissingPurchaseToken": "ການຊື້ Google Play ບໍ່ລວມມີ token ການຊື້.",
-    "shareReferral": "ແບ່ງປັນການແນະນຳ"
+    "shareReferral": "ແບ່ງປັນການແນະນຳ",
+    "referrals": {
+      "appliedBonusValue": "ມູນຄ່າໂບນັດທີ່ນຳໃຊ້ແລ້ວ",
+      "appliedRewards": "ລາງວັນທີ່ນຳໃຊ້ແລ້ວ",
+      "eligibilityActiveDescription": "ທ່ານສາມາດແບ່ງປັນໄດ້ດຽວນີ້. ລາງວັນທີ່ໄດ້ຮັບຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນຮອດການອອກ Kilo Pass ພື້ນຖານລາຍເດືອນສ່ວນຕົວຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມ, ຈາກນັ້ນລາງວັນທີ່ລໍຖ້າເກົ່າທີ່ສຸດຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "eligibilityActiveTitle": "ພ້ອມສຳລັບການອອກລາຍເດືອນຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມຂອງທ່ານ.",
+      "eligibilityInactiveDescription": "ທ່ານສາມາດສືບຕໍ່ແບ່ງປັນໄດ້. ລາງວັນທີ່ໄດ້ຮັບຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນກວ່າຈະມີການສ້າງການອອກ Kilo Pass ພື້ນຖານລາຍເດືອນສ່ວນຕົວທີ່ເໝາະສົມ, ຈາກນັ້ນລາງວັນທີ່ລໍຖ້າເກົ່າທີ່ສຸດຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "eligibilityInactiveTitle": "ລາງວັນຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນກວ່າ Kilo Pass ລາຍເດືອນຂອງທ່ານຈະເປີດໃຊ້ງານ.",
+      "eligibilityLabel": "ເງື່ອນໄຂການເຂົ້າຮ່ວມ",
+      "eligibilityNoPassDescription": "ແຕ່ລະລາງວັນຈະຖືກນຳໃຊ້ອັດຕະໂນມັດກັບໂບນັດເຄຣດິດລາຍເດືອນຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມຂອງທ່ານ ເມື່ອທ່ານມີ Kilo Pass ລາຍເດືອນທີ່ເປີດໃຊ້ງານ.",
+      "eligibilityNoPassTitle": "ຜູ້ໃຊ້ Kilo ຄົນໃດກໍ່ສາມາດແນະນຳໄດ້ — ລາງວັນຕ້ອງການ Kilo Pass ທີ່ເປີດໃຊ້ງານ.",
+      "eligibilityPausedDescription": "ແຜນທີ່ຍົກເລີກ ຫຼື ຢຸດຊົ່ວຄາວຈະຮັກສາລາງວັນທີ່ໄດ້ຮັບໄວ້ໃນສະຖານະລໍຖ້າຈົນກວ່າ Kilo Pass ລາຍເດືອນຈະສືບຕໍ່ ຫຼື ຕໍ່ອາຍຸດ້ວຍການອອກພື້ນຖານທີ່ເໝາະສົມ, ຈາກນັ້ນລາງວັນທີ່ລໍຖ້າເກົ່າທີ່ສຸດຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "eligibilityPausedTitle": "ລາງວັນລໍຖ້າການອອກລາຍເດືອນຄັ້ງຕໍ່ໄປທີ່ເໝາະສົມຂອງທ່ານ.",
+      "eligibilityYearlyDescription": "ທ່ານສາມາດສືບຕໍ່ແບ່ງປັນ ແລະ ໄດ້ຮັບລາງວັນ. ລາງວັນທີ່ລໍຖ້າຈະຖືກນຳໃຊ້ອັດຕະໂນມັດກັບການອອກ Kilo Pass ລາຍເດືອນໃນອະນາຄົດທີ່ເໝາະສົມເທົ່ານັ້ນ.",
+      "eligibilityYearlyTitle": "ແຜນລາຍປີຍັງບໍ່ສາມາດນຳໃຊ້ລາງວັນການແນະນຳໄດ້ເທື່ອ.",
+      "errorTitle": "ບໍ່ສາມາດໂຫລດລາງວັນການແນະນຳໄດ້",
+      "historyLabel": "ປະຫວັດລາງວັນ",
+      "loadingLabel": "ກຳລັງໂຫຼດລາງວັນການແນະນຳ Kilo Pass",
+      "noRewardsDescription": "ແບ່ງປັນລິ້ງແນະນຳ Kilo Pass ຂອງທ່ານເພື່ອຫາໂບນັດລາຍເດືອນໃນອະນາຄົດ ເຊິ່ງຈະຢູ່ໃນສະຖານະລໍຖ້າຈົນກວ່າຈະຖືກນຳໃຊ້ອັດຕະໂນມັດ.",
+      "noRewardsTitle": "ຍັງບໍ່ມີລາງວັນການແນະນຳ",
+      "pendingBonusValue": "ມູນຄ່າໂບນັດທີ່ລໍຖ້າ",
+      "pendingRewards": "ລາງວັນທີ່ລໍຖ້າ",
+      "referrerCapReachedDescription": "ໄດ້ມອບລາງວັນຜູ້ແນະນຳແລ້ວ {{granted}} ຈາກ {{limit}}. ທ່ານສາມາດສືບຕໍ່ແບ່ງປັນໄດ້ — ຜູ້ທີ່ຖືກແນະນຳທີ່ມີຄຸນສົມບັດຍັງສາມາດໄດ້ຮັບລາງວັນຂອງເຂົາໄດ້, ແຕ່ທ່ານຈະບໍ່ໄດ້ຮັບລາງວັນຜູ້ແນະນຳເພີ່ມອີກ.",
+      "referrerCapReachedTitle": "ຮອດຂີດຈຳກັດລາງວັນການແນະນຳແລ້ວ",
+      "referrerRewardsGranted": "ລາງວັນຜູ້ແນະນຳທີ່ມອບໃຫ້ແລ້ວ",
+      "referrerRewardsGrantedValue": "{{granted}} ຈາກ {{limit}}",
+      "rewardApplied": "ນຳໃຊ້ແລ້ວ {{date}}",
+      "rewardEarned": "ໄດ້ຮັບ {{date}}",
+      "rewardExpires": "ໝົດອາຍຸ {{date}}",
+      "rewardReviewRequired": "ຕ້ອງມີການກວດສອບຈາກຝ່າຍສະໜັບສະໜູນກ່ອນລາງວັນນີ້ຈະປ່ຽນແປງ.",
+      "roleReferee": "ການແນະນຳທີ່ທ່ານໄດ້ໃຊ້",
+      "roleReferrer": "ການແນະນຳທີ່ທ່ານໄດ້ແບ່ງປັນ",
+      "rowTitle": "ລາງວັນການແນະນຳ",
+      "statusApplied": "ນຳໃຊ້ແລ້ວ",
+      "statusCanceled": "ລາງວັນຖືກຍົກເລີກ",
+      "statusExpired": "ລາງວັນໝົດອາຍຸ",
+      "statusPending": "ລໍຖ້າການອອກ",
+      "statusReviewRequired": "ຕ້ອງການກວດສອບ",
+      "statusReversed": "ຖືກຍ້ອນກັບ",
+      "summaryLabel": "ສະຫຼຸບລາງວັນ",
+      "tierUnknown": "ແຜນ Kilo Pass",
+      "title": "ການແນະນຳ Kilo Pass",
+      "totalBonusValue": "ມູນຄ່າໂບນັດລວມ",
+      "totalRewards": "ລາງວັນລວມ"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4902,7 +5035,8 @@
     "metadataFailureProvider": "ຂໍ້ຜິດພາດຈາກຜູ້ໃຫ້ບໍລິການ",
     "metadataFailureTool": "ຂໍ້ຜິດພາດຈາກເຄື່ອງມື",
     "metadataStopped": "ຄັ້ງຫຼ້າຖືກຢຸດ",
-    "metadataFailureOther": "ຂໍ້ຜິດພາດທີ່ບໍ່ລະບຸ"
+    "metadataFailureOther": "ຂໍ້ຜິດພາດທີ່ບໍ່ລະບຸ",
+    "capped": "ກຳລັງສະແດງລາຍງານຫຼ້າສຸດ."
   },
   "systemSearch": {
     "couldNotOpenResult": "ບໍ່ສາມາດເປີດຜົນການຄົ້ນຫານີ້ໄດ້"
@@ -4991,7 +5125,27 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
+    "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "featureAdoption": {
+      "title": "ການຮັບເອົາຄຸນສົມບັດ",
+      "description": "ເບິ່ງວ່າຄຸນສົມບັດໃດຂອງອົງກອນຖືກຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ແລ້ວ.",
+      "featuresAdopted": "ຄຸນສົມບັດທີ່ຮັບເອົາ",
+      "progressA11y": "ຮັບເອົາແລ້ວ {{percent}}% ຂອງຄຸນສົມບັດ",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການຮັບເອົາຄຸນສົມບັດ",
+      "emptyDescription": "ລາຍລະອຽດການຮັບເອົາຈະສະແດງເມື່ອອົງກອນຕັ້ງຄ່າ ຫຼື ນຳໃຊ້ຄຸນສົມບັດ Enterprise.",
+      "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້ງານ",
+      "notUsed": "ບໍ່ໄດ້ນຳໃຊ້",
+      "sourceControlTitle": "ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+      "sourceControlDescription": "ເຊື່ອມຕໍ່ GitHub ຫຼື GitLab ເພື່ອນຳເອົາບ່ອນເກັບໂຄ້ດ ແລະ ຂະບວນວຽກການພັດທະນາເຂົ້າສູ່ Kilo.",
+      "codeReviewerDescription": "ດຳເນີນການກວດສອບທີ່ຊ່ວຍໂດຍ AI ໃນ pull request ຫຼື merge request.",
+      "securityAgentDescription": "ຕິດຕາມບ່ອນເກັບໂຄ້ດເພື່ອຊອກຫາ Security Findings ແລະ ໂອກາດໃນການແກ້ໄຂ.",
+      "teamWorkflowTitle": "ຂະບວນວຽກຂອງທີມ",
+      "teamWorkflowDescription": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
+      "cloudAgentDescription": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",
@@ -5047,6 +5201,7 @@
     "triggers": {
       "title": "ຕົວກະຕຸ້ນ ແລະ ເວັບຮຸກ",
       "subtitle": "ອັດຕະໂນມັດການຣັນ Cloud Agent ຈາກການເອີ້ນເວັບຮຸກ ຫຼື ຕາຕະລາງເວລາ.",
+      "capped": "ກຳລັງສະແດງຕົວກະຕຸ້ນຫຼ້າສຸດ.",
       "new": "ຕົວກະຕຸ້ນໃໝ່",
       "create": "ສ້າງຕົວກະຕຸ້ນ",
       "emptyTitle": "ຍັງບໍ່ມີຕົວກະຕຸ້ນ",
@@ -5124,7 +5279,18 @@
         "authHeaderRequired": "ປ້ອນຊື່ຫົວຂໍ້.",
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
-      }
+      },
+      "skipIfRunning": "ຂ້າມຖ້າການຣັນກ່ອນໜ້າຍັງດຳເນີນຢູ່",
+      "skipIfRunningDescriptionWebhook": "ຄຳຂໍເວັບຮຸກຈະຖືກຕອບຮັບ ແລະ ຂ້າມໄປໃນຂະນະທີ່ມີການຣັນດຳເນີນຢູ່.",
+      "skipIfRunningDescriptionScheduled": "ການຣັນຕາມຕາຕະລາງຈະຖືກຂ້າມຈົນກວ່າການຣັນປັດຈຸບັນຈະສຳເລັດ.",
+      "sandboxHelp": "ອັດຕະໂນມັດໃຊ້ຄ່າເລີ່ມຕົ້ນຂອງບ່ອນເກັບ Cloud Agent ແລະ ອົງກອນຂອງທ່ານ. ການເລືອກ Sandbox ອາດຈະສົ່ງຜົນຕໍ່ຄ່າ Compute.",
+      "sandboxLoading": "ກຳລັງໂຫຼດຕົວເລືອກ Sandbox...",
+      "sandboxLoadFailed": "ບໍ່ສາມາດໂຫຼດຕົວເລືອກ Sandbox ໄດ້. ລອງອີກຄັ້ງເພື່ອປ່ຽນ Sandbox, ຫຼື ເລືອກອັດຕະໂນມັດ.",
+      "sandboxUnavailableSaved": "Sandbox ທີ່ບັນທຶກໄວ້ບໍ່ມີໃຫ້ໃຊ້ແລ້ວ. ມັນຈະຖືກເກັບໄວ້ ເວັ້ນເສຍແຕ່ທ່ານເລືອກ Sandbox ອື່ນ ຫຼື ອັດຕະໂນມັດ.",
+      "sandboxUnavailableSelected": "Sandbox ທີ່ເລືອກບໍ່ມີໃຫ້ໃຊ້. ເລືອກ Sandbox ອື່ນ ຫຼື ອັດຕະໂນມັດ.",
+      "sandboxRetry": "ລອງໂຫຼດຕົວເລືອກ Sandbox ອີກຄັ້ງ",
+      "sandboxDedicatedLegacy": "Dedicated Standard (ແບບເກົ່າ)",
+      "sandboxUnavailableSuffix": "(ບໍ່ມີໃຫ້ໃຊ້)"
     }
   },
   "sessionShare": {
@@ -5253,7 +5419,28 @@
     "autoRoutingModeDescription": "ເລືອກ ຄວາມຖືກຕ້ອງດີທີ່ສຸດຕໍ່ໂດລາ, ຄວາມຖືກຕ້ອງດີທີ່ສຸດ ຫຼື ຖືກທີ່ສຸດ, ຫຼື ສືບທອດໂໝດຂອງສະມາຊິກແຕ່ລະຄົນ.",
     "customRoutersTitle": "ເຣົາເຕີແບບກຳນົດເອງ",
     "customRoutersDescription": "ກຳນົດເສັ້ນທາງຄຳຮ້ອງຂໍຜ່ານກຸ່ມຕົວແບບທີ່ທ່ານເລືອກ, ພ້ອມສະຖານະການເຂົ້າ ແລະ ຄວາມຄືບໜ້າການວັດແທກມາດຕະຖານ.",
-    "openAutoRouting": "ເປີດການກຳນົດເສັ້ນທາງອັດຕະໂນມັດ"
+    "openAutoRouting": "ເປີດການກຳນົດເສັ້ນທາງອັດຕະໂນມັດ",
+    "enableNewModels": "ເປີດໃຊ້ຕົວແບບໃໝ່ໂດຍຄ່າເລີ່ມຕົ້ນ",
+    "enableNewModelsNote": "ສະມາຊິກສາມາດໃຊ້ຕົວແບບໃໝ່ໄດ້ທັນທີທີ່ຜູ້ໃຫ້ບໍລິການທີ່ເປີດໃຊ້ງານສະເໜີພວກມັນ.",
+    "disableNewModelsNote": "ຕົວແບບໃໝ່ຈະຍັງຖືກປິດໄວ້ຈົນກວ່າຜູ້ດູແລລະບົບຈະເປີດໃຊ້ງານພວກມັນໃນແຖບ ຕົວແບບ. ຕົວແບບໃໝ່ແຕ່ລະອັນຈະຖືກບັນທຶກໃນບັນທຶກການກວດສອບ.",
+    "newModelsAutoTierRefusal": "ປ່ຽນແທນລະດັບ Organization Auto ໃດໆທີ່ຖືກໃຊ້ເປັນເສັ້ນທາງ ຫຼື ການສຳຮອງ ກ່ອນທີ່ຈະປິດຕົວແບບໃໝ່ໂດຍຄ່າເລີ່ມຕົ້ນ.",
+    "providersFilteredEmpty": "ບໍ່ມີຜູ້ໃຫ້ບໍລິການທີ່ກົງກັບຕົວກັ່ນຕອງເຫຼົ່ານີ້.",
+    "providerFiltersTitle": "ຕົວກັ່ນຕອງຜູ້ໃຫ້ບໍລິການ",
+    "providerFiltersOpen": "ຕົວກັ່ນຕອງ",
+    "providerFilterNoTraining": "ບໍ່ມີການຝຶກອົບຮົມ",
+    "providerFilterZdr": "ການເກັບຮັກສາຂໍ້ມູນເປັນສູນ (ZDR)",
+    "providerFilterReported": "ລາຍງານ",
+    "providerFilterNotGuaranteed": "ບໍ່ຮັບປະກັນ",
+    "providerFilterLocation": "ສຳນັກງານໃຫຍ່",
+    "providerFilterLocationEmpty": "ບໍ່ມີຂໍ້ມູນສຳນັກງານໃຫຍ່.",
+    "providerFilterChipNoTraining": "ບໍ່ມີການຝຶກອົບຮົມ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ສະຖານທີ່: {{value}}",
+    "providerFilterRemove": "ລຶບ {{filter}}",
+    "providerMetadataError": "ບໍ່ສາມາດໂຫຼດລາຍລະອຽດຜູ້ໃຫ້ບໍລິການໄດ້.",
+    "providerMetadataErrorDescription": "ລອງໃໝ່ເພື່ອເບິ່ງປ້າຍນະໂຍບາຍ ແລະ ຕົວກັ່ນຕອງສຳນັກງານໃຫຍ່.",
+    "providerBadgeSafetyOnly": "ຄວາມປອດໄພເທົ່ານັ້ນ",
+    "providerBadgeByokRequired": "ຕ້ອງມີ BYOK"
   },
   "settingsSearch": {
     "placeholder": "ຄົ້ນຫາການຕັ້ງຄ່າສ່ວນຕົວ",
@@ -5286,7 +5473,14 @@
     "billingDateRenewsAt": "ຕໍ່ອາຍຸເມື່ອ",
     "attentionPastDue": "ຕ້ອງຟື້ນຟູການຊຳລະກ່ອນ {{date}}.",
     "attentionPendingCancellation": "ການເຂົ້າເຖິງຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}.",
-    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້."
+    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້.",
+    "cancelDialogTitle": "ຍົກເລີກ {{plan}} ບໍ?",
+    "cancelDialogMessage": "ການສະໝັກ {{plan}} ຂອງທ່ານຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}. ເມື່ອເຖິງເວລານັ້ນ, ການຊຳລະຈະຢຸດ, Kilo ຈະລຶບຄີ {{provider}} ທີ່ຕິດຕັ້ງໄວ້ ຖ້າທ່ານບໍ່ໄດ້ປ່ຽນມັນ, ແລະ ຖອນຄືນຂໍ້ມູນຢັ້ງຢືນທີ່ອອກໃຫ້ສຳລັບການສະໝັກນີ້.",
+    "cancelAtPeriodEnd": "ຍົກເລີກເມື່ອສິ້ນສຸດຮອບບິນ",
+    "keepSubscription": "ຮັກສາການສະໝັກໄວ້",
+    "cancelled": "ການສະໝັກແຜນຂຽນໂຄດຈະຍົກເລີກເມື່ອສິ້ນສຸດຮອບບິນ",
+    "detailEmptyTitle": "ບໍ່ພົບການສະໝັກ",
+    "detailEmptyDescription": "ການສະໝັກແຜນຂຽນໂຄດນີ້ບໍ່ມີໃຫ້ອີກແລ້ວ."
   },
   "ssh": {
     "title": "SSH",

@@ -94,6 +94,7 @@ async function signIn(email: string, provider: 'google' | 'email', methodSubject
       checkedAccountId: method?.account_id ?? null,
       checkedDomain: email.slice(email.lastIndexOf('@') + 1).toLowerCase(),
       required: false,
+      liveAuthority: async () => ({ outcome: 'not_found' as const }),
     },
     null,
     null

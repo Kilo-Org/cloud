@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import {
   arriveAtChatAddress,
   getActiveChatSessionId,
@@ -21,7 +22,6 @@ import {
 import {
   workspaceTabImportLimits,
   workspaceTabImportPayloadSchema,
-  workspaceTabSessionIdMaxLength,
 } from '@/lib/cloud-agent/workspace-tab-contract';
 import type { StoredSession } from './types';
 
@@ -155,7 +155,7 @@ describe('legacy workspace tab import', () => {
     expect(
       legacyWorkspaceTabImportBatches(
         JSON.stringify({
-          closedSessionIds: ['', 'a', 'x'.repeat(201), 'b'],
+          closedSessionIds: ['', 'a', 'x'.repeat(STORED_SESSION_ID_MAX_LENGTH + 1), 'b'],
           sessionOrderByWorktree: { invalid: ['a'], [validWorktree]: ['', 'b', 'a'] },
         })
       )
@@ -230,7 +230,7 @@ describe('legacy workspace tab import', () => {
     );
     expect(overLimit[1]?.closedSessionIds).toEqual([closed[0]]);
 
-    const maxId = 's'.repeat(workspaceTabSessionIdMaxLength);
+    const maxId = 's'.repeat(STORED_SESSION_ID_MAX_LENGTH);
     expect(
       legacyWorkspaceTabImportBatches(
         JSON.stringify({ closedSessionIds: [maxId, `${maxId}s`], sessionOrderByWorktree: {} })

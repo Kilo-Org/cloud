@@ -166,7 +166,61 @@ describe('getCodeReviewTerminalReasonCopy', () => {
       const copy = getCodeReviewTerminalReasonCopy(reason);
       if (copy) expect(bodies.has(copy.summaryBody)).toBe(true);
     }
+    const gitlabCloneCopy = getCodeReviewTerminalReasonCopy('repository_clone_failed', {
+      platform: 'gitlab',
+    });
+    expect(bodies.has(gitlabCloneCopy?.summaryBody ?? '')).toBe(true);
     expect(bodies.has(MODEL_NOT_FOUND_SUMMARY_BODY)).toBe(true);
+  });
+
+  it('keeps the generic clone copy when no platform or another platform is supplied', () => {
+    const generic = getCodeReviewTerminalReasonCopy('repository_clone_failed');
+    expect(generic).toMatchObject({
+      label: 'Repository clone failed',
+      message:
+        'Kilo could not clone the repository for this review. Check that the repository is reachable, then re-run the review.',
+      checkTitle: 'Kilo Code Review could not clone the repository',
+      checkSummary:
+        'Kilo could not clone the repository for this review. Check that the repository is reachable, then re-run the review.',
+    });
+    expect(generic?.recovery).toBeUndefined();
+    expect(
+      getCodeReviewTerminalReasonCopy('repository_clone_failed', { platform: 'github' })
+    ).toEqual(generic);
+    expect(
+      getCodeReviewTerminalReasonCopy('repository_clone_failed', { platform: 'bitbucket' })
+    ).toEqual(generic);
+    expect(getCodeReviewTerminalReasonCopy('repository_clone_failed', {})).toEqual(generic);
+  });
+
+  it('explains GitLab clone failures and links to GitLab integration settings', () => {
+    const personal = getCodeReviewTerminalReasonCopy('repository_clone_failed', {
+      platform: 'gitlab',
+    });
+    expect(personal).toMatchObject({
+      label: 'Repository clone failed',
+      checkTitle: 'Kilo Code Review could not clone the repository',
+      recovery: {
+        href: '/integrations/gitlab',
+        label: 'GitLab integration settings',
+      },
+    });
+    expect(personal?.message).toContain('GitLab project is reachable');
+    expect(personal?.message).toContain('GitLab integration has access');
+    expect(personal?.message).toContain('re-run the review');
+    expect(personal?.checkSummary).toContain('GitLab integration has access');
+    expect(personal?.summaryBody.startsWith('<!-- kilo-review -->')).toBe(true);
+    expect(personal?.summaryBody.replace(/\s+/g, ' ')).toContain('GitLab integration has access');
+    expect(personal?.summaryBody.replace(/\s+/g, ' ')).toContain('inline comments');
+
+    const organization = getCodeReviewTerminalReasonCopy('repository_clone_failed', {
+      platform: 'gitlab',
+      organizationId: 'org-1',
+    });
+    expect(organization?.recovery).toEqual({
+      href: '/organizations/org-1/integrations/gitlab',
+      label: 'GitLab integration settings',
+    });
   });
 
   it('gives each workspace and repository setup failure a recovery step', () => {

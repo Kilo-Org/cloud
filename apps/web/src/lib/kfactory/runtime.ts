@@ -13,7 +13,7 @@ import * as kfactoryDocuments from './documents';
 import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
 import * as kfactoryTransitions from './transitions';
-import { readKFactoryContent } from './content';
+import { hasReadyKFactoryContent, readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
 import {
   artifactAcknowledgments,
@@ -26,7 +26,7 @@ import {
   handoffs,
 } from './handoff-schema';
 import { readKFactoryInstructions } from './instructions';
-import { readKFactoryJournalPage } from './journal';
+import { readKFactoryJournalPage, readKFactoryTaskJournalPage } from './journal';
 import {
   bindKFactoryConfigurationProfile,
   type KFactoryConfigurationProfileInput,
@@ -71,7 +71,9 @@ function isLocalKFactoryDevelopment() {
 }
 
 export function kfactoryEnabled() {
-  return isConfirmedVercelProduction(process.env) || isLocalKFactoryDevelopment();
+  const enabled = isConfirmedVercelProduction(process.env) || isLocalKFactoryDevelopment();
+  if (!enabled) invalidateKFactoryStorageReadiness();
+  return enabled;
 }
 
 type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
@@ -79,7 +81,54 @@ type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
   activeOperations: number;
 };
 
+type KFactoryStorageReadinessProbe = {
+  database: KFactoryDatabasePool;
+  connectionString: string;
+  blobConfig: string;
+  superseded: boolean;
+  promise: Promise<'available' | 'unavailable'>;
+};
+
+type KFactoryStorageReadinessCache = {
+  database: KFactoryDatabasePool;
+  connectionString: string;
+  blobConfig: string;
+  expiresAt: number;
+};
+
+const KFACTORY_STORAGE_READINESS_TTL_MS = 5_000;
+
 let database: KFactoryDatabasePool | undefined;
+let storageReadinessCache: KFactoryStorageReadinessCache | undefined;
+let storageReadinessProbe: KFactoryStorageReadinessProbe | undefined;
+
+function kfactoryBlobConfig() {
+  return JSON.stringify([
+    process.env.FACTORY_BLOB_STORE_ID?.trim() ?? '',
+    process.env.NODE_ENV ?? '',
+    process.env.VERCEL_BLOB_API_URL?.trim() ?? '',
+  ]);
+}
+
+function invalidateKFactoryStorageReadiness() {
+  storageReadinessCache = undefined;
+  const retired = storageReadinessProbe;
+  storageReadinessProbe = undefined;
+  if (retired) retired.superseded = true;
+}
+
+function invalidateKFactoryStorageReadinessFor(databasePool: KFactoryDatabasePool) {
+  if (storageReadinessCache?.database === databasePool) storageReadinessCache = undefined;
+  if (storageReadinessProbe?.database === databasePool) {
+    const retired = storageReadinessProbe;
+    storageReadinessProbe = undefined;
+    retired.superseded = true;
+  }
+}
+
+export function resetKFactoryStorageReadinessForTests() {
+  invalidateKFactoryStorageReadiness();
+}
 
 function closeRetiredPool(retired: KFactoryDatabasePool) {
   if (retired === database || retired.activeOperations > 0) return;
@@ -88,34 +137,64 @@ function closeRetiredPool(retired: KFactoryDatabasePool) {
     .catch(() => console.warn('Could not close retired KFactory database pool'));
 }
 
-export async function withKFactoryDatabase<T>(
+function getOrOpenKFactoryDatabase(connectionString: string): KFactoryDatabasePool {
+  let current = database;
+  if (current?.connectionString !== connectionString) {
+    invalidateKFactoryStorageReadiness();
+    const previous = current;
+    const { db, pool } = openKFactoryDatabase(connectionString);
+    if (process.env.VERCEL === '1') attachDatabasePool(pool);
+    current = { db, pool, connectionString, activeOperations: 0 };
+    database = current;
+    if (previous) closeRetiredPool(previous);
+  }
+  return current;
+}
+
+async function withKFactoryDatabaseForConnection<T>(
+  connectionString: string,
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
   if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
-  const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
-  if (database?.connectionString !== connectionString) {
-    const previous = database;
-    const { db, pool } = openKFactoryDatabase(connectionString);
-    if (process.env.VERCEL === '1') attachDatabasePool(pool);
-    database = { db, pool, connectionString, activeOperations: 0 };
-    if (previous) closeRetiredPool(previous);
+  let current: KFactoryDatabasePool;
+  try {
+    current = getOrOpenKFactoryDatabase(connectionString);
+  } catch (error) {
+    invalidateKFactoryStorageReadiness();
+    throw error;
   }
-
-  const current = database;
   current.activeOperations++;
   try {
     return await operation(current.db);
+  } catch (error) {
+    invalidateKFactoryStorageReadinessFor(current);
+    throw error;
   } finally {
     current.activeOperations--;
     closeRetiredPool(current);
   }
 }
 
-export async function getKFactoryStorageStatus(): Promise<'available' | 'unavailable'> {
-  if (!kfactoryEnabled()) return 'unavailable';
+export async function withKFactoryDatabase<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
+  let connectionString: string;
+  try {
+    connectionString = await readServerSecret('FACTORY_DATABASE_URL');
+  } catch (error) {
+    invalidateKFactoryStorageReadiness();
+    throw error;
+  }
+  return withKFactoryDatabaseForConnection(connectionString, operation);
+}
+
+async function runKFactoryStorageReadinessProbe(
+  probe: KFactoryStorageReadinessProbe
+): Promise<'available' | 'unavailable'> {
   try {
     // Check runtime connectivity and read privileges without fetching any user data.
-    await withKFactoryDatabase(db =>
+    await withKFactoryDatabaseForConnection(probe.connectionString, db =>
       db.execute(sql`
         select 1 from ${attemptInstructions} where false
         union all select 1 from ${instructionVersions} where false
@@ -149,9 +228,109 @@ export async function getKFactoryStorageStatus(): Promise<'available' | 'unavail
       `)
     );
     await kfactoryBlobStore();
+    if (
+      storageReadinessProbe === probe &&
+      !probe.superseded &&
+      database === probe.database &&
+      kfactoryEnabled() &&
+      kfactoryBlobConfig() === probe.blobConfig
+    ) {
+      storageReadinessCache = {
+        database: probe.database,
+        connectionString: probe.connectionString,
+        blobConfig: probe.blobConfig,
+        expiresAt: Date.now() + KFACTORY_STORAGE_READINESS_TTL_MS,
+      };
+      storageReadinessProbe = undefined;
+    }
     return 'available';
   } catch {
+    if (storageReadinessProbe === probe) {
+      storageReadinessProbe = undefined;
+      if (
+        storageReadinessCache?.database === probe.database &&
+        storageReadinessCache.connectionString === probe.connectionString &&
+        storageReadinessCache.blobConfig === probe.blobConfig
+      ) {
+        storageReadinessCache = undefined;
+      }
+    }
     console.warn('KFactory access check unavailable');
+    return 'unavailable';
+  }
+}
+
+export async function getKFactoryStorageStatus(): Promise<'available' | 'unavailable'> {
+  for (;;) {
+    if (!kfactoryEnabled()) return 'unavailable';
+    let connectionString: string;
+    try {
+      connectionString = await readServerSecret('FACTORY_DATABASE_URL');
+    } catch {
+      invalidateKFactoryStorageReadiness();
+      console.warn('KFactory access check unavailable');
+      return 'unavailable';
+    }
+
+    const blobConfig = kfactoryBlobConfig();
+    const cached = storageReadinessCache;
+    if (
+      cached &&
+      cached.database === database &&
+      cached.connectionString === connectionString &&
+      cached.blobConfig === blobConfig &&
+      Date.now() < cached.expiresAt
+    ) {
+      return 'available';
+    }
+    if (cached) storageReadinessCache = undefined;
+
+    let databasePool: KFactoryDatabasePool;
+    try {
+      databasePool = getOrOpenKFactoryDatabase(connectionString);
+    } catch {
+      invalidateKFactoryStorageReadiness();
+      console.warn('KFactory access check unavailable');
+      return 'unavailable';
+    }
+
+    const activeProbe = storageReadinessProbe;
+    let probe: KFactoryStorageReadinessProbe;
+    if (
+      activeProbe &&
+      !activeProbe.superseded &&
+      activeProbe.database === databasePool &&
+      activeProbe.connectionString === connectionString &&
+      activeProbe.blobConfig === blobConfig
+    ) {
+      probe = activeProbe;
+    } else {
+      if (activeProbe) activeProbe.superseded = true;
+      storageReadinessCache = undefined;
+      const created: KFactoryStorageReadinessProbe = {
+        database: databasePool,
+        connectionString,
+        blobConfig,
+        superseded: false,
+        promise: undefined as never,
+      };
+      created.promise = runKFactoryStorageReadinessProbe(created);
+      storageReadinessProbe = created;
+      probe = created;
+    }
+
+    const result = await probe.promise;
+    if (result === 'available') {
+      if (probe.superseded) continue;
+      if (
+        !kfactoryEnabled() ||
+        database !== probe.database ||
+        kfactoryBlobConfig() !== probe.blobConfig
+      ) {
+        continue;
+      }
+      return 'available';
+    }
     return 'unavailable';
   }
 }
@@ -179,6 +358,10 @@ export function downloadKFactoryContent(ownerId: string, versionId: string) {
   return withKFactoryDatabase(async db =>
     readKFactoryContent(db, await kfactoryBlobStore(), ownerId, versionId)
   );
+}
+
+export function hasKFactoryContentForOwner(ownerId: string, versionId: string) {
+  return withKFactoryDatabase(db => hasReadyKFactoryContent(db, ownerId, versionId));
 }
 
 export function listKFactoryConfigurationsForOwner(ownerId: string) {
@@ -414,7 +597,7 @@ export function readKFactoryTaskJournalForOwner(
   taskId: string,
   input: { limit?: number; cursor?: string | null }
 ) {
-  return withKFactoryDatabase(db => readKFactoryJournalPage(db, { ownerId, taskId, ...input }));
+  return withKFactoryDatabase(db => readKFactoryTaskJournalPage(db, { ownerId, taskId, ...input }));
 }
 
 export function listKFactoryDocumentsForOwner(
@@ -449,6 +632,23 @@ export function readKFactoryDocumentRevisionForOwner(
     kfactoryDocuments.readKFactoryDocumentRevision(
       db,
       await kfactoryBlobStore(),
+      ownerId,
+      taskId,
+      documentId,
+      revisionId
+    )
+  );
+}
+
+export function getKFactoryDocumentRevisionDownloadMetadataForOwner(
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryDocuments.getKFactoryDocumentRevisionDownloadMetadata(
+      db,
       ownerId,
       taskId,
       documentId,

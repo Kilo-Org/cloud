@@ -3,6 +3,15 @@ name: Stage Vercel Deployment
 on:
   workflow_call:
     inputs:
+      manual_release:
+        description: 'Validate the manual entry admission instead of the production selector'
+        type: boolean
+        default: false
+      admission:
+        description: 'Unmodified selector admission for this release attempt'
+        type: string
+        required: false
+        default: ''
       target_environment:
         description: 'Vercel environment to deploy to: production'
         required: true
@@ -48,7 +57,8 @@ jobs:
     # also applied here so the workflow cannot run outside the canonical repo
     # even if a caller skips its own guard.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    # Stays on GitHub-hosted ubuntu-latest: the LFS checkout (lfs: true) needs Git LFS, which the KWF warm runner image does not install.
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 30
     # The Vercel OIDC policy names this environment; its branch policy keeps it to main.
     environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}
@@ -71,7 +81,12 @@ jobs:
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
           case "$CI_DEPLOY_GATE" in
             ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
@@ -88,11 +103,20 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          select: ${{ inputs.manual_release && 'validate' || 'require' }}
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha || github.sha }}

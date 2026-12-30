@@ -465,7 +465,11 @@
         "disableConfirm": "Nota líkanaauðkenni þjónustuveitanda",
         "enabled": "Lykillinn þjónar nú auðkennum líkana úr skrá Kilo",
         "disabled": "Lykillinn þjónar nú líkanaauðkennum þjónustuveitanda"
-      }
+      },
+      "priority": "Forgangur {{position}}",
+      "moveUp": "Færa {{provider}} upp",
+      "moveDown": "Færa {{provider}} niður",
+      "reordered": "{{provider}} færðist í forgang {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Gögnin þín",
@@ -1647,6 +1651,83 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "excludedBranches": {
+      "title": "Grunngreinar sem sleppt er",
+      "hint": "Kóðarýni yfirfer ekki sjálfkrafa pull-beiðnir frá þessum greinum í neinni geymslu. Nöfnin verða að vera nákvæm og greina háð stafstærð.",
+      "fieldLabel": "Heiti greinar",
+      "placeholder": "heiti-greinar",
+      "listLabel": "Greinar sem sleppt er",
+      "add": "Bæta við",
+      "remove": "Fjarlægja {{branch}}",
+      "emptyTitle": "Engar greinar eru sleppt",
+      "invalid": "Notaðu heiti greinar með 1-255 stöfum án bilstafa eða stýristafna.",
+      "limit": "Þú getur sleppt allt að {{max}} greinum í öllum geymslum.",
+      "count_one": "{{displayCount}} grein",
+      "count_other": "{{displayCount}} greinar"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-tenging",
+      "attentionTitle": "Bitbucket-aðgangur þarf athygli",
+      "attentionOverviewDescription": "Þessi Bitbucket-tenging þarf athygli áður en geymslur verða tiltækar.",
+      "reconnectDescription": "OAuth-tengingin við Bitbucket getur ekki notað núverandi auðkenni. Aftengdu Bitbucket frá Kilo og tengdu það svo aftur með OAuth.",
+      "readOnlyTitle": "Samtenging samtaka með lesaðgangi",
+      "readOnlyWorkspaceSelection": "Þú getur skoðað Bitbucket-tenginguna. Eigandi samtakanna eða reikningsstjóri verður að velja vinnusvæði áður en aðgangur að geymslum verður tiltækur.",
+      "readOnlyReconnect": "Þú getur skoðað Bitbucket-tenginguna. Eigandi samtakanna eða reikningsstjóri verður að aftengja Bitbucket og tengja það aftur með OAuth.",
+      "waitingOtherUserTitle": "Val á vinnusvæði bíður eftir öðrum notanda",
+      "waitingOtherUserDescription": "Aðeins notandinn sem tengdi Bitbucket getur valið vinnusvæðið. Biddu hann um að velja það áður en aðgangur að geymslum verður tiltækur.",
+      "noWorkspacesTitle": "Engin Bitbucket-vinnusvæði tiltæk",
+      "noWorkspacesDescription": "Aftengdu Bitbucket og tengdu svo OAuth aftur með reikningi sem hefur aðgang að vinnusvæðinu.",
+      "chooseWorkspaceTitle": "Veldu vinnusvæði",
+      "chooseWorkspaceDescription": "Veldu Bitbucket-vinnusvæðið sem þessi Kilo-samtök eiga að nota.",
+      "workspaceGroupLabel": "Bitbucket-vinnusvæði",
+      "selectWorkspace": "Veldu vinnusvæði",
+      "selectFailed": "Ekki tókst að velja Bitbucket-vinnusvæðið. Reyndu aftur.",
+      "manageConnection": "Stjórna tengingu",
+      "disconnectTitle": "Aftengja Bitbucket?",
+      "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
+      "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Ekki tókst að fjarlægja stjórnaða vefhookið sjálfkrafa; eyddu því í GitLab eða samstilltu vefhookana aftur.",
+      "followUp": "Lagaðu aðgang eða verkefnastillingar í GitLab, veldu þau aftur og vistaðu.",
+      "toast_other": "Kóðarýni er virkjuð; {{count}} geymslur voru gerðar óvirkar. Skoðaðu upplýsingarnar hér fyrir neðan.",
+      "title_other": "Slökkt var á {{count}} geymslum þegar Kóðarýni var virkjuð",
+      "description_one": "Kóðarýni er virkjuð fyrir aðrar geymslur sem þú valdir. Ekki tókst að setja upp geymsluna hér fyrir neðan og hún var fjarlægð úr valinu þínu:",
+      "description_other": "Kóðarýni er virkjuð fyrir aðrar geymslur sem þú valdir. Ekki tókst að setja upp geymslurnar hér fyrir neðan og þær voru fjarlægðar úr valinu þínu:",
+      "toast_one": "Kóðarýni virkjuð; slökkt var á {{count}} geymslu. Skoðaðu upplýsingarnar hér að neðan.",
+      "title_one": "Slökkt var á {{count}} geymslu við virkjun Kóðarýni"
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefið Kilo notar sérstakt reikniafl fyrir yfirferð.",
+      "kiloDefaultDescription": "Sérstakt reikniafl fyrir yfirferð",
+      "rowTitle": "Úthlutun",
+      "rowLabel": "Reikniafl: {{value}}",
+      "savedUnavailable": "Vistuð reikniaflsúthlutun er ekki tiltæk. Veldu sjálfgefna Kilo-úthlutun eða annan valkost.",
+      "loadFailed": "Ekki tókst að sækja valkosti fyrir reikniafl.",
+      "reason": {
+        "kiloHosted": "Stærðir gáma í hýsingu Kilo eru ekki tiltækar fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-úthlutun.",
+        "unsupportedProvider": "Þessi reikniaflsveitandi er ekki tiltækur fyrir kóðarýni. Veldu sjálfgefið Kilo eða studda BYOC-úthlutun.",
+        "disabled": "Val á reikniafli er ekki virkt fyrir þessi samtök.",
+        "notOffered": "Þessi reikniaflsúthlutun er ekki lengur í boði."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valið reikniafl er ekki tiltækt",
+      "fallbackDefaultReason": "Valin úthlutun reikniafls er ekki tiltæk.",
+      "fallbackRunsOnDefault": "Kóðarýni fer fram á sjálfgefnu reikniafli Kilo.",
+      "byocTitle": "Kóðarýni notar reikniafl í þínu skýi",
+      "byocDescription": "Hver kóðarýni keyrir á {{compute}}. Skýjaveitandinn þinn leggur gjald fyrir það reikniafl á reikninginn þinn; Kilo-einingar ná aðeins yfir líkansnotkun.",
+      "errorTitle": "Verð fyrir Cloud Agent er ekki tiltækt",
+      "errorDescription": "Kóðarýni nota Cloud Agents. Ekki tókst að staðfesta gjaldtöku reikniafls fyrir þennan reikning.",
+      "policyTitle": "Reikniafl fyrir kóðarýni",
+      "policyIncluded": "Innifalið",
+      "policyRollout": "Engin gjaldtaka (innleiðing)",
+      "policyUnavailable": "Ekki tiltækt fyrir kóðarýni",
+      "paidTitle": "Kóðarýni nota gjaldskylda Cloud Agents",
+      "paidDescription": "Hver kóðarýni notar reikniafl Cloud Agent, sem er gjaldskyld auðlind.",
+      "paidUsage": "Notkun reikniafls: {{rate}}. Kostnaður vegna reikniafls er gjaldfærður á Kilo-einingarnar þínar, aðskilið frá líkansnotkun.",
+      "priceUnavailable": "Verð ekki tiltækt"
     }
   },
   "securityAgent": {
@@ -2649,7 +2730,13 @@
         "header": "Fyrirsögn",
         "question": "Spurning",
         "options": "Valkostir"
-      }
+      },
+      "fileDiagnostics": "Villugreining skráar",
+      "diagnosticError": "Villa",
+      "loadingFullOutput": "Sýnir forskoðun. Hleður fullu úttaki…",
+      "fullOutputUnavailable": "Fullt úttak er ekki lengur tiltækt. Sýnir forskoðun.",
+      "fullOutputTooLarge": "Fullt úttak er of stórt til að sýna hér. Sýnir forskoðun.",
+      "fullOutputFailed": "Ekki tókst að hlaða fullu úttaki. Sýnir forskoðun."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."
@@ -3116,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrri svörun var rofin.",
+      "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
+      "output-limit": "Svörunin náði úttakstáknmörkum."
     }
   },
   "bootstrap": {
@@ -3332,7 +3425,51 @@
     "productsUnavailablePlay": "Google Play-vörur ótiltækar",
     "purchaseDifferentAccountPlay": "Þessi Google Play-kaup eru ekki tengd Kilo-reikningnum þínum. Skráðu þig inn á Google-reikninginn sem notaður var við kaupin, og reyndu svo aftur.",
     "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil.",
-    "shareReferral": "Deila tilvísun"
+    "shareReferral": "Deila tilvísun",
+    "referrals": {
+      "appliedBonusValue": "Notað bónusvirði",
+      "appliedRewards": "Notuð verðlaun",
+      "eligibilityActiveDescription": "Þú getur deilt núna. Áunnin verðlaun eru í bið þar til næsta hæfa mánaðarlega grunnútgáfa persónulegs Kilo Pass er búin til, þá eru elstu verðlaunin í bið notuð sjálfkrafa.",
+      "eligibilityActiveTitle": "Tilbúið fyrir næstu hæfu mánaðarlegu útgáfu þína.",
+      "eligibilityInactiveDescription": "Þú getur haldið áfram að deila. Áunnin verðlaun eru í bið þar til hæf persónuleg mánaðarleg grunnútgáfa Kilo Pass er búin til, þá eru elstu verðlaunin í bið notuð sjálfkrafa.",
+      "eligibilityInactiveTitle": "Verðlaun eru í bið þar til mánaðarlegt pass þitt verður virkt.",
+      "eligibilityLabel": "Hæfi",
+      "eligibilityNoPassDescription": "Öll verðlaun eru notuð sjálfkrafa á næsta hæfa mánaðarlega inneignarbónus þegar þú ert með virkt mánaðarlegt Kilo Pass.",
+      "eligibilityNoPassTitle": "Sérhver Kilo-notandi getur vísað — verðlaun krefjast virks Kilo Pass.",
+      "eligibilityPausedDescription": "Áskriftarleiðir sem eru sagðar upp eða í hvíld halda áunnum verðlaunum í bið þar til mánaðarlegt pass hefjast aftur eða endurnýjast með hæfri grunnútgáfu, þá eru elstu verðlaunin í bið notuð sjálfkrafa.",
+      "eligibilityPausedTitle": "Verðlaun bíða eftir næstu hæfu mánaðarlegu útgáfu þinni.",
+      "eligibilityYearlyDescription": "Þú getur haldið áfram að deila og vinna sér inn. Verðlaun í bið eru notuð sjálfkrafa eingöngu á framtíðar hæfa mánaðarlega útgáfu Kilo Pass.",
+      "eligibilityYearlyTitle": "Árlegar áskriftarleiðir geta ekki notað tilvísunarverðlaun enn.",
+      "errorTitle": "Tókst ekki að hlaða tilvísunarverðlaunum",
+      "historyLabel": "Verðlaunaferill",
+      "loadingLabel": "Sæki tilvísunarverðlaun Kilo Pass",
+      "noRewardsDescription": "Deildu tilvísunarhlekk Kilo Pass til að vinna þér inn framtíðar mánaðarbónus sem er í bið þar til hann er notaður sjálfkrafa.",
+      "noRewardsTitle": "Engin tilvísunarverðlaun enn",
+      "pendingBonusValue": "Bónusvirði í bið",
+      "pendingRewards": "Verðlaun í bið",
+      "referrerCapReachedDescription": "{{granted}} af {{limit}} tilvísaraverðlaunum veitt. Þú getur haldið áfram að deila — hæfir tilvísendur geta samt unnið sér inn verðlaunin sín, en þú munt ekki vinna þér inn fleiri tilvísaraverðlaun.",
+      "referrerCapReachedTitle": "Hámarki tilvísunarverðlauna náð",
+      "referrerRewardsGranted": "Tilvísaraverðlaun veitt",
+      "referrerRewardsGrantedValue": "{{granted}} af {{limit}}",
+      "rewardApplied": "Notað {{date}}",
+      "rewardEarned": "Áunnið {{date}}",
+      "rewardExpires": "Rennur út {{date}}",
+      "rewardReviewRequired": "Yfirferð stuðningsþjónustu er nauðsynleg áður en þessum verðlaunum er breytt.",
+      "roleReferee": "Tilvísun sem þú notaðir",
+      "roleReferrer": "Tilvísun sem þú deildir",
+      "rowTitle": "Tilvísunarverðlaun",
+      "statusApplied": "Notað",
+      "statusCanceled": "Verðlaun afturkölluð",
+      "statusExpired": "Útrunnin verðlaun",
+      "statusPending": "Bíður útgáfu",
+      "statusReviewRequired": "Yfirferð nauðsynleg",
+      "statusReversed": "Bakfært",
+      "summaryLabel": "Samantekt verðlauna",
+      "tierUnknown": "Kilo Pass-áskriftarleið",
+      "title": "Tilvísanir Kilo Pass",
+      "totalBonusValue": "Heildarbónusvirði",
+      "totalRewards": "Heildarverðlaun"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4985,7 +5122,8 @@
     "metadataFailureProvider": "villa hjá þjónustuveitanda",
     "metadataFailureTool": "villa í verkfæri",
     "metadataStopped": "Síðasta umferð var stöðvuð",
-    "metadataFailureOther": "ótilgreind villa"
+    "metadataFailureOther": "ótilgreind villa",
+    "capped": "Nýjustu yfirlitin eru sýnd."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ekki tókst að opna þessa leitarniðurstöðu"
@@ -5074,7 +5212,28 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "activeUsers": "Virkir notendur",
+    "activeBots": "Virkir bótar",
+    "activeBotsCount_one": "+ {{displayCount}} bót",
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "featureAdoption": {
+      "title": "Innleiðing eiginleika",
+      "description": "Sjáðu hvaða eiginleikar fyrirtækisins eru stilltir eða hafa verið notaðir.",
+      "featuresAdopted": "eiginleikar innleiddir",
+      "progressA11y": "{{percent}}% af eiginleikum innleiddir",
+      "emptyTitle": "Engin gögn um innleiðingu eiginleika enn",
+      "emptyDescription": "Upplýsingar um innleiðingu birtast þegar fyrirtækið stillir eða notar Enterprise-eiginleika.",
+      "notEnabled": "Ekki virkjaður",
+      "notUsed": "Ekki notaður",
+      "sourceControlTitle": "Stjórnun frumkóða",
+      "sourceControlDescription": "Tengdu GitHub eða GitLab til að færa geymslur og þróunarflæði inn í Kilo.",
+      "codeReviewerDescription": "Keyrðu kóðarýni með aðstoð gervigreindar á pull-beiðnum eða merge-beiðnum.",
+      "securityAgentDescription": "Fylgstu með geymslum fyrir öryggisvandamálum og tækifærum til úrbóta.",
+      "teamWorkflowTitle": "Teymisvinnuflæði",
+      "teamWorkflowDescription": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins þíns.",
+      "cloudAgentDescription": "Byrjaðu lotu Cloud Agent fyrir þróunarvinnu fyrirtækisins."
+    }
   },
   "integrations": {
     "title": "Samþættingar",
@@ -5130,6 +5289,7 @@
     "triggers": {
       "title": "Kveikjur og vefkrókar",
       "subtitle": "Gera keyrslur Cloud Agent sjálfvirkar úr vefkrókarkalli eða á áætlun.",
+      "capped": "Nýjustu kveikjurnar eru sýndar.",
       "new": "Ný kveikja",
       "create": "Búðu til kveikju",
       "emptyTitle": "Engar kveikjur ennþá",
@@ -5207,7 +5367,18 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
+      "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur.",
+      "sandboxHelp": "Sjálfvirkt notar sjálfgefnar stillingar geymslu og stofnunar fyrir Cloud Agent. Val á sandkassa getur haft áhrif á gjöld fyrir reikniafl.",
+      "sandboxLoading": "Hleður sandkassavalkostum...",
+      "sandboxLoadFailed": "Ekki tókst að hlaða sandkassavalkostum. Reyndu aftur til að breyta sandkassanum, eða veldu Sjálfvirkt.",
+      "sandboxUnavailableSaved": "Vistaði sandkassinn er ekki lengur í boði. Hann helst nema þú veljir annan sandkassa eða Sjálfvirkt.",
+      "sandboxUnavailableSelected": "Valdi sandkassinn er ekki tiltækur. Veldu annan sandkassa eða Sjálfvirkt.",
+      "sandboxRetry": "Reyndu aftur að hlaða sandkassavalkostum",
+      "sandboxDedicatedLegacy": "Sérstakur staðall (eldri)",
+      "sandboxUnavailableSuffix": "(ekki tiltækur)"
     }
   },
   "sessionShare": {
@@ -5336,7 +5507,28 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "enableNewModels": "Virkja ný líkön sjálfgefið",
+    "enableNewModelsNote": "Meðlimir geta notað ný líkön um leið og virkur veitandi býður þau upp á.",
+    "disableNewModelsNote": "Ný líkön haldast óvirk þar til stjórnandi virkjar þau í flipanum Líkön. Hvert nýtt líkan er skráð í endurskoðunarskrána.",
+    "newModelsAutoTierRefusal": "Skiptu út hverju Sjálfvirku þrepi samtaka sem er notað sem leið eða varaleið áður en slökkt er á nýjum líkönum sjálfgefið.",
+    "providersFilteredEmpty": "Engir veitendur passa við þessar síur.",
+    "providerFiltersTitle": "Síur veitenda",
+    "providerFiltersOpen": "Síur",
+    "providerFilterNoTraining": "Engin þjálfun",
+    "providerFilterZdr": "Engin varðveisla gagna (ZDR)",
+    "providerFilterReported": "Tilkynnt",
+    "providerFilterNotGuaranteed": "Ekki tryggt",
+    "providerFilterLocation": "Höfuðstöðvar",
+    "providerFilterLocationEmpty": "Engar upplýsingar um höfuðstöðvar eru tiltækar.",
+    "providerFilterChipNoTraining": "Engin þjálfun: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Staðsetning: {{value}}",
+    "providerFilterRemove": "Fjarlægja {{filter}}",
+    "providerMetadataError": "Ekki tókst að hlaða upplýsingum um veitanda.",
+    "providerMetadataErrorDescription": "Reyndu aftur til að sjá stefnuskilmerki og síur fyrir höfuðstöðvar.",
+    "providerBadgeSafetyOnly": "Aðeins öryggi",
+    "providerBadgeByokRequired": "Krefst BYOK"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",
@@ -5369,7 +5561,14 @@
     "billingDateRenewsAt": "Endurnýjast",
     "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
     "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
-    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar.",
+    "cancelDialogTitle": "Hætta við {{plan}}?",
+    "cancelDialogMessage": "{{plan}} áskriftin þín verður virk til og með {{date}}. Þá stöðvast innheimta, Kilo eyðir uppsetta {{provider}}-lyklinum ef þú hefur ekki skipt honum út, og afturkallar skírteinið sem var gefið út fyrir þessa áskrift.",
+    "cancelAtPeriodEnd": "Aflýsa í lok tímabils",
+    "keepSubscription": "Halda áskriftinni",
+    "cancelled": "Áskrift að Kóðunaráætlun verður aflýst í lok tímabils",
+    "detailEmptyTitle": "Áskrift fannst ekki",
+    "detailEmptyDescription": "Þessi áskrift að kóðunaráætlun er ekki lengur tiltæk."
   },
   "ssh": {
     "title": "SSH",

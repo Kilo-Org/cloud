@@ -806,3 +806,273 @@ it('reopens manual update steps when copying the template URL fails', async () =
     else Reflect.deleteProperty(navigator, 'clipboard');
   }
 });
+
+describe('AWS compute settings launch instructions cache', () => {
+  it('reuses the cached launch link for the same pending draft on remount', async () => {
+    const firstInstructions = mutation();
+    let current = data({ instructions: firstInstructions });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    expect(firstInstructions.mutate).toHaveBeenCalledTimes(1);
+
+    current = data({ instructions: mutation({ isSuccess: true, data: launch }) });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    const openLaunch = async () => {
+      const signInChoices = Array.from(
+        domDocument.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+      );
+      await act(async () => signInChoices[1]?.click());
+      await openStep('Continue to launch');
+    };
+
+    await openLaunch();
+    expect(domDocument.body.textContent).toContain('Launch stack in AWS');
+
+    unmountPanel();
+    const secondInstructions = mutation();
+    current = data({ instructions: secondInstructions });
+    mockData.mockImplementation(() => current);
+    renderPanel();
+
+    expect(secondInstructions.mutate).not.toHaveBeenCalled();
+    await openLaunch();
+    const launchLink = Array.from(domDocument.querySelectorAll('a')).find(link =>
+      link.textContent?.includes('Launch stack in AWS')
+    );
+    expect(launchLink?.getAttribute('href')).toBe(launch.launchUrl);
+  });
+
+  it('does not reuse launch instructions for a different draft generation', async () => {
+    mockData.mockReturnValue(data({ instructions: mutation({ isSuccess: true, data: launch }) }));
+    renderPanel();
+    unmountPanel();
+
+    mockData.mockReturnValue(data({ status: status(nextGeneration), instructions: mutation() }));
+    renderPanel();
+    const signInChoices = Array.from(
+      domDocument.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+    );
+    await act(async () => signInChoices[1]?.click());
+    await openStep('Continue to launch');
+    const launchLink = Array.from(domDocument.querySelectorAll('a')).find(link =>
+      link.textContent?.includes('Launch stack in AWS')
+    );
+    expect(launchLink).toBeUndefined();
+    expect(domDocument.body.textContent).toContain('Prepare launch link');
+  });
+});
+
+describe('AWS compute settings visibility gating', () => {
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(domDocument, 'hidden', { configurable: true, value: hidden });
+    Object.defineProperty(domDocument, 'visibilityState', {
+      configurable: true,
+      value: hidden ? 'hidden' : 'visible',
+    });
+  };
+  const dispatchVisibilityChange = async () => {
+    await act(async () => {
+      domDocument.dispatchEvent(new domWindow.Event('visibilitychange'));
+    });
+  };
+
+  afterEach(() => {
+    setHidden(false);
+  });
+
+  it('does not dispatch a check while hidden and resumes when visible', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    mockData.mockReturnValue(data({ validate }));
+    setHidden(true);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(60_000);
+    expect(validate.mutate).not.toHaveBeenCalled();
+
+    setHidden(false);
+    await dispatchVisibilityChange();
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a scheduled check while hidden and resumes it when visible', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    let current = data({ validate });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    current = data({
+      validate: {
+        ...validate,
+        submittedAt: 2,
+        isIdle: false,
+        isSuccess: true,
+        data: { state: 'waiting', reason: 'stack_in_progress' },
+      },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    setHidden(true);
+    await dispatchVisibilityChange();
+    await advance(30_000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    await dispatchVisibilityChange();
+    await advance(15_000);
+    expect(validate.mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires the check window without dispatching after returning visible past the deadline', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    let current = data({ validate });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    current = data({
+      validate: {
+        ...validate,
+        submittedAt: 2,
+        isIdle: false,
+        isSuccess: true,
+        data: { state: 'waiting', reason: 'stack_in_progress' },
+      },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    setHidden(true);
+    await dispatchVisibilityChange();
+    await advance(25 * 60_000);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    await dispatchVisibilityChange();
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+    expect(domDocument.body.textContent).toContain('Kilo stopped checking');
+  });
+});
+
+describe('AWS compute settings retry backoff', () => {
+  const outage = {
+    message: 'AWS setup is unavailable. Try again later.',
+    data: { code: 'SERVICE_UNAVAILABLE', upstreamCode: 'byoc_aws_setup_unavailable' },
+  };
+
+  it('backs off consecutive retryable Kilo failures at 15s, 30s, 60s and 120s cap', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    let current = data({ validate });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    let calls = 1;
+    expect(validate.mutate).toHaveBeenCalledTimes(calls);
+
+    let submittedAt = 10;
+    const failWithDelay = async (delayMs: number) => {
+      submittedAt += 1;
+      current = data({
+        validate: { ...validate, submittedAt, isIdle: false, isPending: true },
+      });
+      mockData.mockImplementation(() => current);
+      rerenderPanel();
+      submittedAt += 1;
+      current = data({
+        validate: {
+          ...validate,
+          submittedAt,
+          isIdle: false,
+          isError: true,
+          error: outage,
+        },
+      });
+      mockData.mockImplementation(() => current);
+      rerenderPanel();
+
+      await advance(delayMs - 1);
+      expect(validate.mutate).toHaveBeenCalledTimes(calls);
+      await advance(1);
+      calls += 1;
+      expect(validate.mutate).toHaveBeenCalledTimes(calls);
+    };
+
+    await failWithDelay(15_000);
+    await failWithDelay(30_000);
+    await failWithDelay(60_000);
+    await failWithDelay(120_000);
+    await failWithDelay(120_000);
+  });
+
+  it('resets the backoff after a successful waiting check', async () => {
+    jest.useFakeTimers();
+    const validate = mutation({ isIdle: true });
+    let current = data({ validate });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    await openStep('4. Connect');
+    await advance(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+
+    current = data({
+      validate: { ...validate, submittedAt: 11, isIdle: false, isError: true, error: outage },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    await advance(15_000);
+    expect(validate.mutate).toHaveBeenCalledTimes(2);
+
+    current = data({
+      validate: { ...validate, submittedAt: 12, isIdle: false, isPending: true },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    current = data({
+      validate: {
+        ...validate,
+        submittedAt: 13,
+        isIdle: false,
+        isSuccess: true,
+        data: { state: 'waiting', reason: 'stack_in_progress' },
+      },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    await advance(15_000);
+    expect(validate.mutate).toHaveBeenCalledTimes(3);
+
+    current = data({
+      validate: { ...validate, submittedAt: 14, isIdle: false, isPending: true },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    current = data({
+      validate: { ...validate, submittedAt: 15, isIdle: false, isError: true, error: outage },
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+
+    await advance(15_000);
+    expect(validate.mutate).toHaveBeenCalledTimes(4);
+  });
+});

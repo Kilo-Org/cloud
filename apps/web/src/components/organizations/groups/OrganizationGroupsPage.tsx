@@ -10,7 +10,7 @@ import { createElement, type ElementType, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   OrganizationGroupsDrawerStackProvider,
-  useOrganizationGroupsDrawerStack,
+  useOrganizationGroupsDrawerActions,
 } from '@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack';
 import { modelAccessPolicyClientDefinition as modelAccessDefinition } from './policies/model-access/model-access.definition.client';
 import {
@@ -19,6 +19,7 @@ import {
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
 import { NamedPolicyKindPicker } from '@/components/organizations/groups/policies/permission-policy/NamedPolicyKindPicker';
+import { PermissionPolicySupportNotice } from '@/components/organizations/groups/policies/permission-policy/PermissionPolicySupportNotice';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import {
@@ -146,7 +147,7 @@ function GroupsPageContent({
 }) {
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
   const trpc = useTRPC();
-  const drawer = useOrganizationGroupsDrawerStack();
+  const drawer = useOrganizationGroupsDrawerActions();
   const queryClient = useQueryClient();
   const canManage = canManageOrganization(currentRole);
   const canViewSettings = canManageOrganization(currentRole) || currentRole === 'billing_manager';
@@ -221,7 +222,10 @@ function GroupsPageContent({
 
   return (
     <div className="flex flex-col gap-10">
-      <OrganizationPageHeader organizationId={organizationId} title="Groups / Policies" />
+      <div className="grid gap-3">
+        <OrganizationPageHeader organizationId={organizationId} title="Groups / Policies" />
+        {showNamedPolicies && <PermissionPolicySupportNotice />}
+      </div>
 
       {canViewSettings && (
         <section className="grid gap-4">

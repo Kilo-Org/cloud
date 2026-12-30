@@ -37,7 +37,10 @@ import {
   type SidebarNavItem,
   type SidebarMenuMode,
 } from './sidebar-navigation';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  canViewOrganizationAuditLogs,
+} from '@kilocode/app-shared/organizations';
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   organizationId: string;
@@ -182,7 +185,7 @@ export default function OrganizationAppSidebar({
       icon: Sliders,
       url: `/organizations/${organizationId}/custom-modes`,
     },
-    ...(currentRole === 'owner' && currentOrg?.plan === 'enterprise'
+    ...(canViewOrganizationAuditLogs(currentRole, currentOrg?.plan)
       ? [
           {
             title: 'Audit Logs',

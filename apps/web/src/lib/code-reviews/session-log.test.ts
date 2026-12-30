@@ -146,6 +146,93 @@ test('skips malformed v1 transcript fields instead of throwing', () => {
   ]);
 });
 
+test('returns only error entries for v2 snapshots when errorsOnly is set', () => {
+  const entries = v2SnapshotToLogEntries(
+    {
+      messages: [
+        {
+          info: { id: 'user-1', role: 'user', time: { created: 1000 } },
+          parts: [{ id: 'p1', type: 'text', text: 'question' }],
+        },
+        {
+          info: { id: 'assistant-1', role: 'assistant', time: { created: 2000 } },
+          parts: [
+            {
+              id: 'p2',
+              type: 'tool',
+              tool: 'bash',
+              state: { status: 'completed', input: { command: 'ls' } },
+            },
+            {
+              id: 'p3',
+              type: 'tool',
+              tool: 'read',
+              state: { status: 'error', input: { path: 'a.ts' }, error: 'missing file' },
+            },
+            { id: 'p4', type: 'text', text: 'answer' },
+          ],
+        },
+        {
+          info: {
+            id: 'assistant-2',
+            role: 'assistant',
+            time: { created: 3000 },
+            error: { data: { message: 'provider failed' } },
+          },
+          parts: [{ id: 'p5', type: 'text', text: 'partial' }],
+        },
+      ],
+      incompleteMessageCount: 2,
+    },
+    { errorsOnly: true }
+  );
+
+  expect(entries).toEqual([
+    {
+      timestamp: new Date(2000).toISOString(),
+      eventType: 'error',
+      message: 'Tool: read — error',
+      content: 'missing file',
+    },
+    {
+      timestamp: new Date(3000).toISOString(),
+      eventType: 'error',
+      message: 'Error: provider failed',
+    },
+  ]);
+});
+
+test('returns only error entries for v1 messages when errorsOnly is set', () => {
+  const entries = v1CloudMessagesToLogEntries(
+    [
+      { ts: 1000, type: 'user', text: 'question' },
+      {
+        ts: 2000,
+        type: 'assistant',
+        say: 'tool',
+        metadata: { tool: 'read_file', path: 'README.md' },
+      },
+      { ts: 3000, type: 'assistant', say: 'api_req_started' },
+      { ts: 4000, type: 'assistant', say: 'text', text: 'answer' },
+      { ts: 5000, type: 'assistant', say: 'error', text: 'boom' },
+      {
+        ts: 6000,
+        type: 'assistant',
+        say: 'error',
+        ask: 'tool',
+        text: 'tool failed',
+        metadata: { tool: 'bash' },
+      },
+    ],
+    { errorsOnly: true }
+  );
+
+  expect(entries).toEqual([
+    { timestamp: new Date(5000).toISOString(), eventType: 'error', message: 'Error: boom' },
+    { timestamp: new Date(6000).toISOString(), eventType: 'error', message: 'Error: tool failed' },
+  ]);
+});
+
 test('sanitizes malformed v1 blob timestamps and text', () => {
   expect(
     v1BlobToLogEntries([

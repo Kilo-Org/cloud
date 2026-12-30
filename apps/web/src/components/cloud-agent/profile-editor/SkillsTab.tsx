@@ -1,7 +1,7 @@
 /** Skills tab for the profile editor. */
 'use client';
 
-import { useId, useState, type DragEvent, type FormEvent } from 'react';
+import { memo, useCallback, useId, useMemo, useState, type DragEvent, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Sparkles, Upload, FileText, X, Pencil, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -34,8 +34,14 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragDepth, setDragDepth] = useState(0);
   const [importing, setImporting] = useState(false);
-  const { createCustomSkill } = useProfileMutations({ organizationId });
+  const { createCustomSkill, deleteSkill, setSkillEnabled } = useProfileMutations({
+    organizationId,
+  });
   const isDragging = dragDepth > 0;
+  const handleEdit = useCallback((skillId: string) => {
+    setEditingId(skillId);
+    setIsAdding(false);
+  }, []);
 
   const dragHasZip = (event: DragEvent<HTMLDivElement>) =>
     Array.from(event.dataTransfer?.items ?? []).some(item => item.kind === 'file');
@@ -121,11 +127,10 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
             skill={skill}
             profileId={profileId}
             organizationId={organizationId}
+            deleteSkill={deleteSkill.mutateAsync}
+            setSkillEnabled={setSkillEnabled.mutateAsync}
             readOnly={readOnly}
-            onEdit={() => {
-              setEditingId(skill.id);
-              setIsAdding(false);
-            }}
+            onEdit={handleEdit}
           />
         )
       )}
@@ -214,32 +219,40 @@ function uniqueSkillName(base: string, taken: Set<string>): string {
   return `${base}-${Date.now()}`;
 }
 
-function SkillRow({
+const SkillRow = memo(function SkillRow({
   skill,
   profileId,
   organizationId,
+  deleteSkill,
+  setSkillEnabled,
   readOnly = false,
   onEdit,
 }: {
   skill: ProfileSkill;
   profileId: string;
   organizationId: string | undefined;
+  deleteSkill: ReturnType<typeof useProfileMutations>['deleteSkill']['mutateAsync'];
+  setSkillEnabled: ReturnType<typeof useProfileMutations>['setSkillEnabled']['mutateAsync'];
   readOnly?: boolean;
-  onEdit: () => void;
+  onEdit: (skillId: string) => void;
 }) {
-  const { deleteSkill, setSkillEnabled } = useProfileMutations({ organizationId });
   const [deleting, setDeleting] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const isSkillsSh = skill.sourceType === 'skills-sh';
   const skillsShSource = isSkillsSh ? formatSkillsShSource(skill.sourceUrl) : null;
 
-  const fileCount = Object.keys(skill.files ?? {}).length;
-  const companionBytes = Object.values(skill.files ?? {}).reduce((sum, c) => sum + c.length, 0);
-  const totalBytes = skill.rawMarkdown.length + companionBytes;
-  const sizeKb = (totalBytes / 1024).toFixed(1);
+  const { fileCount, sizeKb } = useMemo(() => {
+    const files = skill.files ?? {};
+    const fileCount = Object.keys(files).length;
+    const companionBytes = Object.values(files).reduce((sum, c) => sum + c.length, 0);
+    const totalBytes = skill.rawMarkdown.length + companionBytes;
+    return { fileCount, sizeKb: (totalBytes / 1024).toFixed(1) };
+  }, [skill.files, skill.rawMarkdown]);
 
   const handleToggleEnabled = async (enabled: boolean) => {
+    setToggling(true);
     try {
-      await setSkillEnabled.mutateAsync({
+      await setSkillEnabled({
         profileId,
         organizationId,
         skillId: skill.id,
@@ -248,6 +261,8 @@ function SkillRow({
     } catch (error) {
       console.error('Failed to update skill:', error);
       toast.error('Failed to update skill');
+    } finally {
+      setToggling(false);
     }
   };
 
@@ -295,7 +310,7 @@ function SkillRow({
               onCheckedChange={enabled => {
                 void handleToggleEnabled(enabled);
               }}
-              disabled={readOnly || deleting || setSkillEnabled.isPending}
+              disabled={readOnly || deleting || toggling}
               aria-label={`${skill.enabled ? 'Disable' : 'Enable'} skill ${skill.name}`}
             />
           </label>
@@ -306,8 +321,8 @@ function SkillRow({
                   variant="ghost"
                   size="sm"
                   className="h-7"
-                  onClick={onEdit}
-                  disabled={deleting || setSkillEnabled.isPending}
+                  onClick={() => onEdit(skill.id)}
+                  disabled={deleting || toggling}
                   aria-label={`Edit skill ${skill.name}`}
                 >
                   <Pencil className="h-3.5 w-3.5" />
@@ -317,7 +332,7 @@ function SkillRow({
                 onDelete={async () => {
                   setDeleting(true);
                   try {
-                    await deleteSkill.mutateAsync({
+                    await deleteSkill({
                       profileId,
                       organizationId,
                       skillId: skill.id,
@@ -331,7 +346,7 @@ function SkillRow({
                   }
                 }}
                 isLoading={deleting}
-                disabled={setSkillEnabled.isPending}
+                disabled={toggling}
               />
             </>
           )}
@@ -339,7 +354,7 @@ function SkillRow({
       </div>
     </div>
   );
-}
+});
 
 function formatSkillsShSource(sourceUrl: string | null): string | null {
   if (!sourceUrl) return null;

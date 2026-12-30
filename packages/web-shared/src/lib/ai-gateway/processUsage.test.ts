@@ -4810,6 +4810,30 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect((await findUserById(user.id))?.microdollars_used).toBe(500);
   });
 
+  test('nulls a project id containing a NUL byte instead of rewriting it', async () => {
+    const usageContext = makeUsageContext({
+      project_id: '\u0000Auto-routing benchmarks / user/my-pool/abc',
+    });
+
+    const { core } = await toInsertableDbUsageRecord(
+      baseUsageStats,
+      extractUsageContextInfo(usageContext)
+    );
+
+    expect(core.project_id).toBeNull();
+  });
+
+  test('keeps a plain project id without NUL bytes', async () => {
+    const usageContext = makeUsageContext({ project_id: 'my-project' });
+
+    const { core } = await toInsertableDbUsageRecord(
+      baseUsageStats,
+      extractUsageContextInfo(usageContext)
+    );
+
+    expect(core.project_id).toBe('my-project');
+  });
+
   test('strips NUL bytes from body- and upstream-sourced string fields', async () => {
     // Fields whose values cross the CTE insert as individual SQL parameters.
     // A NUL byte in any of them crashes the insert with Postgres 22021 --

@@ -209,13 +209,14 @@ const personalDeleteRoutes = {
 } as const satisfies Record<string, UtsUserRoute>;
 
 /**
- * Mobile holds a `kilo-api` Cloud Agent write grant, so the two personal delete procedures accept
+ * Mobile holds a `kilo-api` Cloud Agent write grant, so the personal delete procedures accept
  * it beside the browser grant. Each handler still requires the caller to own the target, and the
  * `org: 'forbidden'` routes keep organization-bound deletes on the `cloud-agent-next` gate.
  */
 const kiloApiPersonalDeleteRoutes = {
   deleteSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  deleteWorktree: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const personalEnvironmentBuildRead = {
@@ -245,7 +246,9 @@ function readRouteOf(
     pathname === '/trpc/getWorktreeChanges' ||
     pathname === '/trpc/getWorktreeFile' ||
     pathname === '/trpc/listPreviewServices' ||
-    pathname === '/trpc/getWorkspaceSnapshotRecovery';
+    pathname === '/trpc/getWorkspaceSnapshotRecovery' ||
+    pathname === '/trpc/listWorkspaceArtifacts' ||
+    pathname === '/trpc/getWorkspaceArtifactDownloadUrl';
   if (!isRead) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }
@@ -588,23 +591,28 @@ function resolveScopedRoute(input: {
       bind: (c, admitted) => bindSessionReaderContext(c, admitted, { kiloApiRoute: null }),
     });
 
-  const personalDelete =
-    unbatchedPost && pathname === '/trpc/deleteSession'
-      ? 'deleteSession'
-      : unbatchedPost && pathname === '/trpc/deleteHostedWorkspaceSession'
-        ? 'deleteHostedWorkspaceSession'
-        : null;
-  if (personalDelete !== null) {
+  if (
+    unbatchedPost &&
+    (procedureName === 'deleteSession' ||
+      procedureName === 'deleteHostedWorkspaceSession' ||
+      procedureName === 'deleteWorktree') &&
+    pathname === `/trpc/${procedureName}`
+  ) {
     // The token's audience picks its delete gate; neither gate widens to the other's scope.
     const kiloApiAudience = token !== null && readRoutingClaims(token)?.audienceHint === 'kilo-api';
     return routePlan({
       gate: kiloApiAudience
-        ? { name: 'kilo-api', route: personalDelete }
-        : { name: 'cloud-agent', route: personalDelete },
-      observeRoute: personalDelete,
+        ? { name: 'kilo-api', route: procedureName }
+        : { name: 'cloud-agent', route: procedureName },
+      observeRoute: procedureName,
       bind: (c, admitted) => {
-        if (personalDelete === 'deleteSession') c.set('utsSessionDeleteUserId', admitted.userId);
-        else c.set('utsHostedWorkspaceDeleteUserId', admitted.userId);
+        if (procedureName === 'deleteSession') {
+          c.set('utsSessionDeleteUserId', admitted.userId);
+        } else if (procedureName === 'deleteWorktree') {
+          c.set('utsSoleWorktreeDeleteUserId', admitted.userId);
+        } else {
+          c.set('utsHostedWorkspaceDeleteUserId', admitted.userId);
+        }
         return null;
       },
     });
@@ -737,17 +745,6 @@ function resolveScopedRoute(input: {
           }),
       });
     }
-  }
-
-  if (unbatchedPost && pathname === '/trpc/deleteWorktree') {
-    return routePlan({
-      gate: { name: 'cloud-agent', route: 'deleteWorktree' },
-      observeRoute: 'deleteWorktree',
-      bind: (c, admitted) => {
-        c.set('utsSoleWorktreeDeleteUserId', admitted.userId);
-        return null;
-      },
-    });
   }
 
   if (method !== 'GET') return { kind: 'none' };

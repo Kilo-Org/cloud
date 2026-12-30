@@ -27,6 +27,7 @@ import { useState } from 'react';
 
 type OrganizationWorkOSCardProps = {
   organizationId: string;
+  initialPlan?: string;
 };
 
 function useOrganizationSSOConfig(organizationId: string, enabled: boolean) {
@@ -210,13 +211,17 @@ function SsoDomainsEditor({ organizationId, domains }: SsoDomainsEditorProps) {
   );
 }
 
-export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCardProps) {
+export function OrganizationWorkOSCard({
+  organizationId,
+  initialPlan,
+}: OrganizationWorkOSCardProps) {
   const { data: organization, isLoading: orgLoading } = useOrganizationWithMembers(organizationId);
+  const effectivePlan = organization?.plan ?? initialPlan;
   const {
     data: ssoConfig,
     isLoading: ssoLoading,
     error,
-  } = useOrganizationSSOConfig(organizationId, organization?.plan === 'enterprise');
+  } = useOrganizationSSOConfig(organizationId, effectivePlan === 'enterprise');
   const createConfig = useCreateSSOConfig();
   const deleteConfig = useDeleteSSOConfig();
   const confirm = useConfirm();
@@ -240,7 +245,7 @@ export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCar
   };
 
   // Only show the card for enterprise-plan organizations (eligible for WorkOS)
-  if (organization?.plan !== 'enterprise') {
+  if (effectivePlan !== 'enterprise') {
     return null;
   }
 

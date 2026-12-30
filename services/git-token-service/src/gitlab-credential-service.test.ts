@@ -9,7 +9,7 @@ import {
   buildGitLabProjectAccessTokenAad,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
   GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS,
@@ -17,6 +17,11 @@ import {
   type GitLabCredentialFence,
   type GitLabCredentialStore,
 } from './gitlab-credential-service.js';
+import {
+  GITLAB_OAUTH_REFRESH_BUFFER_MS,
+  needsGitLabOAuthRefresh,
+} from './lib/gitlab-oauth-expiry.js';
+import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
 
 const now = '2026-07-13T12:00:00.000Z';
 
@@ -107,6 +112,18 @@ function encryptedProjectTokenFixture() {
     ),
   };
 }
+
+describe('needsGitLabOAuthRefresh', () => {
+  it('treats credentials as due at or before exactly five minutes before expiry', () => {
+    const nowMs = Date.parse(now);
+    expect(GITLAB_OAUTH_REFRESH_BUFFER_MS).toBe(5 * 60 * 1000);
+    expect(needsGitLabOAuthRefresh(null, nowMs)).toBe(true);
+    expect(needsGitLabOAuthRefresh('', nowMs)).toBe(true);
+    expect(needsGitLabOAuthRefresh('2026-07-13T12:05:00.000Z', nowMs)).toBe(true);
+    expect(needsGitLabOAuthRefresh('2026-07-13T12:05:00.001Z', nowMs)).toBe(false);
+    expect(needsGitLabOAuthRefresh('not-a-date', nowMs)).toBe(false);
+  });
+});
 
 describe('GitLabCredentialService', () => {
   it('resolves a matching encrypted integration PAT', async () => {
@@ -217,6 +234,63 @@ describe('GitLabCredentialService', () => {
       source: { type: 'integration' },
     });
   });
+
+  it.each([
+    ['exactly at the refresh buffer', '2026-07-13T12:05:00.000Z', 'temporarily_unavailable'],
+    ['just after the refresh buffer', '2026-07-13T12:05:00.001Z', 'available'],
+  ])(
+    'gates OAuth refresh when expiry is %s',
+    async (_label, accessTokenExpiresAt, expectedStatus) => {
+      const fixture = encryptedOAuthFixture();
+      const store: GitLabCredentialStore = {
+        findCredential: async () => ({
+          parent: {
+            integrationId: 'integration-1',
+            platform: 'gitlab',
+            integrationType: 'oauth',
+            integrationStatus: 'active',
+            ownedByUserId: 'user-1',
+            ownedByOrganizationId: null,
+            providerBaseUrl: 'https://gitlab.example.com',
+          },
+          credential: {
+            id: 'oauth-credential-1',
+            platform_integration_id: 'integration-1',
+            authorized_by_user_id: 'user-1',
+            provider_subject_id: '123',
+            provider_subject_login: 'octocat',
+            provider_base_url: 'https://gitlab.example.com',
+            access_token_encrypted: fixture.tokenEncrypted,
+            access_token_expires_at: accessTokenExpiresAt,
+            refresh_token_encrypted: 'encrypted-refresh-token',
+            refresh_token_expires_at: null,
+            oauth_client_secret_encrypted: null,
+            credential_version: 1,
+            revoked_at: null,
+            revocation_reason: null,
+            last_used_at: null,
+            created_at: now,
+            updated_at: now,
+          },
+        }),
+        hasProjectCredentialCandidates: async () => false,
+        verifyFence: async () => true,
+        markUsed: async () => true,
+      };
+
+      const result = await new GitLabCredentialService(store, fixture.crypto, undefined, () =>
+        Date.parse(now)
+      ).getCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: 'integration-1' }
+      );
+
+      expect(result.status).toBe(expectedStatus);
+      if (expectedStatus === 'available') {
+        expect(result).toMatchObject({ token: 'oauth-access-secret' });
+      }
+    }
+  );
 
   it('refreshes an expired OAuth credential through the locked refresher', async () => {
     const fixture = encryptedOAuthFixture();
@@ -443,6 +517,221 @@ describe('GitLabCredentialService', () => {
         { credential: 'project-exact', integrationId: 'integration-1', projectId: '42' }
       )
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+  });
+});
+
+describe('GitLabCredentialService authorized integration forwarding', () => {
+  const authorizedIntegration: AuthorizedGitLabIntegration = {
+    integrationId: 'integration-1',
+    integrationType: 'oauth',
+    accountId: '42',
+    accountLogin: 'octocat',
+    metadata: {
+      gitlab_instance_url: 'https://gitlab.example.com',
+      uts_forge_grant: { grant_id: 'grant-1' },
+    } as AuthorizedGitLabIntegration['metadata'],
+  };
+
+  function serviceWithStore() {
+    const store: GitLabCredentialStore = {
+      findCredential: vi.fn().mockResolvedValue(null),
+      hasProjectCredentialCandidates: vi.fn().mockResolvedValue(false),
+      verifyFence: vi.fn().mockResolvedValue(false),
+      markUsed: vi.fn().mockResolvedValue(false),
+    };
+    return { store, service: new GitLabCredentialService(store, { decrypt: vi.fn() } as never) };
+  }
+
+  it('forwards the optional authorized integration to the store and omits it when absent', async () => {
+    const { store, service } = serviceWithStore();
+
+    await service.getCredential(
+      { userId: 'user-1' },
+      { credential: 'integration', integrationId: 'integration-1' },
+      undefined,
+      { authorizedIntegration }
+    );
+    expect(store.findCredential).toHaveBeenCalledWith({
+      actor: { userId: 'user-1' },
+      selector: { credential: 'integration', integrationId: 'integration-1' },
+      workflowGrantId: undefined,
+      authorizedIntegration,
+    });
+
+    await service.getCredential(
+      { userId: 'user-1' },
+      { credential: 'integration', integrationId: 'integration-1' }
+    );
+    expect(store.findCredential).toHaveBeenLastCalledWith({
+      actor: { userId: 'user-1' },
+      selector: { credential: 'integration', integrationId: 'integration-1' },
+      workflowGrantId: undefined,
+    });
+  });
+
+  it('forwards the optional authorized integration to candidate checks and omits it when absent', async () => {
+    const { store, service } = serviceWithStore();
+
+    await service.hasProjectCredentialCandidates(
+      { userId: 'user-1' },
+      'integration-1',
+      authorizedIntegration
+    );
+    expect(store.hasProjectCredentialCandidates).toHaveBeenCalledWith({
+      actor: { userId: 'user-1' },
+      integrationId: 'integration-1',
+      authorizedIntegration,
+    });
+
+    await service.hasProjectCredentialCandidates({ userId: 'user-1' }, 'integration-1');
+    expect(store.hasProjectCredentialCandidates).toHaveBeenLastCalledWith({
+      actor: { userId: 'user-1' },
+      integrationId: 'integration-1',
+    });
+  });
+
+  it('resolves a combined authorized integration credential through the shared validation path', async () => {
+    const fixture = encryptedPatFixture();
+    const findCredential = vi.fn().mockResolvedValue(null);
+    const findAuthorizedIntegrationCredential = vi.fn().mockResolvedValue({
+      status: 'found',
+      parent: {
+        integrationId: 'integration-1',
+        platform: 'gitlab',
+        integrationType: 'pat',
+        integrationStatus: 'active',
+        ownedByUserId: 'user-1',
+        ownedByOrganizationId: null,
+        providerBaseUrl: 'https://gitlab.example.com',
+      },
+      credential: {
+        id: 'credential-1',
+        platform_integration_id: 'integration-1',
+        token_encrypted: fixture.tokenEncrypted,
+        expires_at: null,
+        provider_credential_type: 'personal_access_token',
+        provider_resource_id: null,
+        provider_base_url: 'https://gitlab.example.com',
+        authorized_by_user_id: 'user-1',
+        provider_metadata: {},
+        provider_scopes: null,
+        provider_verified_at: null,
+        credential_version: 1,
+        last_validated_at: null,
+        last_used_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+    });
+    const markUsed = vi.fn().mockResolvedValue(true);
+    const store: GitLabCredentialStore = {
+      findCredential,
+      findAuthorizedIntegrationCredential,
+      hasProjectCredentialCandidates: vi.fn().mockResolvedValue(false),
+      verifyFence: vi.fn().mockResolvedValue(true),
+      markUsed,
+    };
+    const service = new GitLabCredentialService(store, fixture.crypto);
+
+    await expect(service.getAuthorizedIntegrationCredential({ userId: 'user-1' })).resolves.toEqual(
+      {
+        status: 'available',
+        token: 'glpat-secret',
+        instanceUrl: 'https://gitlab.example.com',
+        integrationId: 'integration-1',
+        glabIsOAuth2: false,
+        credentialId: 'credential-1',
+        credentialVersion: 1,
+        source: { type: 'integration' },
+      }
+    );
+    expect(findAuthorizedIntegrationCredential).toHaveBeenCalledWith({
+      actor: { userId: 'user-1' },
+    });
+    expect(findCredential).not.toHaveBeenCalled();
+    expect(markUsed).toHaveBeenCalledTimes(1);
+    expect(markUsed.mock.calls[0]?.[0]).toMatchObject({
+      credentialTable: 'access-token',
+      integrationId: 'integration-1',
+      credentialId: 'credential-1',
+      credentialVersion: 1,
+    });
+  });
+
+  it('forwards combined lookup failures without reading a credential', async () => {
+    for (const status of [
+      'database_not_configured',
+      'no_integration_found',
+      'invalid_org_id',
+    ] as const) {
+      const findCredential = vi.fn();
+      const store: GitLabCredentialStore = {
+        findCredential,
+        findAuthorizedIntegrationCredential: vi.fn().mockResolvedValue({ status }),
+        hasProjectCredentialCandidates: vi.fn(),
+        verifyFence: vi.fn(),
+        markUsed: vi.fn(),
+      };
+      const service = new GitLabCredentialService(store, { decrypt: vi.fn() } as never);
+
+      await expect(
+        service.getAuthorizedIntegrationCredential({ userId: 'user-1' })
+      ).resolves.toEqual({ status });
+      expect(findCredential).not.toHaveBeenCalled();
+    }
+  });
+
+  it('batches candidate lookups through the store and falls back for stores without batching', async () => {
+    const findProjectCredentialCandidateIntegrationIds = vi.fn().mockResolvedValue(['i1']);
+    const store: GitLabCredentialStore = {
+      findCredential: vi.fn(),
+      hasProjectCredentialCandidates: vi.fn(),
+      findProjectCredentialCandidateIntegrationIds,
+      verifyFence: vi.fn(),
+      markUsed: vi.fn(),
+    };
+    const service = new GitLabCredentialService(store, { decrypt: vi.fn() } as never);
+
+    await expect(
+      service.findProjectCredentialCandidateIntegrationIds(
+        { userId: 'user-1' },
+        ['i1', 'i1', 'i2'],
+        [authorizedIntegration]
+      )
+    ).resolves.toEqual(['i1']);
+    expect(findProjectCredentialCandidateIntegrationIds).toHaveBeenCalledWith({
+      actor: { userId: 'user-1' },
+      integrationIds: ['i1', 'i2'],
+      authorizedIntegrations: [authorizedIntegration],
+    });
+
+    const hasProjectCredentialCandidates = vi.fn(
+      async (input: { integrationId: string }) => input.integrationId === 'i2'
+    );
+    const fallbackService = new GitLabCredentialService(
+      {
+        findCredential: vi.fn(),
+        hasProjectCredentialCandidates,
+        verifyFence: vi.fn(),
+        markUsed: vi.fn(),
+      },
+      { decrypt: vi.fn() } as never
+    );
+    await expect(
+      fallbackService.findProjectCredentialCandidateIntegrationIds(
+        { userId: 'user-1' },
+        ['i1', 'i2'],
+        [
+          { ...authorizedIntegration, integrationId: 'i1' },
+          { ...authorizedIntegration, integrationId: 'i2' },
+        ]
+      )
+    ).resolves.toEqual(['i2']);
+    expect(hasProjectCredentialCandidates).toHaveBeenNthCalledWith(1, {
+      actor: { userId: 'user-1' },
+      integrationId: 'i1',
+      authorizedIntegration: { ...authorizedIntegration, integrationId: 'i1' },
+    });
   });
 });
 

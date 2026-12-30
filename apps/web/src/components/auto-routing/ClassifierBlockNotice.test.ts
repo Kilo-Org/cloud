@@ -52,6 +52,7 @@ describe('ClassifierBlockAlert', () => {
       'No classifier is available in your inference region',
     ],
     [{ reason: 'openrouter_disabled' } as const, 'needs OpenRouter'],
+    [{ reason: 'classifier_unavailable', model: 'vendor/classifier' } as const, 'is unavailable'],
     [{ reason: 'model_access', model: 'vendor/classifier' } as const, 'vendor/classifier'],
   ])('explains %j', (block, text) => {
     const html = renderToStaticMarkup(createElement(Notice.ClassifierBlockAlert, { block }));

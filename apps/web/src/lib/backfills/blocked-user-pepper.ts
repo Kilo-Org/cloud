@@ -37,6 +37,9 @@ export async function backfillBlockedUserPepperBatch(
     {
       // Per-row rotation so each user gets a distinct pepper.
       api_token_pepper: sql`gen_random_uuid()::text`,
+      // Preserve updated_at while blocked_at is still unknown so a concurrent
+      // blocked-at backfill can still estimate it from the original timestamp.
+      updated_at: sql`CASE WHEN ${kilocode_users.blocked_at} IS NULL THEN ${kilocode_users.updated_at} ELSE now() END`,
     },
     onUpdated,
     deadlineAt

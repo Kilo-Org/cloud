@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -195,6 +196,8 @@ export function WorktreeChangesButton({
   );
 }
 
+const NO_WORKTREE_CHANGES_FILES: readonly WorktreeChangesFile[] = [];
+
 export function WorktreeChangesView({
   userId,
   cloudAgentSessionId,
@@ -227,10 +230,17 @@ export function WorktreeChangesView({
     worktreeId,
     enabled: open,
   });
-  const files = saved.data?.snapshot?.files ?? [];
+  const snapshotFiles = saved.data?.snapshot?.files;
+  const files = useMemo(() => snapshotFiles ?? NO_WORKTREE_CHANGES_FILES, [snapshotFiles]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const selected = resolveWorktreeChangesSelection(selectedPath, files);
-  const selectedFile = files.find(file => getWorktreeChangesFileKey(file) === selected);
+  const selected = useMemo(
+    () => resolveWorktreeChangesSelection(selectedPath, files),
+    [selectedPath, files]
+  );
+  const selectedFile = useMemo(
+    () => files.find(file => getWorktreeChangesFileKey(file) === selected),
+    [files, selected]
+  );
   if (selected !== selectedPath) setSelectedPath(selected);
   const activeFileKey = selectedFile ? getWorktreeChangesFileKey(selectedFile) : null;
   const [modeState, setModeState] = useState<{
@@ -246,19 +256,23 @@ export function WorktreeChangesView({
     [activeFileKey]
   );
   const [mobilePane, setMobilePane] = useState<'list' | 'diff'>('list');
+  const setViewModeRef = useRef(setViewMode);
+  setViewModeRef.current = setViewMode;
   const handleViewModeChange = useCallback(
-    (value: WorktreeChangesViewMode) => setViewMode(value),
-    [setViewMode]
+    (value: WorktreeChangesViewMode) => setViewModeRef.current(value),
+    []
   );
   const handleSelectFile = useCallback((path: string) => {
     setSelectedPath(path);
     setMobilePane('diff');
   }, []);
+  const sidebarRef = useRef<HTMLDivElement>(null);
   const { width: listWidth, startDrag } = useResizableSidebar(
     448,
     200,
     640,
-    'cloud-agent:worktree-changes-list-width'
+    'cloud-agent:worktree-changes-list-width',
+    { ref: sidebarRef, property: '--worktree-list-width' }
   );
 
   useEffect(() => {
@@ -279,6 +293,7 @@ export function WorktreeChangesView({
       className="bg-background text-foreground flex min-h-0 min-w-0 flex-1"
     >
       <div
+        ref={sidebarRef}
         className={`${showDiff ? 'hidden' : 'flex'} w-full min-h-0 flex-col sm:flex sm:w-(--worktree-list-width) sm:shrink-0`}
         style={{ '--worktree-list-width': `${listWidth}px` } as CSSProperties}
       >
@@ -319,7 +334,7 @@ export function WorktreeChangesView({
         </div>
         <div className="min-h-0 flex-1">
           {selectedFile ? (
-            <WorktreeFilePane
+            <MemoizedWorktreeFilePane
               userId={userId}
               cloudAgentSessionId={cloudAgentSessionId}
               organizationId={organizationId}
@@ -397,7 +412,7 @@ function ChangedFile({
   );
 }
 
-function ChangedFileGroups({
+const ChangedFileGroups = memo(function ChangedFileGroups({
   groups,
   onSelectFile,
   activePath,
@@ -434,9 +449,9 @@ function ChangedFileGroups({
       ))}
     </ul>
   );
-}
+});
 
-function ChangedFileTree({
+const ChangedFileTree = memo(function ChangedFileTree({
   nodes,
   onSelectFile,
   activePath,
@@ -488,9 +503,11 @@ function ChangedFileTree({
       </Collapsible>
     )
   );
-}
+});
 
-function WorktreeChanges({
+const MemoizedWorktreeFilePane = memo(WorktreeFilePane);
+
+const WorktreeChanges = memo(function WorktreeChanges({
   userId,
   cloudAgentSessionId,
   organizationId,
@@ -766,4 +783,4 @@ function WorktreeChanges({
       )}
     </Tabs>
   );
-}
+});

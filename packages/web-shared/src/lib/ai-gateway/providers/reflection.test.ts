@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';

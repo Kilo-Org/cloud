@@ -3,6 +3,11 @@ name: BYOC proxy release
 on:
   workflow_call:
     inputs:
+      admission:
+        description: 'Unmodified production selector admission for this release attempt'
+        type: string
+        required: false
+        default: ''
       source_sha:
         required: true
         type: string
@@ -28,19 +33,25 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     outputs:
       digest: ${{ steps.bundle.outputs.digest }}
       sha512: ${{ steps.bundle.outputs.sha512 }}
       protocol: ${{ steps.bundle.outputs.protocol }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Classify deploy gate mode
         id: deploy_gate_mode
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
           case "$CI_DEPLOY_GATE" in
             ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
@@ -57,11 +68,19 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha }}
@@ -90,10 +109,11 @@ jobs:
           echo "sha512=$(sha512sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           protocol=$(pnpm --filter @kilocode/sandbox-egress exec bun -e "import {AWS_STACK_PROXY_PROTOCOL_VERSION} from '@kilocode/worker-utils/aws-stack-proxy';console.log(AWS_STACK_PROXY_PROTOCOL_VERSION)")
           echo "protocol=$protocol" >> "$GITHUB_OUTPUT"
+          mv "$file" "$RUNNER_TEMP/stack-proxy-$GITHUB_RUN_ATTEMPT.mjs"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: stack-proxy.mjs
-          path: services/sandbox-egress/dist/stack-proxy.mjs
+          name: stack-proxy-${{ github.run_attempt }}.mjs
+          path: ${{ runner.temp }}/stack-proxy-${{ github.run_attempt }}.mjs
           archive: false
           retention-days: 2
           if-no-files-found: error
@@ -115,7 +135,7 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 50
     steps:
       - name: Classify deploy gate mode
@@ -123,7 +143,12 @@ jobs:
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
           case "$CI_DEPLOY_GATE" in
             ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
@@ -140,11 +165,19 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && needs.build.result == 'success' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha }}
@@ -166,7 +199,7 @@ jobs:
       - if: needs.build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: stack-proxy.mjs
+          name: stack-proxy-${{ needs.build.outputs.attempt }}.mjs
           path: ${{ runner.temp }}/bundle
           skip-decompress: true
       - name: Checkout trusted deploy gate reader
@@ -180,11 +213,19 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && needs.build.result == 'success' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha }}
@@ -192,7 +233,7 @@ jobs:
       - name: Verify and apply or restore
         env:
           MODE: ${{ needs.build.result == 'success' && 'promote' || 'recover' }}
-          BUNDLE: ${{ runner.temp }}/bundle/stack-proxy.mjs
+          BUNDLE: ${{ runner.temp }}/bundle/stack-proxy-${{ needs.build.outputs.attempt }}.mjs
           DIGEST: ${{ needs.build.outputs.digest }}
           SHA512: ${{ needs.build.outputs.sha512 }}
           PROTOCOL: ${{ needs.build.outputs.protocol }}

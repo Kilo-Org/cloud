@@ -6,6 +6,10 @@ import { View } from 'react-native';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 import { BitbucketConnectForm } from '@/components/code-reviewer/bitbucket-connect-form';
+import {
+  BitbucketOAuthManagement,
+  isBitbucketOAuthAttentionStatus,
+} from '@/components/code-reviewer/bitbucket-oauth-management';
 import { StateAction } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
@@ -112,10 +116,23 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   const canManage = canManageOrganizationBilling(role);
 
   const integrationId = readiness.data?.integrationId ?? null;
-  const repair = readiness.data === undefined ? null : bitbucketRepair(readiness.data, status.data);
+  // A connected workspace access token outranks a possibly stale OAuth status,
+  // matching `classifyBitbucketConnection`, so that status must not steer the
+  // repair either: it could otherwise hide the token form behind the OAuth
+  // management note.
+  const tokenConnected = readiness.data?.connected === true;
+  const repair =
+    readiness.data === undefined
+      ? null
+      : bitbucketRepair(readiness.data, tokenConnected ? null : status.data);
+  // An OAuth authorization that still needs a workspace chosen or a reconnect
+  // has a native management surface; a connected or unspecified OAuth answer
+  // keeps the read-only note that names where it is managed.
+  const oauthAttentionStatus =
+    !tokenConnected && isBitbucketOAuthAttentionStatus(status.data) ? status.data : null;
   // A workspace connected through Bitbucket OAuth has no token integration to
   // name, so the sheet is about the connection itself rather than about a form.
-  const managesExisting = repair?.kind === 'manage-connection';
+  const managesExisting = repair?.kind === 'manage-connection' || oauthAttentionStatus !== null;
   // Until the two reads settle the sheet cannot know which repair it will
   // offer, and a failed read leaves the answer unknown, not "not connected":
   // the title names the platform in both cases instead of promising a form the
@@ -146,7 +163,11 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   // a read that answers while a token is typed can replace the form with an
   // error, and a Back there must still find a prompt to answer.
   const renderBody = (): ReactNode => {
-    if (isResolving || readiness.isPending || status.isPending) {
+    // An OAuth attention answer outranks the token-readiness read's loading
+    // and error states: workspace selection and disconnect stay reachable
+    // while that unrelated read is pending or fails.
+    const oauthAttentionRendering = oauthAttentionStatus !== null;
+    if (isResolving || ((readiness.isPending || status.isPending) && !oauthAttentionRendering)) {
       return (
         <SheetScrollView
           className="flex-1 bg-background"
@@ -193,7 +214,7 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
       );
     }
 
-    if (readiness.isError && readiness.data == null) {
+    if (readiness.isError && readiness.data == null && !oauthAttentionRendering) {
       return isPermissionDeniedError(readiness.error) ? (
         <PermissionDenied
           description={denialParagraphs([
@@ -277,10 +298,23 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
       );
     }
 
+    // An OAuth authorization that still needs a workspace chosen or a reconnect
+    // renders its native management surface inline instead of nesting a sheet
+    // inside this one; the leave guard's confirmation still sits beside it.
+    if (oauthAttentionStatus !== null) {
+      return (
+        <SheetScrollView
+          className="flex-1 bg-background"
+          contentContainerClassName={SCREEN_BODY_CLASS}
+        >
+          <BitbucketOAuthManagement scope={scope} status={oauthAttentionStatus} />
+        </SheetScrollView>
+      );
+    }
+
     // The connect mutation refuses a second Bitbucket integration for the same
-    // organization, and a Bitbucket OAuth connection can only be changed on the
-    // web page that runs its callback — which the app may not link to, so the
-    // sheet states where the connection is managed and offers no action.
+    // organization, and a Bitbucket OAuth connection whose state is otherwise
+    // unspecified keeps the read-only note naming where it is managed.
     if (managesExisting) {
       return (
         <View className="px-4 pt-3">

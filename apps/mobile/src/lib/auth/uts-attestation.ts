@@ -10,8 +10,11 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { z } from 'zod';
 
+import { isPlayIntegrityUnavailableError } from '@/lib/telemetry/play-integrity-events';
+
 import { requestPlayIntegrityToken } from './admission';
 import { mobileUtsConfig } from './uts-config';
+import { MobileUtsError } from './uts-error';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { writeStoredValue } from './secure-store-value';
 
@@ -41,16 +44,23 @@ async function buildUtsAttestation(
     encoding: CryptoEncoding.HEX,
   });
   if (Platform.OS === 'android') {
-    return {
-      kind: 'other',
-      attestation: {
-        type: 'play_integrity',
-        proof: await requestPlayIntegrityToken(challenge),
-      },
-    };
+    try {
+      return {
+        kind: 'other',
+        attestation: {
+          type: 'play_integrity',
+          proof: await requestPlayIntegrityToken(challenge),
+        },
+      };
+    } catch (error) {
+      if (isPlayIntegrityUnavailableError(error)) {
+        throw new MobileUtsError('attestation_unavailable');
+      }
+      throw error;
+    }
   }
   if (Platform.OS !== 'ios' || !AppIntegrity.isSupported) {
-    throw new Error('Mobile attestation is unavailable');
+    throw new MobileUtsError('attestation_unavailable');
   }
   const storageKey = `mobile.uts.app-attest.v1.${config.environment}`;
   const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };

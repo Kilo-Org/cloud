@@ -12,6 +12,7 @@ type AuditLogsPaginationProps = {
   onPrevious: () => void;
   currentPage: number;
   totalEvents?: number;
+  pageSize?: number;
 };
 
 export function AuditLogsPagination({
@@ -22,15 +23,18 @@ export function AuditLogsPagination({
   onPrevious,
   currentPage,
   totalEvents,
+  pageSize,
 }: AuditLogsPaginationProps) {
-  const startIndex = (currentPage - 1) * 100 + 1;
-  const endIndex = Math.min(currentPage * 100, totalEvents || currentPage * 100);
+  const startIndex = pageSize ? (currentPage - 1) * pageSize + 1 : 0;
+  const endIndex = pageSize
+    ? Math.min(currentPage * pageSize, totalEvents || currentPage * pageSize)
+    : 0;
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       {/* Page info */}
       <div className="text-muted-foreground text-sm">
-        {totalEvents ? (
+        {totalEvents && pageSize ? (
           <>
             Showing {startIndex}-{endIndex} of {totalEvents.toLocaleString()} events
           </>

@@ -1,9 +1,7 @@
-import { createContext, type ReactNode, useContext } from 'react';
-import { Pressable, View } from 'react-native';
+import { type ReactNode, useCallback, useState } from 'react';
+import { type LayoutChangeEvent, Pressable, View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
-import { Text } from '@/components/ui/text';
-import { DENSE_ROW_FRAME_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 
 type AdaptiveHomeCardFrameProps = {
@@ -12,44 +10,13 @@ type AdaptiveHomeCardFrameProps = {
   showBriefing: boolean;
 };
 
-/**
- * Whether the card layer around a node is only reserving the frame's height.
- * The frame draws the live card and the briefing in the same pixels, so the
- * layer that is not drawn holds no controls: their press targets would share
- * every pixel of the frame, and a tap there would be ambiguous as soon as the
- * hidden layer stops being fully transparent (finding home-card-layer-overlap).
- */
-const ReservedCardLayerContext = createContext(false);
-
-/** True inside the frame layer that only reserves height for its card. */
-export function useReservedHomeCardLayer(): boolean {
-  return useContext(ReservedCardLayerContext);
-}
-
 type CardControlProps = Omit<React.ComponentProps<typeof Pressable>, 'className' | 'children'> & {
   className?: string;
   children?: ReactNode;
 };
 
-/** A press-state variant: the one class family that turns a view into a press target. */
-const PRESS_FEEDBACK_VARIANT = /\bactive:\S+/g;
-
-/**
- * The press target every control of these two cards renders, with the layer
- * that only reserves height rendering a plain view instead. Two things make
- * that view inert: a mounted `Pressable` is a touch area even with its
- * `onPress` gone, because Pressability still hands the host view a click
- * handler; and NativeWind turns any element whose `className` carries a press
- * variant into a `Pressable` of its own. The reserved view therefore drops
- * every press variant a caller passes and keeps only the layout classes, so
- * the press feedback lives in the drawn layer alone.
- */
+/** The press target every control of these two cards renders. */
 export function CardControl({ className, children, ...pressProps }: CardControlProps) {
-  const reserved = useReservedHomeCardLayer();
-  if (reserved) {
-    const layout = className?.replaceAll(PRESS_FEEDBACK_VARIANT, '').replaceAll(/\s+/g, ' ').trim();
-    return <View className={layout}>{children}</View>;
-  }
   return (
     <Pressable className={cn('active:opacity-70', className)} {...pressProps}>
       {children}
@@ -57,64 +24,70 @@ export function CardControl({ className, children, ...pressProps }: CardControlP
   );
 }
 
-/**
- * One of the frame's stacked cards. The reserved layer is painted at zero
- * opacity behind the drawn one and holds no touch targets; only its height
- * counts, so the frame keeps the larger card's frame when the other shows. The
- * drawn state, the transparency and the inert flag are one value here, so the
- * two cards can never be tappable and invisible at the same time.
- */
-function CardLayer({
-  reserved,
-  className,
-  children,
-}: Readonly<{ reserved: boolean; className: string; children: ReactNode }>) {
-  return (
-    <ReservedCardLayerContext.Provider value={reserved}>
-      <View
-        className={cn(className, reserved && 'opacity-0')}
-        pointerEvents={reserved ? 'none' : 'auto'}
-        accessibilityElementsHidden={reserved}
-        importantForAccessibility={reserved ? 'no-hide-descendants' : 'auto'}
-      >
-        {children}
-      </View>
-    </ReservedCardLayerContext.Provider>
-  );
-}
+type FrameLayout = {
+  key: 'live' | 'briefing';
+  width: number | undefined;
+  height: number;
+};
 
 export function AdaptiveHomeCardFrame({
   live,
   briefing,
   showBriefing,
 }: Readonly<AdaptiveHomeCardFrameProps>) {
+  const activeKey = showBriefing ? 'briefing' : 'live';
+  // Keep the tallest card height seen across a switch between the two cards so
+  // the frame does not collapse while the shorter card is drawn. A later
+  // layout of the same card, a width change, or the live card standing alone
+  // recomputes the height, so content, organization, or font-scale changes can
+  // shrink the frame again instead of leaving permanent blank space.
+  const [layout, setLayout] = useState<FrameLayout | undefined>(undefined);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (!Number.isFinite(height) || height <= 0) {
+        return;
+      }
+      const measuredWidth = Number.isFinite(width) && width > 0 ? width : undefined;
+      setLayout(current => {
+        const widthChanged =
+          current?.width !== undefined &&
+          measuredWidth !== undefined &&
+          current.width !== measuredWidth;
+        const sameCard = current?.key === activeKey;
+        const standaloneLive =
+          activeKey === 'live' && (briefing === undefined || briefing === null);
+        const allowShrink = current === undefined || widthChanged || standaloneLive || sameCard;
+        const nextHeight = allowShrink ? height : Math.max(current.height, height);
+        if (
+          current?.key === activeKey &&
+          current.width === measuredWidth &&
+          current.height === nextHeight
+        ) {
+          return current;
+        }
+        return { key: activeKey, width: measuredWidth, height: nextHeight };
+      });
+    },
+    [activeKey, briefing]
+  );
+
   return (
-    // One padless card surface that holds two full-height layers: the layers
-    // own their rows' padding, so the surface carries none of its own.
-    <Card padding="none" className="flex-row items-stretch" testID="home-card-frame">
-      <CardLayer reserved={showBriefing} className="w-full shrink-0">
-        {live}
-      </CardLayer>
-      {/* Overlapping in-flow siblings let native layout reserve the larger intrinsic height. */}
-      <CardLayer reserved={!showBriefing} className="-ms-[100%] w-full shrink-0">
-        {briefing}
-      </CardLayer>
-      <View
-        className="-ms-[100%] w-full shrink-0 opacity-0"
-        pointerEvents="none"
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-      >
-        <View className="px-4 py-3">
-          {[0, 1, 2, 3].map(row => (
-            <View key={row} className={`${DENSE_ROW_FRAME_CLASS} justify-center`}>
-              <Text className="text-sm">{'\u200B'}</Text>
-            </View>
-          ))}
-        </View>
-        <View className="h-px bg-hair-soft" />
-        <View className="min-h-20 justify-center px-4 py-3">
-          <Text className="text-sm">{'\u200B\n\u200B'}</Text>
+    // One padless card surface that holds the active card: the card owns its
+    // rows' padding, so the surface carries none of its own. The measured
+    // minimum height keeps the surface from shrinking when the shorter card is
+    // drawn, and the active layer stretches to fill it.
+    <Card
+      padding="none"
+      className="flex-row items-stretch"
+      style={layout === undefined ? undefined : { minHeight: layout.height }}
+      testID="home-card-frame"
+    >
+      <View key={activeKey} className="w-full shrink-0 self-stretch" testID="home-card-layer">
+        {/* The measurement wrapper is not stretched to the reserved minimum,
+            so it reports the card's natural height and can shrink it again. */}
+        <View className="w-full" onLayout={handleLayout}>
+          {showBriefing ? briefing : live}
         </View>
       </View>
     </Card>

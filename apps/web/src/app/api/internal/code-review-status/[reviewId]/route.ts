@@ -1020,7 +1020,9 @@ function getGitLabStatusDescription(
     return getCodeReviewActionRequiredCopy(actionRequiredReason).gitlabDescription;
   }
   if (reviewStatus === 'failed') {
-    const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason);
+    const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason, {
+      platform: PLATFORM.GITLAB,
+    });
     if (terminalReasonCopy) return terminalReasonCopy.checkSummary;
   }
   // Fixed sentence, never the callback text: a commit status renders on the merge
@@ -1467,7 +1469,7 @@ export async function POST(
     );
     if (authorization.kind === 'refused') return authorization.response;
     const proofAttempt = authorization.proofAttempt;
-    const stsPreloaded = authorization.stsPreloaded;
+    const preloaded = authorization.preloaded;
 
     const rawBody: unknown = await req.json();
     const parsedPayload = StatusUpdatePayloadSchema.safeParse(rawBody);
@@ -1504,14 +1506,14 @@ export async function POST(
       ...(terminalReason ? { terminalReason } : {}),
     });
 
-    // Get current review to check if update is needed. The latest attempt read
-    // depends only on the review id, so run both reads in one round trip.
+    // The STS callback authorizer already read the review and latest attempt in
+    // one query alongside the proof attempt. The legacy header path still reads
+    // both here before the review check.
     let review: CloudAgentCodeReview | null;
     let initialLatestAttempt: CloudAgentCodeReviewAttempt | null;
-    if (stsPreloaded) {
-      const preloaded = await stsPreloaded;
-      if (!preloaded.ok) throw preloaded.error;
-      [review, initialLatestAttempt] = preloaded.value;
+    if (preloaded) {
+      review = preloaded.review;
+      initialLatestAttempt = preloaded.latestAttempt;
     } else {
       [review, initialLatestAttempt] = await Promise.all([
         getCodeReviewById(reviewId),
@@ -3305,7 +3307,8 @@ export async function POST(
           terminalReason !== 'review_summary_not_published' &&
           !getActionRequiredTerminalReason(terminalReason, errorMessage) &&
           !isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
-        ? (getCodeReviewTerminalReasonCopy(terminalReason)?.summaryBody ?? null)
+        ? (getCodeReviewTerminalReasonCopy(terminalReason, { platform: reviewPlatform })
+            ?.summaryBody ?? null)
         : null;
 
     if (integration && failureSummaryNotice) {

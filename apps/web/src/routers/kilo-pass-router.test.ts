@@ -80,7 +80,7 @@ import type {
   CreatePersonalKiloPassCheckoutSession,
   kiloPassRouter as KiloPassRouterType,
 } from '@/routers/kilo-pass-router';
-import type * as TestUtils from '@/routers/test-utils';
+import type { RouterCaller, UtsBearerCallerForRouterOptions } from '@/routers/router-test-caller';
 import type * as PaidHosting from '@kilocode/db/kiloclaw-paid-hosting';
 import type {
   ServiceFeeAssessmentRecord,
@@ -344,8 +344,12 @@ type KiloPassCaller = {
 
 type Caller = { kiloPass: KiloPassCaller };
 
+type KiloPassRouterCaller = { kiloPass: RouterCaller<typeof KiloPassRouterType> };
 let createCallerForUser: (userId: string) => Promise<Caller>;
-let createUtsBearerCallerForUser: typeof TestUtils.createUtsBearerCallerForUser;
+let createUtsBearerCallerForUser: (
+  userId: string,
+  opts?: UtsBearerCallerForRouterOptions
+) => Promise<KiloPassRouterCaller>;
 let createPersonalKiloPassCheckoutSession: CreatePersonalKiloPassCheckoutSession;
 let kiloPassRouter: typeof KiloPassRouterType;
 
@@ -769,9 +773,16 @@ describe('kiloPassRouter', () => {
   beforeAll(async () => {
     // Delay importing the tRPC caller factory until after mocks are registered,
     // otherwise router imports will capture the real Stripe client.
-    ({ createCallerForUser, createUtsBearerCallerForUser } = await import('@/routers/test-utils'));
-    ({ createPersonalKiloPassCheckoutSession, kiloPassRouter } =
-      await import('@/routers/kilo-pass-router'));
+    const [callers, trpc, kiloPass] = await Promise.all([
+      import('@/routers/router-test-caller'),
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/kilo-pass-router'),
+    ]);
+    ({ createPersonalKiloPassCheckoutSession, kiloPassRouter } = kiloPass);
+    const testRouter = trpc.createTRPCRouter({ kiloPass: kiloPassRouter });
+    createCallerForUser = (userId: string) => callers.createCallerForRouter(testRouter, userId);
+    createUtsBearerCallerForUser = (userId, opts) =>
+      callers.createUtsBearerCallerForRouter(testRouter, userId, opts);
   });
 
   beforeEach(() => {

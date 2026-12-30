@@ -20,13 +20,13 @@ import {
   BitbucketWorkspaceSlugSchema,
   hasBitbucketAccessTokenFamilyPrefix,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
+  normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, lte, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import {
   decryptGitTokenKmsEnvelope,
   gitTokenKmsDekCacheScope,
@@ -119,11 +119,12 @@ type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> &
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;
   now?: () => Date;
+  db?: WorkerDb;
 };
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type AuthorizationDb = WorkerDb | WorkerTransaction;
 
-function normalizeOrganizationId(value: string): string | null {
+export function normalizeBitbucketOrganizationId(value: string): string | null {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
     return null;
   }
@@ -405,6 +406,61 @@ export function buildBitbucketWorkspaceAccessTokenInvalidationQuery(
     .returning({ id: platform_integrations.id });
 }
 
+export type BitbucketWorkspaceAccessTokenAuthorizationRow = {
+  integrationId: string;
+  organizationId: string | null;
+  ownedByUserId: string | null;
+  platform: string;
+  integrationType: string;
+  integrationStatus: string | null;
+  installationId: string | null;
+  accountId: string | null;
+  accountLogin: string | null;
+  authInvalidAt: string | null;
+  suspendedAt: string | null;
+  createdByUserId: string | null;
+  metadata: unknown;
+  credential: unknown;
+};
+
+export function toBitbucketWorkspaceAccessTokenAuthorizationCandidate(
+  candidate: BitbucketWorkspaceAccessTokenAuthorizationRow | null | undefined
+): BitbucketWorkspaceAccessTokenAuthorizationCandidate | null {
+  if (!candidate?.organizationId) return null;
+  const credential = BitbucketWorkspaceAccessTokenCredentialRowSchema.safeParse(
+    candidate.credential
+  );
+  if (!credential.success || credential.data.platform_integration_id !== candidate.integrationId) {
+    return null;
+  }
+  const workflowGrant = parseBitbucketWorkspaceWorkflowGrantMetadata(candidate.metadata);
+  return {
+    integrationId: candidate.integrationId,
+    credentialId: credential.data.id,
+    organizationId: candidate.organizationId,
+    ownedByUserId: candidate.ownedByUserId,
+    platform: candidate.platform,
+    integrationType: candidate.integrationType,
+    integrationStatus: candidate.integrationStatus,
+    installationId: candidate.installationId,
+    accountId: candidate.accountId,
+    accountLogin: candidate.accountLogin,
+    authInvalidAt: candidate.authInvalidAt,
+    suspendedAt: candidate.suspendedAt,
+    createdByUserId: candidate.createdByUserId,
+    workflowGrantId: workflowGrant.workflowGrantId,
+    workflowGrantSubjectId: workflowGrant.workflowGrantSubjectId,
+    hasWorkflowGrantMetadata: workflowGrant.hasWorkflowGrantMetadata,
+    tokenEncrypted: credential.data.token_encrypted,
+    providerCredentialType: credential.data.provider_credential_type,
+    providerScopes: credential.data.provider_scopes,
+    providerVerifiedAt: credential.data.provider_verified_at,
+    credentialVersion: credential.data.credential_version,
+    lastValidatedAt: credential.data.last_validated_at,
+    lastUsedAt: credential.data.last_used_at,
+  };
+}
+
 class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthorizationStore {
   constructor(private db: WorkerDb) {}
 
@@ -413,42 +469,7 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
     organizationId: string;
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationCandidate | null> {
     const [candidate] = await buildBitbucketWorkspaceAccessTokenAuthorizationQuery(this.db, input);
-    if (!candidate?.organizationId) return null;
-    const credential = BitbucketWorkspaceAccessTokenCredentialRowSchema.safeParse(
-      candidate.credential
-    );
-    if (
-      !credential.success ||
-      credential.data.platform_integration_id !== candidate.integrationId
-    ) {
-      return null;
-    }
-    const workflowGrant = parseBitbucketWorkspaceWorkflowGrantMetadata(candidate.metadata);
-    return {
-      integrationId: candidate.integrationId,
-      credentialId: credential.data.id,
-      organizationId: candidate.organizationId,
-      ownedByUserId: candidate.ownedByUserId,
-      platform: candidate.platform,
-      integrationType: candidate.integrationType,
-      integrationStatus: candidate.integrationStatus,
-      installationId: candidate.installationId,
-      accountId: candidate.accountId,
-      accountLogin: candidate.accountLogin,
-      authInvalidAt: candidate.authInvalidAt,
-      suspendedAt: candidate.suspendedAt,
-      createdByUserId: candidate.createdByUserId,
-      workflowGrantId: workflowGrant.workflowGrantId,
-      workflowGrantSubjectId: workflowGrant.workflowGrantSubjectId,
-      hasWorkflowGrantMetadata: workflowGrant.hasWorkflowGrantMetadata,
-      tokenEncrypted: credential.data.token_encrypted,
-      providerCredentialType: credential.data.provider_credential_type,
-      providerScopes: credential.data.provider_scopes,
-      providerVerifiedAt: credential.data.provider_verified_at,
-      credentialVersion: credential.data.credential_version,
-      lastValidatedAt: credential.data.last_validated_at,
-      lastUsedAt: credential.data.last_used_at,
-    };
+    return toBitbucketWorkspaceAccessTokenAuthorizationCandidate(candidate);
   }
 
   async verifyFence(fence: BitbucketWorkspaceAccessTokenAuthorizationFence): Promise<boolean> {
@@ -537,20 +558,25 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       workspaceUuid: string;
       workspaceSlug: string;
     };
+    preloadedCandidate?: BitbucketWorkspaceAccessTokenAuthorizationCandidate;
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationResult> {
-    const organizationId = input.orgId ? normalizeOrganizationId(input.orgId) : null;
+    const organizationId = input.orgId ? normalizeBitbucketOrganizationId(input.orgId) : null;
     if (!organizationId) return { status: 'invalid_request' };
     const store = this.getStore();
     if (!store) return temporarilyUnavailable('store_missing');
 
     let candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate | null;
-    try {
-      candidate = await store.findAuthorization({
-        userId: input.userId,
-        organizationId,
-      });
-    } catch {
-      return temporarilyUnavailable('lookup_failed');
+    if (input.preloadedCandidate !== undefined) {
+      candidate = input.preloadedCandidate;
+    } else {
+      try {
+        candidate = await store.findAuthorization({
+          userId: input.userId,
+          organizationId,
+        });
+      } catch {
+        return temporarilyUnavailable('lookup_failed');
+      }
     }
     if (!candidate) return { status: 'not_connected' };
     const workflow = input.workflow;
@@ -670,7 +696,9 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
   private getStore(): BitbucketWorkspaceAccessTokenAuthorizationStore | null {
     if (this.dependencies.store) return this.dependencies.store;
     if (!this.env.HYPERDRIVE) return null;
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
+    const db =
+      this.dependencies.db ??
+      getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
     return new DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore(db);
   }
 

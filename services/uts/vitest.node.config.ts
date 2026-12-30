@@ -36,11 +36,7 @@ export default defineConfig({
             // The top-level directory guard must run for any change under
             // services/uts, including one that only adds a directory.
             'test/db/top-level-directories.test.ts': ['**'],
-            'test/repo/**/*.test.ts': [
-              'src/**',
-              '../../infra/cloudflare_hyperdrive.tf',
-              '../../infra/variables.tf',
-            ],
+            'test/repo/**/*.test.ts': ['src/**'],
             'test/runtime/**/*.test.ts': ['src/**'],
             'test/script/**/*.test.ts': ['src/**'],
           },

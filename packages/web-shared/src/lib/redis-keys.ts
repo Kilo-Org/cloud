@@ -43,7 +43,7 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
-/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+/** `digest` is a hex SHA-256 over the session ID; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);
 
@@ -97,6 +97,9 @@ export const watchPrCiInboxRedisKey = (input: {
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+/** Bounded snapshot of upstream HTTP validators for stored metadata; see refresh-metadata-cache. */
+export const METADATA_CACHE_VALIDATORS_REDIS_KEY = redisKey('metadata-cache:validators:v1');
 
 /** Cooldown claim per monitored replication slot and risk state; see replication-health cron. */
 export const replicationHealthSlotAlertRedisKey = (slotName: string, riskState: string) =>
@@ -166,19 +169,6 @@ export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
  */
 export const autoRoutingCustomRouterBenchmarkLockRedisKey = (routerId: string) =>
   redisKey(`auto-routing:custom-router-benchmark-lock:v1:${routerId}`);
-
-/** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
-export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
-  'leaderboard:provider-race:weeks:v1'
-);
-
-/** The single shared 30-day leaderboard window aggregate; see `leaderboard-window-usage.ts`. */
-export const LEADERBOARD_WINDOW_USAGE_REDIS_KEY = redisKey('leaderboard:window-usage:v1');
-
-/** Invalidation epoch guarding writes to the shared leaderboard window cache. */
-export const LEADERBOARD_WINDOW_USAGE_GENERATION_REDIS_KEY = redisKey(
-  'leaderboard:window-usage:generation:v1'
-);
 
 /**
  * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);

@@ -29,6 +29,7 @@ const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
 let lastCapturedOptions: MutationOptions | null = null;
 let reviewConfigCache: { selectedRepositoryIds: (number | string)[] } | undefined = undefined;
+let skippedRepositoriesCache: unknown = undefined;
 
 const setQueryDataMock = vi.fn((_key: unknown, updater: unknown) => {
   if (typeof updater === 'function') {
@@ -56,7 +57,10 @@ vi.mock('react', () => ({
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
 const queryClientMock = {
-  getQueryData: () => reviewConfigCache,
+  getQueryData: (key: readonly unknown[]) =>
+    key[0] === 'codeReviewerGitLabSkippedRepositories'
+      ? skippedRepositoriesCache
+      : reviewConfigCache,
   setQueryData: setQueryDataMock,
   invalidateQueries: invalidateQueriesMock,
   getQueryCache: () => ({
@@ -219,6 +223,7 @@ function fireRefetch(scope: string, selectedRepositoryIds: (number | string)[]) 
 beforeEach(() => {
   lastCapturedOptions = null;
   reviewConfigCache = undefined;
+  skippedRepositoriesCache = undefined;
   subscriptionState.capturedSubscribe = null;
   personalPatchMutateMock.mockReset();
   orgPatchMutateMock.mockReset();
@@ -783,6 +788,26 @@ describe('useSaveReviewConfigDelta mutationFn payload shape', () => {
     });
 
     expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('drops a re-added repository from the cached GitLab skipped list', async () => {
+    skippedRepositoriesCache = [
+      { projectId: 3, repoFullName: 'acme/payments', reason: 'Project access token failed.' },
+      { projectId: 5, repoFullName: 'acme/billing', reason: 'Project access token failed.' },
+    ];
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+
+    await deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: currentAuthEpoch(),
+    });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(
+      ['codeReviewerGitLabSkippedRepositories', 'org_42', 'gitlab'],
+      [expect.objectContaining({ projectId: 5 })]
+    );
   });
 });
 

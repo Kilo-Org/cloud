@@ -8,9 +8,10 @@
  *    drop keeps it out of the issue stream entirely. A keychain call skipped
  *    on a locked device (`ProtectedDataUnavailableError`) is dropped too: the
  *    lock is expected, not a defect.
- * 2. Project an App Attest diagnostic to its allowlisted fields (see
- *    lib/telemetry/app-attest-events). That event reports a native proof
- *    failure and must not inherit scope identity, breadcrumbs or contexts.
+ * 2. Project App Attest and Play Integrity diagnostics to their allowlisted
+ *    fields (see lib/telemetry/app-attest-events and play-integrity-events).
+ *    Those events report native proof failures and must not inherit scope
+ *    identity, breadcrumbs or contexts.
  * 3. Project a roster refresh-storm summary the same way (see
  *    lib/telemetry/active-sessions-storm): it is counts only, and the scope's
  *    user, tags, contexts and breadcrumbs must not ride along.
@@ -32,6 +33,10 @@ import {
   projectAppAttestFailureEvent,
 } from '@/lib/telemetry/app-attest-events';
 import { isE2eInjectedFault } from '@/lib/telemetry/e2e-fault';
+import {
+  isPlayIntegrityFailureEvent,
+  projectPlayIntegrityFailureEvent,
+} from '@/lib/telemetry/play-integrity-events';
 import { scrubBreadcrumb, scrubEvent } from '@/lib/telemetry/sentry-scrub';
 
 // Native request breadcrumbs keep the query and the fragment in their own data
@@ -95,6 +100,9 @@ export function beforeSendScrubbedEvent<T>(event: T, hint?: BeforeSendHint): T |
   try {
     if (isAppAttestFailureEvent(event)) {
       return projectAppAttestFailureEvent(event);
+    }
+    if (isPlayIntegrityFailureEvent(event)) {
+      return projectPlayIntegrityFailureEvent(event);
     }
     if (isActiveSessionsStormEvent(event)) {
       return projectActiveSessionsStormEvent(event);

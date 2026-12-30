@@ -394,18 +394,22 @@
     @apply border-border outline-ring;
     color-scheme: dark;
   }
-  html {
-    scrollbar-gutter: stable;
-  }
   body {
     @apply bg-background text-foreground;
-    scrollbar-gutter: stable;
   }
 
-  /* Prevent Radix UI Dialog from removing scrollbar and causing layout shift */
-  body[data-scroll-locked] {
-    scrollbar-gutter: stable;
-    margin-right: 0 !important;
+  /* Reserve scrollbar gutter only on desktop viewports; narrow mobile screens otherwise get an asymmetric right gap.
+     Keep Radix Dialog's scroll-lock margin reset scoped to the same media query so narrow desktop windows do not shift. */
+  @media (min-width: 768px) {
+    html,
+    body {
+      scrollbar-gutter: stable;
+    }
+
+    body[data-scroll-locked] {
+      scrollbar-gutter: stable;
+      margin-right: 0 !important;
+    }
   }
   .font-jetbrains {
     font-family: var(--font-jetbrains);

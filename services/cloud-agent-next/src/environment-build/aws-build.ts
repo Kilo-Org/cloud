@@ -366,7 +366,7 @@ export function createAwsEnvironmentBuildServices(
         const response = await admission(buildId).audit(proof, value);
         if (response.status === 403) {
           try {
-            const body = (await response.clone().json()) as { code?: string };
+            const body = await response.clone().json<{ code?: string }>();
             if (body.code === 'connection_changed')
               byocConfiguration.invalidate(byocSource(buildId));
           } catch {

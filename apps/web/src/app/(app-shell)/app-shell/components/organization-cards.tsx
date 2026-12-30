@@ -2,6 +2,7 @@
 
 import {
   SSOSignupCard,
+  type InitialSsoConfig,
   type SSOSignupOrganization,
 } from '@/components/organizations/SSOSignupCard';
 import {
@@ -9,15 +10,12 @@ import {
   type DataCollection,
 } from '@/components/organizations/OrganizationDataCollectionCard';
 import { OrganizationContextProvider } from '@/components/organizations/OrganizationContext';
-import type {
-  OrganizationRole,
-  OrganizationSsoConfigView,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 type SsoCardProps = {
   organization: SSOSignupOrganization;
   role: OrganizationRole;
-  initialSsoConfig?: OrganizationSsoConfigView | false;
+  initialSsoConfig?: InitialSsoConfig;
 };
 
 type DataCollectionCardProps = {

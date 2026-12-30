@@ -16,6 +16,7 @@ on:
       - SBOM
       - Secret Scanning
       - Sync Non-Secret Env Vars
+      - Warm main caches
     types: [completed]
     branches: [main]
 
@@ -33,10 +34,11 @@ jobs:
       (
         (github.event.workflow_run.event == 'push' &&
          (github.event.workflow_run.conclusion == 'failure' ||
-          (vars.CI_DEPLOY_GATE == 'enforce' && github.event.workflow_run.name == 'CI' &&
+          (github.event.workflow_run.name == 'CI' &&
            (github.event.workflow_run.conclusion == 'cancelled' ||
-            github.event.workflow_run.conclusion == 'timed_out' ||
-            github.event.workflow_run.conclusion == 'startup_failure')))) ||
+            (vars.CI_DEPLOY_GATE == 'enforce' &&
+             (github.event.workflow_run.conclusion == 'timed_out' ||
+              github.event.workflow_run.conclusion == 'startup_failure')))))) ||
         (github.event.workflow_run.event == 'schedule' && (
           (github.event.workflow_run.conclusion == 'failure' &&
            (github.event.workflow_run.name == 'kilo-app Release' ||
@@ -49,7 +51,7 @@ jobs:
       ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Build Slack payload
@@ -61,24 +63,35 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             const enforcing = run.name === 'CI' && process.env.CI_DEPLOY_GATE === 'enforce';
-            if (run.event === 'push' && run.conclusion !== 'failure') {
-              if (!enforcing) return;
-              if (run.conclusion === 'cancelled') {
-                let started = true;
-                try {
-                  const jobs = await github.paginate(
-                    'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
-                    { ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 }
-                  );
-                  // Match the reader: superseded pushes can be cancelled before any job starts.
-                  started = jobs.some(job => job.status === 'in_progress' || job.runner_id > 0 ||
-                    job.steps.some(step => step.status === 'in_progress' ||
-                      (step.conclusion !== 'skipped' && (step.started_at != null || step.status === 'completed'))));
-                } catch {
-                  core.warning('Cannot confirm that CI was cancelled before starting; sending the notice.');
+            if (run.event === 'push' && run.conclusion === 'cancelled' && run.name === 'CI') {
+              try {
+                let total;
+                const jobs = await github.paginate(
+                  'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+                  { ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 },
+                  ({ data }) => {
+                    total ??= data.total_count;
+                    if (total !== data.total_count) throw new Error('Job count changed');
+                    return data;
+                  }
+                );
+                const aggregates = new Set(['test', 'typecheck', 'lint']);
+                if (jobs.length !== total || new Set(jobs.map(job => job.id)).size !== total ||
+                    jobs.some(job => !Number.isSafeInteger(job.id) || !job.name || !Array.isArray(job.steps) ||
+                      (aggregates.has(job.name) && !job.conclusion))) {
+                  throw new Error('Incomplete cancellation evidence');
                 }
-                if (!started) return;
+                // A cancelled matrix row can fail its own required aggregate even when test passes.
+                const failed = jobs.some(job => aggregates.has(job.name) && job.conclusion === 'failure');
+                const started = jobs.some(job => job.status === 'in_progress' || job.runner_id > 0 ||
+                  job.steps.some(step => step.status === 'in_progress' ||
+                    (step.conclusion !== 'skipped' && (step.started_at != null || step.status === 'completed'))));
+                if (!failed && !(enforcing && started)) return;
+              } catch {
+                core.warning('Cannot verify the cancelled CI attempt; sending the notice.');
               }
+            } else if (run.event === 'push' && run.conclusion !== 'failure' && !enforcing) {
+              return;
             }
             const commitUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/commit/${run.head_sha}`;
             const payload = {
@@ -107,7 +120,7 @@ jobs:
               ],
             };
             if (enforcing) {
-              const message = 'Production deployments are held until main is green.';
+              const message = 'New production releases are held until main is green. An admitted release can still finish.';
               payload.text += ' ' + message;
               payload.blocks.push({ type: 'section', text: { type: 'plain_text', text: message } });
             }

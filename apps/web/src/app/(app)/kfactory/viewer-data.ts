@@ -48,7 +48,7 @@ import {
   readKFactoryTaskRevisionForOwner,
 } from '@/lib/kfactory/runtime';
 import {
-  getKFactoryArtifactConsumersForOwner,
+  getKFactoryArtifactConsumersBatchForOwner,
   getKFactoryHandoffForOwner,
   getKFactoryHandoffRevisionForOwner,
   listKFactoryArtifactsForOwner,
@@ -72,10 +72,13 @@ import type {
   KFactoryTaskTreeItem,
 } from '@/lib/kfactory/tasks';
 import type { KFactoryTaskTransitionsRead } from '@/lib/kfactory/transitions';
-import type {
-  KFactoryViewerQuery,
-  KFactoryViewerUuidParamKey,
-  ParsedKFactoryViewerQuery,
+import {
+  KFACTORY_VIEWER_MESSAGES_VIEWS,
+  KFACTORY_VIEWER_TABS,
+  type KFactoryViewerMessagesView,
+  type KFactoryViewerQuery,
+  type KFactoryViewerUuidParamKey,
+  type ParsedKFactoryViewerQuery,
 } from './viewer-query';
 
 const HANDOFF_PAGE_SIZE = 20;
@@ -83,8 +86,9 @@ const MESSAGE_PAGE_SIZE = 20;
 const JOURNAL_PAGE_SIZE = 20;
 const PUBLICATION_PAGE_SIZE = 20;
 
-type RawJournalEntry = Awaited<
-  ReturnType<typeof readKFactoryTaskJournalForOwner>
+type RawJournalEntry = Extract<
+  Awaited<ReturnType<typeof readKFactoryTaskJournalForOwner>>,
+  { status: 'ok' }
 >['entries'][number];
 
 export type KFactoryViewerJournalEntry = Omit<RawJournalEntry, 'timestamp'> & {
@@ -165,7 +169,7 @@ export type KFactoryActivity = {
   handoffs: KFactoryViewerPagedList<KFactoryHandoffSummary>;
   handoff: KFactoryViewerHandoffSelection;
   messages: KFactoryViewerPagedList<KFactoryMessageSummary>;
-  messagesView: 'all' | 'open-questions';
+  messagesView: KFactoryViewerMessagesView;
   message: KFactoryViewerMessageSelection;
   journal: KFactoryViewerPagedList<KFactoryViewerJournalEntry>;
 };
@@ -585,9 +589,11 @@ async function loadTaskSection(
   ) {
     return { kind: 'stale', reason: 'not_available' };
   }
-  const showFiles = query.tab !== 'execution' || (query.unit && promptRevision.kind === 'current');
+  const showFiles =
+    query.tab !== KFACTORY_VIEWER_TABS.execution ||
+    (query.unit && promptRevision.kind === 'current');
   const showTransitions =
-    query.tab === 'execution' &&
+    query.tab === KFACTORY_VIEWER_TABS.execution &&
     promptRevision.kind === 'current' &&
     (!query.milestone || query.unit);
   const [documents, transitions] = await Promise.all([
@@ -612,7 +618,7 @@ async function loadTaskSection(
     : { kind: 'none' };
   const base = { kind: 'ready' as const, task, transitions, promptRevision, documents, document };
   if (
-    query.tab !== 'execution' ||
+    query.tab !== KFACTORY_VIEWER_TABS.execution ||
     query.milestone ||
     query.unit ||
     promptRevision.kind === 'revision'
@@ -620,71 +626,79 @@ async function loadTaskSection(
     return { ...base, activity: null };
   }
 
-  const publications = await loadPagedList(
-    selectValue(parsed, 'publicationsCursor'),
-    async cursor => {
-      const result = await listKFactoryArtifactsForOwner(ownerId, taskId, {
-        limit: PUBLICATION_PAGE_SIZE,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      if (result.status !== 'ok') throw new Error('KFactory publications are unavailable');
-      const entries = await Promise.all(
-        result.artifacts.map(async publication => ({
+  const messagesView =
+    parsed.query.messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions
+      ? KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions
+      : KFACTORY_VIEWER_MESSAGES_VIEWS.all;
+
+  const [publications, handoffs, handoff, messages, message, journal] = await Promise.all([
+    loadPagedList(
+      selectValue(parsed, 'publicationsCursor'),
+      async cursor => {
+        const result = await listKFactoryArtifactsForOwner(ownerId, taskId, {
+          limit: PUBLICATION_PAGE_SIZE,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        if (result.status !== 'ok') throw new Error('KFactory publications are unavailable');
+        if (result.artifacts.length === 0) {
+          return { items: [], nextCursor: result.nextCursor };
+        }
+        const consumersByPublicationId = await getKFactoryArtifactConsumersBatchForOwner(
+          ownerId,
+          taskId,
+          result.artifacts.map(publication => publication.id)
+        );
+        const entries = result.artifacts.map(publication => ({
           publication,
-          consumers: await getKFactoryArtifactConsumersForOwner(ownerId, taskId, publication.id),
-        }))
-      );
-      return { items: entries, nextCursor: result.nextCursor };
-    },
-    error => error instanceof KFactoryArtifactCursorError
-  );
-
-  const handoffs = await loadPagedList(
-    selectValue(parsed, 'handoffsCursor'),
-    async cursor => {
-      const result = await listKFactoryHandoffsForOwner(ownerId, taskId, {
-        limit: HANDOFF_PAGE_SIZE,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      if (result.status !== 'ok') throw new Error('KFactory handoffs are unavailable');
-      return { items: result.handoffs, nextCursor: result.nextCursor };
-    },
-    error => error instanceof KFactoryHandoffCursorError
-  );
-
-  const handoff = await loadHandoffSelection(ownerId, taskId, parsed);
-
-  const messagesView = parsed.query.messagesView === 'open-questions' ? 'open-questions' : 'all';
-  const messages = await loadPagedList(
-    selectValue(parsed, 'messagesCursor'),
-    async cursor => {
-      const result = await listKFactoryMessagesForOwner(ownerId, taskId, {
-        openQuestions: messagesView === 'open-questions',
-        limit: MESSAGE_PAGE_SIZE,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      if (result.status !== 'ok') throw new Error('KFactory messages are unavailable');
-      return { items: result.messages, nextCursor: result.nextCursor };
-    },
-    error => error instanceof KFactoryMessageCursorError
-  );
-
-  const message = await loadMessageSelection(ownerId, taskId, parsed);
-
-  const journal = await loadPagedList(
-    selectValue(parsed, 'journalCursor'),
-    async cursor => {
-      const page = await readKFactoryTaskJournalForOwner(ownerId, taskId, {
-        limit: JOURNAL_PAGE_SIZE,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      return {
-        items: page.entries.map(serializeJournalEntry),
-        nextCursor: page.nextCursor,
-      };
-    },
-    error => error instanceof KFactoryJournalCursorError
-  );
+          consumers: consumersByPublicationId.get(publication.id) ?? null,
+        }));
+        return { items: entries, nextCursor: result.nextCursor };
+      },
+      error => error instanceof KFactoryArtifactCursorError
+    ),
+    loadPagedList(
+      selectValue(parsed, 'handoffsCursor'),
+      async cursor => {
+        const result = await listKFactoryHandoffsForOwner(ownerId, taskId, {
+          limit: HANDOFF_PAGE_SIZE,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        if (result.status !== 'ok') throw new Error('KFactory handoffs are unavailable');
+        return { items: result.handoffs, nextCursor: result.nextCursor };
+      },
+      error => error instanceof KFactoryHandoffCursorError
+    ),
+    loadHandoffSelection(ownerId, taskId, parsed),
+    loadPagedList(
+      selectValue(parsed, 'messagesCursor'),
+      async cursor => {
+        const result = await listKFactoryMessagesForOwner(ownerId, taskId, {
+          openQuestions: messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions,
+          limit: MESSAGE_PAGE_SIZE,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        if (result.status !== 'ok') throw new Error('KFactory messages are unavailable');
+        return { items: result.messages, nextCursor: result.nextCursor };
+      },
+      error => error instanceof KFactoryMessageCursorError
+    ),
+    loadMessageSelection(ownerId, taskId, parsed),
+    loadPagedList(
+      selectValue(parsed, 'journalCursor'),
+      async cursor => {
+        const page = await readKFactoryTaskJournalForOwner(ownerId, taskId, {
+          limit: JOURNAL_PAGE_SIZE,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        if (page.status === 'not_found') return { items: [], nextCursor: null };
+        return {
+          items: page.entries.map(serializeJournalEntry),
+          nextCursor: page.nextCursor,
+        };
+      },
+      error => error instanceof KFactoryJournalCursorError
+    ),
+  ]);
 
   return {
     ...base,

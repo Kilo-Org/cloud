@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { formatClockTime, formatDuration } from '@/lib/format';
+import { formatClockTime, formatDate, formatDuration } from '@/lib/format';
 import { type SessionComputeCharges, type SessionComputeRate } from '@/lib/session-compute-total';
 
 import { SessionComputeSection } from './session-compute-section';
@@ -151,10 +151,14 @@ describe('SessionComputeSection run rows', () => {
     Object.assign(run, { stoppedAt, running: true });
     const renderer = renderCharges(charges);
 
-    const startLabel = formatClockTime(new Date('2026-11-12T10:00:00.000Z'), i18n.language);
+    const start = new Date('2026-11-12T10:00:00.000Z');
+    const startDay = formatDate(start, i18n.language, { month: 'short', day: 'numeric' });
+    const startLabel = `${startDay} ${formatClockTime(start, i18n.language)}`;
     const endLabel = formatClockTime(new Date(stoppedAt), i18n.language);
-    expect(texts(renderer)).toContain(`Nov 12 ${startLabel} – ${endLabel}`);
-    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.now'));
+    expect(texts(renderer)).toContain(`${startLabel} – ${endLabel}`);
+    expect(texts(renderer).some(line => line.includes(i18n.t('cloudAgent.compute.now')))).toBe(
+      false
+    );
 
     renderer.unmount();
   });

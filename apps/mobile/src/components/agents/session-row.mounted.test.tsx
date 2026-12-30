@@ -26,6 +26,7 @@ import {
   getSessionPreviewSnapshot,
   releaseSessionPreviewStore,
 } from './session-preview-state';
+import { SESSION_PREVIEW_PREFETCH_HOLD_MS } from './session-preview-prefetch-intent';
 import { StoredSessionRow } from './session-row';
 
 // The share destination list renders through FlashList v2; the stub feeds the
@@ -668,6 +669,7 @@ describe('StoredSessionRow long-press preview', () => {
     mounted.length = 0;
     closeSessionPreviewStore();
     releaseSessionPreviewStore();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await i18n.changeLanguage('en');
   });
@@ -681,6 +683,7 @@ describe('StoredSessionRow long-press preview', () => {
       | {
           onPress?: () => void;
           onPressIn?: () => void;
+          onPressOut?: () => void;
           onLongPress?: () => void;
           onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
           accessibilityActions?: { name: string; label: string }[];
@@ -721,13 +724,21 @@ describe('StoredSessionRow long-press preview', () => {
     expect(getSessionPreviewSnapshot().target).toBeNull();
   });
 
-  it('does not prefetch the transcript on press-in', () => {
-    const renderer = mount(managedRow());
-    const props = pressableProps(renderer);
-    expect(props?.onPressIn).toBeUndefined();
+  it('does not prefetch on a quick tap', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const onPress = vi.fn<() => void>();
+    const renderer = mount(managedRow({ onPress }));
     act(() => {
+      const props = pressableProps(renderer);
       props?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS - 1);
+      props?.onPressOut?.();
+      props?.onPress?.();
     });
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(onPress).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
@@ -741,7 +752,42 @@ describe('StoredSessionRow long-press preview', () => {
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
+  it('does not prefetch when a scroll gesture cancels the hold', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      const props = pressableProps(renderer);
+      props?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS - 1);
+      props?.onPressOut?.();
+    });
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('prefetches once after the hold threshold and does not duplicate on long-press', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).toHaveBeenCalledWith(previewQueryClient, {
+      queryKey: ['session-transcript-page', 'stored-1'],
+      queryFn: expect.any(Function),
+    });
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+  });
+
   it('prefetches the transcript query options on a confirmed long-press', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const renderer = mount(managedRow());
     act(() => {
       pressableProps(renderer)?.onLongPress?.();
@@ -751,6 +797,148 @@ describe('StoredSessionRow long-press preview', () => {
       queryKey: ['session-transcript-page', 'stored-1'],
       queryFn: expect.any(Function),
     });
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches once per separate long-press gesture after releasing between presses', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS);
+      pressableProps(renderer)?.onLongPress?.();
+      pressableProps(renderer)?.onPressOut?.();
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS);
+      pressableProps(renderer)?.onLongPress?.();
+      pressableProps(renderer)?.onPressOut?.();
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(2);
+    expect(prefetchSessionTranscript).toHaveBeenLastCalledWith(previewQueryClient, {
+      queryKey: ['session-transcript-page', 'stored-1'],
+      queryFn: expect.any(Function),
+    });
+  });
+
+  it('prefetches immediately on long-press when the hold timer has not fired', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      const props = pressableProps(renderer);
+      props?.onPressIn?.();
+      props?.onLongPress?.();
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).toHaveBeenCalledWith(previewQueryClient, {
+      queryKey: ['session-transcript-page', 'stored-1'],
+      queryFn: expect.any(Function),
+    });
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches immediately from the rotor manage action without a duplicate long-press prefetch', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onAccessibilityAction?.({
+        nativeEvent: { actionName: 'manage' },
+      });
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).toHaveBeenCalledWith(previewQueryClient, {
+      queryKey: ['session-transcript-page', 'stored-1'],
+      queryFn: expect.any(Function),
+    });
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches again from a fresh rotor manage action', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    const action = { nativeEvent: { actionName: 'manage' } };
+    act(() => {
+      pressableProps(renderer)?.onAccessibilityAction?.(action);
+    });
+    act(() => {
+      pressableProps(renderer)?.onAccessibilityAction?.(action);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it('prefetches from a touch gesture after a rotor manage action without a release', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onAccessibilityAction?.({
+        nativeEvent: { actionName: 'manage' },
+      });
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels a pending hold on unmount', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+    });
+    act(() => {
+      renderer.unmount();
+    });
+    mounted.splice(mounted.indexOf(renderer), 1);
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending hold when the row becomes non-interactive', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+    });
+    act(() => {
+      renderer.update(wrapped(managedRow({ interactive: false })));
+    });
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending hold when the row switches sessions', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onPressIn?.();
+    });
+    act(() => {
+      renderer.update(wrapped(managedRow({ session: { ...session, session_id: 'stored-2' } })));
+    });
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
   it('opens the preview from the rotor manage action', () => {

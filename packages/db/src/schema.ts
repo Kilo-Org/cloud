@@ -9180,6 +9180,16 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
       )
       .concurrently(),
+    // Supports clearing live briefing excerpts when a user disables briefings
+    // for a personal or organization context (`agent-briefing-router.ts`), which
+    // filters by owner, tenant, and `briefing_excerpt IS NOT NULL`. The partial
+    // predicate keeps sessions without an excerpt out of the index, and the
+    // key excludes the JSONB value to avoid bloating entries. Built concurrently
+    // — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_briefing_excerpt')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.briefing_excerpt} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

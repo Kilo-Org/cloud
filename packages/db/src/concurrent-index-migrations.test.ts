@@ -14,7 +14,7 @@
  *   2. `schema.ts` has zero pending diff against the latest generated snapshot.
  */
 import { describe, expect, it } from '@jest/globals';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -496,6 +496,41 @@ describe('concurrent index migrations', () => {
       expect(expression.sql).toContain(token);
     }
     expect(expression.sql).not.toMatch(/\$[0-9]+/);
+  });
+
+  it('declares the partial briefing-excerpt index with a retry-safe concurrent migration', () => {
+    const indexName = 'IDX_cli_sessions_v2_user_org_briefing_excerpt';
+    const tableConfig = getTableConfig(schema.cli_sessions_v2);
+    const index = tableConfig.indexes.find(candidate => candidate.config.name === indexName);
+    expect(index).toBeDefined();
+    if (!index) throw new Error(`missing ${indexName}`);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.concurrently).toBe(true);
+    expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual([
+      'kilo_user_id',
+      'organization_id',
+    ]);
+    const where = index.config.where;
+    expect(where).toBeDefined();
+    if (!where) throw new Error(`missing predicate for ${indexName}`);
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(where).sql).toBe('"cli_sessions_v2"."briefing_excerpt" IS NOT NULL');
+
+    const migrationTag = '0642_cli_sessions_v2_user_org_briefing_excerpt_index';
+    const statements = fs
+      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${indexName}";`,
+      `CREATE INDEX CONCURRENTLY "${indexName}" ON "cli_sessions_v2" USING btree ("kilo_user_id","organization_id") WHERE "cli_sessions_v2"."briefing_excerpt" IS NOT NULL;`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {

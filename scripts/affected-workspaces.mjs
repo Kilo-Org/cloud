@@ -223,6 +223,7 @@ const isPatchFile = file => file.startsWith(PATCH_DIR);
 export const isDependencyInput = file => DEPENDENCY_MANIFESTS.has(file) || isPatchFile(file);
 
 const SOURCE_GLOBS = ['ts', 'tsx', 'mts', 'cts', 'js', 'mjs', 'cjs', 'json', 'jsonc'];
+const SOURCE_FILE = new RegExp(`\\.(?:${SOURCE_GLOBS.join('|')})$`);
 
 const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[^/]+$/;
 const TEST_CONFIG = /(^|\/)(vitest|jest)(\.[^/]+)?\.config\.[^/]+$/;
@@ -632,16 +633,40 @@ function blacksmithDependencyKeys(text) {
 }
 
 export function relativeReferences(dirs) {
-  const ownerOf = ownerLookup(dirs);
+  const uniqueDirs = [];
+  const seenDirs = new Set();
+  for (const value of dirs) {
+    let dir = value;
+    while (dir.startsWith('./')) dir = dir.slice(2);
+    dir = dir.replace(/\/+$/, '');
+    if (dir === '') dir = '.';
+    if (seenDirs.has(dir)) continue;
+    seenDirs.add(dir);
+    uniqueDirs.push(dir);
+  }
+  if (uniqueDirs.length === 0) return [];
+  const ownerOf = ownerLookup(uniqueDirs);
+  const rootScan = uniqueDirs.includes('.');
   let out = '';
   try {
-    out = git('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
+    out = rootScan
+      ? git('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`))
+      : git(
+          'grep',
+          '-I',
+          '-l',
+          '-z',
+          '-F',
+          '../',
+          '--',
+          ...uniqueDirs.map(dir => `:(literal)${dir}`)
+        );
   } catch (error) {
     if (error.status !== 1) throw error;
   }
   const references = [];
   for (const file of out.split('\0').filter(Boolean)) {
-    if (!ownerOf(file)) continue;
+    if (!rootScan && (!SOURCE_FILE.test(file) || !ownerOf(file))) continue;
     const text = readFileSync(file, 'utf8');
     const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
     const blacksmithKeys = TEST_CONFIG.test(file) ? blacksmithDependencyKeys(text) : null;

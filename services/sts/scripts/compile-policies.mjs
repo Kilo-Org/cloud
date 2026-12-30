@@ -35,6 +35,7 @@ export const WORKER_SECRET_POLICY_WORKLOADS = [
   'latency-ingest',
   'user-data-export',
   'internal-read-proxy',
+  'git-token-service',
 ];
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;

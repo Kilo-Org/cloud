@@ -1,3 +1,5 @@
+import type { KiloPassTierValue } from './kilo-pass-literals';
+
 /**
  * Canonical Organization Kilo Pass agreement states.
  *
@@ -138,3 +140,35 @@ export const KILO_PASS_ORG_BONUS_STATES = [
   KiloPassOrgBonusState.Expired,
   KiloPassOrgBonusState.Missed,
 ] as const;
+
+/**
+ * Canonical Organization Kilo Pass bonus modes.
+ *
+ * Persisted on term versions and surfaced on API/service/UI contracts.
+ */
+export const KiloPassOrgBonusMode = {
+  AfterBase: 'after_base',
+  Upfront: 'upfront',
+} as const;
+
+export type KiloPassOrgBonusMode = (typeof KiloPassOrgBonusMode)[keyof typeof KiloPassOrgBonusMode];
+
+export const KILO_PASS_ORG_BONUS_MODES = [
+  KiloPassOrgBonusMode.AfterBase,
+  KiloPassOrgBonusMode.Upfront,
+] as const;
+
+/**
+ * Versioned display terms for one organization Pass tier. The summary, setup,
+ * and detail API outputs each carry these so the UI renders the agreed terms
+ * rather than deriving them from the tier key.
+ */
+export type KiloPassOrgTerms = {
+  tier: KiloPassTierValue;
+  tierName: string;
+  pricePerPassUsd: number;
+  baseCreditsPerPassUsd: number;
+  bonusCreditsPerPassUsd: number;
+  unlockSpendPerPassUsd: number;
+  bonusMode: KiloPassOrgBonusMode;
+};

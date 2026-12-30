@@ -43,6 +43,7 @@ import {
   getTokenForIntegrationParamsSchema as GetTokenForIntegrationParamsSchema,
   type GetTokenForIntegrationParams,
   type GetTokenForIntegrationResult,
+  type GitHubAppType,
   type GetTokenForRepoParams,
   type GetTokenForRepoResult,
   type GetTokenForRepositoryIdParams,
@@ -151,7 +152,6 @@ import {
   GitHubTokenGenerationError,
   GitHubTokenService,
   narrowSessionRepositoryPermissions,
-  type GitHubAppType,
 } from './github-token-service.js';
 import { GitLabLookupService, type GitLabLookupSuccess } from './gitlab-lookup-service.js';
 import { resolveGitLabRuntimeToken } from './gitlab-runtime-token-resolver.js';

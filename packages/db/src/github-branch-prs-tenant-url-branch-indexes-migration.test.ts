@@ -184,7 +184,7 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     const query = compiledLateralQuery(sessionAssociatedPr);
     expect(query.params).toEqual([1]);
     expect(query.sql).toContain(
-      `CASE WHEN "pr_observations" ? 'summary' THEN "pr_observations" - 'checks' - 'threads' ELSE "pr_observations" END`
+      `CASE WHEN "pr_observations" ? 'summary' THEN "pr_observations" - ARRAY['checks', 'threads'] ELSE "pr_observations" END`
     );
 
     const refreshQuery = compiledLateralQuery(sessionAssociatedPrRefresh);

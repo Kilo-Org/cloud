@@ -34,6 +34,9 @@ const backfillHandlers: Record<BackfillJobId, ScheduledBackfill['run']> = {
   'safety-identifiers': deadlineAt => backfillSafetyIdentifiersBatch(deadlineAt),
 };
 
+const EMAIL_DOMAIN_BACKFILL = BACKFILL_MANIFEST['email-domain'].scheduledName;
+const BLACKLISTED_DOMAINS_BACKFILL = BACKFILL_MANIFEST['block-blacklisted-domains'].scheduledName;
+
 // Email domains are filled before blacklisted domains are blocked.
 const scheduledBackfills: ScheduledBackfill[] = [
   ...BACKFILL_JOBS.map(job => ({
@@ -68,25 +71,39 @@ export type ScheduledBackfillOutcome = { name: string } & (
  * Runs one batch of every backfill; a failing backfill does not stop the others. Backfills not
  * started by `deadlineAt` are skipped so the run can report before the function is killed.
  */
+async function runScheduledBackfill(
+  { name, run }: ScheduledBackfill,
+  deadlineAt: number
+): Promise<ScheduledBackfillOutcome> {
+  if (Date.now() >= deadlineAt) {
+    return { name, status: 'skipped' };
+  }
+  try {
+    return { name, status: 'completed', ...(await run(deadlineAt)) };
+  } catch (error) {
+    console.error('Scheduled backfill failed', {
+      backfill: name,
+      exception_name: sanitizedExceptionName(error),
+      database_error_code: getPostgresErrorCode(error),
+    });
+    return { name, status: 'failed' };
+  }
+}
+
 export async function runScheduledBackfills(params: {
   deadlineAt: number;
 }): Promise<ScheduledBackfillOutcome[]> {
-  const outcomes: ScheduledBackfillOutcome[] = [];
-  for (const { name, run } of scheduledBackfills) {
-    if (Date.now() >= params.deadlineAt) {
-      outcomes.push({ name, status: 'skipped' });
-      continue;
+  let emailDomainSettled: Promise<void> = Promise.resolve();
+  const runs = scheduledBackfills.map(backfill => {
+    if (backfill.name === EMAIL_DOMAIN_BACKFILL) {
+      const pending = runScheduledBackfill(backfill, params.deadlineAt);
+      emailDomainSettled = pending.then(() => undefined);
+      return pending;
     }
-    try {
-      outcomes.push({ name, status: 'completed', ...(await run(params.deadlineAt)) });
-    } catch (error) {
-      console.error('Scheduled backfill failed', {
-        backfill: name,
-        exception_name: sanitizedExceptionName(error),
-        database_error_code: getPostgresErrorCode(error),
-      });
-      outcomes.push({ name, status: 'failed' });
+    if (backfill.name === BLACKLISTED_DOMAINS_BACKFILL) {
+      return emailDomainSettled.then(() => runScheduledBackfill(backfill, params.deadlineAt));
     }
-  }
-  return outcomes;
+    return runScheduledBackfill(backfill, params.deadlineAt);
+  });
+  return Promise.all(runs);
 }

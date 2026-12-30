@@ -7,6 +7,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import { GitLabAuthTypeSchema } from '@kilocode/worker-utils/gitlab-credential';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import jwt from 'jsonwebtoken';
 import {
   networkSecretGrantsSchema,
@@ -224,7 +225,7 @@ export const scmSchema = z
     alias: tokenSchema.optional(),
     gitUrl: z.string().url(),
     author: gitAuthorSchema.optional(),
-    githubAppType: z.enum(['standard', 'lite']).optional(),
+    githubAppType: GitHubAppTypeSchema.optional(),
     hostedRepositoryVerifiedAt: timestampSchema.optional(),
     capability: capabilitySchema.optional(),
     nativeToken: realTokenSchema.optional(),

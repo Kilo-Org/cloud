@@ -2,6 +2,8 @@ import { describe, expect, it } from '@jest/globals';
 import {
   HEALTH_ERROR_NULL_DEFAULTS,
   HealthErrorSessionsFilterSchema,
+  HealthIntervalFilterSchema,
+  HealthOverviewFilterSchema,
   healthErrorSessionsInput,
 } from './health-query-input';
 
@@ -42,5 +44,32 @@ describe('healthErrorSessionsInput', () => {
       source: 'run',
     });
     expect(HealthErrorSessionsFilterSchema.parse(input)).toEqual(input);
+  });
+});
+
+describe('health interval filter schemas', () => {
+  const interval = {
+    startDate: '2026-07-20T00:00:00.000Z',
+    endDate: '2026-07-21T00:00:00.000Z',
+  };
+
+  it('accepts bounded ascending intervals for summary queries', () => {
+    expect(HealthIntervalFilterSchema.parse(interval)).toEqual(interval);
+  });
+
+  it('rejects non-ascending or over-90-day summary intervals', () => {
+    for (const invalidInterval of [
+      { startDate: interval.endDate, endDate: interval.startDate },
+      { startDate: interval.startDate, endDate: '2026-10-19T00:00:00.000Z' },
+    ]) {
+      expect(HealthIntervalFilterSchema.safeParse(invalidInterval).success).toBe(false);
+    }
+  });
+
+  it('defaults the overview responsibility filter to all', () => {
+    expect(HealthOverviewFilterSchema.parse(interval)).toEqual({
+      ...interval,
+      responsibility: 'all',
+    });
   });
 });

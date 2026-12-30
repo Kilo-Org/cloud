@@ -14,6 +14,7 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { z } from 'zod';
+import type { GitHubAppType } from '@kilocode/worker-utils/github-authorization';
 import {
   cloudWakeupCommandSchema,
   cloudWakeupReplySchema,
@@ -76,6 +77,16 @@ export const SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV = 'SANDBOX_SNAPSHOT_RESTORE_
 
 export const CONTROL_PLANE_GIT_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type ControlPlaneGitPlatform = (typeof CONTROL_PLANE_GIT_PLATFORMS)[number];
+
+// Locally resolvable mirror of the canonical GitHub App type contract. The
+// isolated wrapper build cannot resolve `@kilocode/worker-utils` values, so only
+// the type is imported here; a parity test keeps the value set aligned.
+export const CONTROL_PLANE_GITHUB_APP_TYPES = [
+  'standard',
+  'lite',
+] as const satisfies readonly GitHubAppType[];
+export type ControlPlaneGitHubAppType = (typeof CONTROL_PLANE_GITHUB_APP_TYPES)[number];
+export const controlPlaneGitHubAppTypeSchema = z.enum(CONTROL_PLANE_GITHUB_APP_TYPES);
 
 /**
  * Route preparation steps. `sandbox_create`, `environment_snapshot`,
@@ -464,6 +475,7 @@ type _ProviderOwnershipDriftGuard = AssertNever<
 type _WorkspaceFailureSubtypeDriftGuard = AssertNever<
   Exclude<WorkspaceFailureSubtype, ControlPlaneWorkspaceFailureSubtype>
 >;
+type _GitHubAppTypeDriftGuard = AssertNever<Exclude<GitHubAppType, ControlPlaneGitHubAppType>>;
 
 export const controlPlaneAssistantFailureReasonSchema = z.enum(
   CONTROL_PLANE_ASSISTANT_FAILURE_REASONS
@@ -634,7 +646,7 @@ const routeSpecObjectSchema = z
       .object({
         repo: z.string().min(1).max(256),
         pullRequestNumber: z.number().int().positive(),
-        appType: z.enum(['standard', 'lite']),
+        appType: controlPlaneGitHubAppTypeSchema,
         botUserId: z.string().min(1).max(256),
       })
       .strict()

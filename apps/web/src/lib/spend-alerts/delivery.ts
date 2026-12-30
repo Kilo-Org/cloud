@@ -2,7 +2,10 @@ import 'server-only';
 
 import { inArray, sql } from 'drizzle-orm';
 import { organizations } from '@kilocode/db/schema';
-import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
+import {
+  canonicalOrganizationIdSchema,
+  type SpendAlertRuleKind,
+} from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { sendSpendAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchSpendAlertPush } from '@kilocode/web-shared/lib/notifications-worker-client';
@@ -160,8 +163,6 @@ function safeDeliveryErrorCode(error: string, channel: SpendAlertChannel | null)
     : 'spend_alert_email_delivery_failed';
 }
 
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Per-batch organization names and authorized billing contacts, keyed by
  * canonical organization id.
@@ -189,8 +190,9 @@ async function resolveOrganizationScopes(
   const organizationIds = new Set<string>();
   for (const row of rows) {
     const scope = parseSpendAlertScopeKey(row.scope_key);
-    if (scope?.type === 'organization' && ORGANIZATION_ID_PATTERN.test(scope.organizationId)) {
-      organizationIds.add(canonicalOrganizationId(scope.organizationId));
+    if (scope?.type === 'organization') {
+      const parsed = canonicalOrganizationIdSchema.safeParse(scope.organizationId);
+      if (parsed.success) organizationIds.add(parsed.data);
     }
   }
 

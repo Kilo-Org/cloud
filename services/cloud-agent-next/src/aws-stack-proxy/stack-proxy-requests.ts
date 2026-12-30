@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { withTimeout } from '@kilocode/worker-utils';
+import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import {
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyWorkerMessageSchema,
@@ -25,6 +27,7 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
 import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
+import type { SessionGitCommitSigningAuthorization } from '../control-plane/session/session-do.js';
 import { isControlSession } from '../session-identity.js';
 import type { Env } from '../types.js';
 
@@ -65,6 +68,22 @@ function withMethodOverrideClearing(
       .map(([name, value]) => [name, value] as [string, string]),
     ...METHOD_OVERRIDE_CLEARING_HEADERS,
   ];
+}
+
+/**
+ * Bounds one downstream RPC by the request's shared deadline. An expired deadline rejects before
+ * starting the next hop; a late rejection from an abandoned operation is absorbed.
+ */
+function withDownstreamDeadline<T>(
+  deadlineAt: number,
+  errorMsg: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) return Promise.reject(new Error(errorMsg));
+  const promise = operation();
+  void promise.catch(() => {});
+  return withTimeout(promise, remaining, errorMsg);
 }
 
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */
@@ -145,28 +164,35 @@ async function decideScm(
   env: Env,
   grant: AwsStackProxyGrant,
   message: Extract<ProxyRequest, { type: 'scm' }>,
+  deadlineAt: number,
   ctx?: SecretsExecutionContext
 ): Promise<ScmDecision> {
   const presented = new Map(message.headers);
-  const admission: ControlPlaneScmForwardAdmissionResult = await owner(env, grant).admitScm({
-    target: { url: message.url, method: message.method },
-    authorization: {
-      ...(presented.has('authorization')
-        ? { authorization: presented.get('authorization') ?? '' }
-        : {}),
-      ...(presented.has('private-token')
-        ? { privateToken: presented.get('private-token') ?? '' }
-        : {}),
-    },
-  });
+  const admission = await withDownstreamDeadline<ControlPlaneScmForwardAdmissionResult>(
+    deadlineAt,
+    'AWS stack proxy SCM admission timed out',
+    () =>
+      owner(env, grant).admitScm({
+        target: { url: message.url, method: message.method },
+        authorization: {
+          ...(presented.has('authorization')
+            ? { authorization: presented.get('authorization') ?? '' }
+            : {}),
+          ...(presented.has('private-token')
+            ? { privateToken: presented.get('private-token') ?? '' }
+            : {}),
+        },
+      })
+  );
   if (!admission.ok) return { kind: 'deny', status: admission.status };
+  const { authority } = admission;
   // An unmanaged request keeps the credentials the sandbox sent, unless only the public
   // download exception admitted it; then no grant backs the target and credentials are cleared.
-  if (admission.authority.type === 'unmanaged')
+  if (authority.type === 'unmanaged')
     return {
       kind: 'forward',
       headers: withMethodOverrideClearing(
-        admission.authority.exception === 'public-scm-download'
+        authority.exception === 'public-scm-download'
           ? PUBLIC_SCM_DOWNLOAD_HEADERS
           : message.headers
       ),
@@ -178,21 +204,26 @@ async function decideScm(
     message.body.base64 = '';
     body = { contentType: message.body.contentType, body: decoded };
   }
-  const rpcAuth = await gitTokenRpcAuth(
-    env,
-    GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[admission.authority.provider],
-    ctx
+  const rpcAuth = await withDownstreamDeadline(
+    deadlineAt,
+    'AWS stack proxy SCM token auth timed out',
+    () => gitTokenRpcAuth(env, GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[authority.provider], ctx)
   );
-  const redeemed = await redeemScmCapabilityHeaders(
-    {
-      method: message.method,
-      url: message.url,
-      ...(body === undefined ? {} : body),
-    },
-    env.GIT_TOKEN_SERVICE,
-    { provider: admission.authority.provider, capability: admission.authority.capability },
-    admission.authority.outboundContainerId,
-    rpcAuth
+  const redeemed = await withDownstreamDeadline(
+    deadlineAt,
+    'AWS stack proxy SCM capability redemption timed out',
+    () =>
+      redeemScmCapabilityHeaders(
+        {
+          method: message.method,
+          url: message.url,
+          ...(body === undefined ? {} : body),
+        },
+        env.GIT_TOKEN_SERVICE,
+        { provider: authority.provider, capability: authority.capability },
+        authority.outboundContainerId,
+        rpcAuth
+      )
   );
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {
@@ -240,6 +271,7 @@ async function answerGitSign(
   env: Env,
   grant: AwsStackProxyGrant | undefined,
   message: GitSignRequest,
+  deadlineAt: number,
   ctx?: SecretsExecutionContext
 ): Promise<GitSignReply> {
   const deny = (
@@ -278,20 +310,29 @@ async function answerGitSign(
   }
   let claims;
   try {
-    claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);
+    claims = await withDownstreamDeadline(
+      deadlineAt,
+      'AWS stack proxy signing authorization timed out',
+      () => verifyRuntimeCredentialProxyHandle(env, message.handle, ctx)
+    );
   } catch {
     return deny(503, 'session_authorization_unavailable');
   }
   if (claims === null || !('userId' in claims) || !isControlSession(claims.sessionId))
     return deny(401, 'handle_invalid');
   const proof: AwsEgressProof = { instanceId: grant.instanceId, allocationId: grant.allocationId };
-  let authorization;
+  let authorization: SessionGitCommitSigningAuthorization;
   try {
-    authorization = await getSandboxSessionStub(
-      env,
-      claims.userId,
-      claims.sessionId
-    ).authorizeAwsGitCommitSigning(message.handle, proof, grant.sandboxId);
+    authorization = await withDownstreamDeadline<SessionGitCommitSigningAuthorization>(
+      deadlineAt,
+      'AWS stack proxy signing authorization timed out',
+      () =>
+        getSandboxSessionStub(env, claims.userId, claims.sessionId).authorizeAwsGitCommitSigning(
+          message.handle,
+          proof,
+          grant.sandboxId
+        )
+    );
   } catch {
     return deny(503, 'session_authorization_unavailable', claims.sessionId);
   }
@@ -319,11 +360,16 @@ async function answerGitSign(
   }
   let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
   try {
-    result = await env.GIT_COMMIT_SIGNER.signGitCommit({
-      capability: authorization.capability,
-      outboundContainerId: authorization.outboundContainerId,
-      commitBytes,
-    });
+    result = await withDownstreamDeadline(
+      deadlineAt,
+      'AWS stack proxy commit signing timed out',
+      () =>
+        env.GIT_COMMIT_SIGNER.signGitCommit({
+          capability: authorization.capability,
+          outboundContainerId: authorization.outboundContainerId,
+          commitBytes,
+        })
+    );
   } catch {
     return deny(503, 'signer_unavailable', claims.sessionId);
   }
@@ -364,9 +410,10 @@ export async function answerStackProxyRequest(
   ctx?: SecretsExecutionContext
 ): Promise<AwsStackProxyWorkerMessage> {
   const fields = { sandboxId: message.sandboxId, allocationId: message.allocationId };
+  const deadlineAt = Date.now() + AWS_EGRESS_CONTROL_TIMEOUT_MS;
   if (message.type === 'git_sign') {
     try {
-      return await answerGitSign(env, grant, message, ctx);
+      return await answerGitSign(env, grant, message, deadlineAt, ctx);
     } catch (error) {
       // The reply contract is a fixed refusal; log only the error class, never its message.
       logger
@@ -383,7 +430,13 @@ export async function answerStackProxyRequest(
   if (message.type === 'audit') {
     let accepted = false;
     try {
-      accepted = grant !== undefined && (await owner(env, grant).audit(message.request)).ok;
+      accepted =
+        grant !== undefined &&
+        (
+          await withDownstreamDeadline(deadlineAt, 'AWS stack proxy audit timed out', () =>
+            owner(env, grant).audit(message.request)
+          )
+        ).ok;
     } catch (error) {
       logger
         .withFields({ ...fields, errorName: error instanceof Error ? error.name : 'unknown' })
@@ -395,11 +448,16 @@ export async function answerStackProxyRequest(
     let result: AwsNetworkSecretDecision = { kind: 'unknown' };
     try {
       if (grant)
-        result = await owner(env, grant).resolveSecret({
-          credential: message.credential,
-          url: message.url,
-          method: message.method,
-        });
+        result = await withDownstreamDeadline(
+          deadlineAt,
+          'AWS stack proxy secret decision timed out',
+          () =>
+            owner(env, grant).resolveSecret({
+              credential: message.credential,
+              url: message.url,
+              method: message.method,
+            })
+        );
     } catch (error) {
       logger
         .withFields({ ...fields, errorName: error instanceof Error ? error.name : 'unknown' })
@@ -421,7 +479,7 @@ export async function answerStackProxyRequest(
   }
   let result: ScmDecision = { kind: 'deny', status: 403 };
   try {
-    if (grant) result = await decideScm(env, grant, message, ctx);
+    if (grant) result = await decideScm(env, grant, message, deadlineAt, ctx);
   } catch (error) {
     // Error messages can carry the target URL; log only the error class.
     logger

@@ -164,7 +164,7 @@ describe('useFetchToCompletion failure phase', () => {
     const gate = Promise.withResolvers<undefined>();
     const fetchNextPage = vi.fn(async () => {
       await gate.promise;
-      return { data: PAGE, hasNextPage: false, error: null, dataUpdatedAt: 100 };
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
     });
     const { holder } = await mountProbe({ fetchNextPage });
     const controller = new AbortController();
@@ -192,7 +192,7 @@ describe('useFetchToCompletion failure phase', () => {
     const controller = new AbortController();
     const fetchNextPage = vi.fn(() => {
       controller.abort();
-      return Promise.resolve({ data: PAGE, hasNextPage: false, error: null, dataUpdatedAt: 100 });
+      return Promise.resolve({ data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 });
     });
     const { holder } = await mountProbe({ fetchNextPage });
 
@@ -248,7 +248,7 @@ describe('useFetchToCompletion failure phase', () => {
     const gate = Promise.withResolvers<undefined>();
     const fetchNextPage = vi.fn(async () => {
       await gate.promise;
-      return { data: PAGE, hasNextPage: false, error: null, dataUpdatedAt: 100 };
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
     });
     const { holder, unmount } = await mountProbe({ fetchNextPage });
     let running: Promise<void> = Promise.resolve();

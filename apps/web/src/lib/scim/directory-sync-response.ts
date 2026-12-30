@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { DirectorySyncConflictError } from './directory-sync';
 
 type BodySchema<T> = {
@@ -94,13 +95,16 @@ export function createDirectorySyncHandler(options: Options): Handler {
  * is 500 and equally retryable, but not expected.
  *
  * The 409 body carries the conflict's `code` as well as its message. The
- * message names the missing dependency for an operator reading a log; the code
- * is what the caller branches on, because a dependency that arrival order can
- * supply and a refusal that no retry can clear both answer 409, and only the
- * code separates them. See `DirectorySyncConflictCode`.
+ * message names the missing dependency for the caller; the code is what the
+ * caller branches on, because a dependency that arrival order can supply and a
+ * refusal that no retry can clear both answer 409, and only the code separates
+ * them. See `DirectorySyncConflictCode`.
  *
- * A 500 returns a fixed string: an unexpected failure can carry driver detail,
- * including SQL and parameters, which belongs in the server log rather than a
+ * A 500 returns a fixed string. Raw error messages can carry driver detail,
+ * including SQL, bound parameters, and provider text with user data, so server
+ * logs record only structured diagnostic fields: the operation, the opaque
+ * identifier, and an allowlisted error name and SQLSTATE code. SQL, parameters,
+ * and raw error messages are never written to server logs or exposed in a
  * response body.
  */
 function directorySyncErrorResponse(
@@ -108,11 +112,20 @@ function directorySyncErrorResponse(
   identifier: string,
   error: unknown
 ): NextResponse {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error('[scim] directory sync write failed', { operation, identifier, error: message });
-
   if (error instanceof DirectorySyncConflictError) {
-    return NextResponse.json({ error: message, code: error.code }, { status: 409 });
+    console.error('[scim] directory sync write failed', {
+      operation,
+      identifier,
+      errorName: 'DirectorySyncConflictError',
+      code: error.code,
+    });
+    return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
   }
+
+  console.error('[scim] directory sync write failed', {
+    operation,
+    identifier,
+    ...safeDbErrorLog(error),
+  });
   return NextResponse.json({ error: 'Directory sync write failed' }, { status: 500 });
 }

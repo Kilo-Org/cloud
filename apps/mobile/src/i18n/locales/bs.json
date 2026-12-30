@@ -5388,6 +5388,7 @@
     "triggers": {
       "title": "Okidači i webhookovi",
       "subtitle": "Automatizirajte pokretanja Cloud Agent-a putem webhook poziva ili rasporeda.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Kreiraj okidač",
       "emptyTitle": "Još nema okidača",

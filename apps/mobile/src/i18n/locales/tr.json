@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Tetikleyiciler ve web kancaları",
       "subtitle": "Cloud Agent çalıştırmalarını web kancası çağrısıyla veya zamanlamayla otomatikleştirin.",
+      "capped": "En son tetikleyiciler gösteriliyor.",
       "new": "Yeni tetikleyici",
       "create": "Tetikleyici oluştur",
       "emptyTitle": "Henüz tetikleyici yok",

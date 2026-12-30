@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Ngā kaiwhakaara me ngā hononga tukutuku",
       "subtitle": "Whakahaere aunoa i ngā rerenga Cloud Agent mai i tētahi karanga hononga tukutuku, i tētahi hōtaka wā rānei.",
+      "capped": "E whakaatu ana i ngā kaiwhakaara tino hou.",
       "new": "Kaiwhakaara hou",
       "create": "Waihanga kaiwhakaara",
       "emptyTitle": "Kāore anō he kaiwhakaara",

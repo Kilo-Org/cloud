@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Auslöser & Webhooks",
       "subtitle": "Automatisiere Läufe von Cloud Agent per Webhook-Aufruf oder Zeitplan.",
+      "capped": "Es werden die neuesten Auslöser angezeigt.",
       "new": "Neuer Auslöser",
       "create": "Auslöser erstellen",
       "emptyTitle": "Noch keine Auslöser",

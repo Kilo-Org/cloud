@@ -5388,6 +5388,7 @@
     "triggers": {
       "title": "Disparadors i ganxos web",
       "subtitle": "Automatitza execucions del Cloud Agent a partir d'una crida de ganxo web o d'una programació.",
+      "capped": "Es mostren els disparadors més recents.",
       "new": "Disparador nou",
       "create": "Crea disparador",
       "emptyTitle": "Encara no hi ha disparadors",

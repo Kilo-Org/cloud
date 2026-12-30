@@ -5204,6 +5204,7 @@
     "triggers": {
       "title": "Àwọn ìmúṣiṣẹ́ àti àwọn wẹ́ẹ̀bùhóòkù",
       "subtitle": "Ṣe àdáṣe àwọn ìṣiṣẹ́ Cloud Agent láti ìpè wẹ́ẹ̀bùhóòkù tàbí ìtòlẹ́sẹẹsẹ.",
+      "capped": "Ń ṣàfihàn àwọn ìmúṣiṣẹ́ tuntun jùlọ.",
       "new": "Ìmúṣiṣẹ́ tuntun",
       "create": "Ṣẹ̀dá ìmúṣiṣẹ́",
       "emptyTitle": "Kò sí ìmúṣiṣẹ́ kankan síbẹ̀",

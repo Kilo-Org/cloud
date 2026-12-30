@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Kiciyeyaal iyo wicitaanno web",
       "subtitle": "Otomaatig u samee socodka Cloud Agent ee ka imanaya wicitaan web ama jadwal.",
+      "capped": "Waxaa la muujinayaa kiciyeyaal ugu dambeeyay.",
       "new": "Kiciye cusub",
       "create": "Samee kiciye",
       "emptyTitle": "Weli kiciyeyaal ma jiraan",

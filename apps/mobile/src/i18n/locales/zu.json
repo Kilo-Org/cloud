@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Izibangeli nama-webhook",
       "subtitle": "Yenza kuzenzekele ukusebenza kwe-Cloud Agent kusuka ocingweni lwe-webhook noma ohlelweni lwesikhathi.",
+      "capped": "Kuboniswa izibangeli zakamuva.",
       "new": "Isibangeli esisha",
       "create": "Dala isibangeli",
       "emptyTitle": "Azikho izibangeli okwamanje",

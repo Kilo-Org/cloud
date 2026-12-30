@@ -5388,6 +5388,7 @@
     "triggers": {
       "title": "Declanșatoare și webhook-uri",
       "subtitle": "Automatizează rulările Cloud Agent dintr-un apel webhook sau conform unui program.",
+      "capped": "Se afișează cele mai recente declanșatoare.",
       "new": "Declanșator nou",
       "create": "Creează declanșator",
       "emptyTitle": "Nu există declanșatoare încă",

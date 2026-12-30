@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Fanentanana sy fiantsoana",
       "subtitle": "Ataovy ho azy ny fanatanterahana Cloud Agent avy amin'ny fiantsoana na fandaharam-potoana.",
+      "capped": "Aseho ny fanentanana farany indrindra.",
       "new": "Fanentanana vaovao",
       "create": "Mamorona fanentanana",
       "emptyTitle": "Mbola tsy misy fanentanana",

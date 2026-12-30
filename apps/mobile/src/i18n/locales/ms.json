@@ -5198,6 +5198,7 @@
     "triggers": {
       "title": "Pencetus & webhook",
       "subtitle": "Automatkan larian Cloud Agent daripada panggilan webhook atau jadual.",
+      "capped": "Memaparkan pencetus terkini.",
       "new": "Pencetus baharu",
       "create": "Cipta pencetus",
       "emptyTitle": "Belum ada pencetus",

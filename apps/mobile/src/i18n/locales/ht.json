@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Deklanchè ak wèbhuk",
       "subtitle": "Otomatize egzekisyon Cloud Agent soti nan yon apèl wèbhuk oswa yon pwogramasyon.",
+      "capped": "Sa yo montre deklanchè ki pi resan yo.",
       "new": "Nouvo deklanchè",
       "create": "Kreye deklanchè",
       "emptyTitle": "Pa gen deklanchè ankò",

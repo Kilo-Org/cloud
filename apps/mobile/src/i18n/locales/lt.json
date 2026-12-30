@@ -5487,6 +5487,7 @@
     "triggers": {
       "title": "Trigeriai ir žiniatinklio kabliukai",
       "subtitle": "Automatizuokite Cloud Agent paleidimus pagal žiniatinklio kabliuko iškvietimą arba grafiką.",
+      "capped": "Rodomi naujausi trigeriai.",
       "new": "Naujas trigeris",
       "create": "Sukurti trigerį",
       "emptyTitle": "Trigerių dar nėra",

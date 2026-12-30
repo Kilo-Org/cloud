@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Tətikləyicilər və vebhuklar",
       "subtitle": "Cloud Agent icralarını vebhuk çağırışı və ya cədvəl vasitəsilə avtomatlaşdırın.",
+      "capped": "Ən son tətikləyicilər göstərilir.",
       "new": "Yeni tətikləyici",
       "create": "Tətikləyici yaradın",
       "emptyTitle": "Hələ tətikləyici yoxdur",

@@ -5388,6 +5388,7 @@
     "triggers": {
       "title": "Okidači i vebhukovi",
       "subtitle": "Automatizujte pokretanja Cloud Agent-a pomoću vebhuk poziva ili po rasporedu.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Napravite okidač",
       "emptyTitle": "Još nema okidača",

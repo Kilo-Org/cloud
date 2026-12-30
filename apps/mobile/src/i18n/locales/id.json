@@ -5200,6 +5200,7 @@
     "triggers": {
       "title": "Pemicu & webhook",
       "subtitle": "Otomatiskan eksekusi Cloud Agent dari panggilan webhook atau jadwal.",
+      "capped": "Menampilkan pemicu terbaru.",
       "new": "Pemicu baru",
       "create": "Buat pemicu",
       "emptyTitle": "Belum ada pemicu",

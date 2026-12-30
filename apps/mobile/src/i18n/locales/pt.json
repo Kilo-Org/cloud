@@ -5487,6 +5487,7 @@
     "triggers": {
       "title": "Acionadores e webhooks",
       "subtitle": "Automatize execuções do Cloud Agent a partir de uma chamada de webhook ou de uma programação.",
+      "capped": "A mostrar os acionadores mais recentes.",
       "new": "Novo acionador",
       "create": "Criar acionador",
       "emptyTitle": "Ainda não há acionadores",

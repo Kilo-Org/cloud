@@ -281,19 +281,21 @@ export const organizationSsoRouter = createTRPCRouter({
       const target = organizationActionTarget(organizationId);
       setAdminAuditTarget(target);
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
-      const workOSOrg = await getWorkOsOrganizationByExternalId(organizationId);
-      const organization = await getOrganizationById(organizationId);
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
       // A configuration is the WorkOS organization, the recorded domains, or the local binding it
       // left behind; the procedure removes whatever the organization holds. A local binding whose
       // WorkOS organization disappeared is the only thing keeping the organization from creating
       // SSO again, and a directory-bound organization keeps its binding.
-      const recordedDomains = await db
-        .select({ domain: organization_sso_domains.domain })
-        .from(organization_sso_domains)
-        .where(eq(organization_sso_domains.organization_id, organizationId));
+      const [workOSOrg, organization, recordedDomains] = await Promise.all([
+        getWorkOsOrganizationByExternalId(organizationId),
+        getOrganizationById(organizationId),
+        db
+          .select({ domain: organization_sso_domains.domain })
+          .from(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organizationId)),
+      ]);
+      if (!organization) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
       const staleBinding =
         workOSOrg === null && organization.directory_id === null
           ? organization.external_org_id

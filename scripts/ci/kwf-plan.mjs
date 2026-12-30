@@ -442,8 +442,8 @@ function selectCatalog({
   effectiveFull,
   policyChanged,
 }) {
-  if (effectiveFull || policyChanged || !baseValid) return { catalog: true, tooling: true };
   if (event === 'merge_group') return { catalog: false, tooling: false };
+  if (effectiveFull || policyChanged || !baseValid) return { catalog: true, tooling: true };
   const patterns = parseCatalogPatterns(policyRoot);
   return {
     catalog: changedFiles.some(file => patterns.catalog.test(file)),
@@ -950,7 +950,7 @@ function makeExtensionTasks(rows, addTask) {
 
 function makeCatalogTasks({ catalogSelection, event }, addTask) {
   const { catalog, tooling } = catalogSelection;
-  if (!catalog && !tooling) return;
+  if (event === 'merge_group' || (!catalog && !tooling)) return;
   if (event === 'push') {
     if (!catalog) return;
     addTask({

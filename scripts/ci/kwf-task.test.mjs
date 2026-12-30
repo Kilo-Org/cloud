@@ -434,22 +434,47 @@ test('parseFailureAnnotations parses tsc and stack formats and drops unsafe path
     'src/app.ts(12,5): error TS2322: Type string is not assignable to number',
     'src/other.ts:3:9: error: bad value',
     '    at Object.<anonymous> (/workspace/repo/src/jest.test.ts:7:2)',
+    '    at async /workspace/repo/apps/web/src/async.test.ts:12:3',
     'FAIL src/failing.test.ts',
     '../escape.ts:1:1: error: must not surface',
     '/outside/path.ts:1:1: error: must not surface',
   ].join('\n');
   const annotations = parseFailureAnnotations(output, '/workspace/repo');
-  assert.ok(annotations.length >= 4);
+  assert.ok(annotations.length >= 5);
   assert.equal(annotations[0].path, 'src/app.ts');
   assert.equal(annotations[0].line, 12);
   assert.equal(annotations[0].column, 5);
   assert.match(annotations[0].message, /TS2322/);
   assert.equal(annotations[1].path, 'src/other.ts');
   assert.ok(annotations.some(annotation => annotation.path === 'src/jest.test.ts'));
+  assert.ok(annotations.some(annotation => annotation.path === 'apps/web/src/async.test.ts'));
   assert.ok(annotations.some(annotation => annotation.path === 'src/failing.test.ts'));
   assert.ok(annotations.every(annotation => !annotation.path.startsWith('..')));
   assert.ok(annotations.every(annotation => !annotation.path.startsWith('/')));
   assert.ok(annotations.length <= MAX_ANNOTATIONS);
+});
+
+test('parseFailureAnnotations resolves frame paths against repoRoot', () => {
+  const annotations = parseFailureAnnotations(
+    [
+      '    at async /repo/apps/web/src/x.ts:12:3',
+      '    at Object.<anonymous> (/repo/services/webhook-agent-ingest/src/(group)/x.test.ts:7:2)',
+      '    at Object.<anonymous> (/repo/packages/db/src/schema.test.ts:4:5)',
+      'src/relative.ts(2,3): error TS9999: relative',
+      '/repo/../outside.ts:1:1: error: escape',
+    ].join('\n'),
+    '/repo/services/webhook-agent-ingest',
+    '/repo'
+  );
+  assert.deepEqual(
+    annotations.map(annotation => annotation.path),
+    [
+      'apps/web/src/x.ts',
+      'services/webhook-agent-ingest/src/(group)/x.test.ts',
+      'packages/db/src/schema.test.ts',
+      'services/webhook-agent-ingest/src/relative.ts',
+    ]
+  );
 });
 
 test('kwf-task CLI executes a fast task and writes a bounded result', () => {
@@ -512,12 +537,7 @@ test('kwf-task CLI enforces timeoutSeconds and terminates the child', () => {
   );
   writeFileSync(
     join(workDir, 'hang.js'),
-    [
-      "process.on('SIGTERM', () => {});",
-      "console.log('started');",
-      'setInterval(() => {}, 1000);',
-      '',
-    ].join('\n')
+    ["console.log('started');", 'setInterval(() => {}, 1000);', ''].join('\n')
   );
   const resultPath = join(workDir, 'result.json');
   const task = {
@@ -544,6 +564,9 @@ test('kwf-task CLI enforces timeoutSeconds and terminates the child', () => {
 });
 
 test('executeTask parses annotations with the failing step cwd and paren paths', async () => {
+  const beforeListeners = ['SIGTERM', 'SIGINT', 'SIGHUP'].map(signal =>
+    process.listenerCount(signal)
+  );
   const workDir = join(rootDir, 'cwd-annotation');
   const stepDir = join(workDir, 'services/webhook-agent-ingest');
   mkdirSync(join(stepDir, 'node_modules/.bin'), { recursive: true });
@@ -570,9 +593,122 @@ test('executeTask parses annotations with the failing step cwd and paren paths',
   );
   assert.equal(result.status, 'failure');
   assert.equal(result.annotations.length, 1);
-  assert.equal(result.annotations[0].path, 'src/(group)/broken.test.ts');
+  assert.equal(
+    result.annotations[0].path,
+    'services/webhook-agent-ingest/src/(group)/broken.test.ts'
+  );
   assert.equal(result.annotations[0].line, 7);
   assert.equal(result.annotations[0].column, 2);
+  assert.deepEqual(
+    ['SIGTERM', 'SIGINT', 'SIGHUP'].map(signal => process.listenerCount(signal)),
+    beforeListeners,
+    'signal listeners are removed after the step'
+  );
+});
+
+test('executeTask settles timed_out when a detached grandchild keeps pipes open', async () => {
+  const workDir = join(rootDir, 'timeout-grandchild');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'timeout-grandchild-fixture',
+        private: true,
+        scripts: { 'format:check': 'node hang.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'hang.js'),
+    [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {",
+      '  detached: true,',
+      "  stdio: ['ignore', 'inherit', 'inherit'],",
+      '});',
+      "writeFileSync('grandchild.pid', String(grandchild.pid));",
+      "process.on('SIGTERM', () => {});",
+      "console.log('grandchild started');",
+      'setInterval(() => {}, 1000);',
+      '',
+    ].join('\n')
+  );
+  const pidPath = join(workDir, 'grandchild.pid');
+  try {
+    const result = await executeTask(
+      {
+        version: 1,
+        taskKey: 'ci/dedicated/format-check',
+        suite: 'ci',
+        profile: 'normal',
+        timeoutSeconds: 3,
+        input: { kind: 'format-check' },
+      },
+      { cwd: workDir, stream: false, timeoutGraceMs: 50 }
+    );
+    assert.equal(result.status, 'timed_out');
+    assert.equal(result.exitCode, 124);
+    assert.ok(result.durationMs < 7000, `settled in bounded time: ${result.durationMs}ms`);
+    assert.ok(existsSync(pidPath), 'detached grandchild was spawned');
+  } finally {
+    if (existsSync(pidPath)) {
+      try {
+        process.kill(Number(readFileSync(pidPath, 'utf8')), 'SIGKILL');
+      } catch {
+        // The grandchild may already be gone.
+      }
+    }
+  }
+});
+
+test('executeTask preserves the tail and final annotation when output exceeds capture budget', async () => {
+  const workDir = join(rootDir, 'format-overflow-tail');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'format-overflow-fixture',
+        private: true,
+        scripts: { 'format:check': 'node noisy.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'noisy.js'),
+    [
+      "const noise = `${'noise line '.repeat(5000)}\\n`;",
+      'for (let i = 0; i < 5; i++) process.stdout.write(noise);',
+      "process.stdout.write('src/final.ts(11,6): error TS9999: final visible error\\n');",
+      'process.exitCode = 1;',
+      '',
+    ].join('\n')
+  );
+  const result = await executeTask(
+    {
+      version: 1,
+      taskKey: 'ci/dedicated/format-check',
+      suite: 'ci',
+      profile: 'normal',
+      input: { kind: 'format-check' },
+    },
+    { cwd: workDir, stream: false }
+  );
+  assert.equal(result.status, 'failure');
+  assert.ok(Buffer.byteLength(result.outputTail, 'utf8') <= 8192);
+  assert.match(result.outputTail, /final visible error/);
+  assert.ok(
+    result.annotations.some(
+      annotation => annotation.path === 'src/final.ts' && annotation.line === 11
+    ),
+    'final error annotation survives overflow'
+  );
 });
 
 test('kwf-task CLI bounds annotations and output for a failing task', () => {

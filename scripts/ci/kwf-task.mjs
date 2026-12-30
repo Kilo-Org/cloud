@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -25,7 +25,8 @@ const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 const POSTGRES_BASE_URL = 'postgresql://postgres:postgres@localhost:5432/postgres';
 const POSTGRES_LABEL_URL =
   'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
-const TIMEOUT_GRACE_MS = 1000;
+const TIMEOUT_GRACE_MS = 5000;
+const FORCE_SETTLE_MS = 250;
 const AFFECTED_STRING_FIELDS = [
   'reasons',
   'full_checks',
@@ -896,27 +897,24 @@ function stripAnsi(text) {
   return text.replace(ANSI_RE, '');
 }
 
-function normalizeAnnotationPath(path, cwd) {
-  let candidate = path.trim().replace(/^file:\/\//, '');
-  if (candidate.startsWith('./')) candidate = candidate.slice(2);
-  if (candidate.startsWith('/')) {
-    const root = cwd.endsWith('/') ? cwd : `${cwd}/`;
-    if (!candidate.startsWith(root)) return null;
-    candidate = candidate.slice(root.length);
-  }
-  if (!candidate || candidate.includes('\0') || candidate.startsWith('/')) return null;
-  const parts = candidate.split('/');
-  if (parts.includes('..')) return null;
-  if (!/^[A-Za-z0-9._@()[\] /-]+$/.test(candidate)) return null;
-  return candidate;
+function normalizeAnnotationPath(path, stepCwd, repoRoot) {
+  const candidate = path.trim().replace(/^file:\/\//, '');
+  if (!candidate || candidate.includes('\0')) return null;
+  const root = resolve(repoRoot);
+  const absolutePath = candidate.startsWith('/') ? resolve(candidate) : resolve(stepCwd, candidate);
+  if (absolutePath !== root && !absolutePath.startsWith(`${root}/`)) return null;
+  const relativePath = relative(root, absolutePath);
+  if (!relativePath || relativePath.startsWith('..') || relativePath.startsWith('/')) return null;
+  if (!/^[A-Za-z0-9._@()[\] /-]+$/.test(relativePath)) return null;
+  return relativePath;
 }
 
-export function parseFailureAnnotations(output, cwd = process.cwd()) {
+export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = cwd) {
   const annotations = [];
   const seen = new Set();
   const add = (rawPath, line, column, level, message) => {
     if (annotations.length >= MAX_ANNOTATIONS) return;
-    const path = normalizeAnnotationPath(rawPath, cwd);
+    const path = normalizeAnnotationPath(rawPath, cwd, repoRoot);
     if (!path) return;
     const lineNumber = Number.isInteger(line) && line > 0 ? line : 1;
     const columnNumber = Number.isInteger(column) && column > 0 ? column : 1;
@@ -949,7 +947,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
       const trimmed = line.trim();
       const location = /:(\d+):(\d+)\)?$/.exec(trimmed);
       if (location) {
-        let framePath = trimmed.slice(0, location.index).replace(/^at\s+/, '');
+        let framePath = trimmed.slice(0, location.index).replace(/^at\s+(?:async\s+)?/, '');
         const openParen = framePath.indexOf(' (');
         if (openParen !== -1) framePath = framePath.slice(openParen + 2);
         else if (framePath.startsWith('(')) framePath = framePath.slice(1);
@@ -996,6 +994,15 @@ function truncateUtf8(text, maxBytes) {
   return text.slice(0, low);
 }
 
+function truncateUtf8Tail(text, maxBytes) {
+  if (maxBytes <= 0) return '';
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= maxBytes) return text;
+  let start = buffer.length - maxBytes;
+  while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) start += 1;
+  return buffer.subarray(start).toString('utf8');
+}
+
 function serializeResult(result) {
   return `${JSON.stringify(result)}\n`;
 }
@@ -1009,7 +1016,7 @@ function boundResult(result) {
       message: annotation.message.slice(0, 512),
     })),
     summary: result.summary.slice(0, 2048),
-    outputTail: truncateUtf8(result.outputTail ?? '', 8192),
+    outputTail: truncateUtf8Tail(result.outputTail ?? '', 8192),
   };
   while (Buffer.byteLength(serializeResult(bounded), 'utf8') > MAX_RESULT_BYTES) {
     if (bounded.annotations.length > 0) {
@@ -1017,7 +1024,7 @@ function boundResult(result) {
       continue;
     }
     if (bounded.outputTail) {
-      bounded.outputTail = truncateUtf8(
+      bounded.outputTail = truncateUtf8Tail(
         bounded.outputTail,
         Math.max(0, Math.floor(Buffer.byteLength(bounded.outputTail, 'utf8') / 2) - 16)
       );
@@ -1068,18 +1075,22 @@ function validateEnvelope(task) {
   return task;
 }
 
-function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
+function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs }) {
   return new Promise(resolvePromise => {
     let settled = false;
     let child;
     let termTimer = null;
     let killTimer = null;
+    let forceTimer = null;
     let timedOut = false;
+    let cleanupSignals = () => {};
     const finish = outcome => {
       if (settled) return;
       settled = true;
       clearTimeout(termTimer);
       clearTimeout(killTimer);
+      clearTimeout(forceTimer);
+      cleanupSignals();
       resolvePromise(outcome);
     };
     if (timeoutMs !== undefined && timeoutMs <= 0) {
@@ -1130,12 +1141,12 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
         const rest = text.slice(piece.length);
         if (rest) {
           overflowed = true;
-          overflowTail = truncateUtf8(`${overflowTail}${rest}`, 8192);
+          overflowTail = truncateUtf8Tail(`${overflowTail}${rest}`, 8192);
         }
         return;
       }
       overflowed = true;
-      overflowTail = truncateUtf8(`${overflowTail}${text}`, 8192);
+      overflowTail = truncateUtf8Tail(`${overflowTail}${text}`, 8192);
     };
     const forward = (source, chunk, target) => {
       if (!target) return;
@@ -1174,6 +1185,25 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
         // The child may already be gone.
       }
     };
+    const signalHandlers = [
+      ['SIGTERM', 143],
+      ['SIGINT', 130],
+      ['SIGHUP', 129],
+    ].map(([signal, exitCode]) => {
+      const handler = () => {
+        killTree(signal);
+        process.exit(exitCode);
+      };
+      process.once(signal, handler);
+      return [signal, handler];
+    });
+    cleanupSignals = () => {
+      for (const [signal, handler] of signalHandlers) {
+        process.removeListener(signal, handler);
+      }
+    };
+    const graceMs =
+      Number.isFinite(timeoutGraceMs) && timeoutGraceMs >= 0 ? timeoutGraceMs : TIMEOUT_GRACE_MS;
     if (timeoutMs !== undefined) {
       termTimer = setTimeout(() => {
         termTimer = null;
@@ -1182,10 +1212,28 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
         killTimer = setTimeout(() => {
           killTimer = null;
           killTree('SIGKILL');
-        }, TIMEOUT_GRACE_MS);
+          child.stdout.destroy();
+          child.stderr.destroy();
+          forceTimer = setTimeout(() => {
+            forceTimer = null;
+            const drained = decoders.stdout.end();
+            const drainedErr = decoders.stderr.end();
+            collect(`${drained}${drainedErr}`);
+            const tail =
+              overflowed && overflowTail ? truncateUtf8Tail(`\n${overflowTail}`, 8192) : '';
+            finish({
+              code: 124,
+              signal: 'SIGKILL',
+              error: null,
+              timedOut: true,
+              output: `${chunks.join('')}${tail}`,
+            });
+          }, FORCE_SETTLE_MS);
+        }, graceMs);
       }, timeoutMs);
     }
     child.on('error', error => {
+      if (settled) return;
       const finalOut = `${chunks.join('')}${decoders.stdout.end()}${decoders.stderr.end()}`;
       finish({
         code: 1,
@@ -1196,9 +1244,10 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
       });
     });
     child.on('close', (code, signal) => {
+      if (settled) return;
       const drained = `${decoders.stdout.end()}${decoders.stderr.end()}`;
       collect(drained);
-      const tail = overflowed && overflowTail ? truncateUtf8(`\n${overflowTail}`, 8192) : '';
+      const tail = overflowed && overflowTail ? truncateUtf8Tail(`\n${overflowTail}`, 8192) : '';
       finish({
         code: code ?? 1,
         signal,
@@ -1210,7 +1259,10 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
   });
 }
 
-export async function executeTask(rawTask, { cwd = process.cwd(), stream = true } = {}) {
+export async function executeTask(
+  rawTask,
+  { cwd = process.cwd(), stream = true, timeoutGraceMs = TIMEOUT_GRACE_MS } = {}
+) {
   const task = validateEnvelope(rawTask);
   const started = Date.now();
   const deadline = task.timeoutSeconds === undefined ? null : started + task.timeoutSeconds * 1000;
@@ -1263,10 +1315,11 @@ export async function executeTask(rawTask, { cwd = process.cwd(), stream = true 
       streamOut: stream ? process.stdout : null,
       streamErr: stream ? process.stderr : null,
       timeoutMs: remaining,
+      timeoutGraceMs,
     });
     combined += outcome.output;
     if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
-      combined = truncateUtf8(combined, MAX_CAPTURE_BYTES);
+      combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
     }
     if (outcome.timedOut || outcome.error || outcome.code !== 0) {
       failureOutput = outcome.output;
@@ -1286,7 +1339,7 @@ export async function executeTask(rawTask, { cwd = process.cwd(), stream = true 
     }
   }
   const annotations =
-    status === 'success' ? [] : parseFailureAnnotations(failureOutput, failureCwd);
+    status === 'success' ? [] : parseFailureAnnotations(failureOutput, failureCwd, cwd);
   return boundResult({
     version: 1,
     taskKey: resolved.taskKey,
@@ -1295,7 +1348,7 @@ export async function executeTask(rawTask, { cwd = process.cwd(), stream = true 
     durationMs: Date.now() - started,
     summary: summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
     annotations,
-    outputTail: combined.slice(-8192),
+    outputTail: truncateUtf8Tail(combined, 8192),
   });
 }
 

@@ -337,6 +337,9 @@ const CASES = [
       'services/cloud-agent-next/src/unit/example.test.ts': 'export const unit = 2;\n',
     },
     spot: plan => {
+      const suites = normalizeSuites(plan);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
       const agentTasks = plan.tasks.filter(
         task => task.suite === 'ci' && task.input.kind === 'cloud-agent-row'
       );
@@ -402,6 +405,19 @@ const CASES = [
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
+    },
+  },
+  {
+    name: 'forceFull merge group has no catalog PR obligation',
+    event: 'merge_group',
+    forceFull: true,
+    mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
+    catalog: [],
+    spot: plan => {
+      const suites = normalizeSuites(plan);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
+      assert.ok(!plan.tasks.some(task => task.suite === 'kilo-mcp-catalog'));
     },
   },
   {

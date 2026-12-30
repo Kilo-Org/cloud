@@ -65,7 +65,8 @@
 // they belong in their own hook (and their own file) to keep the
 // queryKey surface area narrow.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { type Query, useMutation, useQueryClient } from '@tanstack/react-query';
+import * as z from 'zod';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
@@ -265,13 +266,46 @@ function discussionTargetGenerationKey(generationKey: string, ...target: string[
   return `${generationKey}:target:${JSON.stringify(target)}`;
 }
 
+const firstPageFetchOptionsSchema = z.looseObject({ pages: z.number() });
+const infinitePagesSchema = z.looseObject({ pages: z.array(z.unknown()) });
+
+// Whether an in-flight fetch on the threads cache is a page-one fetch whose
+// cancellation should be followed by a page-one reconcile. A load-more or a
+// background refetch of retained pages must not be replayed through a
+// page-one reconcile: that replaces `pages` with page one and drops the
+// retained pages 2..N.
+function isFirstPageFetch(query: Query): boolean {
+  // A load-more only appends a page; replaying it as a page-one reconcile
+  // would discard the pages already retained before the load-more completes.
+  if (query.state.fetchMeta?.fetchMore) {
+    return false;
+  }
+  const fetchOptions = firstPageFetchOptionsSchema.safeParse(query.options);
+  if (fetchOptions.success) {
+    return fetchOptions.data.pages <= 1;
+  }
+  const data = infinitePagesSchema.safeParse(query.state.data);
+  return !data.success || data.data.pages.length <= 1;
+}
+
+function hadInFlightFirstPageFetch(
+  queryClient: ReturnType<typeof useQueryClient>,
+  keys: { threadsFilter: { queryKey: readonly unknown[] } }
+): boolean {
+  const inFlight = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: keys.threadsFilter.queryKey })
+    .filter(query => query.state.fetchStatus !== 'idle');
+  return inFlight.length > 0 && inFlight.every(query => isFirstPageFetch(query));
+}
+
 // Re-assert one target's optimistic state after its write commits. A fetch
 // that was in flight when the write settled may have carried committed
 // content from another mutation (a reply/PR-comment reconcile, a failed
 // mutation's recovery reconcile, or a comment edit/delete reconcile). Cancel
 // it so stale server state cannot overwrite the optimistic target, then
-// re-trigger the reconcile when one was in flight so that committed content
-// is not lost with the cancelled fetch.
+// re-trigger the reconcile when a page-one fetch was in flight so that
+// committed content is not lost with the cancelled fetch.
 async function settleOptimisticDiscussionSuccess(params: {
   queryClient: ReturnType<typeof useQueryClient>;
   keys: { threadsFilter: { queryKey: readonly unknown[] } };
@@ -283,19 +317,16 @@ async function settleOptimisticDiscussionSuccess(params: {
   if (!isLatestMutationGeneration(targetKey, targetGeneration)) {
     return;
   }
-  const hadInFlightFetch = queryClient
-    .getQueryCache()
-    .findAll({ queryKey: keys.threadsFilter.queryKey })
-    .some(query => query.state.fetchStatus !== 'idle');
+  const shouldReplayReconcile = hadInFlightFirstPageFetch(queryClient, keys);
   await queryClient.cancelQueries(keys.threadsFilter);
   if (!isLatestMutationGeneration(targetKey, targetGeneration)) {
-    if (hadInFlightFetch) {
+    if (shouldReplayReconcile) {
       reconcileDiscussionCaches(queryClient, keys);
     }
     return;
   }
   apply();
-  if (hadInFlightFetch) {
+  if (shouldReplayReconcile) {
     reconcileDiscussionCaches(queryClient, keys);
   }
 }

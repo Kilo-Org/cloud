@@ -33,6 +33,7 @@ import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { AccountChangedError } from '@/lib/hooks/account-save-chain';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   applyProviderResolveToggle,
   useAddPrCommentMutation,
@@ -1711,6 +1712,241 @@ describe('discussion cache reconcile (real QueryClient)', () => {
     await Promise.resolve();
     expect(firstThread()?.isResolved).toBe(true);
     expect(firstThread()?.comments).toEqual([{ nodeId: 'posted-comment' }]);
+    expect(calls).toEqual([0, 0]);
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('does not truncate retained pages when a load-more fetch is in flight on success', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    type ThreadPage = {
+      threads: { threadId: string; isResolved: boolean; comments: { nodeId: string }[] }[];
+    };
+    const calls: number[] = [];
+    let deferNextFetch = false;
+    const deferred: { resolve?: (page: ThreadPage) => void } = {};
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: ({ pageParam }: { pageParam: number }): ThreadPage | Promise<ThreadPage> => {
+        calls.push(pageParam);
+        if (deferNextFetch) {
+          deferNextFetch = false;
+          return new Promise<ThreadPage>(resolve => {
+            deferred.resolve = resolve;
+          });
+        }
+        return {
+          threads: [
+            {
+              threadId: `t${pageParam + 1}`,
+              isResolved: false,
+              comments: [{ nodeId: `c${pageParam}` }],
+            },
+          ],
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    calls.length = 0;
+
+    const opts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    deferNextFetch = true;
+    const loadMore = (async () => {
+      try {
+        await observer.fetchNextPage();
+      } catch {
+        // Cancellation may reject the stale load-more fetch.
+      }
+    })();
+    await vi.waitFor(() => {
+      expect(deferred.resolve).toBeDefined();
+    });
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(calls).toEqual([2]);
+    const firstThread = () =>
+      (observer.getCurrentResult().data?.pages[0] as ThreadPage | undefined)?.threads[0];
+    expect(firstThread()?.isResolved).toBe(true);
+
+    deferred.resolve?.({ threads: [{ threadId: 't3', isResolved: false, comments: [] }] });
+    await loadMore;
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(calls).toEqual([2]);
+    unsubscribe();
+    client.clear();
+  });
+
+  it('does not truncate retained pages when a multi-page background refetch is in flight on success', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    type ThreadPage = {
+      threads: { threadId: string; isResolved: boolean; comments: { nodeId: string }[] }[];
+    };
+    const calls: number[] = [];
+    let deferNextFetch = false;
+    const deferred: { resolve?: (page: ThreadPage) => void } = {};
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: ({ pageParam }: { pageParam: number }): ThreadPage | Promise<ThreadPage> => {
+        calls.push(pageParam);
+        if (deferNextFetch) {
+          deferNextFetch = false;
+          return new Promise<ThreadPage>(resolve => {
+            deferred.resolve = resolve;
+          });
+        }
+        return {
+          threads: [
+            {
+              threadId: `t${pageParam + 1}`,
+              isResolved: false,
+              comments: [{ nodeId: `c${pageParam}` }],
+            },
+          ],
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+
+    const opts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    deferNextFetch = true;
+    const refetch = (async () => {
+      try {
+        await observer.refetch();
+      } catch {
+        // Cancellation may reject the stale refetch.
+      }
+    })();
+    await vi.waitFor(() => {
+      expect(deferred.resolve).toBeDefined();
+    });
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    expect(calls).toEqual([0]);
+    const firstThread = () =>
+      (observer.getCurrentResult().data?.pages[0] as ThreadPage | undefined)?.threads[0];
+    expect(firstThread()?.isResolved).toBe(true);
+
+    deferred.resolve?.({
+      threads: [{ threadId: 't1', isResolved: false, comments: [{ nodeId: 'stale' }] }],
+    });
+    await refetch;
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(firstThread()?.isResolved).toBe(true);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    unsubscribe();
+    client.clear();
+  });
+
+  it('replays an in-flight page-one reconcile over retained pages so committed content is kept', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    type ThreadPage = {
+      threads: { threadId: string; isResolved: boolean; comments: { nodeId: string }[] }[];
+    };
+    const calls: number[] = [];
+    let deferNextFetch = false;
+    let serverResolved = false;
+    let serverComments: { nodeId: string }[] = [];
+    const staleReconcile: { resolve?: (page: ThreadPage) => void } = {};
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: ({ pageParam }: { pageParam: number }): ThreadPage | Promise<ThreadPage> => {
+        calls.push(pageParam);
+        if (deferNextFetch) {
+          deferNextFetch = false;
+          return new Promise<ThreadPage>(resolve => {
+            staleReconcile.resolve = resolve;
+          });
+        }
+        return {
+          threads: [
+            { threadId: `t${pageParam + 1}`, isResolved: serverResolved, comments: serverComments },
+          ],
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    calls.length = 0;
+
+    const opts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    deferNextFetch = true;
+    const reconcile = reconcileFirstPage(client, THREADS_KEY);
+    await vi.waitFor(() => {
+      expect(staleReconcile.resolve).toBeDefined();
+    });
+
+    serverResolved = true;
+    serverComments = [{ nodeId: 'committed' }];
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
+    await vi.waitFor(() => {
+      expect(calls).toEqual([0, 0]);
+    });
+    await vi.waitFor(() => {
+      const firstThread = (observer.getCurrentResult().data?.pages[0] as ThreadPage | undefined)
+        ?.threads[0];
+      expect(firstThread?.isResolved).toBe(true);
+      expect(firstThread?.comments).toEqual([{ nodeId: 'committed' }]);
+    });
+
+    staleReconcile.resolve?.({
+      threads: [{ threadId: 't1', isResolved: false, comments: [] }],
+    });
+    await reconcile;
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    const firstThread = (observer.getCurrentResult().data?.pages[0] as ThreadPage | undefined)
+      ?.threads[0];
+    expect(firstThread?.isResolved).toBe(true);
+    expect(firstThread?.comments).toEqual([{ nodeId: 'committed' }]);
     expect(calls).toEqual([0, 0]);
 
     unsubscribe();

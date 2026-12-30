@@ -1207,7 +1207,6 @@ describe('named policy v2 member snapshot', () => {
       .update(organizations)
       .set({ parent_organization_id: parent.id })
       .where(eq(organizations.id, childId));
-    await enableFor(childId);
     const [policy] = await seedPolicies(childId, {
       kind: 'client_configuration',
       name: 'Inherited hidden dollars',

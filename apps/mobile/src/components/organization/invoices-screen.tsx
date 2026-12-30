@@ -16,7 +16,11 @@ async function reconcileStaleOrganizationInvoices(queryClient: QueryClient): Pro
     .findAll({ queryKey: ORGANIZATION_INVOICES_QUERY_KEY });
   await Promise.all(
     entries
-      .filter(query => query.isStale() && query.state.status !== 'pending' && !query.isDisabled())
+      .filter(
+        query =>
+          query.state.status !== 'pending' &&
+          (query.observers.length === 0 || (query.isStale() && !query.isDisabled()))
+      )
       .map(query => reconcileFirstPage(queryClient, query.queryKey, { exact: true }))
   );
 }

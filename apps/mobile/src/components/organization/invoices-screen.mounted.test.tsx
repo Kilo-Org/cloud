@@ -540,6 +540,30 @@ describe('OrganizationInvoicesScreen foreground refresh', () => {
     view.unmount();
   });
 
+  it('drops an unmounted multi-page invoice entry instead of leaving it to fan out on mount', async () => {
+    const queryClient = createTestQueryClient();
+    const unmounted = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2'), pageOf(['in_2'], 'c3'), pageOf(['in_3'])],
+        pageParams: [undefined, 'c2', 'c3'],
+      },
+      answer: () => Promise.reject(new Error('unmounted entry refetched every retained page')),
+    });
+    unmounted.unsubscribe();
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+    const onRefresh = registeredOnRefresh();
+
+    await act(async () => {
+      await onRefresh();
+    });
+
+    expect(unmounted.requests).toEqual([]);
+    expect(queryClient.getQueryData(ORG_INVOICES_QUERY_KEY)).toBeUndefined();
+    view.unmount();
+  });
+
   it('skips a disabled invoice query while the organization boundary is resolving', async () => {
     boundaryState.isResolving = true;
     const queryClient = createTestQueryClient();

@@ -25,8 +25,6 @@ const COVERAGE_DATA = {
 };
 const SCOPE_DATA = { children: [] };
 const DASHBOARD_DATA = { summary: { costMicrodollars: 0 } };
-const TIMESERIES_DATA = { timeseries: [] };
-const TABLE_DATA = { rows: [] };
 
 const AUTH = { user: { id: 'user-1' } };
 const QUERY_OPTIONS = { trpc: { abortOnUnmount: true } };
@@ -46,16 +44,12 @@ function makeQueryOptions(name: string, data: unknown) {
 const mockCoverageOptions = makeQueryOptions('getCoverage', COVERAGE_DATA);
 const mockScopeOrganizationsOptions = makeQueryOptions('getScopeOrganizations', SCOPE_DATA);
 const mockDashboardOptions = makeQueryOptions('getDashboard', DASHBOARD_DATA);
-const mockTimeseriesOptions = makeQueryOptions('getTimeseries', TIMESERIES_DATA);
-const mockTableOptions = makeQueryOptions('getTable', TABLE_DATA);
 
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   usageAnalytics: {
     getCoverage: { queryOptions: mockCoverageOptions },
     getScopeOrganizations: { queryOptions: mockScopeOrganizationsOptions },
     getDashboard: { queryOptions: mockDashboardOptions },
-    getTimeseries: { queryOptions: mockTimeseriesOptions },
-    getTable: { queryOptions: mockTableOptions },
   },
 }));
 
@@ -177,14 +171,6 @@ function makeOptionsMockMockImplementation() {
     queryKey: ['usageAnalytics', 'getDashboard', input],
     queryFn: () => Promise.resolve(DASHBOARD_DATA),
   }));
-  mockTimeseriesOptions.mockImplementation((input: unknown, _options?: unknown) => ({
-    queryKey: ['usageAnalytics', 'getTimeseries', input],
-    queryFn: () => Promise.resolve(TIMESERIES_DATA),
-  }));
-  mockTableOptions.mockImplementation((input: unknown, _options?: unknown) => ({
-    queryKey: ['usageAnalytics', 'getTable', input],
-    queryFn: () => Promise.resolve(TABLE_DATA),
-  }));
 }
 
 describe('OrganizationUsageStatsPage prefetch', () => {
@@ -227,29 +213,23 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     expect(mockScopeOrganizationsOptions).not.toHaveBeenCalled();
     const dashboardInput = {
       ...common,
+      metric: 'cost',
+      splitBy: undefined,
+      tableGroupBy: [],
+      tableLimit: USAGE_BREAKDOWN_LIMITS.table,
       includeUserBreakdown: false,
       featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
       modelLimit: USAGE_BREAKDOWN_LIMITS.model,
       projectLimit: USAGE_BREAKDOWN_LIMITS.project,
       userLimit: USAGE_BREAKDOWN_LIMITS.user,
     };
-    const timeseriesInput = { ...common, metric: 'cost', splitBy: undefined };
-    const tableInput = { ...common, groupBy: [], limit: USAGE_BREAKDOWN_LIMITS.table };
     expect(mockDashboardOptions).toHaveBeenCalledWith(dashboardInput, QUERY_OPTIONS);
-    expect(mockTimeseriesOptions).toHaveBeenCalledWith(timeseriesInput, QUERY_OPTIONS);
-    expect(mockTableOptions).toHaveBeenCalledWith(tableInput, QUERY_OPTIONS);
 
     expect(
       hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
     ).toEqual(COVERAGE_DATA);
     expect(hydratedQueryData(content, ['usageAnalytics', 'getDashboard', dashboardInput])).toEqual(
       DASHBOARD_DATA
-    );
-    expect(
-      hydratedQueryData(content, ['usageAnalytics', 'getTimeseries', timeseriesInput])
-    ).toEqual(TIMESERIES_DATA);
-    expect(hydratedQueryData(content, ['usageAnalytics', 'getTable', tableInput])).toEqual(
-      TABLE_DATA
     );
 
     expect(dashboard?.props).toEqual({
@@ -287,16 +267,12 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     expect(mockDashboardOptions).toHaveBeenCalledWith(
       expect.objectContaining({
         ...common,
+        metric: 'cost',
+        splitBy: undefined,
+        tableGroupBy: [],
+        tableLimit: USAGE_BREAKDOWN_LIMITS.table,
         includeUserBreakdown: true,
       }),
-      QUERY_OPTIONS
-    );
-    expect(mockTimeseriesOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, metric: 'cost' }),
-      QUERY_OPTIONS
-    );
-    expect(mockTableOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, groupBy: [], limit: USAGE_BREAKDOWN_LIMITS.table }),
       QUERY_OPTIONS
     );
     expect(
@@ -325,11 +301,11 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     const common = expectedCommon({ viewAs: 'org-wide', period: '30d' });
     expect(mockScopeOrganizationsOptions).not.toHaveBeenCalled();
     expect(mockDashboardOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, includeUserBreakdown: true }),
-      QUERY_OPTIONS
-    );
-    expect(mockTimeseriesOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, metric: 'cost' }),
+      expect.objectContaining({
+        ...common,
+        metric: 'cost',
+        includeUserBreakdown: true,
+      }),
       QUERY_OPTIONS
     );
     expect(dashboard?.props).toMatchObject({
@@ -399,11 +375,11 @@ describe('OrganizationUsageStatsPage prefetch', () => {
 
     const common = expectedCommon({ viewAs: 'self', period: '30d' });
     expect(mockDashboardOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, includeUserBreakdown: false }),
-      QUERY_OPTIONS
-    );
-    expect(mockTimeseriesOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, metric: 'requests' }),
+      expect.objectContaining({
+        ...common,
+        metric: 'requests',
+        includeUserBreakdown: false,
+      }),
       QUERY_OPTIONS
     );
     expect(
@@ -436,14 +412,6 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     });
     expect(mockDashboardOptions).toHaveBeenCalledWith(
       expect.objectContaining({ ...common, includeUserBreakdown: true }),
-      QUERY_OPTIONS
-    );
-    expect(mockTimeseriesOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, metric: 'cost' }),
-      QUERY_OPTIONS
-    );
-    expect(mockTableOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, groupBy: [] }),
       QUERY_OPTIONS
     );
 
@@ -509,8 +477,6 @@ describe('OrganizationUsageStatsPage prefetch', () => {
 
     expect(mockCoverageOptions).not.toHaveBeenCalled();
     expect(mockDashboardOptions).not.toHaveBeenCalled();
-    expect(mockTimeseriesOptions).not.toHaveBeenCalled();
-    expect(mockTableOptions).not.toHaveBeenCalled();
     expect(mockScopeOrganizationsOptions).toHaveBeenCalledWith(
       { organizationId: ORG_ID },
       QUERY_OPTIONS
@@ -529,22 +495,20 @@ describe('OrganizationUsageStatsPage prefetch', () => {
       isSupport: false,
     };
 
-    const { content } = await renderPage({ view: 'ai-usage' });
+    const { content } = await renderPage({ view: 'ai-usage', metric: 'requests' });
 
     const common = expectedCommon({ viewAs: 'self', period: '7d' });
     expect(mockDashboardOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ ...common, includeUserBreakdown: false }),
+      expect.objectContaining({ ...common, metric: 'requests', includeUserBreakdown: false }),
       QUERY_OPTIONS
     );
-    expect(mockTimeseriesOptions).toHaveBeenCalledTimes(1);
-    expect(mockTableOptions).toHaveBeenCalledTimes(1);
     expect(
       hydratedQueryData(content, [
         'usageAnalytics',
-        'getTimeseries',
-        mockTimeseriesOptions.mock.calls[0]?.[0],
+        'getDashboard',
+        mockDashboardOptions.mock.calls[0]?.[0],
       ])
-    ).toEqual(TIMESERIES_DATA);
+    ).toEqual(DASHBOARD_DATA);
   });
 
   it('bounds usage queries with the shared read scope deadline', async () => {

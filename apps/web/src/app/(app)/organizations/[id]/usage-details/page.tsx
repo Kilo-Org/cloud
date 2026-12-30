@@ -165,43 +165,26 @@ async function OrganizationUsageStatsPageContent({
               accountFilter: isOrgWideView ? state.accountFilter : 'all',
               allowPartialHistory: true,
             });
-            queries.push(
-              () =>
-                queryClient.query(
-                  trpc.usageAnalytics.getDashboard.queryOptions(
-                    {
-                      ...common,
-                      includeUserBreakdown: isOrgWideView,
-                      featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
-                      modelLimit: USAGE_BREAKDOWN_LIMITS.model,
-                      projectLimit: USAGE_BREAKDOWN_LIMITS.project,
-                      userLimit: USAGE_BREAKDOWN_LIMITS.user,
-                    },
-                    requestOptions
-                  )
-                ),
-              () =>
-                queryClient.query(
-                  trpc.usageAnalytics.getTimeseries.queryOptions(
-                    {
-                      ...common,
-                      metric: state.chartMetric,
-                      splitBy: state.groupBy === 'none' ? undefined : state.groupBy,
-                    },
-                    requestOptions
-                  )
-                ),
-              () =>
-                queryClient.query(
-                  trpc.usageAnalytics.getTable.queryOptions(
-                    {
-                      ...common,
-                      groupBy: state.groupBy === 'none' ? [] : [state.groupBy],
-                      limit: USAGE_BREAKDOWN_LIMITS.table,
-                    },
-                    requestOptions
-                  )
+            const splitBy = state.groupBy === 'none' ? undefined : state.groupBy;
+            const tableGroupBy = state.groupBy === 'none' ? [] : [state.groupBy];
+            queries.push(() =>
+              queryClient.query(
+                trpc.usageAnalytics.getDashboard.queryOptions(
+                  {
+                    ...common,
+                    metric: state.chartMetric,
+                    splitBy,
+                    tableGroupBy,
+                    tableLimit: USAGE_BREAKDOWN_LIMITS.table,
+                    includeUserBreakdown: isOrgWideView,
+                    featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
+                    modelLimit: USAGE_BREAKDOWN_LIMITS.model,
+                    projectLimit: USAGE_BREAKDOWN_LIMITS.project,
+                    userLimit: USAGE_BREAKDOWN_LIMITS.user,
+                  },
+                  requestOptions
                 )
+              )
             );
           }
           const results = await Promise.allSettled(queries.map(run => run()));

@@ -378,11 +378,11 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     expect(filterSource).toMatch(/candidate_domains\(domain\) AS/);
     expect(filterSource).toMatch(/suffix_domains\(domain\) AS/);
     expect(filterSource).toMatch(/lower\(dd\.email_domain\)/);
-    expect(filterSource).toMatch(
-      /right\(lower\(dd\.email_domain\), length\(suffix\.domain\) \+ 1\) = '\.' \|\| suffix\.domain/
-    );
+    expect(filterSource).toMatch(/JOIN suffix_domains suffix ON suffix\.domain = ds\.suffix/);
+    expect(filterSource).not.toMatch(/right\(lower\(dd\.email_domain\)/);
     expect(filterSource).not.toMatch(/generate_series/);
-    expect(filterSource).toMatch(/lower\(\$\{kilocode_users\.email_domain\}\) LIKE '%\.invalid'/);
+    expect(filterSource).not.toMatch(/email_domain\}\) LIKE/);
+    expect(filterSource).toContain('${domain}.invalid');
     expect(filterSource.match(/sql\.param\(/g)).toHaveLength(2);
   });
 

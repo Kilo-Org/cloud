@@ -140,6 +140,10 @@ describe('findBlacklistedEmailHosts', () => {
   });
 
   it('matches invalid fallback rows under a resolvable blacklist parent', async () => {
+    const exactFallback = await insertTestUser({
+      google_user_email: 'user@example.com',
+      email_domain: 'example.com.invalid',
+    });
     const fallback = await insertTestUser({
       google_user_email: 'user@sub.example.com',
       email_domain: 'sub.example.com.invalid',
@@ -151,6 +155,7 @@ describe('findBlacklistedEmailHosts', () => {
 
     const matches = await unblockedMatches(['example.com']);
 
+    expect(matches).toContain(exactFallback.id);
     expect(matches).toContain(fallback.id);
     expect(matches).not.toContain(other.id);
   });

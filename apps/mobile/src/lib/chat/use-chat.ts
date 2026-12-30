@@ -100,18 +100,20 @@ export function useChatList(place: ChatPlace | null): ChatList {
 
   const remove = useCallback(
     async (sessionId: string) => {
+      const db = await encryptedDatabase();
       const current = snapshotOf(sessionId).sessionId;
       await releaseChat(current);
       await forgetQuestions(current);
-      deleteChat(await encryptedDatabase(), current);
+      deleteChat(db, current);
       await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
     },
     [client, scope]
   );
   const rename = useCallback(
     async (sessionId: string, title: string) => {
+      const db = await encryptedDatabase();
       const current = snapshotOf(sessionId).sessionId;
-      renameChat(await encryptedDatabase(), current, title);
+      renameChat(db, current, title);
       await Promise.all([
         client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
         client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
@@ -180,8 +182,9 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
 
   const rename = useCallback(
     async (targetSessionId: string, title: string) => {
+      const db = await encryptedDatabase();
       const current = snapshotOf(targetSessionId).sessionId;
-      renameChat(await encryptedDatabase(), current, title);
+      renameChat(db, current, title);
       await Promise.all([
         client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
         client.invalidateQueries({ queryKey: listKey(scope ?? '') }),

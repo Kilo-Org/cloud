@@ -5,6 +5,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@/lib/auth/firewall-rate-limit', () => ({
   checkFirewallRateLimit: jest.fn(async () => 'allowed'),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  startBrowserRecovery: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/signup-ja4', () => ({
+  registerSignupJa4: jest.fn(async () => undefined),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -31,6 +38,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
       cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
     })),
     readBrowserAuthority: jest.fn(),
+    recoverBrowserAuthority: jest.fn(),
     staleBrowserAuthorityCookies: jest.fn(() => []),
     storeBrowserContinuation: jest.fn(),
     createBrowserBindingWithContinuation: jest.fn(async () => ({
@@ -57,20 +65,41 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 
 import { NextRequest } from 'next/server';
 import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
+import { startBrowserRecovery } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   createBrowserBindingWithContinuation,
   readBrowserAuthority,
+  recoverBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
 import { GET, POST } from './route';
 
 const state = jest.mocked(getBrowserSessionStateWithAuthority);
 const store = jest.mocked(storeBrowserContinuation);
 const createBinding = jest.mocked(createBrowserBindingWithContinuation);
+const recoverWrite = jest.mocked(recoverBrowserAuthority);
 const authority = jest.mocked(readBrowserAuthority);
+const registerJa4 = jest.mocked(registerSignupJa4);
+const recovery = jest.mocked(startBrowserRecovery);
 const APP = 'http://localhost:3000';
+const initialAuthority = {
+  binding_hash: 'a'.repeat(64),
+  generation: '00000000-0000-4000-8000-000000000001',
+  state: 'initial' as const,
+  family: null,
+  user_id: null,
+  credential_hash: null,
+  reservation_hash: null,
+  reservation_action: null,
+  reservation_expires_at: null,
+  reservation_rotated: false,
+  expires_at: new Date(Date.now() + 60_000).toISOString(),
+  binding_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  last_end_hash: null,
+};
 
 const prior = {
   UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
@@ -102,8 +131,12 @@ beforeEach(() => {
   state.mockResolvedValue({ state: { status: 'signed_out' } });
   store.mockReset();
   createBinding.mockClear();
+  recoverWrite.mockReset();
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
+  registerJa4.mockReset();
+  registerJa4.mockResolvedValue(undefined);
+  recovery.mockReset();
 });
 
 function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile', cookie?: string) {
@@ -281,6 +314,7 @@ describe('start liveness', () => {
     const limited = await GET(trustedStart());
     expect(limited.status).toBe(429);
     expect(createBinding).not.toHaveBeenCalled();
+    expect(registerJa4).not.toHaveBeenCalled();
 
     authority.mockResolvedValueOnce({ kind: 'unbound' });
     jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('unavailable');
@@ -292,25 +326,143 @@ describe('start liveness', () => {
   test('returns 429 when storeBrowserContinuation rejects at the uts_start live cap', async () => {
     authority.mockResolvedValueOnce({
       kind: 'initial',
-      authority: {
-        binding_hash: 'a'.repeat(64),
-        generation: '00000000-0000-4000-8000-000000000001',
-        state: 'initial',
-        family: null,
-        user_id: null,
-        credential_hash: null,
-        reservation_hash: null,
-        reservation_action: null,
-        reservation_expires_at: null,
-        reservation_rotated: false,
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-        binding_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-        last_end_hash: null,
-      },
+      authority: initialAuthority,
     });
     store.mockResolvedValueOnce(false);
     const response = await GET(trustedStart());
     expect(response.status).toBe(429);
     expect(store).toHaveBeenCalledTimes(1);
   });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(res => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function flushEventLoop() {
+    return new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  async function expectOverlap(options: {
+    readonly dbWrite: jest.Mock;
+    readonly dbResult: unknown;
+    readonly request: () => NextRequest;
+    readonly arrange: () => void;
+    readonly expectedStatus?: number;
+  }) {
+    const dbDeferred = deferred<unknown>();
+    const registerDeferred = deferred<void>();
+    const dbStarted = deferred<void>();
+    let registerCalls = 0;
+    options.arrange();
+    options.dbWrite.mockImplementationOnce(() => {
+      dbStarted.resolve(undefined);
+      return dbDeferred.promise;
+    });
+    registerJa4.mockImplementationOnce(() => {
+      registerCalls++;
+      return registerDeferred.promise;
+    });
+    let settled = false;
+    const request = options.request();
+    const responsePromise = (request.method === 'POST' ? POST : GET)(request);
+    void responsePromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await dbStarted.promise;
+    await flushEventLoop();
+    // The JA4 registration must already be in flight while the DB write is still pending.
+    expect(registerCalls).toBe(1);
+    expect(settled).toBe(false);
+
+    dbDeferred.resolve(options.dbResult);
+    await flushEventLoop();
+    // The response must wait for the JA4 registration to settle as well.
+    expect(settled).toBe(false);
+
+    registerDeferred.resolve(undefined);
+    const response = await responsePromise;
+    expect(response.status).toBe(options.expectedStatus ?? 303);
+    expect(registerJa4).toHaveBeenCalledTimes(1);
+    const registeredLocation = registerJa4.mock.calls[0]?.[1];
+    if (options.expectedStatus === 200) {
+      const html = await response.text();
+      const match = /http-equiv="refresh" content="0;url=([^"]+)"/.exec(html);
+      expect(match?.[1].replaceAll('&amp;', '&')).toBe(registeredLocation);
+    } else {
+      expect(registeredLocation).toBe(response.headers.get('location'));
+    }
+  }
+
+  const overlapCases: Array<{
+    readonly name: string;
+    readonly dbWrite: jest.Mock;
+    readonly dbResult: unknown;
+    readonly request: () => NextRequest;
+    readonly arrange: () => void;
+    readonly expectedStatus?: number;
+  }> = [
+    {
+      name: 'create_binding',
+      dbWrite: createBinding,
+      dbResult: {
+        cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
+      },
+      request: () => trustedStart(),
+      arrange: () => {
+        authority.mockResolvedValueOnce({ kind: 'unbound' });
+      },
+    },
+    {
+      name: 'store_continuation',
+      dbWrite: store,
+      dbResult: true,
+      request: () => trustedStart(),
+      arrange: () => {
+        authority.mockResolvedValueOnce({ kind: 'initial', authority: initialAuthority });
+      },
+    },
+    {
+      name: 'recover_authority',
+      dbWrite: recoverWrite,
+      dbResult: { setCookies: [] },
+      request: () =>
+        new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+          method: 'POST',
+          headers: {
+            host: 'localhost:3000',
+            origin: APP,
+            'sec-fetch-site': 'same-origin',
+          },
+        }),
+      arrange: () => {
+        authority.mockResolvedValueOnce({
+          kind: 'recoverable',
+          authority: initialAuthority,
+          retirement: 'expired',
+        });
+        recovery.mockResolvedValueOnce({
+          state: 's'.repeat(43),
+          location: `https://issuer.example.test/authorize?state=${'s'.repeat(43)}`,
+          setCookie: 'kilo-web-tx-test=transaction-cookie; Path=/; HttpOnly; SameSite=Lax',
+        });
+      },
+      expectedStatus: 200,
+    },
+  ];
+
+  test.each(overlapCases)(
+    'overlaps JA4 registration with the $name authority write',
+    async options => {
+      await expectOverlap(options);
+    }
+  );
 });

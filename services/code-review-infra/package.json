@@ -9,7 +9,7 @@
     "tail": "wrangler tail",
     "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/code-review-infra/src",
-    "test": "vitest run && vitest run --config vitest.workers.config.ts"
+    "test": "vitest run --config vitest.workers.config.ts & workers_pid=$!; VITEST_MAX_WORKERS=1 vitest run & node_pid=$!; wait $workers_pid; workers_ec=$?; wait $node_pid; node_ec=$?; test $workers_ec -eq 0 -a $node_ec -eq 0"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",

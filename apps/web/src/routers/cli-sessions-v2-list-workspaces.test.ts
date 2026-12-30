@@ -21,6 +21,7 @@ import { cliSessionsV2Router } from './cli-sessions-v2-router';
 import { cloudAgentSettingsRouter } from './cloud-agent-settings-router';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
+import * as workspaceReadModelQueries from '@/lib/cloud-agent/workspace-read-model-queries';
 import { readWorkspaceStackDirectory } from '@/lib/cloud-agent/workspace-read-model-queries';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
 
@@ -28,6 +29,17 @@ jest.mock('next/server', () => ({ after: (callback: () => void) => callback() })
 jest.mock('@/lib/integrations/platforms/github/batch-review-decisions', () => ({
   triggerBatchReviewDecisionFetchIfNeeded: jest.fn(),
 }));
+jest.mock('@/lib/cloud-agent/workspace-read-model-queries', () => {
+  const actual = jest.requireActual<
+    Record<string, unknown> & {
+      hydrateWorkspaceSummaries: typeof workspaceReadModelQueries.hydrateWorkspaceSummaries;
+    }
+  >('@/lib/cloud-agent/workspace-read-model-queries');
+  return {
+    ...actual,
+    hydrateWorkspaceSummaries: jest.fn(actual.hydrateWorkspaceSummaries),
+  };
+});
 
 const USER_ID = 'oauth/github|workspace-list-owner';
 const OTHER_USER_ID = 'oauth/github|workspace-list-other';
@@ -505,22 +517,37 @@ describe('cliSessionsV2 workspace read model', () => {
           pr_state: row.bucket === 'done' ? 'merged' : 'open',
         }))
     );
-    const result = await sessionCaller().listWorkspaces({
-      organizationId: null,
-      limit: 1,
-      cursor: 100,
-    });
-    expect(result.destinationTotals).toEqual({
-      [manual.id]: 501,
-      in_review: 501,
-      done: 501,
-      needs_you: 501,
-      ungrouped: 51,
-    });
-    expect(result.workspaces).toHaveLength(2051);
-    expect(result.nextCursor).toBeNull();
-    expect(result.truncated).toBe(true);
-    const ids = new Set(result.workspaces.map(row => row.worktreeId));
+    const hydrationSpy = workspaceReadModelQueries.hydrateWorkspaceSummaries as jest.Mock;
+    hydrationSpy.mockClear();
+    const collected: string[] = [];
+    let cursor: number | undefined;
+    let pages = 0;
+    while (true) {
+      const result = await sessionCaller().listWorkspaces({
+        organizationId: null,
+        limit: 200,
+        cursor,
+      });
+      expect(result.destinationTotals).toEqual({
+        [manual.id]: 501,
+        in_review: 501,
+        done: 501,
+        needs_you: 501,
+        ungrouped: 51,
+      });
+      expect(result.truncated).toBe(true);
+      expect(result.workspaces.length).toBeLessThanOrEqual(200);
+      expect(hydrationSpy.mock.calls.at(-1)?.[1].length).toBe(result.workspaces.length);
+      collected.push(...result.workspaces.map(row => row.worktreeId));
+      pages += 1;
+      if (result.nextCursor === null) break;
+      expect(result.nextCursor).toBe((cursor ?? 0) + 200);
+      cursor = result.nextCursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(collected).toHaveLength(2051);
+    const ids = new Set(collected);
+    expect(ids.size).toBe(2051);
     for (const bucket of ['manual', 'in_review', 'done', 'ungrouped']) {
       const bucketRows = rows.filter(row => row.bucket === bucket);
       expect(ids.has(bucketRows[0]?.worktreeId ?? '')).toBe(false);

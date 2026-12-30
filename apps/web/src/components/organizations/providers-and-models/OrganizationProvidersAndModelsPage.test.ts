@@ -373,6 +373,34 @@ describe('provider details model rows', () => {
   });
 });
 
+describe('OrganizationProvidersAndModelsPage initial organization reuse', () => {
+  it('disables the organization query when initialOrganization is provided', () => {
+    renderPage('owner', {
+      initialOrganization: { plan: 'enterprise', settings: mockOrganization.settings },
+    });
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+
+  it('enables the organization query when initialOrganization is omitted', () => {
+    renderPage('owner');
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: true });
+  });
+
+  it('renders from initialOrganization when organization data is unavailable', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const html = renderPage('owner', {
+      initialOrganization: { plan: 'teams', settings: mockOrganization.settings },
+    });
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(html).toContain('data-card="auto-routing"');
+    expect(html).not.toContain('data-tab=');
+  });
+});
+
 describe('OrganizationProvidersAndModelsPage effective role gates', () => {
   it.each([
     { role: 'owner', readonly: false },

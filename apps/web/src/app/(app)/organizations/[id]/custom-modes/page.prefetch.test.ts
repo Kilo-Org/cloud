@@ -101,7 +101,19 @@ describe('OrganizationCustomModesPage prefetch', () => {
       queryKey: ['organizations', 'modes', 'list', input],
       queryFn: () => Promise.resolve(MODES_DATA),
     }));
-    mockLayoutAuth = { organization: { id: ORG_ID }, role: 'owner' };
+    mockLayoutAuth = {
+      organization: {
+        id: ORG_ID,
+        plan: 'teams',
+        settings: {
+          disable_new_models: true,
+          disable_openrouter: true,
+          data_region: 'eu',
+          default_model: 'visible-model',
+        },
+      },
+      role: 'owner',
+    };
   });
 
   it('seeds the organization modes list on first render', async () => {
@@ -118,7 +130,14 @@ describe('OrganizationCustomModesPage prefetch', () => {
     const rendered = collectElements(content).find(
       element => element.type === mockCustomModesLayout
     );
-    expect(rendered?.props).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
+    expect(rendered?.props).toMatchObject({
+      organizationId: ORG_ID,
+      role: 'owner',
+      initialOrganization: {
+        plan: 'teams',
+        settings: { default_model: 'visible-model' },
+      },
+    });
   });
 
   it('renders the client content without hydration when the prefetch query fails', async () => {

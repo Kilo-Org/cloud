@@ -31,6 +31,9 @@ const mockModesListQueryOptions = jest.fn((input: unknown, options?: QueryOption
   ...options,
 }));
 const mockUseOrganizationModes = jest.fn();
+const mockUseOrganizationWithMembers = jest.fn();
+const mockRouterRefresh = jest.fn();
+const mockUseFeatureFlagEnabled = jest.fn(() => false);
 const mockRefetch = jest.fn<() => Promise<void>>();
 const mockErrorCard = jest.fn((_props: ErrorCardProps) => null);
 let CustomModesLayout: typeof CustomModesLayoutComponent;
@@ -55,8 +58,12 @@ jest.mock('@/lib/trpc/utils', () => ({
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationModes: (...args: unknown[]) => mockUseOrganizationModes(...args),
   useDeleteOrganizationMode: () => ({ isPending: false, mutateAsync: jest.fn() }),
-  useOrganizationWithMembers: () => ({ data: undefined }),
+  useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
   useOrganizationTrialStatus: () => 'active',
+}));
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: mockRouterRefresh }),
 }));
 
 jest.mock('@/components/ErrorCard', () => ({
@@ -83,7 +90,7 @@ jest.mock('@/lib/organizations/use-organization-read-only', () => ({
 }));
 
 jest.mock('posthog-js/react', () => ({
-  useFeatureFlagEnabled: () => false,
+  useFeatureFlagEnabled: () => mockUseFeatureFlagEnabled(),
 }));
 
 jest.mock('sonner', () => ({
@@ -170,6 +177,8 @@ describe('CustomModesLayout', () => {
       error: new Error('Failed to fetch'),
       refetch: mockRefetch,
     });
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+    mockUseFeatureFlagEnabled.mockReturnValue(false);
   });
 
   it('retries loading modes when the error card retry action is clicked', () => {
@@ -202,6 +211,59 @@ describe('CustomModesLayout', () => {
 
     expect(mockErrorCard).not.toHaveBeenCalled();
     expect(html).toContain('Built-in Modes');
+  });
+
+  it('disables the organization query when initialOrganization is provided', () => {
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+
+    renderToStaticMarkup(
+      createElement(CustomModesLayout, {
+        organizationId: 'org-1',
+        role: 'owner',
+        initialOrganization: { plan: 'teams', settings: {} as never },
+      })
+    );
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org-1', { enabled: false });
+  });
+
+  it('enables the organization query when initialOrganization is omitted', () => {
+    renderToStaticMarkup(
+      createElement(CustomModesLayout, { organizationId: 'org-1', role: 'owner' })
+    );
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org-1', { enabled: true });
+  });
+
+  it('renders plan and route settings from initialOrganization without organization data', () => {
+    mockUseFeatureFlagEnabled.mockReturnValue(true);
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(CustomModesLayout, {
+        organizationId: 'org-1',
+        role: 'owner',
+        initialOrganization: {
+          plan: 'enterprise',
+          settings: {
+            org_auto_model: { routes: { code: 'org/route' } },
+          } as never,
+        },
+      })
+    );
+
+    expect(html).toContain('org/route');
+    expect(html).toContain('Saved Organization Auto route (inactive)');
   });
 
   it('queries organization modes unbatched with bounded transient retries', () => {

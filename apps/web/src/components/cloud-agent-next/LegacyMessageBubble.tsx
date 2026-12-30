@@ -10,6 +10,7 @@ import { TimeAgo } from '@/components/shared/TimeAgo';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 import type { CloudMessage } from './legacy-session-types';
+import { useHideSessionDollarValues } from './session-dollar-visibility';
 
 type LegacyMessageBubbleProps = {
   message: CloudMessage;
@@ -74,9 +75,12 @@ function ToolSummary({ message }: { message: CloudMessage }) {
 }
 
 function ApiRequestSummary({ message }: { message: CloudMessage }) {
+  const hideDollarValues = useHideSessionDollarValues();
   const cost = message.metadata?.cost as number | undefined;
   const label =
-    cost != null && !message.partial ? `API Request · $${cost.toFixed(4)}` : 'API Request';
+    cost != null && !message.partial && !hideDollarValues
+      ? `API Request · $${cost.toFixed(4)}`
+      : 'API Request';
 
   return <div className="text-muted-foreground text-xs">{label}</div>;
 }

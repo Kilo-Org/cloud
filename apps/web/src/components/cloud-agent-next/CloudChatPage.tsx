@@ -61,6 +61,11 @@ import {
   getSessionTotalCostUsd,
 } from './session-cost-breakdown';
 import { getSessionUsage } from './session-token-usage';
+import {
+  SessionDollarVisibilityProvider,
+  sessionDollarVisibilityOrganization,
+  useSessionDollarVisibility,
+} from './session-dollar-visibility';
 import { useSessionSwitch } from './use-session-switch';
 import { useCachedTranscriptPage } from './use-cached-transcript-page';
 import { LocalChatFailure } from './local-sessions/LocalChatFailure';
@@ -418,6 +423,13 @@ export default function CloudChatPage({
   const totalCostUsd = isCurrentSession
     ? getSessionTotalCostUsd(fetchedSessionData?.totalCostMicrodollars, liveTotalCostUsd)
     : 0;
+  const hideSessionDollarValues = useSessionDollarVisibility(
+    sessionDollarVisibilityOrganization({
+      sessionIdFromParams,
+      fetchedSessionData,
+      selectedOrganizationId: organizationId,
+    })
+  );
   const transcriptMessageCount = staticMessages.length + dynamicMessages.length;
   const terminalOpenFailure = statusIndicator?.type === 'error';
   const transcriptPhase = resolveTranscriptPhase({
@@ -1824,7 +1836,7 @@ export default function CloudChatPage({
     [currentUserId, organizationId, sessionId]
   );
 
-  return (
+  const pageContent = (
     <QuestionContextProvider
       questionRequestIds={emptyQuestionRequestIds}
       cloudAgentSessionId={sessionId}
@@ -1857,26 +1869,29 @@ export default function CloudChatPage({
                       : 'Cloud Agent'
                 }
               >
-                {sessionIdFromParams && isCurrentSession && fetchedSessionData && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground h-11 gap-1 px-2 text-sm font-normal"
-                    aria-haspopup="dialog"
-                    aria-expanded={sessionInfoOpen}
-                    aria-label={`Session cost ${formatSessionTotalCost(totalCostUsd)}. View cost and token usage`}
-                    onClick={event => {
-                      sessionInfoTriggerRef.current = event.currentTarget;
-                      setSessionInfoOpen(true);
-                    }}
-                  >
-                    Cost{' '}
-                    <span className="font-mono tabular-nums">
-                      {formatSessionTotalCost(totalCostUsd)}
-                    </span>
-                  </Button>
-                )}
+                {sessionIdFromParams &&
+                  isCurrentSession &&
+                  fetchedSessionData &&
+                  !hideSessionDollarValues && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="text-muted-foreground h-11 gap-1 px-2 text-sm font-normal"
+                      aria-haspopup="dialog"
+                      aria-expanded={sessionInfoOpen}
+                      aria-label={`Session cost ${formatSessionTotalCost(totalCostUsd)}. View cost and token usage`}
+                      onClick={event => {
+                        sessionInfoTriggerRef.current = event.currentTarget;
+                        setSessionInfoOpen(true);
+                      }}
+                    >
+                      Cost{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatSessionTotalCost(totalCostUsd)}
+                      </span>
+                    </Button>
+                  )}
               </SetPageTitle>
               {showChatInterface ? (
                 <CloudChatRuntimeProvider
@@ -2534,6 +2549,12 @@ export default function CloudChatPage({
         </SuggestionContextProvider>
       </PermissionContextProvider>
     </QuestionContextProvider>
+  );
+
+  return (
+    <SessionDollarVisibilityProvider hideDollarValues={hideSessionDollarValues}>
+      {pageContent}
+    </SessionDollarVisibilityProvider>
   );
 }
 

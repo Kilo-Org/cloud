@@ -68,7 +68,14 @@ const mockCloudAgentNext = {
 };
 const mockTrpc = {
   cloudAgentNext: mockCloudAgentNext,
-  organizations: { cloudAgentNext: mockCloudAgentNext },
+  organizations: {
+    cloudAgentNext: mockCloudAgentNext,
+    effectivePolicies: {
+      getPermissionPolicy: {
+        queryOptions: (input: unknown) => ({ queryKey: [['permissionPolicy'], input] }),
+      },
+    },
+  },
   cliSessionsV2: {
     worktreeParent: {
       queryOptions: (input: unknown) => ({ queryKey: [['worktreeParent'], input] }),

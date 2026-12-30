@@ -560,6 +560,34 @@ describe('useAndroidPendingPickerRecovery', () => {
     expect(mocks.addCandidates).toHaveBeenCalledTimes(1);
   });
 
+  it('runs a queued follow-up sweep after a null launch-context read', async () => {
+    mocks.userId = 'user-1';
+    const firstRead = Promise.withResolvers<null>();
+    mocks.readPickerLaunchContext
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValue(makeContext());
+    mocks.consumeAndroidPendingPickerResult.mockResolvedValue([{ uri: 'file:///photo.jpg' }]);
+
+    const first = await mount();
+    expect(mocks.readPickerLaunchContext).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      trackRenderer(
+        TestRenderer.create(createElement(Harness, { surface: 'agent-new', organizationId: null }))
+      );
+      await settle();
+    });
+    await act(async () => {
+      firstRead.resolve(null);
+      await settle();
+    });
+
+    expect(mocks.readPickerLaunchContext).toHaveBeenCalledTimes(2);
+    expect(mocks.consumeAndroidPendingPickerResult).toHaveBeenCalledTimes(1);
+    expect(mocks.clearPickerLaunchContext).toHaveBeenCalledTimes(1);
+    expect(mocks.addCandidates).toHaveBeenCalledTimes(1);
+    await unmountRenderer(first);
+  });
+
   it('retries after a failed launch-context read without consuming', async () => {
     const events: TelemetryEvent[] = [];
     setTelemetrySink(event => {

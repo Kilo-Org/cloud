@@ -62,7 +62,10 @@ function matchesScope(scope: RecoveryScope, context: PickerLaunchContext, now: n
 async function recoverPendingPickerResult(): Promise<boolean> {
   const context = await readPickerLaunchContext();
   if (!context) {
-    return true;
+    // Absent or an unreadable SecureStore record; do not treat this as a
+    // serviced sweep or a queued request that arrived during the read is lost.
+    // With no new request, the loop exits on the next check.
+    return false;
   }
   const subscribers = [...recoverySubscribers].filter(subscriber => subscriber.active);
   if (subscribers.length === 0) {

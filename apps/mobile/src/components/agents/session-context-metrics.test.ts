@@ -6,6 +6,7 @@ import { i18n } from '@/i18n';
 import { formatPercent } from '@/lib/format';
 import { act } from '@/test/renderer';
 
+import * as contextUsageDisplay from './context-usage-display';
 import { clearPillSlotSizersCache } from './context-usage-display';
 import { SessionContextMetrics } from './session-context-metrics';
 import {
@@ -77,6 +78,13 @@ function bodyChildrenOf(pill: React.ReactElement): React.ReactElement[] {
 }
 
 describe('SessionContextMetrics', () => {
+  it('reads children from React elements as well as rendered instances', () => {
+    const child = createElement('Text', null, 'reading');
+    expect(childrenOf(createElement('View', null, child))).toEqual([child]);
+    expect(childrenOf(createElement('View', null, 'text', child))).toEqual([child]);
+    expect(childrenOf(createElement('View'))).toEqual([]);
+  });
+
   it.each([
     { hasMessages: true, cost: null },
     { hasMessages: true, cost: 150_000 },
@@ -496,15 +504,30 @@ describe('SessionContextMetrics', () => {
       'format',
       'get'
     );
+    const getSizers = vi.spyOn(contextUsageDisplay, 'getPillSlotSizers');
     try {
       act(() => {
         renderer.update(createElement(SessionContextMetrics, { ...props }));
       });
+      // This call occurs directly in the pill body, outside its useMemo caches.
+      expect(getSizers).not.toHaveBeenCalled();
+      expect(formatToParts).not.toHaveBeenCalled();
+      expect(format).not.toHaveBeenCalled();
+
+      // A changed callback re-enters the pill body, but the reading and label
+      // still come from their `useMemo` caches, so no formatting runs again.
+      act(() => {
+        renderer.update(
+          createElement(SessionContextMetrics, { ...props, onPress: vi.fn<() => void>() })
+        );
+      });
+      expect(getSizers).toHaveBeenCalledTimes(1);
       expect(formatToParts).not.toHaveBeenCalled();
       expect(format).not.toHaveBeenCalled();
     } finally {
       formatToParts.mockRestore();
       format.mockRestore();
+      getSizers.mockRestore();
     }
   });
 

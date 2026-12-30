@@ -56,11 +56,18 @@ export function findAll(
 }
 
 export function childrenOf(el: React.ReactElement): React.ReactElement[] {
+  // TestRenderer instances expose their rendered children directly, while a
+  // genuine React element keeps them under `props.children`.
   const renderedChildren = (el as unknown as { children?: unknown }).children;
-  if (!Array.isArray(renderedChildren)) {
+  const rawChildren =
+    renderedChildren === undefined
+      ? (el.props as { children?: unknown } | null)?.children
+      : renderedChildren;
+  if (rawChildren == null) {
     return [];
   }
-  return renderedChildren.filter(
+  const children = Array.isArray(rawChildren) ? rawChildren : [rawChildren];
+  return children.filter(
     (child): child is React.ReactElement => typeof child === 'object' && child !== null
   );
 }

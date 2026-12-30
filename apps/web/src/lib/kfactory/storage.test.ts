@@ -30,6 +30,7 @@ import {
   KFactoryContentUnavailableError,
   publishKFactoryContent,
   readKFactoryContent,
+  readKFactoryContents,
   stageKFactoryContent,
 } from './content';
 import {
@@ -1292,6 +1293,34 @@ describe('KFactory storage with real PostgreSQL', () => {
       'draft one'
     );
     expect(await readKFactoryContent(db, store, otherOwnerId, versionId)).toBeNull();
+  });
+
+  it('cancels resolved content streams when a parallel content read rejects', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const firstId = await stageKFactoryContent(db, memoryStore().store, ownerId, 'first');
+    const secondId = await stageKFactoryContent(db, memoryStore().store, ownerId, 'second');
+    await db.transaction(async tx => {
+      await publishKFactoryContent(tx, ownerId, firstId);
+      await publishKFactoryContent(tx, ownerId, secondId);
+    });
+
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { store } = memoryStore({
+      get: async key => {
+        if (key === `content/${firstId}`) return stream;
+        throw new Error('blob read failed');
+      },
+    });
+
+    await expect(readKFactoryContents(db, store, ownerId, [firstId, secondId])).rejects.toThrow(
+      'blob read failed'
+    );
+    expect(cancelled).toBe(true);
   });
 
   it('rejects stale, pending, abandoned, foreign and missing content references', async () => {

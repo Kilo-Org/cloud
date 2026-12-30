@@ -171,12 +171,22 @@ export async function readKFactoryContents(
       )
     );
   const keyById = new Map(rows.map(row => [row.id, row.key]));
-  return Promise.all(
+  const results = await Promise.allSettled(
     versionIds.map(versionId => {
       const key = keyById.get(versionId);
       return key === undefined ? Promise.resolve(null) : store.get(key);
     })
   );
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure?.status === 'rejected') {
+    await Promise.allSettled(
+      results.map(result =>
+        result.status === 'fulfilled' && result.value ? result.value.cancel() : undefined
+      )
+    );
+    throw failure.reason;
+  }
+  return results.map(result => (result.status === 'fulfilled' ? result.value : null));
 }
 
 export async function cleanAbandonedKFactoryContent(

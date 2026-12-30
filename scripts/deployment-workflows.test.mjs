@@ -9708,6 +9708,16 @@ test('runtime publication skips all STS work when no runtime input changed', () 
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
     needed: '${{ steps.catalog.outputs.needed }}',
   });
+  const trustedAdmit = admit.steps[0];
+  assert.ok(trustedAdmit.uses?.includes('/checkout@'), 'admit first checks out trusted main');
+  assert.deepEqual(trustedAdmit.with, {
+    ref: 'refs/heads/main',
+    'fetch-depth': 1,
+    filter: 'blob:none',
+    'sparse-checkout': 'services/cloud-agent-next/scripts\n',
+    'persist-credentials': false,
+  });
+  assert.equal(trustedAdmit.env.BLACKSMITH_VM_ID, '');
   const sourceHistory = admit.steps.find(step => step.with?.path === 'source');
   assert.ok(sourceHistory, 'admit checks out runtime source history');
   assert.deepEqual(sourceHistory.with, {

@@ -22,38 +22,216 @@ const kept = new Map<
 let keptChars = 0;
 
 const OVERSIZED = new Error('oversized');
+const UNMEASURABLE = new Error('unmeasurable');
+
+type MeasureState = {
+  count: number;
+  readonly stack: WeakSet<object>;
+  key: string | null;
+  comma: boolean;
+  arrayElement: boolean;
+};
+
+function add(state: MeasureState, chars: number): void {
+  state.count += chars;
+  if (state.count > MAX_CHARS) {
+    throw OVERSIZED;
+  }
+}
+
+// A string that needs no escaping contributes its length plus its quotes; the
+// native checks are much faster than checking every code unit in JavaScript.
+// oxlint-disable no-control-regex -- matching control characters is the point of the check
+// oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex
+const NEEDS_ESCAPE = /[\u0000-\u001F\uD800-\uDFFF]/;
+// oxlint-enable unicorn/number-literal-case
+// oxlint-enable no-control-regex
+const SHORT_SCAN_LIMIT = 64;
+
+// oxlint-disable unicorn/prefer-code-point -- UTF-16 code-unit indexing is required to match JSON.stringify escaping
+// oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex
+function needsEscape(value: string): boolean {
+  if (value.length <= SHORT_SCAN_LIMIT) {
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return value.includes('"') || value.includes('\\') || NEEDS_ESCAPE.test(value);
+}
+// oxlint-enable unicorn/number-literal-case
+// oxlint-enable unicorn/prefer-code-point
+
+// Length of a quoted JSON string, including its two quote characters, without
+// building the quoted string.
+// oxlint-disable unicorn/prefer-code-point -- UTF-16 code-unit indexing is required to match JSON.stringify escaping
+// oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex
+function quotedLength(state: MeasureState, value: string): number {
+  const limit = MAX_CHARS - state.count - 2;
+  if (limit < 0 || value.length > limit) {
+    throw OVERSIZED;
+  }
+  if (!needsEscape(value)) {
+    return value.length + 2;
+  }
+  let length = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x22 || code === 0x5c) {
+      length += 2;
+    } else if (code < 0x20) {
+      length +=
+        code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d ? 2 : 6;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        length += 2;
+        index += 1;
+      } else {
+        length += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      length += 6;
+    } else {
+      length += 1;
+    }
+    if (length > limit) {
+      throw OVERSIZED;
+    }
+  }
+  return length + 2;
+}
+// oxlint-enable unicorn/prefer-code-point
+// oxlint-enable unicorn/number-literal-case
+
+function measureArray(state: MeasureState, value: readonly unknown[]): void {
+  if (state.stack.has(value)) {
+    throw UNMEASURABLE;
+  }
+  state.stack.add(value);
+  add(state, 1);
+  state.arrayElement = true;
+  const length = value.length;
+  for (let index = 0; index < length; index += 1) {
+    state.key = String(index);
+    state.comma = index > 0;
+    measureProperty(state, value[index]);
+  }
+  add(state, 1);
+  state.stack.delete(value);
+}
+
+function measureObject(state: MeasureState, value: Record<string, unknown>): void {
+  if (state.stack.has(value)) {
+    throw UNMEASURABLE;
+  }
+  state.stack.add(value);
+  add(state, 1);
+  let written = false;
+  for (const key of Object.keys(value)) {
+    state.key = key;
+    state.arrayElement = false;
+    state.comma = written;
+    if (measureProperty(state, value[key])) {
+      written = true;
+    }
+  }
+  add(state, 1);
+  state.stack.delete(value);
+}
+
+// oxlint-disable anti-slop/no-runtime-typeof -- Values come from arbitrary decoded JSON, so their types have no static shape to narrow against
+function measureProperty(state: MeasureState, raw: unknown): boolean {
+  let value = raw;
+  if (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function' || typeof value === 'bigint')
+  ) {
+    const toJSON = (value as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') {
+      value = toJSON.call(value, state.key ?? '');
+    }
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== Array.prototype && proto !== null) {
+      const tag = Object.prototype.toString.call(value);
+      if (tag === '[object Number]') {
+        value = Number.prototype.valueOf.call(value);
+      } else if (tag === '[object String]') {
+        value = String.prototype.valueOf.call(value);
+      } else if (tag === '[object Boolean]') {
+        value = Boolean.prototype.valueOf.call(value);
+      } else if (tag === '[object BigInt]') {
+        value = BigInt.prototype.valueOf.call(value);
+      }
+    }
+  }
+  const kind = typeof value;
+  if (value !== null && (kind === 'undefined' || kind === 'function' || kind === 'symbol')) {
+    if (!state.arrayElement) {
+      return false;
+    }
+    if (state.comma) {
+      add(state, 1);
+    }
+    add(state, 4);
+    return true;
+  }
+  if (state.arrayElement) {
+    if (state.comma) {
+      add(state, 1);
+    }
+  } else if (state.key !== null) {
+    if (state.comma) {
+      add(state, 1);
+    }
+    add(state, quotedLength(state, state.key));
+    add(state, 1);
+  }
+  if (value === null) {
+    add(state, 4);
+  } else if (typeof value === 'string') {
+    add(state, quotedLength(state, value));
+  } else if (typeof value === 'number') {
+    add(state, Number.isFinite(value) ? String(value).length : 4);
+  } else if (typeof value === 'boolean') {
+    add(state, value ? 4 : 5);
+  } else if (typeof value === 'bigint') {
+    throw UNMEASURABLE;
+  } else if (Array.isArray(value)) {
+    measureArray(state, value);
+  } else if (typeof value === 'object') {
+    measureObject(state, value as Record<string, unknown>);
+  } else {
+    throw UNMEASURABLE;
+  }
+  return true;
+}
+// oxlint-enable anti-slop/no-runtime-typeof
 
 /**
  * An answer that cannot be measured is still kept and counted as one character,
  * so it is bounded by the answer count rather than evicted as oversized.
  */
-// oxlint-disable anti-slop/no-runtime-typeof -- JSON.stringify hands the replacer arbitrary decoded result values, so sizing them has no static shape to narrow against
 function charsOf(answered: RemoteMcpCallAnswered): number {
-  let lowerBound = 0;
+  const state: MeasureState = {
+    count: 0,
+    stack: new WeakSet<object>(),
+    key: null,
+    comma: false,
+    arrayElement: false,
+  };
   try {
-    return JSON.stringify(answered, function replacer(this: unknown, key: string, value: unknown) {
-      if (typeof value === 'string') {
-        lowerBound += value.length + 2;
-      } else if (value !== null && typeof value === 'object') {
-        lowerBound += 1;
-      } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
-        lowerBound += 1;
-      }
-      const emitted =
-        value !== undefined && typeof value !== 'function' && typeof value !== 'symbol';
-      if (emitted && key !== '' && !Array.isArray(this)) {
-        lowerBound += key.length + 3;
-      }
-      if (lowerBound > MAX_CHARS) {
-        throw OVERSIZED;
-      }
-      return value;
-    }).length;
+    const emitted = measureProperty(state, answered);
+    return emitted ? state.count : 1;
   } catch (error) {
     return error === OVERSIZED ? Number.POSITIVE_INFINITY : 1;
   }
 }
-// oxlint-enable anti-slop/no-runtime-typeof
 
 function forget(callId: string): void {
   const held = kept.get(callId);

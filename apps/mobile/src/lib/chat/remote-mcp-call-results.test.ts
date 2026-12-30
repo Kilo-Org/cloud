@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { forgetCallResults, mcpCallResultOf, rememberCallResult } from './remote-mcp-call-results';
 
@@ -113,5 +113,187 @@ describe('the answers kept for a view', () => {
 
     expect(mcpCallResultOf('call_early')).toBeUndefined();
     expect(readLater).toBe(false);
+  });
+
+  it('stops reading subsequent object properties once the cap is exceeded', () => {
+    let readLater = false;
+    const structuredContent: Record<string, unknown> = {
+      first: 'x'.repeat(1_200_000),
+    };
+    Object.defineProperty(structuredContent, 'later', {
+      enumerable: true,
+      get() {
+        readLater = true;
+        return 1;
+      },
+    });
+    const answer = {
+      ...answered('call_early_object', 'small'),
+      structuredContent,
+    };
+
+    rememberCallResult(answer);
+
+    expect(mcpCallResultOf('call_early_object')).toBeUndefined();
+    expect(readLater).toBe(false);
+  });
+
+  it('measures every JSON form to the same length as JSON.stringify', () => {
+    const cyclic: Record<string, unknown> = { name: 'loop' };
+    cyclic.self = cyclic;
+    const cases: Record<string, unknown> = {
+      escapes: {
+        quotes: '"\\',
+        controls: '\u0000\u0008\u0009\u000A\u000B\u000C\u000D\u001F',
+        separators: '\u2028\u2029',
+      },
+      surrogates: {
+        loneHigh: '\uD800',
+        loneLow: '\uDC00',
+        pair: '\uD83D\uDE00',
+        mixed: 'a\uD800\uD83D\uDE00\uDC00z',
+      },
+      numbers: {
+        nan: Number.NaN,
+        infinity: Number.POSITIVE_INFINITY,
+        negativeInfinity: Number.NEGATIVE_INFINITY,
+        negativeZero: -0,
+        large: 1e21,
+        small: 1e-7,
+      },
+      omitted: { undef: undefined, fn: () => 1, sym: Symbol('x'), keep: 1 },
+      arrays: (() => {
+        const flattened: unknown[] = [];
+        flattened[0] = 1;
+        flattened[2] = undefined;
+        flattened[3] = () => 1;
+        flattened[4] = Symbol('x');
+        flattened[5] = null;
+        flattened[6] = [2, 3];
+        return flattened;
+      })(),
+      boxed: { number: new Object(42), string: new Object('a"b'), boolean: new Object(true) },
+      toJSON: {
+        payload: { toJSON: (key: string) => ({ key, value: 'v' }) },
+        list: [{ toJSON: (key: string) => `${key}!` }],
+        fn: Object.assign(() => 1, { toJSON: () => 'function value' }),
+      },
+      weirdKeys: {
+        '"\\\n\u0000': 1,
+        '\uD800': 2,
+        '\uD83D\uDE00': 3,
+      },
+      nested: { emptyObject: {}, emptyArray: [], deep: { a: [{ b: true }] } },
+    };
+
+    for (const [name, value] of Object.entries(cases)) {
+      const id = `call_${name}`;
+      const overId = `${id}_over`;
+      const build = (filler: string) => ({ payload: value, filler });
+      const base = JSON.stringify({
+        ...answered(id, 'small'),
+        structuredContent: build(''),
+      }).length;
+      const overBase = JSON.stringify({
+        ...answered(overId, 'small'),
+        structuredContent: build(''),
+      }).length;
+      const exact = {
+        ...answered(id, 'small'),
+        structuredContent: build('x'.repeat(1_000_000 - base)),
+      };
+      const over = {
+        ...answered(overId, 'small'),
+        structuredContent: build('x'.repeat(1_000_001 - overBase)),
+      };
+      expect(JSON.stringify(exact).length).toBe(1_000_000);
+      expect(JSON.stringify(over).length).toBe(1_000_001);
+
+      rememberCallResult(exact);
+      rememberCallResult(over);
+
+      expect(mcpCallResultOf(id)).toBe(exact);
+      expect(mcpCallResultOf(overId)).toBeUndefined();
+      forgetCallResults();
+    }
+  });
+
+  it('keeps unmeasurable answers and bounds them by the answer count', () => {
+    const cyclic: Record<string, unknown> = { name: 'loop' };
+    cyclic.self = cyclic;
+    const throwingGetter = {};
+    Object.defineProperty(throwingGetter, 'value', {
+      enumerable: true,
+      get() {
+        throw new Error('unreadable');
+      },
+    });
+    const throwingToJSON = {
+      toJSON() {
+        throw new Error('unreadable');
+      },
+    };
+    const unmeasurable = [cyclic, { big: 1n }, throwingGetter, throwingToJSON];
+    const boxedBigInt = new Object(1n);
+    expect(() => JSON.stringify(boxedBigInt)).toThrow();
+
+    rememberCallResult({
+      ...answered('call_cycle', 'small'),
+      structuredContent: unmeasurable[0],
+    });
+    rememberCallResult({
+      ...answered('call_bigint', 'small'),
+      structuredContent: unmeasurable[1],
+    });
+    rememberCallResult({
+      ...answered('call_getter', 'small'),
+      structuredContent: unmeasurable[2],
+    });
+    rememberCallResult({
+      ...answered('call_to_json', 'small'),
+      structuredContent: unmeasurable[3],
+    });
+    rememberCallResult({
+      ...answered('call_boxed_bigint', 'small'),
+      structuredContent: { boxedBigInt },
+    });
+    expect(mcpCallResultOf('call_cycle')).toBeDefined();
+    expect(mcpCallResultOf('call_bigint')).toBeDefined();
+    expect(mcpCallResultOf('call_getter')).toBeDefined();
+    expect(mcpCallResultOf('call_to_json')).toBeDefined();
+    expect(mcpCallResultOf('call_boxed_bigint')).toBeDefined();
+
+    for (let index = 0; index < 60; index += 1) {
+      rememberCallResult({
+        ...answered(`call_unmeasurable_${String(index)}`, 'small'),
+        structuredContent: unmeasurable[0],
+      });
+    }
+    expect(mcpCallResultOf('call_unmeasurable_59')).toBeDefined();
+    expect(mcpCallResultOf('call_unmeasurable_0')).toBeUndefined();
+  });
+
+  it('counts an answer without serializing it through JSON.stringify', () => {
+    const answer = {
+      ...answered('call_work', 'small'),
+      structuredContent: { payload: 'x'.repeat(200_000), list: [1, 2, 3] },
+    };
+    const oversized = {
+      ...answered('call_work_over', 'small'),
+      structuredContent: { text: 'x'.repeat(1_200_000) },
+    };
+    const spy = vi.spyOn(JSON, 'stringify');
+    let calls = 0;
+    try {
+      rememberCallResult(answer);
+      rememberCallResult(oversized);
+      calls = spy.mock.calls.length;
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(calls).toBe(0);
+    expect(mcpCallResultOf('call_work')).toBe(answer);
+    expect(mcpCallResultOf('call_work_over')).toBeUndefined();
   });
 });

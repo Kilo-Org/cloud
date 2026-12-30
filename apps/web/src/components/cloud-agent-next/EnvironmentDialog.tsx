@@ -462,7 +462,29 @@ function EnvironmentForm({
   const [seededSecrets] = useState(() =>
     seedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? [])
   );
+  const [seededSecretKeys, setSeededSecretKeys] = useState(seededSecrets.seededKeys);
   const [variablesText, setVariablesText] = useState(seededSecrets.text);
+  const pendingSecretRequests = useMemo(
+    () => (setupRun?.secretRequests ?? []).filter(request => request.state === 'pending'),
+    [setupRun?.secretRequests]
+  );
+  const [handledSecretKeys, setHandledSecretKeys] = useState<string[]>(() =>
+    pendingSecretRequests.map(request => request.key)
+  );
+  const unseenSecretRequests = pendingSecretRequests.filter(
+    request => !handledSecretKeys.includes(request.key)
+  );
+  if (unseenSecretRequests.length > 0) {
+    const newlySeeded = seedPendingSecretKeys(variablesText, unseenSecretRequests);
+    setHandledSecretKeys([
+      ...handledSecretKeys,
+      ...unseenSecretRequests.map(request => request.key),
+    ]);
+    if (newlySeeded.text !== variablesText) setVariablesText(newlySeeded.text);
+    if (newlySeeded.seededKeys.length > 0) {
+      setSeededSecretKeys(previous => [...previous, ...newlySeeded.seededKeys]);
+    }
+  }
   const [initialNetworkSecrets] = useState<NetworkSecretDraft[]>(existing?.networkSecrets ?? []);
   const [networkSecrets, setNetworkSecrets] = useState(initialNetworkSecrets);
   const [networkSecretForm, setNetworkSecretForm] = useState(emptyNetworkSecretForm);
@@ -488,9 +510,9 @@ function EnvironmentForm({
   const [error, setError] = useState<string | null>(null);
   const variableState = useMemo(() => {
     const text =
-      seededSecrets.seededKeys.length === 0
+      seededSecretKeys.length === 0
         ? variablesText
-        : omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets);
+        : omitUnresolvedSeededSecrets(variablesText, seededSecretKeys, skippedSecrets);
     try {
       return {
         variables: buildEnvironmentVariableChanges(
@@ -507,7 +529,7 @@ function EnvironmentForm({
           caught instanceof Error ? caught.message : 'Check the environment variables.',
       };
     }
-  }, [variablesText, seededSecrets.seededKeys, skippedSecrets, savedVariables]);
+  }, [variablesText, seededSecretKeys, skippedSecrets, savedVariables]);
   const { variables, variablesError } = variableState;
   const impact = useMemo(
     () =>

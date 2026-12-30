@@ -1,6 +1,10 @@
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
+  CUSTOM_TOOL_SOURCES,
+  type CustomToolSource,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy-v2.schema';
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -61,8 +65,10 @@ function getCustomPolicy(
   return getV2PermissionScope(document, scope).custom_tools;
 }
 
-const customToolSources = ['plugin', 'project'] as const;
-const sourceLabels = { plugin: 'Plugin', project: 'Tool file' } as const;
+const sourceLabels = { plugin: 'Plugin', project: 'Tool file' } satisfies Record<
+  CustomToolSource,
+  string
+>;
 
 export { getV2PermissionScope as permissionSetForScope };
 
@@ -187,7 +193,7 @@ const customHeaders: PermissionRuleHeaders = {
 };
 
 function customRuleWithSource(rule: CustomToolRule, value: string): CustomToolRule {
-  const source = customToolSources.find(source => source === value);
+  const source = CUSTOM_TOOL_SOURCES.find(source => source === value);
   if (source) return { ...rule, source };
   const { source: _source, ...next } = rule;
   return next;
@@ -212,7 +218,7 @@ const customSecondaryField: PermissionRuleSecondaryField<CustomToolRule> = {
       </SelectTrigger>
       <SelectContent className="z-[70]">
         <SelectItem value="any">Any source</SelectItem>
-        {customToolSources.map(source => (
+        {CUSTOM_TOOL_SOURCES.map(source => (
           <SelectItem key={source} value={source}>
             {sourceLabels[source]}
           </SelectItem>

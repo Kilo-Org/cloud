@@ -677,6 +677,39 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  it('indexes the failure-history retention expression concurrently', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
+    };
+
+    expect(
+      snapshot.tables['public.cloud_agent_session_runs']?.indexes[
+        'IDX_cloud_agent_session_runs_session_retention_at'
+      ]
+    ).toEqual({
+      name: 'IDX_cloud_agent_session_runs_session_retention_at',
+      columns: [
+        { expression: 'cloud_agent_session_id', isExpression: false, asc: true, nulls: 'last' },
+        {
+          expression: 'coalesce("queued_at", "terminal_at") DESC',
+          isExpression: true,
+          asc: true,
+          nulls: 'last',
+        },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('keeps the api_request_log_2 created_at id keyset index concurrent and non-partial', () => {
     const latest = readJournalEntries().at(-1);
     if (!latest) throw new Error('migration journal is empty');

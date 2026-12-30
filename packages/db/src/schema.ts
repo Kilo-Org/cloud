@@ -9846,6 +9846,12 @@ export const cloud_agent_session_runs = pgTable(
       table.cloud_agent_session_id,
       table.queued_at
     ),
+    index('IDX_cloud_agent_session_runs_session_retention_at')
+      .on(
+        table.cloud_agent_session_id,
+        sql`coalesce(${table.queued_at}, ${table.terminal_at}) DESC`
+      )
+      .concurrently(),
     index('IDX_cloud_agent_session_runs_latest')
       .on(
         table.cloud_agent_session_id,

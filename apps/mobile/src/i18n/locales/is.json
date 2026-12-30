@@ -5388,7 +5388,8 @@
     "setupConfigured": "Stillt í BYOK",
     "setupNotConfigured": "Enginn {{plan}}-stýrður BYOK-lykill uppsettur",
     "routingLabel": "Leiðsla",
-    "routingNotConfigured": "Engin stýrð leiðsla stillt"
+    "routingNotConfigured": "Engin stýrð leiðsla stillt",
+    "billingHistoryRetentionLimit": "Sýnir nýjustu greiðslusögu."
   },
   "ssh": {
     "title": "SSH",

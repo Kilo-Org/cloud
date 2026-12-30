@@ -5576,7 +5576,8 @@
     "setupConfigured": "Настроено в BYOK",
     "setupNotConfigured": "Не установлен ключ BYOK, управляемый {{plan}}",
     "routingLabel": "Маршрутизация",
-    "routingNotConfigured": "Управляемая маршрутизация не настроена"
+    "routingNotConfigured": "Управляемая маршрутизация не настроена",
+    "billingHistoryRetentionLimit": "Показана последняя история платежей."
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK ನಲ್ಲಿ ಸಂರಚಿಸಲಾಗಿದೆ",
     "setupNotConfigured": "ಯಾವುದೇ {{plan}}-ನಿರ್ವಹಿತ BYOK ಕೀ ಸ್ಥಾಪಿಸಲಾಗಿಲ್ಲ",
     "routingLabel": "ರೂಟಿಂಗ್",
-    "routingNotConfigured": "ಯಾವುದೇ ನಿರ್ವಹಿತ ರೂಟಿಂಗ್ ಸಂರಚಿಸಲಾಗಿಲ್ಲ"
+    "routingNotConfigured": "ಯಾವುದೇ ನಿರ್ವಹಿತ ರೂಟಿಂಗ್ ಸಂರಚಿಸಲಾಗಿಲ್ಲ",
+    "billingHistoryRetentionLimit": "ಇತ್ತೀಚಿನ ಬಿಲ್ಲಿಂಗ್ ಇತಿಹಾಸವನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ."
   },
   "ssh": {
     "title": "SSH",

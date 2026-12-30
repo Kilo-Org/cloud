@@ -5388,7 +5388,8 @@
     "setupConfigured": "Kusethwe ku-BYOK",
     "setupNotConfigured": "Ayikho ikhiye ye-BYOK elawulwa yi-{{plan}} efakiwe",
     "routingLabel": "Ukuhambisa",
-    "routingNotConfigured": "Akukho kuhambisa okulawulwayo okusethiwe"
+    "routingNotConfigured": "Akukho kuhambisa okulawulwayo okusethiwe",
+    "billingHistoryRetentionLimit": "Kubonisa umlando wokukhokha wakamuva kakhulu."
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK'ta yapılandırıldı",
     "setupNotConfigured": "{{plan}} tarafından yönetilen BYOK anahtarı yüklü değil",
     "routingLabel": "Yönlendirme",
-    "routingNotConfigured": "Yönetilen yönlendirme yapılandırılmadı"
+    "routingNotConfigured": "Yönetilen yönlendirme yapılandırılmadı",
+    "billingHistoryRetentionLimit": "En son faturalandırma geçmişi gösteriliyor."
   },
   "ssh": {
     "title": "SSH",

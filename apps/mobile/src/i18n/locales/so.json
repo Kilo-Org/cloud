@@ -5388,7 +5388,8 @@
     "setupConfigured": "Waxaa lagu habeeyay BYOK",
     "setupNotConfigured": "Ma jiro fure BYOK oo {{plan}} maareyso oo la rakibay",
     "routingLabel": "Wado-marinta",
-    "routingNotConfigured": "Ma jiro wado-marin la maareeyay oo la habeeyay"
+    "routingNotConfigured": "Ma jiro wado-marin la maareeyay oo la habeeyay",
+    "billingHistoryRetentionLimit": "Waxaa la muujinayaa taariikhda lacag-bixinta ee ugu dambeysay."
   },
   "ssh": {
     "title": "SSH",

@@ -5299,7 +5299,8 @@
     "setupConfigured": "BYOK에 구성됨",
     "setupNotConfigured": "{{plan}}에서 관리하는 BYOK 키가 설치되지 않음",
     "routingLabel": "라우팅",
-    "routingNotConfigured": "구성된 관리형 라우팅이 없음"
+    "routingNotConfigured": "구성된 관리형 라우팅이 없음",
+    "billingHistoryRetentionLimit": "가장 최근 결제 기록만 표시합니다."
   },
   "ssh": {
     "title": "SSH",

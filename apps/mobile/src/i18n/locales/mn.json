@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK-д тохируулсан",
     "setupNotConfigured": "{{plan}} удирддаг BYOK түлхүүр суулгагдаагүй",
     "routingLabel": "Чиглүүлэлт",
-    "routingNotConfigured": "Удирдлагатай чиглүүлэлт тохируулагдаагүй"
+    "routingNotConfigured": "Удирдлагатай чиглүүлэлт тохируулагдаагүй",
+    "billingHistoryRetentionLimit": "Хамгийн сүүлийн төлбөрийн түүхийг харуулж байна."
   },
   "ssh": {
     "title": "SSH",

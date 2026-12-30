@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK-യിൽ കോൺഫിഗർ ചെയ്തു",
     "setupNotConfigured": "{{plan}} മാനേജ് ചെയ്യുന്ന BYOK കീ ഇൻസ്റ്റാൾ ചെയ്തിട്ടില്ല",
     "routingLabel": "റൂട്ടിംഗ്",
-    "routingNotConfigured": "മാനേജ്ഡ് റൂട്ടിംഗ് കോൺഫിഗർ ചെയ്തിട്ടില്ല"
+    "routingNotConfigured": "മാനേജ്ഡ് റൂട്ടിംഗ് കോൺഫിഗർ ചെയ്തിട്ടില്ല",
+    "billingHistoryRetentionLimit": "ഏറ്റവും പുതിയ ബില്ലിംഗ് ചരിത്രം കാണിക്കുന്നു."
   },
   "ssh": {
     "title": "SSH",

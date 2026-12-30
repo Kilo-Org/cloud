@@ -5388,7 +5388,8 @@
     "setupConfigured": "Konfiguruar në BYOK",
     "setupNotConfigured": "Nuk është instaluar asnjë çelës BYOK i menaxhuar nga {{plan}}",
     "routingLabel": "Rrugëtimi",
-    "routingNotConfigured": "Nuk është konfiguruar asnjë rrugëtim i menaxhuar"
+    "routingNotConfigured": "Nuk është konfiguruar asnjë rrugëtim i menaxhuar",
+    "billingHistoryRetentionLimit": "Po shfaqet historiku i faturimit më i fundit."
   },
   "ssh": {
     "title": "SSH",

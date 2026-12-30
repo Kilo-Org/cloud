@@ -5300,7 +5300,8 @@
     "setupConfigured": "已在 BYOK 中配置",
     "setupNotConfigured": "未安装 {{plan}} 托管的 BYOK 密钥",
     "routingLabel": "路由",
-    "routingNotConfigured": "未配置托管路由"
+    "routingNotConfigured": "未配置托管路由",
+    "billingHistoryRetentionLimit": "仅显示最近的账单历史。"
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "კონფიგურირებულია BYOK-ში",
     "setupNotConfigured": "{{plan}}-ის მიერ მართული BYOK გასაღები არ არის დაყენებული",
     "routingLabel": "მარშრუტიზაცია",
-    "routingNotConfigured": "მართული მარშრუტიზაცია არ არის კონფიგურირებული"
+    "routingNotConfigured": "მართული მარშრუტიზაცია არ არის კონფიგურირებული",
+    "billingHistoryRetentionLimit": "ნაჩვენებია ბილინგის უახლესი ისტორია."
   },
   "ssh": {
     "title": "SSH",

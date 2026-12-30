@@ -5482,7 +5482,8 @@
     "setupConfigured": "Configurat în BYOK",
     "setupNotConfigured": "Nu este instalată nicio cheie BYOK gestionată de {{plan}}",
     "routingLabel": "Rutare",
-    "routingNotConfigured": "Nu este configurată nicio rutare gestionată"
+    "routingNotConfigured": "Nu este configurată nicio rutare gestionată",
+    "billingHistoryRetentionLimit": "Se afișează cel mai recent istoric de facturare."
   },
   "ssh": {
     "title": "SSH",

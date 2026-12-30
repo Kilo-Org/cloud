@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK ішінде бапталған",
     "setupNotConfigured": "{{plan}} басқаратын BYOK кілті орнатылмаған",
     "routingLabel": "Маршруттау",
-    "routingNotConfigured": "Басқарылатын маршруттау бапталмаған"
+    "routingNotConfigured": "Басқарылатын маршруттау бапталмаған",
+    "billingHistoryRetentionLimit": "Ең соңғы төлем тарихы көрсетілуде."
   },
   "ssh": {
     "title": "SSH",

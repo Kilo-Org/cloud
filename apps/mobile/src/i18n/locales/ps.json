@@ -5388,7 +5388,8 @@
     "setupConfigured": "په BYOK کې تنظیم شوی",
     "setupNotConfigured": "هېڅ د {{plan}} مدیریت شوې BYOK کیلي نصب نه ده",
     "routingLabel": "روټینګ",
-    "routingNotConfigured": "هېڅ مدیریت شوی روټینګ تنظیم شوی نه دی"
+    "routingNotConfigured": "هېڅ مدیریت شوی روټینګ تنظیم شوی نه دی",
+    "billingHistoryRetentionLimit": "د تادیاتو ترټولو وروستۍ تاریخچه ښودل کیږي."
   },
   "ssh": {
     "title": "SSH",

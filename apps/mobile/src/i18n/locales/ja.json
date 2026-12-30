@@ -5301,7 +5301,8 @@
     "setupConfigured": "BYOK で設定済み",
     "setupNotConfigured": "{{plan}} が管理する BYOK キーが設定されていません",
     "routingLabel": "ルーティング",
-    "routingNotConfigured": "マネージドルーティングは設定されていません"
+    "routingNotConfigured": "マネージドルーティングは設定されていません",
+    "billingHistoryRetentionLimit": "最新の請求履歴を表示しています。"
   },
   "ssh": {
     "title": "SSH",

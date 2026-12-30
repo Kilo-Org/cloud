@@ -5301,7 +5301,8 @@
     "setupConfigured": "បានកំណត់ក្នុង BYOK",
     "setupNotConfigured": "មិនមានសោ BYOK ដែលគ្រប់គ្រងដោយ {{plan}} បានដំឡើងទេ",
     "routingLabel": "ការបង្វែរផ្លូវ",
-    "routingNotConfigured": "មិនបានកំណត់ការបង្វែរផ្លូវដែលគ្រប់គ្រងទេ"
+    "routingNotConfigured": "មិនបានកំណត់ការបង្វែរផ្លូវដែលគ្រប់គ្រងទេ",
+    "billingHistoryRetentionLimit": "កំពុងបង្ហាញប្រវត្តិវិក្កយបត្រថ្មីៗបំផុត។"
   },
   "ssh": {
     "title": "SSH",

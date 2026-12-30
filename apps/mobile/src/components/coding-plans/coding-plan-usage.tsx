@@ -21,6 +21,7 @@ import {
   isCodingPlanQuotaLow,
 } from '@/lib/billing/coding-plans';
 import { useTRPC } from '@/lib/trpc';
+import { isRetryableTrpcError } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
 
 type CodingPlanUsageVariant = 'compact' | 'full';
@@ -211,9 +212,13 @@ export function CodingPlanUsage({
       state={state}
       variant={variant}
       isRetrying={query.isFetching}
-      onRetry={() => {
-        void query.refetch();
-      }}
+      onRetry={
+        isRetryableTrpcError(query.error)
+          ? () => {
+              void query.refetch();
+            }
+          : undefined
+      }
     />
   );
 }

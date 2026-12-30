@@ -5389,7 +5389,8 @@
     "setupConfigured": "BYOK में कॉन्फ़िगर किया गया",
     "setupNotConfigured": "कोई {{plan}}-मैनेज्ड BYOK key इंस्टॉल नहीं है",
     "routingLabel": "रूटिंग",
-    "routingNotConfigured": "कोई मैनेज्ड रूटिंग कॉन्फ़िगर नहीं है"
+    "routingNotConfigured": "कोई मैनेज्ड रूटिंग कॉन्फ़िगर नहीं है",
+    "billingHistoryRetentionLimit": "नवीनतम बिलिंग इतिहास दिखाया जा रहा है।"
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "በBYOK ተዋቅሯል",
     "setupNotConfigured": "ምንም በ{{plan}} የሚተዳደር የBYOK ቁልፍ አልተጫነም",
     "routingLabel": "ማዞሪያ",
-    "routingNotConfigured": "ምንም የተዳደረ ማዞሪያ አልተዋቀረም"
+    "routingNotConfigured": "ምንም የተዳደረ ማዞሪያ አልተዋቀረም",
+    "billingHistoryRetentionLimit": "የቅርብ ጊዜውን የክፍያ ታሪክ በማሳየት ላይ።"
   },
   "ssh": {
     "title": "SSH",

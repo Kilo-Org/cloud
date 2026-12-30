@@ -5482,7 +5482,8 @@
     "setupConfigured": "Configurat a BYOK",
     "setupNotConfigured": "No hi ha cap clau BYOK gestionada per {{plan}} instal·lada",
     "routingLabel": "Encaminament",
-    "routingNotConfigured": "No hi ha cap encaminament gestionat configurat"
+    "routingNotConfigured": "No hi ha cap encaminament gestionat configurat",
+    "billingHistoryRetentionLimit": "Es mostra l'historial de facturació més recent."
   },
   "ssh": {
     "title": "SSH",

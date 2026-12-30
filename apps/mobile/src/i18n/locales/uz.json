@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK da sozlangan",
     "setupNotConfigured": "{{plan}} tomonidan boshqariladigan BYOK kaliti o'rnatilmagan",
     "routingLabel": "Marshrutlash",
-    "routingNotConfigured": "Boshqariladigan marshrutlash sozlanmagan"
+    "routingNotConfigured": "Boshqariladigan marshrutlash sozlanmagan",
+    "billingHistoryRetentionLimit": "Eng so'nggi to'lov tarixi ko'rsatilmoqda."
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "Конфигурирано во BYOK",
     "setupNotConfigured": "Нема инсталиран BYOK клуч управуван од {{plan}}",
     "routingLabel": "Рутирање",
-    "routingNotConfigured": "Нема конфигурирано управувано рутирање"
+    "routingNotConfigured": "Нема конфигурирано управувано рутирање",
+    "billingHistoryRetentionLimit": "Се прикажува најновата историја на наплата."
   },
   "ssh": {
     "title": "SSH",

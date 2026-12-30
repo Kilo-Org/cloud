@@ -5670,7 +5670,8 @@
     "setupConfigured": "Ikkonfigurat f'BYOK",
     "setupNotConfigured": "M'hemm l-ebda muftieħ BYOK immaniġġjat minn {{plan}} installat",
     "routingLabel": "Ir-routing",
-    "routingNotConfigured": "M'hemm l-ebda routing immaniġġjat ikkonfigurat"
+    "routingNotConfigured": "M'hemm l-ebda routing immaniġġjat ikkonfigurat",
+    "billingHistoryRetentionLimit": "Qed tintwera l-istorja tal-pagamenti l-aktar reċenti."
   },
   "ssh": {
     "title": "SSH",

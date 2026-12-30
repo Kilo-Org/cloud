@@ -5388,7 +5388,8 @@
     "setupConfigured": "Konfigurerad i BYOK",
     "setupNotConfigured": "Ingen {{plan}}-hanterad BYOK-nyckel installerad",
     "routingLabel": "Routing",
-    "routingNotConfigured": "Ingen hanterad routing konfigurerad"
+    "routingNotConfigured": "Ingen hanterad routing konfigurerad",
+    "billingHistoryRetentionLimit": "Visar den senaste faktureringshistoriken."
   },
   "ssh": {
     "title": "SSH",

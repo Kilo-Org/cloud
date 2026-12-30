@@ -5388,7 +5388,8 @@
     "setupConfigured": "Ρυθμισμένο στο BYOK",
     "setupNotConfigured": "Δεν έχει εγκατασταθεί κλειδί BYOK που διαχειρίζεται το {{plan}}",
     "routingLabel": "Δρομολόγηση",
-    "routingNotConfigured": "Δεν έχει ρυθμιστεί διαχειριζόμενη δρομολόγηση"
+    "routingNotConfigured": "Δεν έχει ρυθμιστεί διαχειριζόμενη δρομολόγηση",
+    "billingHistoryRetentionLimit": "Εμφάνιση του πιο πρόσφατου ιστορικού χρεώσεων."
   },
   "ssh": {
     "title": "SSH",

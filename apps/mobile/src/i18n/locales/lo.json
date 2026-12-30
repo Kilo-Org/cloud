@@ -5305,7 +5305,8 @@
     "setupConfigured": "ຕັ້ງຄ່າແລ້ວໃນ BYOK",
     "setupNotConfigured": "ບໍ່ໄດ້ຕິດຕັ້ງຄີ BYOK ທີ່ຈັດການໂດຍ {{plan}}",
     "routingLabel": "ການກຳນົດເສັ້ນທາງ",
-    "routingNotConfigured": "ບໍ່ໄດ້ຕັ້ງຄ່າການກຳນົດເສັ້ນທາງທີ່ຈັດການ"
+    "routingNotConfigured": "ບໍ່ໄດ້ຕັ້ງຄ່າການກຳນົດເສັ້ນທາງທີ່ຈັດການ",
+    "billingHistoryRetentionLimit": "ສະແດງປະຫວັດການຊຳລະທີ່ຫຼ້າສຸດ."
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "Geconfigureerd in BYOK",
     "setupNotConfigured": "Geen door {{plan}} beheerde BYOK-sleutel geïnstalleerd",
     "routingLabel": "Routering",
-    "routingNotConfigured": "Geen beheerde routering geconfigureerd"
+    "routingNotConfigured": "Geen beheerde routering geconfigureerd",
+    "billingHistoryRetentionLimit": "Toont de meest recente factureringsgeschiedenis."
   },
   "ssh": {
     "title": "SSH",

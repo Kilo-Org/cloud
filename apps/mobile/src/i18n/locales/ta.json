@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK இல் அமைக்கப்பட்டது",
     "setupNotConfigured": "{{plan}} நிர்வகிக்கும் BYOK விசை எதுவும் நிறுவப்படவில்லை",
     "routingLabel": "வழிப்பாதை",
-    "routingNotConfigured": "நிர்வகிக்கப்பட்ட வழிப்பாதை எதுவும் அமைக்கப்படவில்லை"
+    "routingNotConfigured": "நிர்வகிக்கப்பட்ட வழிப்பாதை எதுவும் அமைக்கப்படவில்லை",
+    "billingHistoryRetentionLimit": "மிகச் சமீபத்திய பில்லிங் வரலாற்றைக் காட்டுகிறது."
   },
   "ssh": {
     "title": "SSH",

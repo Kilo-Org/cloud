@@ -5576,7 +5576,8 @@
     "setupConfigured": "Configurado no BYOK",
     "setupNotConfigured": "Nenhuma chave BYOK gerenciada por {{plan}} instalada",
     "routingLabel": "Roteamento",
-    "routingNotConfigured": "Nenhum roteamento gerenciado configurado"
+    "routingNotConfigured": "Nenhum roteamento gerenciado configurado",
+    "billingHistoryRetentionLimit": "Mostrando o histórico de cobrança mais recente."
   },
   "ssh": {
     "title": "SSH",

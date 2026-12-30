@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK-da konfiqurasiya edilib",
     "setupNotConfigured": "{{plan}} tərəfindən idarə olunan BYOK açarı quraşdırılmayıb",
     "routingLabel": "Marşrutlaşdırma",
-    "routingNotConfigured": "İdarə olunan marşrutlaşdırma konfiqurasiya edilməyib"
+    "routingNotConfigured": "İdarə olunan marşrutlaşdırma konfiqurasiya edilməyib",
+    "billingHistoryRetentionLimit": "Ən son ödəniş tarixçəsi göstərilir."
   },
   "ssh": {
     "title": "SSH",

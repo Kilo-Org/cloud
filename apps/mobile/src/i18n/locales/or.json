@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK ରେ କନଫିଗର୍ ହୋଇଛି",
     "setupNotConfigured": "କୌଣସି {{plan}}-ପରିଚାଳିତ BYOK କୀ ସ୍ଥାପିତ ହୋଇନାହିଁ",
     "routingLabel": "ରୁଟିଂ",
-    "routingNotConfigured": "କୌଣସି ପରିଚାଳିତ ରୁଟିଂ କନଫିଗର୍ ହୋଇନାହିଁ"
+    "routingNotConfigured": "କୌଣସି ପରିଚାଳିତ ରୁଟିଂ କନଫିଗର୍ ହୋଇନାହିଁ",
+    "billingHistoryRetentionLimit": "ସବୁଠାରୁ ସାମ୍ପ୍ରତିକ ବିଲିଂ ଇତିହାସ ଦେଖାଯାଉଛି।"
   },
   "ssh": {
     "title": "SSH",

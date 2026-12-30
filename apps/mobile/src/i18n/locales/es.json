@@ -5482,7 +5482,8 @@
     "setupConfigured": "Configurado en BYOK",
     "setupNotConfigured": "No hay ninguna clave BYOK gestionada por {{plan}} instalada",
     "routingLabel": "Enrutamiento",
-    "routingNotConfigured": "No hay enrutamiento gestionado configurado"
+    "routingNotConfigured": "No hay enrutamiento gestionado configurado",
+    "billingHistoryRetentionLimit": "Se muestra el historial de facturación más reciente."
   },
   "ssh": {
     "title": "SSH",

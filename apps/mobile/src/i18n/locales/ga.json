@@ -5670,7 +5670,8 @@
     "setupConfigured": "Cumraithe in BYOK",
     "setupNotConfigured": "Níl aon eochair BYOK arna bainistiú ag {{plan}} suiteáilte",
     "routingLabel": "Ródú",
-    "routingNotConfigured": "Níl aon ródú bainistithe cumraithe"
+    "routingNotConfigured": "Níl aon ródú bainistithe cumraithe",
+    "billingHistoryRetentionLimit": "Ag taispeáint na staire billeála is déanaí."
   },
   "ssh": {
     "title": "SSH",

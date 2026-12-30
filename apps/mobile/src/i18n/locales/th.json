@@ -5302,7 +5302,8 @@
     "setupConfigured": "ตั้งค่าใน BYOK แล้ว",
     "setupNotConfigured": "ไม่มีคีย์ BYOK ที่จัดการโดย {{plan}} ซึ่งติดตั้งไว้",
     "routingLabel": "การกำหนดเส้นทาง",
-    "routingNotConfigured": "ยังไม่ได้ตั้งค่าการกำหนดเส้นทางแบบจัดการ"
+    "routingNotConfigured": "ยังไม่ได้ตั้งค่าการกำหนดเส้นทางแบบจัดการ",
+    "billingHistoryRetentionLimit": "กำลังแสดงประวัติการเรียกเก็บเงินล่าสุด"
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "Կարգավորված է BYOK-ում",
     "setupNotConfigured": "{{plan}}-ով կառավարվող BYOK բանալի տեղադրված չէ",
     "routingLabel": "Ուղղորդում",
-    "routingNotConfigured": "Կառավարվող ուղղորդում կարգավորված չէ"
+    "routingNotConfigured": "Կառավարվող ուղղորդում կարգավորված չէ",
+    "billingHistoryRetentionLimit": "Ցուցադրվում է վճարումների ամենավերջին պատմությունը։"
   },
   "ssh": {
     "title": "SSH",

@@ -5576,7 +5576,8 @@
     "setupConfigured": "Nastavljeno v BYOK",
     "setupNotConfigured": "Ni nameščenega ključa BYOK, ki ga upravlja {{plan}}",
     "routingLabel": "Usmerjanje",
-    "routingNotConfigured": "Ni konfiguriranega upravljanega usmerjanja"
+    "routingNotConfigured": "Ni konfiguriranega upravljanega usmerjanja",
+    "billingHistoryRetentionLimit": "Prikazana je najnovejša zgodovina obračunov."
   },
   "ssh": {
     "title": "SSH",

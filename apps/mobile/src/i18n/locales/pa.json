@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK ਵਿੱਚ ਸੰਰਚਿਤ",
     "setupNotConfigured": "ਕੋਈ {{plan}}-ਪ੍ਰਬੰਧਿਤ BYOK ਕੁੰਜੀ ਸਥਾਪਤ ਨਹੀਂ ਹੈ",
     "routingLabel": "ਰੂਟਿੰਗ",
-    "routingNotConfigured": "ਕੋਈ ਪ੍ਰਬੰਧਿਤ ਰੂਟਿੰਗ ਸੰਰਚਿਤ ਨਹੀਂ ਹੈ"
+    "routingNotConfigured": "ਕੋਈ ਪ੍ਰਬੰਧਿਤ ਰੂਟਿੰਗ ਸੰਰਚਿਤ ਨਹੀਂ ਹੈ",
+    "billingHistoryRetentionLimit": "ਸਭ ਤੋਂ ਤਾਜ਼ਾ ਬਿਲਿੰਗ ਇਤਿਹਾਸ ਦਿਖਾਇਆ ਜਾ ਰਿਹਾ ਹੈ।"
   },
   "ssh": {
     "title": "SSH",

@@ -5306,7 +5306,8 @@
     "setupConfigured": "BYOK တွင် ပြင်ဆင်ထားသည်",
     "setupNotConfigured": "{{plan}} စီမံသော BYOK key ထည့်သွင်းထားခြင်း မရှိပါ",
     "routingLabel": "လမ်းကြောင်းသတ်မှတ်ခြင်း",
-    "routingNotConfigured": "စီမံထားသော လမ်းကြောင်းသတ်မှတ်မှု မရှိပါ"
+    "routingNotConfigured": "စီမံထားသော လမ်းကြောင်းသတ်မှတ်မှု မရှိပါ",
+    "billingHistoryRetentionLimit": "နောက်ဆုံးငွေတောင်းခံမှုမှတ်တမ်းကို ပြသနေသည်။"
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "Naka-configure sa BYOK",
     "setupNotConfigured": "Walang naka-install na BYOK key na pinamamahalaan ng {{plan}}",
     "routingLabel": "Routing",
-    "routingNotConfigured": "Walang naka-configure na managed routing"
+    "routingNotConfigured": "Walang naka-configure na managed routing",
+    "billingHistoryRetentionLimit": "Ipinapakita ang pinakabagong kasaysayan ng pagsingil."
   },
   "ssh": {
     "title": "SSH",

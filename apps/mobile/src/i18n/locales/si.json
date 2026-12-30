@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK තුළ වින්‍යාස කර ඇත",
     "setupNotConfigured": "{{plan}} මගින් කළමනාකරණය කරන BYOK යතුරක් ස්ථාපනය කර නැත",
     "routingLabel": "මාර්ගගත කිරීම",
-    "routingNotConfigured": "කළමනාකෘත මාර්ගගත කිරීම වින්‍යාස කර නැත"
+    "routingNotConfigured": "කළමනාකෘත මාර්ගගත කිරීම වින්‍යාස කර නැත",
+    "billingHistoryRetentionLimit": "නවතම බිල්පත් ඉතිහාසය පෙන්වයි."
   },
   "ssh": {
     "title": "SSH",

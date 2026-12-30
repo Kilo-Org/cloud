@@ -5388,7 +5388,8 @@
     "setupConfigured": "Määritetty BYOKissa",
     "setupNotConfigured": "{{plan}}-hallinnoimaa BYOK-avainta ei ole asennettu",
     "routingLabel": "Reititys",
-    "routingNotConfigured": "Hallinnoitua reititystä ei ole määritetty"
+    "routingNotConfigured": "Hallinnoitua reititystä ei ole määritetty",
+    "billingHistoryRetentionLimit": "Näytetään viimeisimmät laskutushistoriat."
   },
   "ssh": {
     "title": "SSH",

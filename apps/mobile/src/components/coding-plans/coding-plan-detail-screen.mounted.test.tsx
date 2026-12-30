@@ -224,6 +224,7 @@ describe('CodingPlanDetailView', () => {
           subscription: subscription(),
           billingState: { kind: 'empty', stale: false },
           billingHasMore: false,
+          billingIsRetentionLimited: false,
           billingIsLoadingMore: false,
           billingIsFetchNextPageError: false,
           billingIsPermanentError: false,
@@ -258,13 +259,20 @@ describe('CodingPlanDetailScreen', () => {
       subscriptionId: '00000000-0000-4000-8000-000000000001',
     });
     const nextPageOption = props.billingOptions.find(
-      options => typeof options.getNextPageParam === 'function'
+      options => typeof options.getNextPageParam === 'function' && 'maxPages' in options
     );
+    expect(nextPageOption?.maxPages).toBe(5);
     const nextPageParam = nextPageOption?.getNextPageParam as
-      | ((page: { hasMore: boolean; cursor: string | null }) => string | undefined)
+      | ((
+          page: { hasMore: boolean; cursor: string | null },
+          pages: unknown[]
+        ) => string | undefined)
       | undefined;
-    expect(nextPageParam?.({ hasMore: true, cursor: 'cursor-2' })).toBe('cursor-2');
-    expect(nextPageParam?.({ hasMore: false, cursor: 'cursor-2' })).toBeUndefined();
+    expect(nextPageParam?.({ hasMore: true, cursor: 'cursor-2' }, [{}])).toBe('cursor-2');
+    expect(nextPageParam?.({ hasMore: false, cursor: 'cursor-2' }, [{}])).toBeUndefined();
+    expect(
+      nextPageParam?.({ hasMore: true, cursor: 'cursor-2' }, [{}, {}, {}, {}, {}])
+    ).toBeUndefined();
     expect(rendered.root.findByType('ScreenHeader').props.title).toBe(
       i18n.t('codingPlans.detailTitle')
     );
@@ -410,5 +418,36 @@ describe('CodingPlanDetailScreen', () => {
       (retry.props.onPress as () => void)();
     });
     expect(props.billing.fetchNextPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a permanent next-page error without a Load more or Retry action', async () => {
+    props.detail.data = subscription();
+    props.billing.data = billingPages([creditEntry()], true);
+    props.billing.hasNextPage = true;
+    props.billing.isFetchNextPageError = true;
+    props.billing.isError = true;
+    props.billing.error = { name: 'TRPCClientError', data: { code: 'FORBIDDEN', message: 'no' } };
+    rendered = await renderScreen();
+
+    expect(rendered.root.findByType('AccessibleStatus').props.message).toBe(
+      i18n.t('common.couldNotLoadMore')
+    );
+    expect(rendered.root.findAllByType('Button')).toEqual([]);
+  });
+
+  it('names the retention limit when billing history stops at the page bound', async () => {
+    props.detail.data = subscription();
+    props.billing.data = {
+      pages: Array.from({ length: 5 }, (_, index) => ({
+        entries: [creditEntry({ id: `tx-${index}` })],
+        hasMore: index === 4,
+        cursor: index === 4 ? 'cursor-6' : `cursor-${index + 2}`,
+      })),
+    };
+    props.billing.hasNextPage = false;
+    rendered = await renderScreen();
+
+    expect(textContents(rendered)).toContain(i18n.t('codingPlans.billingHistoryRetentionLimit'));
+    expect(rendered.root.findAllByType('Button')).toEqual([]);
   });
 });

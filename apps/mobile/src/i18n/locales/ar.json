@@ -5764,7 +5764,8 @@
     "setupConfigured": "مُعدّ في BYOK",
     "setupNotConfigured": "لم يتم تثبيت مفتاح BYOK مُدار بواسطة {{plan}}",
     "routingLabel": "التوجيه",
-    "routingNotConfigured": "لم يتم إعداد أي توجيه مُدار"
+    "routingNotConfigured": "لم يتم إعداد أي توجيه مُدار",
+    "billingHistoryRetentionLimit": "يتم عرض أحدث سجل للفوترة."
   },
   "ssh": {
     "title": "SSH",

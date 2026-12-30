@@ -5388,7 +5388,8 @@
     "setupConfigured": "Настроен в BYOK",
     "setupNotConfigured": "Няма инсталиран BYOK ключ, управляван от {{plan}}",
     "routingLabel": "Маршрутизиране",
-    "routingNotConfigured": "Няма настроено управлявано маршрутизиране"
+    "routingNotConfigured": "Няма настроено управлявано маршрутизиране",
+    "billingHistoryRetentionLimit": "Показва се най-новата история на плащанията."
   },
   "ssh": {
     "title": "SSH",

@@ -5388,7 +5388,8 @@
     "setupConfigured": "Voarindra ao amin'ny BYOK",
     "setupNotConfigured": "Tsy misy lakilen'ny BYOK tantanin'ny {{plan}} napetraka",
     "routingLabel": "Fandefasana",
-    "routingNotConfigured": "Tsy misy fandefasana tantanina voarindra"
+    "routingNotConfigured": "Tsy misy fandefasana tantanina voarindra",
+    "billingHistoryRetentionLimit": "Mampiseho ny tantaran'ny fandoavana farany indrindra."
   },
   "ssh": {
     "title": "SSH",

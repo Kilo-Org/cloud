@@ -5576,7 +5576,8 @@
     "setupConfigured": "Sukonfigūruota BYOK",
     "setupNotConfigured": "Nėra įdiegto {{plan}} valdomo BYOK rakto",
     "routingLabel": "Maršrutizavimas",
-    "routingNotConfigured": "Nesukonfigūruotas valdomas maršrutizavimas"
+    "routingNotConfigured": "Nesukonfigūruotas valdomas maršrutizavimas",
+    "billingHistoryRetentionLimit": "Rodoma naujausia atsiskaitymų istorija."
   },
   "ssh": {
     "title": "SSH",

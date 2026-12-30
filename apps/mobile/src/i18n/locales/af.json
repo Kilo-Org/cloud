@@ -5388,7 +5388,8 @@
     "setupConfigured": "Gekonfigureer in BYOK",
     "setupNotConfigured": "Geen {{plan}}-bestuurde BYOK-sleutel geïnstalleer nie",
     "routingLabel": "Roetering",
-    "routingNotConfigured": "Geen bestuurde roetering gekonfigureer nie"
+    "routingNotConfigured": "Geen bestuurde roetering gekonfigureer nie",
+    "billingHistoryRetentionLimit": "Wys die mees onlangse faktuurgeskiedenis."
   },
   "ssh": {
     "title": "SSH",

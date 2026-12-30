@@ -5482,7 +5482,8 @@
     "setupConfigured": "מוגדר ב־BYOK",
     "setupNotConfigured": "לא מותקן מפתח BYOK מנוהל על ידי {{plan}}",
     "routingLabel": "ניתוב",
-    "routingNotConfigured": "לא הוגדר ניתוב מנוהל"
+    "routingNotConfigured": "לא הוגדר ניתוב מנוהל",
+    "billingHistoryRetentionLimit": "מציג את היסטוריית החיובים העדכנית ביותר."
   },
   "ssh": {
     "title": "SSH",

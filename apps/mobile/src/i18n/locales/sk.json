@@ -5576,7 +5576,8 @@
     "setupConfigured": "Nastavené v BYOK",
     "setupNotConfigured": "Nie je nainštalovaný žiadny BYOK kľúč spravovaný plánom {{plan}}",
     "routingLabel": "Smerovanie",
-    "routingNotConfigured": "Nie je nakonfigurované žiadne spravované smerovanie"
+    "routingNotConfigured": "Nie je nakonfigurované žiadne spravované smerovanie",
+    "billingHistoryRetentionLimit": "Zobrazuje sa najnovšia história fakturácie."
   },
   "ssh": {
     "title": "SSH",

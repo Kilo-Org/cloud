@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK मा कन्फिगर गरिएको",
     "setupNotConfigured": "कुनै {{plan}}-व्यवस्थापित BYOK कुञ्जी स्थापना गरिएको छैन",
     "routingLabel": "राउटिङ",
-    "routingNotConfigured": "कुनै व्यवस्थापित राउटिङ कन्फिगर गरिएको छैन"
+    "routingNotConfigured": "कुनै व्यवस्थापित राउटिङ कन्फिगर गरिएको छैन",
+    "billingHistoryRetentionLimit": "सबैभन्दा पछिल्लो बिलिङ इतिहास देखाइँदैछ।"
   },
   "ssh": {
     "title": "SSH",

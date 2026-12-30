@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK-en konfiguratuta",
     "setupNotConfigured": "Ez dago {{plan}} kudeatutako BYOK gakorik instalatuta",
     "routingLabel": "Bideratzea",
-    "routingNotConfigured": "Ez dago kudeatutako bideratzerik konfiguratuta"
+    "routingNotConfigured": "Ez dago kudeatutako bideratzerik konfiguratuta",
+    "billingHistoryRetentionLimit": "Azken fakturazio-historia erakusten da."
   },
   "ssh": {
     "title": "SSH",

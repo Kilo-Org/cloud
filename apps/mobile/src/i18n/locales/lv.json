@@ -5482,7 +5482,8 @@
     "setupConfigured": "Iestatīts BYOK",
     "setupNotConfigured": "Nav instalēta neviena {{plan}} pārvaldīta BYOK atslēga",
     "routingLabel": "Maršrutēšana",
-    "routingNotConfigured": "Nav konfigurēta pārvaldīta maršrutēšana"
+    "routingNotConfigured": "Nav konfigurēta pārvaldīta maršrutēšana",
+    "billingHistoryRetentionLimit": "Tiek rādīta jaunākā norēķinu vēsture."
   },
   "ssh": {
     "title": "SSH",

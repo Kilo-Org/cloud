@@ -5302,7 +5302,8 @@
     "setupConfigured": "Dikonfigurasikan dalam BYOK",
     "setupNotConfigured": "Tiada kunci BYOK yang diurus oleh {{plan}} dipasang",
     "routingLabel": "Penghalaan",
-    "routingNotConfigured": "Tiada penghalaan terurus dikonfigurasikan"
+    "routingNotConfigured": "Tiada penghalaan terurus dikonfigurasikan",
+    "billingHistoryRetentionLimit": "Menunjukkan sejarah pembilan terkini."
   },
   "ssh": {
     "title": "SSH",

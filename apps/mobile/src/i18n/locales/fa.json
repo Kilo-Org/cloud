@@ -5388,7 +5388,8 @@
     "setupConfigured": "در BYOK پیکربندی شده",
     "setupNotConfigured": "هیچ کلید BYOK تحت مدیریت {{plan}} نصب نشده است",
     "routingLabel": "مسیریابی",
-    "routingNotConfigured": "هیچ مسیریابی مدیریت‌شده‌ای پیکربندی نشده است"
+    "routingNotConfigured": "هیچ مسیریابی مدیریت‌شده‌ای پیکربندی نشده است",
+    "billingHistoryRetentionLimit": "نمایش جدیدترین تاریخچه صورت‌حساب."
   },
   "ssh": {
     "title": "SSH",

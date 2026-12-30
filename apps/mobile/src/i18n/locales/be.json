@@ -5576,7 +5576,8 @@
     "setupConfigured": "Наладжана ў BYOK",
     "setupNotConfigured": "Няма ўсталяванага ключа BYOK, кіраванага {{plan}}",
     "routingLabel": "Маршрутызацыя",
-    "routingNotConfigured": "Кіраваная маршрутызацыя не наладжана"
+    "routingNotConfigured": "Кіраваная маршрутызацыя не наладжана",
+    "billingHistoryRetentionLimit": "Паказваецца самая апошняя гісторыя плацяжоў."
   },
   "ssh": {
     "title": "SSH",

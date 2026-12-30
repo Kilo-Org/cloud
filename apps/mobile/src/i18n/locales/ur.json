@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK میں کنفیگر شدہ",
     "setupNotConfigured": "کوئی {{plan}}-مینیجڈ BYOK کلید انسٹال نہیں ہے",
     "routingLabel": "روٹنگ",
-    "routingNotConfigured": "کوئی مینیجڈ روٹنگ کنفیگر نہیں ہے"
+    "routingNotConfigured": "کوئی مینیجڈ روٹنگ کنفیگر نہیں ہے",
+    "billingHistoryRetentionLimit": "تازہ ترین بلنگ ہسٹری دکھائی جا رہی ہے۔"
   },
   "ssh": {
     "title": "SSH",

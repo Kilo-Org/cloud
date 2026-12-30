@@ -5388,7 +5388,8 @@
     "setupConfigured": "Đã cấu hình trong BYOK",
     "setupNotConfigured": "Chưa cài đặt khóa BYOK nào do {{plan}} quản lý",
     "routingLabel": "Định tuyến",
-    "routingNotConfigured": "Chưa cấu hình định tuyến được quản lý"
+    "routingNotConfigured": "Chưa cấu hình định tuyến được quản lý",
+    "billingHistoryRetentionLimit": "Đang hiển thị lịch sử thanh toán gần đây nhất."
   },
   "ssh": {
     "title": "SSH",

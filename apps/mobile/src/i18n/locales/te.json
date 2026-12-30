@@ -5390,7 +5390,8 @@
     "setupConfigured": "BYOK లో కాన్ఫిగర్ చేయబడింది",
     "setupNotConfigured": "{{plan}} నిర్వహించే BYOK కీ ఇన్‌స్టాల్ చేయబడలేదు",
     "routingLabel": "రూటింగ్",
-    "routingNotConfigured": "నిర్వహించబడిన రూటింగ్ ఏదీ కాన్ఫిగర్ చేయబడలేదు"
+    "routingNotConfigured": "నిర్వహించబడిన రూటింగ్ ఏదీ కాన్ఫిగర్ చేయబడలేదు",
+    "billingHistoryRetentionLimit": "ఇటీవలి బిల్లింగ్ చరిత్రను చూపుతోంది."
   },
   "ssh": {
     "title": "SSH",

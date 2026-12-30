@@ -5388,7 +5388,8 @@
     "setupConfigured": "Kua whirihorahia ki BYOK",
     "setupNotConfigured": "Kāore he kī BYOK e whakahaeretia ana e {{plan}} kua whakaurua",
     "routingLabel": "Araranga",
-    "routingNotConfigured": "Kāore he araranga whakahaere kua whirihorahia"
+    "routingNotConfigured": "Kāore he araranga whakahaere kua whirihorahia",
+    "billingHistoryRetentionLimit": "E whakaatu ana i te hītori nama hou rawa."
   },
   "ssh": {
     "title": "SSH",

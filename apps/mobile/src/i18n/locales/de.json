@@ -5388,7 +5388,8 @@
     "setupConfigured": "In BYOK konfiguriert",
     "setupNotConfigured": "Kein von {{plan}} verwalteter BYOK-Schlüssel installiert",
     "routingLabel": "Routing",
-    "routingNotConfigured": "Kein verwaltetes Routing konfiguriert"
+    "routingNotConfigured": "Kein verwaltetes Routing konfiguriert",
+    "billingHistoryRetentionLimit": "Der neueste Abrechnungsverlauf wird angezeigt."
   },
   "ssh": {
     "title": "SSH",

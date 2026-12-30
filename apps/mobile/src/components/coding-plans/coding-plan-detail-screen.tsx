@@ -39,6 +39,11 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
 import { CODING_PLANS_HREF } from '@/lib/profile-navigation';
+import {
+  hasRetentionBudget,
+  stoppedAtRetentionBound,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
@@ -101,6 +106,7 @@ function BillingHistoryError({
 function CodingPlanBillingHistorySection({
   state,
   hasMore,
+  isRetentionLimited,
   isLoadingMore,
   isFetchNextPageError,
   isPermanentError,
@@ -110,6 +116,7 @@ function CodingPlanBillingHistorySection({
 }: Readonly<{
   state: CodingPlanBillingHistoryState;
   hasMore: boolean;
+  isRetentionLimited: boolean;
   isLoadingMore: boolean;
   isFetchNextPageError: boolean;
   isPermanentError: boolean;
@@ -154,10 +161,14 @@ function CodingPlanBillingHistorySection({
       </Section>
     );
   }
-  const retryNextPage = isFetchNextPageError && !isPermanentError ? onRetryNextPage : undefined;
   let footer: ReactNode = null;
-  if (retryNextPage !== undefined) {
-    footer = <BillingHistoryError message={t('common.couldNotLoadMore')} onRetry={retryNextPage} />;
+  if (isFetchNextPageError) {
+    footer = (
+      <BillingHistoryError
+        message={t('common.couldNotLoadMore')}
+        onRetry={isPermanentError ? undefined : onRetryNextPage}
+      />
+    );
   } else if (hasMore) {
     footer = (
       <Button
@@ -170,6 +181,12 @@ function CodingPlanBillingHistorySection({
       >
         <Text>{t('common.loadMore')}</Text>
       </Button>
+    );
+  } else if (isRetentionLimited) {
+    footer = (
+      <Text variant="muted" className="text-center text-xs">
+        {t('codingPlans.billingHistoryRetentionLimit')}
+      </Text>
     );
   }
   return (
@@ -309,6 +326,7 @@ export function CodingPlanDetailView({
   subscription,
   billingState,
   billingHasMore,
+  billingIsRetentionLimited,
   billingIsLoadingMore,
   billingIsFetchNextPageError,
   billingIsPermanentError,
@@ -319,6 +337,7 @@ export function CodingPlanDetailView({
   subscription: CodingPlanDetail;
   billingState: CodingPlanBillingHistoryState;
   billingHasMore: boolean;
+  billingIsRetentionLimited: boolean;
   billingIsLoadingMore: boolean;
   billingIsFetchNextPageError: boolean;
   billingIsPermanentError: boolean;
@@ -339,6 +358,7 @@ export function CodingPlanDetailView({
         <CodingPlanBillingHistorySection
           state={billingState}
           hasMore={billingHasMore}
+          isRetentionLimited={billingIsRetentionLimited}
           isLoadingMore={billingIsLoadingMore}
           isFetchNextPageError={billingIsFetchNextPageError}
           isPermanentError={billingIsPermanentError}
@@ -361,13 +381,17 @@ export function CodingPlanDetailScreen({ subscriptionId }: Readonly<{ subscripti
     trpc.codingPlans.getSubscriptionDetail.queryOptions({ subscriptionId })
   );
   const billingQuery = useInfiniteQuery(
-    trpc.codingPlans.getBillingHistory.infiniteQueryOptions(
-      { subscriptionId },
-      {
-        getNextPageParam: lastPage =>
-          lastPage.hasMore && lastPage.cursor !== null ? lastPage.cursor : undefined,
-        ...SETTLE_WHILE_OFFLINE,
-      }
+    withInfiniteRetention(
+      trpc.codingPlans.getBillingHistory.infiniteQueryOptions(
+        { subscriptionId },
+        {
+          getNextPageParam: (lastPage, pages) =>
+            lastPage.hasMore && lastPage.cursor !== null && hasRetentionBudget(pages.length)
+              ? lastPage.cursor
+              : undefined,
+          ...SETTLE_WHILE_OFFLINE,
+        }
+      )
     )
   );
   const detailState = deriveCodingPlanDetailState({
@@ -375,9 +399,14 @@ export function CodingPlanDetailScreen({ subscriptionId }: Readonly<{ subscripti
     isError: detailQuery.isError,
     data: detailQuery.data,
   });
-  const billingEntries = (billingQuery.data?.pages ?? [])
+  const billingPages = billingQuery.data?.pages ?? [];
+  const billingEntries = billingPages
     .flatMap(page => page.entries)
     .filter((entry): entry is CodingPlanBillingHistoryEntry => entry.kind === 'credits');
+  const billingIsRetentionLimited = stoppedAtRetentionBound(
+    billingPages.length,
+    billingPages.at(-1)?.hasMore === true
+  );
   const billingState = deriveCodingPlanBillingHistoryState({
     isPending: billingQuery.isPending,
     isError: billingQuery.isError,
@@ -422,6 +451,7 @@ export function CodingPlanDetailScreen({ subscriptionId }: Readonly<{ subscripti
       subscription={subscription}
       billingState={billingState}
       billingHasMore={billingQuery.hasNextPage}
+      billingIsRetentionLimited={billingIsRetentionLimited}
       billingIsLoadingMore={billingQuery.isFetchingNextPage}
       billingIsFetchNextPageError={billingQuery.isFetchNextPageError}
       billingIsPermanentError={isPermanentVariant(billingErrorVariant)}

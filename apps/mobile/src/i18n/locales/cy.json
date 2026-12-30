@@ -5764,7 +5764,8 @@
     "setupConfigured": "Wedi'i ffurfweddu yn BYOK",
     "setupNotConfigured": "Nid oes allwedd BYOK a reolir gan {{plan}} wedi'i gosod",
     "routingLabel": "Llwybro",
-    "routingNotConfigured": "Nid oes llwybro rheoledig wedi'i ffurfweddu"
+    "routingNotConfigured": "Nid oes llwybro rheoledig wedi'i ffurfweddu",
+    "billingHistoryRetentionLimit": "Yn dangos yr hanes bilio diweddaraf."
   },
   "ssh": {
     "title": "SSH",

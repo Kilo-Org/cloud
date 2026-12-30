@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK-তে কনফিগার করা আছে",
     "setupNotConfigured": "কোনো {{plan}}-ম্যানেজড BYOK কী ইনস্টল করা নেই",
     "routingLabel": "রাউটিং",
-    "routingNotConfigured": "কোনো ম্যানেজড রাউটিং কনফিগার করা নেই"
+    "routingNotConfigured": "কোনো ম্যানেজড রাউটিং কনফিগার করা নেই",
+    "billingHistoryRetentionLimit": "সর্বশেষ বিলিং ইতিহাস দেখানো হচ্ছে।"
   },
   "ssh": {
     "title": "SSH",

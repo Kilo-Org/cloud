@@ -5388,7 +5388,8 @@
     "setupConfigured": "An saita a cikin BYOK",
     "setupNotConfigured": "Ba a shigar da maɓallin BYOK da {{plan}} ke sarrafawa ba",
     "routingLabel": "Hanyar turawa",
-    "routingNotConfigured": "Ba a saita hanyar turawa da ake sarrafawa ba"
+    "routingNotConfigured": "Ba a saita hanyar turawa da ake sarrafawa ba",
+    "billingHistoryRetentionLimit": "Ana nuna tarihin biyan kuɗi na baya-bayan nan."
   },
   "ssh": {
     "title": "SSH",

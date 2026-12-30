@@ -5306,7 +5306,8 @@
     "setupConfigured": "Ahaziri ya na BYOK",
     "setupNotConfigured": "Enweghị igodo BYOK nke {{plan}} na-elekọta arụnyere",
     "routingLabel": "Nziga",
-    "routingNotConfigured": "Enweghị nziga a na-elekọta ahaziri"
+    "routingNotConfigured": "Enweghị nziga a na-elekọta ahaziri",
+    "billingHistoryRetentionLimit": "Na-egosi ndekọ ịkwụ ụgwọ kacha ọhụrụ."
   },
   "ssh": {
     "title": "SSH",

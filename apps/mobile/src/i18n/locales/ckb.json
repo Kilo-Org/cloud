@@ -5388,7 +5388,8 @@
     "setupConfigured": "ڕێکخراوە لە BYOK",
     "setupNotConfigured": "هیچ کلیلی BYOKی بەڕێوەبراو لەلایەن {{plan}} دانەمەزراوە",
     "routingLabel": "ڕێداییکردن",
-    "routingNotConfigured": "هیچ ڕێداییکردنێکی بەڕێوەبراو ڕێک نەخراوە"
+    "routingNotConfigured": "هیچ ڕێداییکردنێکی بەڕێوەبراو ڕێک نەخراوە",
+    "billingHistoryRetentionLimit": "نوێترین مێژووی پارەدان پیشان دەدرێت."
   },
   "ssh": {
     "title": "SSH",

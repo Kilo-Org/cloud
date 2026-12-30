@@ -5388,7 +5388,8 @@
     "setupConfigured": "Konfigire nan BYOK",
     "setupNotConfigured": "Pa gen kle BYOK ki jere pa {{plan}} ki enstale",
     "routingLabel": "Routage",
-    "routingNotConfigured": "Pa gen routage jere ki konfigire"
+    "routingNotConfigured": "Pa gen routage jere ki konfigire",
+    "billingHistoryRetentionLimit": "Ap montre istwa faktirasyon ki pi resan an."
   },
   "ssh": {
     "title": "SSH",

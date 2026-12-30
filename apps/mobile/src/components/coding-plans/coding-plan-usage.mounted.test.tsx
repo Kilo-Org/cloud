@@ -15,6 +15,7 @@ import { CodingPlanUsage, CodingPlanUsageView } from './coding-plan-usage';
 const state = vi.hoisted(() => ({
   inputs: [] as unknown[],
   usage: undefined as CodingPlanUsageData | undefined,
+  error: undefined as Error | undefined,
 }));
 
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -37,7 +38,10 @@ vi.mock('@/lib/trpc', () => ({
           state.inputs.push(input);
           return {
             queryKey: ['codingPlans', 'getUsage', input],
-            queryFn: () => Promise.resolve(state.usage),
+            queryFn: () =>
+              state.error === undefined
+                ? Promise.resolve(state.usage)
+                : Promise.reject(state.error),
           };
         },
       },
@@ -102,6 +106,7 @@ function textContents(renderer: ReactTestRenderer): string[] {
 afterEach(() => {
   state.inputs.length = 0;
   state.usage = undefined;
+  state.error = undefined;
 });
 
 describe('CodingPlanUsageView', () => {
@@ -221,5 +226,28 @@ describe('CodingPlanUsage', () => {
       now: 32,
     });
     unmount();
+  });
+
+  it('offers Retry only for retryable quota failures', async () => {
+    state.error = Object.assign(new Error('FORBIDDEN'), {
+      name: 'TRPCClientError',
+      data: { code: 'FORBIDDEN', message: 'no' },
+    });
+    const terminal = await renderWithProviders(
+      createElement(CodingPlanUsage, { subscriptionId: 'sub-active', variant: 'full' })
+    );
+    await waitFor(() => terminal.renderer.root.findAllByType('AccessibleStatus').length > 0);
+    expect(terminal.renderer.root.findAllByType('Button')).toEqual([]);
+    terminal.unmount();
+
+    state.error = new Error('network');
+    const retryable = await renderWithProviders(
+      createElement(CodingPlanUsage, { subscriptionId: 'sub-active', variant: 'full' })
+    );
+    await waitFor(() => retryable.renderer.root.findAllByType('Button').length > 0);
+    expect(retryable.renderer.root.findByType('Button').props.accessibilityLabel).toBe(
+      i18n.t('common.retry')
+    );
+    retryable.unmount();
   });
 });

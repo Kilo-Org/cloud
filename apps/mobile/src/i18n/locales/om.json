@@ -5388,7 +5388,8 @@
     "setupConfigured": "BYOK keessatti qindaa'e",
     "setupNotConfigured": "Furtuun BYOK kan {{plan}} bulchu hin fe'amne",
     "routingLabel": "Daandii",
-    "routingNotConfigured": "Daandiin bulchamu hin qindaa'ne"
+    "routingNotConfigured": "Daandiin bulchamu hin qindaa'ne",
+    "billingHistoryRetentionLimit": "Seenaa kaffaltii dhihoo agarsiisaa jira."
   },
   "ssh": {
     "title": "SSH",

@@ -5304,7 +5304,8 @@
     "setupConfigured": "Dikonfigurasi di BYOK",
     "setupNotConfigured": "Tidak ada kunci BYOK terkelola {{plan}} yang terpasang",
     "routingLabel": "Perutean",
-    "routingNotConfigured": "Tidak ada perutean terkelola yang dikonfigurasi"
+    "routingNotConfigured": "Tidak ada perutean terkelola yang dikonfigurasi",
+    "billingHistoryRetentionLimit": "Menampilkan riwayat penagihan terbaru."
   },
   "ssh": {
     "title": "SSH",

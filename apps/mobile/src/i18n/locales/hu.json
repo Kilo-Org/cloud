@@ -5388,7 +5388,8 @@
     "setupConfigured": "Beállítva a BYOK-ban",
     "setupNotConfigured": "Nincs {{plan}} által kezelt BYOK-kulcs telepítve",
     "routingLabel": "Útválasztás",
-    "routingNotConfigured": "Nincs beállítva kezelt útválasztás"
+    "routingNotConfigured": "Nincs beállítva kezelt útválasztás",
+    "billingHistoryRetentionLimit": "A legutóbbi számlázási előzmények megjelenítése."
   },
   "ssh": {
     "title": "SSH",

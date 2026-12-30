@@ -5308,7 +5308,8 @@
     "setupConfigured": "A ti ṣètò rẹ̀ ní BYOK",
     "setupNotConfigured": "Kò sí kọ́kọ́rọ́ BYOK tí {{plan}} ń ṣàkóso tí a ti fi sínú",
     "routingLabel": "Ìtọ́nà",
-    "routingNotConfigured": "Kò sí ìtọ́nà tí a ń ṣàkóso tí a ti ṣètò"
+    "routingNotConfigured": "Kò sí ìtọ́nà tí a ń ṣàkóso tí a ti ṣètò",
+    "billingHistoryRetentionLimit": "Ń ṣàfihàn ìtàn ìsanwó tó ṣẹ̀ṣẹ̀ wáyé jùlọ."
   },
   "ssh": {
     "title": "SSH",

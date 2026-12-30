@@ -5388,7 +5388,8 @@
     "setupConfigured": "Imesanidiwa katika BYOK",
     "setupNotConfigured": "Hakuna ufunguo wa BYOK unaosimamiwa na {{plan}} uliosakinishwa",
     "routingLabel": "Uelekezaji",
-    "routingNotConfigured": "Hakuna uelekezaji unaosimamiwa uliosanidiwa"
+    "routingNotConfigured": "Hakuna uelekezaji unaosimamiwa uliosanidiwa",
+    "billingHistoryRetentionLimit": "Inaonyesha historia ya malipo ya hivi karibuni zaidi."
   },
   "ssh": {
     "title": "SSH",

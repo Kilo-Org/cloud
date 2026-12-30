@@ -5388,7 +5388,8 @@
     "setupConfigured": "Seadistatud BYOK-is",
     "setupNotConfigured": "Ühtegi {{plan}}i hallatavat BYOK-võtit pole paigaldatud",
     "routingLabel": "Marsruutimine",
-    "routingNotConfigured": "Hallatavat marsruutimist pole seadistatud"
+    "routingNotConfigured": "Hallatavat marsruutimist pole seadistatud",
+    "billingHistoryRetentionLimit": "Kuvatakse viimast arveldusajalugu."
   },
   "ssh": {
     "title": "SSH",

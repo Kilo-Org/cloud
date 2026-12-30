@@ -1,4 +1,5 @@
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { PRODUCTION_APP_URL } from '@kilocode/web-shared/lib/constants';
 
 /**
  * The WebAuthn related-origins document that `/.well-known/webauthn` serves (design 5.14, Q37).
@@ -25,6 +26,8 @@ export type RelatedOriginsInput = {
 
 export type RelatedOriginsDocument = { origins: [string] };
 
+const PRODUCTION_APP_HOST = new URL(PRODUCTION_APP_URL).host;
+
 // The same production check as `processUsage.ts`, read from arguments instead of `process.env`.
 export function webAuthnRelatedOrigins({
   appUrl,
@@ -33,6 +36,6 @@ export function webAuthnRelatedOrigins({
   requestHost,
 }: RelatedOriginsInput): RelatedOriginsDocument | null {
   if (vercelEnv !== 'production' || vercelTargetEnv !== 'production') return null;
-  if (appUrl !== 'https://app.kilo.ai' || requestHost !== 'app.kilo.ai') return null;
+  if (appUrl !== PRODUCTION_APP_URL || requestHost !== PRODUCTION_APP_HOST) return null;
   return { origins: [UTS_ENDPOINTS.production.issuer] };
 }

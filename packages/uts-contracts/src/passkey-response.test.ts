@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { PASSKEY_TRANSPORTS, passkeyAuthenticationResponseSchema } from './passkey-response';
+import {
+  PASSKEY_TRANSPORTS,
+  passkeyAuthenticationResponseSchema,
+  passkeyRegistrationResponseSchema,
+} from './passkey-response';
 
 const response = {
   clientDataJSON: 'client-data',
@@ -82,6 +86,8 @@ describe('passkeyAuthenticationResponseSchema', () => {
     ['an unknown authenticator attachment', { ...assertion, authenticatorAttachment: 'roaming' }],
     ['an empty credential id', { ...assertion, id: '' }],
     ['an empty raw id', { ...assertion, rawId: '' }],
+    ['a non-base64url signature', { ...assertion, response: { ...response, signature: 'a b' } }],
+    ['an unknown top-level member', { ...assertion, extra: true }],
     ['an array of client extension results', { ...assertion, clientExtensionResults: [] }],
     ['an empty clientDataJSON', { ...assertion, response: { ...response, clientDataJSON: '' } }],
     [
@@ -91,5 +97,62 @@ describe('passkeyAuthenticationResponseSchema', () => {
     ['an empty signature', { ...assertion, response: { ...response, signature: '' } }],
   ])('rejects %s', (_label, value) => {
     expect(passkeyAuthenticationResponseSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('passkeyRegistrationResponseSchema', () => {
+  const attestation = {
+    id: 'credential-1',
+    rawId: 'credential-1',
+    type: 'public-key',
+    clientExtensionResults: {},
+    response: { clientDataJSON: 'client-data', attestationObject: 'attestation' },
+  };
+
+  it('accepts the canonical transports and rejects unknown or excess ones', () => {
+    expect(
+      passkeyRegistrationResponseSchema.safeParse({
+        ...attestation,
+        response: { ...attestation.response, transports: [...PASSKEY_TRANSPORTS] },
+      }).success
+    ).toBe(true);
+    expect(
+      passkeyRegistrationResponseSchema.safeParse({
+        ...attestation,
+        response: { ...attestation.response, transports: ['carrier-pigeon'] },
+      }).success
+    ).toBe(false);
+    expect(
+      passkeyRegistrationResponseSchema.safeParse({
+        ...attestation,
+        response: {
+          ...attestation.response,
+          transports: Array.from({ length: 9 }, () => 'internal'),
+        },
+      }).success
+    ).toBe(false);
+  });
+
+  it('requires rawId and rejects unknown members', () => {
+    const { rawId: _rawId, ...withoutRawId } = attestation;
+    expect(passkeyRegistrationResponseSchema.safeParse(withoutRawId).success).toBe(false);
+    expect(
+      passkeyRegistrationResponseSchema.safeParse({ ...attestation, extra: true }).success
+    ).toBe(false);
+    expect(
+      passkeyRegistrationResponseSchema.safeParse({
+        ...attestation,
+        response: { ...attestation.response, unexpected: 'x' },
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects a non-base64url attestation object', () => {
+    expect(
+      passkeyRegistrationResponseSchema.safeParse({
+        ...attestation,
+        response: { ...attestation.response, attestationObject: 'not base64!' },
+      }).success
+    ).toBe(false);
   });
 });

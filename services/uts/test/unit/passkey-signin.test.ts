@@ -1,9 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type * as UtsContracts from '@kilocode/uts-contracts';
-import { type UtsSignInResolveResponse } from '@kilocode/uts-contracts';
+import {
+  PASSKEY_RP_NAME,
+  PASSKEY_TRANSPORTS,
+  type UtsSignInResolveResponse,
+} from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
 import type { PasskeyDescriptor, RegistrationInput } from '../../src/signin/store';
@@ -262,6 +265,7 @@ describe('passkey sign-in', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       options: {
+        rp: { name: PASSKEY_RP_NAME },
         pubKeyCredParams: [
           { type: 'public-key', alg: -35 },
           { type: 'public-key', alg: -7 },
@@ -657,36 +661,31 @@ describe('a native bridge attestation', () => {
     });
   });
 
-  it('derives the accepted transports from the shared contract constant', async () => {
-    vi.resetModules();
-    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
-      const actual = await importOriginal<typeof UtsContracts>();
-      return {
-        ...actual,
-        PASSKEY_TRANSPORTS: ['x-drift-check-transport'] as never,
-      };
+  it('validates registration transports against the shared contract constant', () => {
+    const registration = (transports: string[]) => ({
+      id: 'Y3JlZA',
+      rawId: 'Y3JlZA',
+      type: 'public-key',
+      authenticatorAttachment: null,
+      clientExtensionResults: null,
+      response: {
+        clientDataJSON: 'Y2xpZW50',
+        attestationObject: 'YXR0',
+        transports,
+      },
     });
-    try {
-      const { RegistrationResponseSchema: mockedSchema } =
-        await import('../../src/signin/passkey/ceremonies');
-      const registration = (transports: string[]) => ({
-        id: 'Y3JlZA',
-        rawId: 'Y3JlZA',
-        type: 'public-key',
-        authenticatorAttachment: null,
-        clientExtensionResults: null,
-        response: {
-          clientDataJSON: 'Y2xpZW50',
-          attestationObject: 'YXR0',
-          transports,
-        },
-      });
-      expect(mockedSchema.safeParse(registration(['x-drift-check-transport'])).success).toBe(true);
-      expect(mockedSchema.safeParse(registration(['internal'])).success).toBe(false);
-    } finally {
-      vi.doUnmock('@kilocode/uts-contracts');
-      vi.resetModules();
-    }
+    expect(
+      RegistrationResponseSchema.safeParse(registration([...PASSKEY_TRANSPORTS])).success
+    ).toBe(true);
+    expect(RegistrationResponseSchema.safeParse(registration(['internal'])).success).toBe(true);
+    expect(
+      RegistrationResponseSchema.safeParse(registration(['x-drift-check-transport'])).success
+    ).toBe(false);
+  });
+
+  it('rejects a missing rawId', () => {
+    const { rawId: _rawId, ...withoutRawId } = native();
+    expect(RegistrationResponseSchema.safeParse(withoutRawId).success).toBe(false);
   });
 
   it.each([

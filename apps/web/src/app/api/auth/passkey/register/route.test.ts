@@ -265,9 +265,7 @@ describe('POST /api/auth/passkey/register', () => {
       createRequest({
         action: 'verify',
         challengeId,
-        // A field the boundary does not know is stripped, so the ceremony is
-        // called with the validated attestation and the session user only.
-        response: { ...attestation, kiloUserId: 'attacker-user' },
+        response: attestation,
         emailCode: unusedEmailCode,
       })
     );
@@ -317,6 +315,12 @@ describe('POST /api/auth/passkey/register', () => {
           ...attestation,
           response: { ...attestation.response, clientDataJSON: 42 },
         },
+      },
+      // Unknown members are rejected by the strict WebAuthn response contract.
+      {
+        action: 'verify',
+        challengeId,
+        response: { ...attestation, kiloUserId: 'attacker-user' },
       },
     ];
 

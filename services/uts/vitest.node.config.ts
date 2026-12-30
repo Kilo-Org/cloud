@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
 import { NODE_RUNTIME_TEST_FILES, WORKERS_UNIT_TEST_FILES } from './test/vitest-suites';
@@ -7,6 +8,16 @@ const useBlacksmithTestSelection =
   (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 export default defineConfig({
+  resolve: {
+    alias: [
+      {
+        find: '@kilocode/web-shared/lib/constants',
+        replacement: fileURLToPath(
+          new URL('../../packages/web-shared/src/lib/constants.ts', import.meta.url).href
+        ),
+      },
+    ],
+  },
   plugins: useBlacksmithTestSelection
     ? [
         blacksmith({

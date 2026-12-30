@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { NextRequest } from 'next/server';
+import type * as WebSharedConstants from '@kilocode/web-shared/lib/constants';
 import type * as RouteModule from '@/app/.well-known/webauthn/route';
 import { type RelatedOriginsInput, webAuthnRelatedOrigins } from './webauthn-related-origins';
 
-jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'https://app.kilo.ai' }));
+jest.mock('@kilocode/web-shared/lib/constants', () => ({
+  ...jest.requireActual<typeof WebSharedConstants>('@kilocode/web-shared/lib/constants'),
+  APP_URL: 'https://app.kilo.ai',
+}));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so the route, which
 // reads the mocked `APP_URL`, is required here.

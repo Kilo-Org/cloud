@@ -25,6 +25,9 @@ export { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 export const LANDING_URL =
   process.env.NODE_ENV === 'production' ? 'https://kilo.ai' : 'http://localhost:3001';
 
+/** The public production app origin. */
+export const PRODUCTION_APP_URL = 'https://app.kilo.ai';
+
 export type AppUrlEnvironment = {
   appUrlOverride?: string;
   nodeEnv?: string;
@@ -36,7 +39,7 @@ export function resolveAppUrl({ appUrlOverride, nodeEnv, port }: AppUrlEnvironme
     return new URL(appUrlOverride).origin;
   }
   if (nodeEnv === 'production') {
-    return 'https://app.kilo.ai';
+    return PRODUCTION_APP_URL;
   }
   return `http://localhost:${port || '3000'}`;
 }

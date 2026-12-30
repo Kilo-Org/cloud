@@ -1,10 +1,8 @@
-import * as z from 'zod';
+import type { ZodType } from 'zod';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import {
-  optionalNativePasskeyField,
-  passkeyAuthenticatorAttachmentSchema,
   passkeyAuthenticationResponseSchema,
-  passkeyClientExtensionResultsSchema,
+  passkeyRegistrationResponseSchema,
 } from '@kilocode/uts-contracts';
 
 /**
@@ -19,26 +17,10 @@ import {
  * canonical one shared with the mobile app through `@kilocode/uts-contracts`.
  */
 
-/** A base64url member: non-empty text. The verifier decodes it and bounds it. */
-const base64UrlStringSchema = z.string().min(1);
-
 /** The `navigator.credentials.create()` result, JSON-encoded. */
-export const registrationResponseSchema = z.object({
-  id: base64UrlStringSchema,
-  rawId: base64UrlStringSchema,
-  type: z.literal('public-key'),
-  response: z.object({
-    clientDataJSON: base64UrlStringSchema,
-    attestationObject: base64UrlStringSchema,
-    authenticatorData: optionalNativePasskeyField(base64UrlStringSchema),
-    transports: optionalNativePasskeyField(z.array(z.string())),
-    publicKeyAlgorithm: optionalNativePasskeyField(z.number().int()),
-    publicKey: optionalNativePasskeyField(base64UrlStringSchema),
-  }),
-  authenticatorAttachment: passkeyAuthenticatorAttachmentSchema,
-  clientExtensionResults: passkeyClientExtensionResultsSchema,
-}) as unknown as z.ZodType<RegistrationResponseJSON>;
+export const registrationResponseSchema =
+  passkeyRegistrationResponseSchema as unknown as ZodType<RegistrationResponseJSON>;
 
 /** The `navigator.credentials.get()` result, JSON-encoded. */
 export const authenticationResponseSchema =
-  passkeyAuthenticationResponseSchema as unknown as z.ZodType<AuthenticationResponseJSON>;
+  passkeyAuthenticationResponseSchema as unknown as ZodType<AuthenticationResponseJSON>;

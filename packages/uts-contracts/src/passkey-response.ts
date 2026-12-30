@@ -8,8 +8,11 @@ import { z } from 'zod';
  * browser and the iOS `react-native-passkeys` bridge hand to sign-in.
  */
 
-/** A WebAuthn binary member: non-empty base64url text. The verifier decodes it and bounds it. */
-const passkeyBufferSchema = z.string().min(1);
+/** A WebAuthn binary member: base64url text, bounded at 8192 characters. */
+export const passkeyBase64UrlSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .max(8192);
 
 /** The WebAuthn authenticator transports the sign-in script and registration schema accept. */
 export const PASSKEY_TRANSPORTS = [
@@ -46,20 +49,19 @@ export const passkeyClientExtensionResultsSchema = z
 
 /** The `navigator.credentials.get()` result, JSON-encoded. */
 export const passkeyAuthenticationResponseSchema = z
-  .object({
-    id: passkeyBufferSchema,
-    rawId: passkeyBufferSchema.nullish(),
+  .strictObject({
+    id: passkeyBase64UrlSchema,
+    rawId: passkeyBase64UrlSchema.nullish(),
     type: z.literal('public-key'),
     authenticatorAttachment: passkeyAuthenticatorAttachmentSchema,
     clientExtensionResults: passkeyClientExtensionResultsSchema,
-    response: z.object({
-      clientDataJSON: passkeyBufferSchema,
-      authenticatorData: passkeyBufferSchema,
-      signature: passkeyBufferSchema,
-      // The verifier ignores a user handle it cannot use, and a native authenticator may report
-      // an empty one, so any string is accepted here and null or empty is dropped.
-      userHandle: z
-        .string()
+    response: z.strictObject({
+      clientDataJSON: passkeyBase64UrlSchema,
+      authenticatorData: passkeyBase64UrlSchema,
+      signature: passkeyBase64UrlSchema,
+      // A native authenticator may report an empty user handle, which means none and is dropped.
+      userHandle: passkeyBase64UrlSchema
+        .or(z.literal(''))
         .nullish()
         .transform(value => (value === null || value === '' ? undefined : value)),
       attestationObject: z.null().optional(),
@@ -78,3 +80,20 @@ export const passkeyAuthenticationResponseSchema = z
       ...(response.userHandle === undefined ? {} : { userHandle: response.userHandle }),
     },
   }));
+
+/** The `navigator.credentials.create()` result, JSON-encoded. */
+export const passkeyRegistrationResponseSchema = z.strictObject({
+  id: passkeyBase64UrlSchema,
+  rawId: passkeyBase64UrlSchema,
+  type: z.literal('public-key'),
+  authenticatorAttachment: passkeyAuthenticatorAttachmentSchema,
+  clientExtensionResults: passkeyClientExtensionResultsSchema,
+  response: z.strictObject({
+    clientDataJSON: passkeyBase64UrlSchema,
+    attestationObject: passkeyBase64UrlSchema,
+    authenticatorData: optionalNativePasskeyField(passkeyBase64UrlSchema),
+    transports: optionalNativePasskeyField(z.array(z.enum(PASSKEY_TRANSPORTS)).max(8)),
+    publicKeyAlgorithm: optionalNativePasskeyField(z.number().int()),
+    publicKey: optionalNativePasskeyField(passkeyBase64UrlSchema),
+  }),
+});

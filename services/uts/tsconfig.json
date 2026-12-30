@@ -13,6 +13,9 @@
     "noFallthroughCasesInSwitch": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
+    "paths": {
+      "@kilocode/web-shared/lib/constants": ["../../packages/web-shared/src/lib/constants.ts"]
+    },
     "types": ["node", "@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
   "include": [

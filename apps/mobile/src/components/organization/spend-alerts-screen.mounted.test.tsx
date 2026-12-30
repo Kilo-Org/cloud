@@ -478,6 +478,41 @@ describe('SpendAlertsScreen happy state', () => {
     expect(getQueryFn).toHaveBeenCalledTimes(callsBeforeSave);
   });
 
+  it('ignores a superseded save response so it cannot overwrite a newer cache write', async () => {
+    const first = Promise.withResolvers<Record<string, unknown>>();
+    const second = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const firstSaved = settingsFixture({ scopeName: 'First Saved' });
+    const secondSaved = settingsFixture({ scopeName: 'Second Saved' });
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+
+    press(buttonByVariant(renderer));
+    toggle(channelSwitches(renderer, 'notifications.push')[0], true);
+    await waitFor(() => saveMutationFn.mock.calls.length === 2);
+
+    await act(async () => {
+      second.resolve(secondSaved);
+      await Promise.resolve();
+    });
+    await waitFor(
+      () =>
+        (queryClient.getQueryData(key) as { scopeName?: string } | undefined)?.scopeName ===
+        'Second Saved'
+    );
+    expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+
+    await act(async () => {
+      first.resolve(firstSaved);
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
   it('updates only the saved organization scope and leaves the personal cache isolated', async () => {
     boundary.organizationId = 'org-1';
     boundary.org = { organizationId: 'org-1' };

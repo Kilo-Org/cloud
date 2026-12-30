@@ -162,14 +162,21 @@ function useSpendAlertSettings(organizationId: string | undefined, enabled: bool
  * `spendAlerts.saveError` inline with a Retry and keeps the draft, the
  * inline-error pattern (P2) the low-balance sheet uses for org settings.
  */
+type SpendAlertSaveContext = Readonly<{ generation: number }>;
+
 function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  return useMutation(
-    trpc.spendAlerts.save.mutationOptions({
-      // The posted input travels to `onSaved`, so the form can tell whether the
-      // draft it sent is still the one on screen.
-      onSuccess: (data, posted) => {
+  const latestGeneration = useRef(0);
+  const save = useMutation(
+    trpc.spendAlerts.save.mutationOptions<SpendAlertSaveContext>({
+      // Stamp each call as it starts so a response that settles after a newer
+      // save can tell it has been superseded.
+      onMutate: () => ({ generation: (latestGeneration.current += 1) }),
+      onSuccess: (data, posted, context) => {
+        if (context.generation !== latestGeneration.current) {
+          return;
+        }
         // The save returns the full scoped settings payload, so write it into
         // the matching query entry instead of invalidating and refetching. The
         // key is built from the scope alone to match `useSpendAlertSettings`.
@@ -183,6 +190,11 @@ function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
       },
     })
   );
+  return {
+    ...save,
+    isLatestSave: (context: SpendAlertSaveContext | undefined) =>
+      context?.generation === latestGeneration.current,
+  };
 }
 
 // Every type here is derived from the procedure, so the form cannot drift from
@@ -553,7 +565,10 @@ function SpendAlertsForm({
       return;
     }
     save.mutate(input, {
-      onSuccess: () => {
+      onSuccess: (_data, _posted, context) => {
+        if (!save.isLatestSave(context)) {
+          return;
+        }
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
         // No toast here: the confirmation below the fields is the single
         // announcement owner (AccessibleStatus), and it describes the values

@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
 type TestEntry = { path: string };
 type ShardOptions = { shardIndex: number; shardCount: number };
 
@@ -9,6 +13,21 @@ type SequencerModule = (new (options: unknown) => {
 };
 
 const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
+
+const WEB_SRC_DIR = resolve(__dirname, '..');
+
+function listRealWebTests(dir = WEB_SRC_DIR, collected: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      listRealWebTests(fullPath, collected);
+    } else if (/\.test\.(?:tsx?|mts)$/.test(entry.name)) {
+      collected.push(fullPath);
+    }
+  }
+  return collected;
+}
 
 const testFiles = [
   'apps/web/src/lib/utils.test.ts',
@@ -88,6 +107,74 @@ describe('timing-sequencer', () => {
         .reduce((sum, test) => sum + sequencerModule.testWeight(test.path), 0)
     );
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(8);
+  });
+
+  it('weights kfactory DB suites alongside other heavy DB lib suites', () => {
+    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/kfactory/storage.test.ts')).toBe(8);
+    expect(
+      sequencerModule.testWeight('/repo/apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts')
+    ).toBe(8);
+  });
+
+  it('scales weight by real file size while keeping synthetic and small paths at base weight', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-size-'));
+    try {
+      const routersDir = join(fixtureRoot, 'routers');
+      const kfactoryDir = join(fixtureRoot, 'lib', 'kfactory');
+      mkdirSync(routersDir, { recursive: true });
+      mkdirSync(kfactoryDir, { recursive: true });
+
+      const largeRouter = join(routersDir, 'large-router.test.ts');
+      const largeKfactory = join(kfactoryDir, 'large-kfactory.test.ts');
+      const smallRouter = join(routersDir, 'small-router.test.ts');
+      writeFileSync(largeRouter, 'x'.repeat(240_000));
+      writeFileSync(largeKfactory, 'x'.repeat(360_000));
+      writeFileSync(smallRouter, 'x'.repeat(1_000));
+
+      expect(sequencerModule.testWeight(largeRouter)).toBe(6);
+      expect(sequencerModule.testWeight(largeKfactory)).toBe(9);
+      expect(sequencerModule.testWeight(smallRouter)).toBe(4);
+
+      // Re-reading after a file grows observes the updated size (no stale module-level cache).
+      writeFileSync(smallRouter, 'x'.repeat(280_000));
+      expect(sequencerModule.testWeight(smallRouter)).toBe(7);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+
+    expect(sequencerModule.testWeight('/repo/apps/web/src/routers/does-not-exist.test.ts')).toBe(4);
+    expect(sequencerModule.testWeight('/repo/apps/web/src/app/api/nonexistent/route.test.ts')).toBe(
+      3
+    );
+    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/unit/does-not-exist.test.ts')).toBe(
+      1
+    );
+    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/foo/x.integration.test.ts')).toBe(8);
+  });
+
+  it('keeps 56-shard partitioning deterministic, disjoint, and complete on the real web test list', () => {
+    const realTests = listRealWebTests().map(file => ({ path: file }));
+    expect(realTests.length).toBeGreaterThan(100);
+
+    const partition = (tests: TestEntry[]) => {
+      const seen = new Set<string>();
+      const mapping = new Map<string, number>();
+      for (let shardIndex = 1; shardIndex <= 56; shardIndex++) {
+        const slice = sequencerModule.shardTests(tests, { shardIndex, shardCount: 56 });
+        expect(slice.length).toBeGreaterThan(0);
+        for (const test of slice) {
+          expect(seen.has(test.path)).toBe(false);
+          seen.add(test.path);
+          mapping.set(test.path, shardIndex);
+        }
+      }
+      expect(seen.size).toBe(tests.length);
+      return mapping;
+    };
+
+    const forward = partition(realTests);
+    const reversed = partition([...realTests].reverse());
+    expect([...reversed.entries()].sort()).toEqual([...forward.entries()].sort());
   });
 
   it('weights heavy DB lib suites and spreads them onto distinct shards', () => {

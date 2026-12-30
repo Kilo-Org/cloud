@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Verlängert sich am",
     "attentionPastDue": "Zahlung muss vor {{date}} beglichen werden.",
     "attentionPendingCancellation": "Zugriff bleibt bis {{date}} aktiv.",
-    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden."
+    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden.",
+    "cancelDialogTitle": "{{plan}} kündigen?",
+    "cancelDialogMessage": "Ihr {{plan}}-Abonnement bleibt bis {{date}} aktiv. Danach wird die Abrechnung eingestellt, Kilo löscht den installierten {{provider}}-Schlüssel, falls Sie ihn nicht ersetzt haben, und widerruft die für dieses Abonnement ausgestellten Zugangsdaten.",
+    "cancelAtPeriodEnd": "Zum Ende des Abrechnungszeitraums kündigen",
+    "keepSubscription": "Abonnement behalten",
+    "cancelled": "Coding-Plan-Abonnement wird zum Ende des Abrechnungszeitraums gekündigt",
+    "detailEmptyTitle": "Abonnement nicht gefunden",
+    "detailEmptyDescription": "Dieses Coding-Plan-Abonnement ist nicht mehr verfügbar."
   },
   "ssh": {
     "title": "SSH",

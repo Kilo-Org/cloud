@@ -308,9 +308,18 @@ export function ReviewAgentPageClient({
     router.replace(`/code-reviews${queryString ? `?${queryString}` : ''}`, { scroll: false });
   };
 
-  // Fetch GitHub App installation status
-  const githubStatusQuery = useQuery(trpc.personalReviewAgent.getGitHubStatus.queryOptions());
-  const gitlabStatusQuery = useQuery(trpc.personalReviewAgent.getGitLabStatus.queryOptions());
+  // Fetch the active provider's connection status only; the inactive tab's
+  // status query enables when selected and stays cached across tab switches.
+  const githubStatusQuery = useQuery(
+    trpc.personalReviewAgent.getGitHubStatus.queryOptions(undefined, {
+      enabled: selectedPlatform === 'github',
+    })
+  );
+  const gitlabStatusQuery = useQuery(
+    trpc.personalReviewAgent.getGitLabStatus.queryOptions(undefined, {
+      enabled: selectedPlatform === 'gitlab',
+    })
+  );
   const configQuery = useQuery(
     trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform: selectedPlatform })
   );

@@ -16,3 +16,4 @@ export * from './worker-contract';
 export * from './session-input';
 export * from './stream-behavior';
 export * from './stream-events';
+export * from './session-messages';

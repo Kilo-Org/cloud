@@ -20,6 +20,7 @@ import {
   modelNotFoundSqlCondition,
 } from '@/lib/code-reviews/model-not-found';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { CODE_REVIEW_CANCELLATION_REASON } from '@/lib/code-reviews/cancellation-reasons';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
   CODE_REVIEW_FALLBACK_ERROR_CATEGORIES,
@@ -33,7 +34,9 @@ import {
   type CodeReviewExportRow,
   type CodeReviewOverviewStats,
   type CodeReviewPerformanceRow,
+  type CodeReviewOwnership,
   type CodeReviewQueueHealthData,
+  type CodeReviewWaitTimeRow,
   type OwnershipType,
 } from '@/app/admin/api/code-reviews/contracts';
 import {
@@ -276,7 +279,7 @@ function buildOwnershipFilter(
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
-const ownershipTypeExpr = sql<string>`CASE WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL THEN 'organization' ELSE 'personal' END`;
+const ownershipTypeExpr = sql<CodeReviewOwnership>`CASE WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL THEN 'organization' ELSE 'personal' END`;
 const waitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_reviews.started_at} - ${cloud_agent_code_reviews.created_at}))`;
 const validStartedWaitCondition = sql`${cloud_agent_code_reviews.started_at} IS NOT NULL AND ${cloud_agent_code_reviews.started_at} >= ${cloud_agent_code_reviews.created_at}`;
 const attemptWaitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_review_attempts.started_at} - ${cloud_agent_code_review_attempts.created_at}))`;
@@ -366,7 +369,7 @@ type DashboardOverviewStats = {
 
 type DashboardAggregateRow = DashboardOverviewStats & {
   day: string | null;
-  ownership_type: 'personal' | 'organization' | null;
+  ownership_type: CodeReviewOwnership | null;
   wait_p50_seconds: number;
   perf_avg_seconds: number;
   perf_p50_seconds: number;
@@ -517,7 +520,7 @@ async function getDashboardAggregateData(input: FilterInput) {
       count: Number(row.perf_count) || 0,
     }));
 
-  const waitTime = rows
+  const waitTime: CodeReviewWaitTimeRow[] = rows
     .filter(
       row =>
         row.day !== null && row.ownership_type !== null && (Number(row.wait_started_count) || 0) > 0
@@ -529,7 +532,7 @@ async function getDashboardAggregateData(input: FilterInput) {
     })
     .map(row => ({
       day: row.day as string,
-      ownershipType: row.ownership_type as 'personal' | 'organization',
+      ownershipType: row.ownership_type as CodeReviewOwnership,
       avgSeconds: Number(row.avg_wait_seconds) || 0,
       p50Seconds: Number(row.wait_p50_seconds) || 0,
       p95Seconds: Number(row.p95_wait_seconds) || 0,
@@ -624,6 +627,23 @@ async function getQueueHealthStatsData(
   };
 }
 
+function cancellationReasonSqlLiteral(reason: string): SQL {
+  return sql.raw(`'${reason.replaceAll("'", "''")}'`);
+}
+
+const cancellationReasonLabel = {
+  modelUnavailable: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.modelUnavailable),
+  superseded: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.superseded),
+  streamTimeout: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.streamTimeout),
+  explicitlyCancelled: cancellationReasonSqlLiteral(
+    CODE_REVIEW_CANCELLATION_REASON.explicitlyCancelled
+  ),
+  processKilled: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.processKilled),
+  userInterrupted: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.userInterrupted),
+  noReasonProvided: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.noReasonProvided),
+  other: cancellationReasonSqlLiteral(CODE_REVIEW_CANCELLATION_REASON.other),
+};
+
 async function getCancellationAnalysisData(input: FilterInput) {
   const config = getRetryAccountingConfig(input);
   const { createdAt, table: statusTable, modelUnavailable } = config;
@@ -634,14 +654,14 @@ async function getCancellationAnalysisData(input: FilterInput) {
   ] as SQL[];
 
   const cancellationReasonExpr = sql<string>`CASE
-    WHEN ${statusTable.terminal_reason} = 'model_not_found' OR ${statusTable.error_message} ILIKE '%model not found%' THEN 'Model no longer available'
-    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
-    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
-    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
-    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
-    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
-    WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
-    ELSE 'Other'
+    WHEN ${modelUnavailable} THEN ${cancellationReasonLabel.modelUnavailable}
+    WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN ${cancellationReasonLabel.superseded}
+    WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN ${cancellationReasonLabel.streamTimeout}
+    WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN ${cancellationReasonLabel.explicitlyCancelled}
+    WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN ${cancellationReasonLabel.processKilled}
+    WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN ${cancellationReasonLabel.userInterrupted}
+    WHEN ${statusTable.error_message} IS NULL THEN ${cancellationReasonLabel.noReasonProvided}
+    ELSE ${cancellationReasonLabel.other}
   END`;
 
   const query = db
@@ -962,51 +982,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getCancellationAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const config = getRetryAccountingConfig(input);
-    const { createdAt, table: statusTable, modelUnavailable } = config;
-
-    const conditions = [
-      sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
-      ...buildBaseConditions(input),
-    ] as SQL[];
-
-    const cancellationReasonExpr = sql<string>`CASE
-      WHEN ${modelUnavailable} THEN 'Model no longer available'
-      WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
-      WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
-      WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'
-      WHEN ${statusTable.error_message} ILIKE '%killed%' OR ${statusTable.error_message} ILIKE '%sigkill%' OR ${statusTable.error_message} ILIKE '%sigterm%' THEN 'Process killed'
-      WHEN ${statusTable.terminal_reason} = 'interrupted' OR ${statusTable.error_message} ILIKE '%interrupted%' THEN 'User interrupted'
-      WHEN ${statusTable.error_message} IS NULL THEN 'No reason provided'
-      ELSE 'Other'
-    END`;
-
-    const query = db
-      .select({
-        reason: cancellationReasonExpr,
-        count: sql<number>`COUNT(*)`,
-        first_occurrence: sql<string>`MIN(${createdAt})::text`,
-        last_occurrence: sql<string>`MAX(${createdAt})::text`,
-      })
-      .from(cloud_agent_code_reviews);
-
-    const reasons = config.allAttempts
-      ? await query
-          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
-          .where(and(...conditions))
-          .groupBy(cancellationReasonExpr)
-          .orderBy(desc(sql`COUNT(*)`))
-      : await query
-          .where(and(...conditions))
-          .groupBy(cancellationReasonExpr)
-          .orderBy(desc(sql`COUNT(*)`));
-
-    return reasons.map(row => ({
-      reason: row.reason,
-      count: Number(row.count) || 0,
-      firstOccurrence: row.first_occurrence,
-      lastOccurrence: row.last_occurrence,
-    }));
+    return getCancellationAnalysisData(input);
   }),
 
   getErrorAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
@@ -1157,7 +1133,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .groupBy(dayExpr, ownershipTypeExpr)
           .orderBy(dayExpr, ownershipTypeExpr);
 
-    return result.map(row => ({
+    const waitTime: CodeReviewWaitTimeRow[] = result.map(row => ({
       day: row.day,
       ownershipType: row.ownership_type,
       avgSeconds: Number(row.avg_seconds) || 0,
@@ -1165,6 +1141,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       p95Seconds: Number(row.p95_seconds) || 0,
       count: Number(row.count) || 0,
     }));
+    return waitTime;
   }),
 
   getPerformanceStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {

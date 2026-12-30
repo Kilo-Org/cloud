@@ -199,6 +199,22 @@ describe('classifyExportHealth', () => {
     expect(query.sql).toContain(`e.status IN (${USER_DATA_EXPORT_LEASED_STATUS_SQL})`);
   });
 
+  it('accepts a shared persisted-parts predicate override without changing defaults', () => {
+    const dialect = new PgDialect();
+    const defaultSql = dialect.sqlToQuery(buildExportHealthSql(sql`now()`).needsAttention).sql;
+    expect(defaultSql).toContain(
+      'EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)'
+    );
+
+    const overrideSql = dialect.sqlToQuery(
+      buildExportHealthSql(sql`now()`, {
+        hasPersistedPartsSql: sql`e.id IN (SELECT export_id FROM legacy_part_exports)`,
+      }).needsAttention
+    ).sql;
+    expect(overrideSql).not.toContain('EXISTS (SELECT 1 FROM user_data_export_parts');
+    expect(overrideSql).toContain('e.id IN (SELECT export_id FROM legacy_part_exports)');
+  });
+
   it('detects legacy generator state from any legacy field', () => {
     expect(
       hasLegacyGeneratorState({

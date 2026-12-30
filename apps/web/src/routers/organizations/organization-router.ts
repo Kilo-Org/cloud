@@ -9,8 +9,8 @@ import {
 import {
   organization_memberships,
   organization_seats_purchases,
-  organization_sso_domains,
   organizations,
+  type Organization,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
@@ -20,7 +20,6 @@ import type {
   InheritedChildOrganization,
   MemberOrganizationWithMembers,
   OrganizationRole,
-  OrganizationSsoPolicyView,
   OrganizationWithMembers,
   OrganizationWithMembersResponse,
   SidebarOrganization,
@@ -42,8 +41,11 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
-import { toClientOrganization } from '@/lib/organizations/client-organization';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  toClientOrganization,
+  toClientOrganizationSettings,
+} from '@/lib/organizations/client-organization';
+import { loadOrganizationSsoView } from '@/lib/organizations/organization-sso-view';
 import { getStripeInvoices, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   adminProcedure,
@@ -145,6 +147,20 @@ const OrganizationCreateChildSchema = OrganizationIdInputSchema.extend({
 const OrganizationOnboardingSummarySchema = z.object({
   balanceMicrodollars: z.number(),
   recommendationsDigestEnabled: z.boolean(),
+});
+
+const OrganizationSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  plan: OrganizationPlanSchema,
+  settings: z.custom<Organization['settings']>(),
+});
+
+const OrganizationPaymentSummarySchema = z.object({
+  name: z.string(),
+  settings: z.custom<Organization['settings']>(),
+  total_microdollars_acquired: z.number(),
+  microdollars_used: z.number(),
 });
 
 const OrganizationInvoicesInputSchema = OrganizationIdInputSchema.extend({
@@ -439,6 +455,89 @@ export const organizationsRouter = createTRPCRouter({
       };
     }),
 
+  getSummary: organizationMemberProcedure
+    .meta({ mcpExcluded: true })
+    .input(OrganizationIdInputSchema)
+    .output(OrganizationSummarySchema)
+    .query(async ({ input }) => {
+      const [organization] = await db
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          plan: organizations.plan,
+          settings: organizations.settings,
+        })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+        .limit(1);
+
+      if (!organization) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
+
+      return {
+        id: organization.id,
+        name: organization.name,
+        plan: organization.plan,
+        settings: toClientOrganizationSettings(organization.plan, organization.settings),
+      };
+    }),
+
+  getPaymentSummary: organizationBillingProcedure
+    .meta({ mcpExcluded: true })
+    .input(OrganizationIdInputSchema)
+    .output(OrganizationPaymentSummarySchema)
+    .query(async ({ input }) => {
+      let [organization] = await db
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          plan: organizations.plan,
+          settings: organizations.settings,
+          total_microdollars_acquired: organizations.total_microdollars_acquired,
+          microdollars_used: organizations.microdollars_used,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+        .limit(1);
+
+      if (!organization) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
+
+      const now = new Date();
+      if (
+        organization.next_credit_expiration_at &&
+        now >= new Date(organization.next_credit_expiration_at)
+      ) {
+        const expiryResult = await processOrganizationExpirations(input.organizationId, now);
+        // Expiration reconciliation loads the organization by id alone, so re-read a live row
+        // before returning it in case the organization was soft-deleted during reconciliation.
+        const liveOrganization = await getOrganizationById(input.organizationId);
+        if (!liveOrganization) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Organization not found',
+          });
+        }
+        organization = { ...organization, ...expiryResult };
+      }
+
+      return {
+        name: organization.name,
+        settings: toClientOrganizationSettings(organization.plan, organization.settings),
+        total_microdollars_acquired: organization.total_microdollars_acquired,
+        microdollars_used: organization.microdollars_used,
+      };
+    }),
+
   updateCompanyDomain: organizationBillingMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({
@@ -484,9 +583,9 @@ export const organizationsRouter = createTRPCRouter({
         organization = refreshedOrganization;
       }
 
-      const [members, ssoPolicy, childOrganizations, ssoDomainRows] = await Promise.all([
+      const [members, ssoView, childOrganizations] = await Promise.all([
         getOrganizationMembers(organizationId),
-        resolveEffectiveOrganizationSsoPolicy(organizationId),
+        loadOrganizationSsoView(organizationId),
         db
           .select({ id: organizations.id, name: organizations.name })
           .from(organizations)
@@ -497,11 +596,6 @@ export const organizationsRouter = createTRPCRouter({
             )
           )
           .orderBy(organizations.name),
-        db
-          .select({ domain: organization_sso_domains.domain })
-          .from(organization_sso_domains)
-          .where(eq(organization_sso_domains.organization_id, organizationId))
-          .orderBy(organization_sso_domains.domain),
       ]);
 
       const activeMemberIds = members.flatMap(member =>
@@ -566,25 +660,8 @@ export const organizationsRouter = createTRPCRouter({
       // childOrganizationMemberships are kept for member-facing consumers
       // (OrganizationMembersCard, mobile members screen); remove when those
       // consumers migrate to organizations.members.listPublic.
-      const effectiveSsoPolicy: OrganizationSsoPolicyView =
-        ssoPolicy.status === 'required'
-          ? {
-              required: true,
-              source: ssoPolicy.source,
-              domains: ssoPolicy.domains,
-              configurationError: false,
-            }
-          : {
-              required: false,
-              source: null,
-              domains: [],
-              configurationError: ssoPolicy.status === 'misconfigured',
-            };
-
-      const publicOrganization = toClientOrganization(
-        organization,
-        ssoDomainRows.map(row => row.domain)
-      );
+      const { effectiveSsoPolicy, sso_domains: ssoDomains } = ssoView;
+      const publicOrganization = toClientOrganization(organization, ssoDomains);
 
       if (callerRole === 'member' || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;

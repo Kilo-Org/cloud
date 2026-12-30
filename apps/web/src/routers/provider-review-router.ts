@@ -793,8 +793,8 @@ async function reconcileMergeProviderRow<T extends Record<string, unknown>>(
   row: OperationLedgerRow,
   args: {
     expectedHeadSha: string;
-    /** Authoritative PR/MR read through the caller's owner-bound ref. */
-    readSummary: () => Promise<ProviderPrSummary>;
+    /** Authoritative PR/MR state and head read through the caller's owner-bound ref. */
+    readSummary: () => Promise<Pick<ProviderPrSummary, 'state' | 'headSha'>>;
     execute: () => Promise<T>;
   }
 ): Promise<T | ReplayedResult<T>> {
@@ -1367,7 +1367,7 @@ export const providerReviewRouter = createTRPCRouter({
               // authorization as the write — a client hint can never steer
               // the reconcile to another instance or project.
               readSummary: () =>
-                gitlabRead.getMergeRequest(
+                gitlabRead.getMergeRequestStateAndHead(
                   owner,
                   input.projectPath,
                   input.mrIid,
@@ -1403,7 +1403,12 @@ export const providerReviewRouter = createTRPCRouter({
             expectedHeadSha: input.expectedHeadSha,
             // Owner-bound authoritative read — same identity as the write.
             readSummary: () =>
-              bitbucketRead.getPullRequest(owner, input.workspace, input.repoSlug, input.prId),
+              bitbucketRead.getPullRequestStateAndHead(
+                owner,
+                input.workspace,
+                input.repoSlug,
+                input.prId
+              ),
             execute: write,
           }),
       });

@@ -132,7 +132,7 @@ export function UserAdminTabbedSections(
             <UserAdminStytchFingerprints {...user} />
             <UserAdminReferrals kilo_user_id={user.id} />
             <ReleaseEmailAddressButton userId={user.id} email={user.google_user_email} />
-            <UserAdminGdprRemoval {...user} />
+            <UserAdminGdprRemoval key={user.id} {...user} />
           </div>
         </TabsContent>
       </Tabs>

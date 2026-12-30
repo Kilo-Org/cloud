@@ -5624,7 +5624,14 @@
     "billingDateRenewsAt": "מתחדש ב־",
     "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
     "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
-    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך.",
+    "cancelDialogTitle": "לבטל את {{plan}}?",
+    "cancelDialogMessage": "המנוי שלך ל־{{plan}} יישאר פעיל עד {{date}}. במועד זה החיוב ייפסק, Kilo ימחק את מפתח {{provider}} המותקן אם לא החלפת אותו, ויבטל את ההרשאה שהונפקה עבור המנוי הזה.",
+    "cancelAtPeriodEnd": "ביטול בסוף התקופה",
+    "keepSubscription": "השאר את המנוי",
+    "cancelled": "מנוי תוכנית הקידוד יבוטל בסוף התקופה",
+    "detailEmptyTitle": "המנוי לא נמצא",
+    "detailEmptyDescription": "מנוי תוכנית הקידוד הזה אינו זמין עוד."
   },
   "ssh": {
     "title": "SSH",

@@ -1,13 +1,20 @@
 /** Item and section selection for the config import preview. */
+import type { ImportCategoryPreview } from '@kilocode/cloud-agent-profile';
 import {
   IMPORT_CATEGORIES,
   type ImportCategory,
   type ImportSelection,
 } from '@kilocode/cloud-agent-profile/import';
 
+type SelectableItem = Pick<
+  | ImportCategoryPreview<unknown>['added'][number]
+  | ImportCategoryPreview<unknown>['changed'][number],
+  'id'
+>;
+
 type SelectablePreview = Record<
   ImportCategory,
-  { added: Array<{ id: string }>; changed: Array<{ id: string }> }
+  { added: readonly SelectableItem[]; changed: readonly SelectableItem[] }
 >;
 
 /** Identities the preview offers for import, per category. */

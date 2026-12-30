@@ -484,6 +484,29 @@ describe('webhook trigger variant inputs', () => {
     );
   });
 
+  it('forwards errorsOnly for personal request logs', async () => {
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: true,
+      nextCursor: 'k2:cursor',
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      cursor: 'k2:cursor',
+      errorsOnly: true,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { cursor: 'k2:cursor', errorsOnly: true }
+    );
+  });
+
   it('requires admin session viewing permission for request logs', async () => {
     mockFindAdmin.mockResolvedValue({
       id: user.id,
@@ -532,6 +555,24 @@ describe('webhook trigger variant inputs', () => {
       organizationId,
       'trigger-id',
       '00000000-0000-4000-8000-000000000005'
+    );
+  });
+
+  it('forwards errorsOnly for admin request logs', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    await createAdminSessionCaller().getRequestLogs({
+      scope: 'organization',
+      organizationId,
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      errorsOnly: true,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { errorsOnly: true }
     );
   });
 

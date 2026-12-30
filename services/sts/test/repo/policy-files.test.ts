@@ -13,10 +13,14 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
+import {
+  BOUNCER_APP_SCOPES as GENERATED_BOUNCER_APP_SCOPES,
+  STS_DENIED_PROBE_APL_EXCLUSION,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { BOUNCER_APP_SCOPES as CONTRACT_BOUNCER_APP_SCOPES } from '../../../../packages/web-shared/src/lib/bouncer/sts-auth-contract';
 import {
   deriveAppPolicyGrants,
   renderAppPolicyGrantsModule,
@@ -197,13 +201,8 @@ describe('policy files', () => {
     ).toBe(renderAppPolicyGrantsModule(grants));
   });
 
-  it('consumes the generated Bouncer app scopes from sts-contracts', () => {
-    const contract = readFileSync(
-      join(repoRoot, 'packages/web-shared/src/lib/bouncer/sts-auth-contract.ts'),
-      'utf8'
-    );
-    expect(contract).toContain("from '@kilocode/sts-contracts'");
-    expect(contract).not.toMatch(/'bouncer:[a-z.]+'/);
+  it('delegates the Bouncer app scopes to the generated sts-contracts table', () => {
+    expect(CONTRACT_BOUNCER_APP_SCOPES).toBe(GENERATED_BOUNCER_APP_SCOPES);
   });
 
   it('reads the private drift keys without taking ownership of the bouncer folder', () => {
@@ -472,6 +471,35 @@ environmentGrants:
         'invalid-derived.yaml: scriptTagsFrom references missing owner workload missing-owner'
       );
       expect(readFileSync(compiledPath, 'utf8')).toBe(sentinel);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without overwriting generated artifacts when an app policy grants Bouncer outside production', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const artifacts = [
+        'services/sts/src/policy/compiled.generated.json',
+        'packages/sts-contracts/src/worker-secrets.generated.ts',
+        'packages/sts-contracts/src/app-policy-grants.generated.ts',
+      ];
+      for (const artifact of artifacts) {
+        writeFileSync(join(root, artifact), `sentinel ${artifact}\n`);
+      }
+      const policyPath = join(root, 'services/sts/policy/ai-gateway.yaml');
+      const source = readFileSync(policyPath, 'utf8');
+      const scopes = '  - usage-ingest:usage.publish\n';
+      expect(source).toContain(scopes);
+      writeFileSync(policyPath, source.replace(scopes, `${scopes}  - bouncer:decide\n`));
+      const result = runPolicyCompiler(root);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'ai-gateway.yaml: base scopes must not grant bouncer:* scopes (bouncer:decide)'
+      );
+      for (const artifact of artifacts) {
+        expect(readFileSync(join(root, artifact), 'utf8')).toBe(`sentinel ${artifact}\n`);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

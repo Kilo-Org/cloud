@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { BOUNCER_APP_SCOPES as GENERATED_BOUNCER_APP_SCOPES } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import { BOUNCER_APP_SCOPES as CONTRACT_BOUNCER_APP_SCOPES } from '../../../../packages/web-shared/src/lib/bouncer/sts-auth-contract';
 import {
   deriveAppPolicyGrants,
   renderAppPolicyGrantsModule,
@@ -18,10 +18,6 @@ import { repoRoot, shippedPolicyDocuments } from './repo';
  * `@kilocode/sts-contracts`, and the contract module delegates to them.
  */
 
-const CONTRACT = join(
-  dirname(fileURLToPath(import.meta.url)),
-  '../../../../packages/web-shared/src/lib/bouncer/sts-auth-contract.ts'
-);
 const GENERATED = join(repoRoot, 'packages/sts-contracts/src/app-policy-grants.generated.ts');
 
 const APPS = [
@@ -56,6 +52,7 @@ describe('BOUNCER_APP_SCOPES', () => {
       const production = bouncerScopes(policy.environmentGrants?.production?.scopes);
       expect(production.length).toBeGreaterThan(0);
       expect([...GENERATED_BOUNCER_APP_SCOPES[caller]]).toEqual(production);
+      expect([...CONTRACT_BOUNCER_APP_SCOPES[caller]]).toEqual(production);
       expect(bouncerScopes(policy.scopes)).toEqual([]);
       for (const [environment, grant] of Object.entries(policy.environmentGrants ?? {})) {
         if (environment !== 'production') expect(bouncerScopes(grant?.scopes)).toEqual([]);
@@ -71,9 +68,7 @@ describe('BOUNCER_APP_SCOPES', () => {
     expect(readFileSync(GENERATED, 'utf8')).toBe(expected);
   });
 
-  it('derives the contract scopes from the generated constants instead of hardcoding them', () => {
-    const source = readFileSync(CONTRACT, 'utf8');
-    expect(source).toContain("from '@kilocode/sts-contracts'");
-    expect(source).not.toMatch(/'bouncer:[a-z.]+'/);
+  it('delegates the contract scopes to the generated constants instead of hardcoding them', () => {
+    expect(CONTRACT_BOUNCER_APP_SCOPES).toBe(GENERATED_BOUNCER_APP_SCOPES);
   });
 });

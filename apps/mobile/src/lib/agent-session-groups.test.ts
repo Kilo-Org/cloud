@@ -245,6 +245,22 @@ describe('groupAgentSessionsByDate', () => {
     expect(today?.sessions.map(session => session.session_id)).toEqual(['recent']);
   });
 
+  it('attaches the shared current-day index to every date group', () => {
+    const input: FakeSession[] = [
+      { session_id: 'today', created_at: iso(0), updated_at: iso(0) },
+      { session_id: 'yesterday', created_at: iso(1), updated_at: iso(1) },
+      { session_id: 'week', created_at: iso(3), updated_at: iso(3) },
+      { session_id: 'old', created_at: iso(30), updated_at: iso(30) },
+    ];
+    const groups = groupAgentSessionsByDate(input, 'updated_at', { now: NOW, timeZone: 'UTC' });
+    const expected = calendarDayIndex(NOW, 'UTC');
+
+    expect(groups.length).toBeGreaterThan(0);
+    for (const group of groups) {
+      expect(group.todayIndex).toBe(expected);
+    }
+  });
+
   it('formats calendar-day indices once per distinct day, not once per row', () => {
     const preparedForCount = (count: number) => {
       const base = Date.UTC(2035, 4, 12, 18, 0, 0);

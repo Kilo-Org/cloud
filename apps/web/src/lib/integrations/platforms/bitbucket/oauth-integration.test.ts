@@ -26,7 +26,10 @@ const CACHED_REPOSITORY = {
 
 type GetBitbucketOAuthIntegrationStatus =
   typeof OAuthIntegrationModule.getBitbucketOAuthIntegrationStatus;
+type ListCachedBitbucketOAuthRepositories =
+  typeof OAuthIntegrationModule.listCachedBitbucketOAuthRepositories;
 let getBitbucketOAuthIntegrationStatus: GetBitbucketOAuthIntegrationStatus;
+let listCachedBitbucketOAuthRepositories: ListCachedBitbucketOAuthRepositories;
 
 async function insertActiveIntegration(
   userId: string,
@@ -68,7 +71,8 @@ describe('getBitbucketOAuthIntegrationStatus repository cache', () => {
   let user: User;
 
   beforeAll(async () => {
-    ({ getBitbucketOAuthIntegrationStatus } = await import('./oauth-integration'));
+    ({ getBitbucketOAuthIntegrationStatus, listCachedBitbucketOAuthRepositories } =
+      await import('./oauth-integration'));
     user = await insertTestUser();
   });
 
@@ -110,6 +114,84 @@ describe('getBitbucketOAuthIntegrationStatus repository cache', () => {
         syncedAt: CACHED_AT,
       },
     });
+  });
+
+  it('returns metadata-only status and a bounded preview for an active workspace', async () => {
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      ...CACHED_REPOSITORY,
+      id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, '0')}`,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+    }));
+    await insertActiveIntegration(user.id, repositories);
+
+    await expect(
+      getBitbucketOAuthIntegrationStatus({ type: 'user', id: user.id }, true, user.id, {
+        includeRepositoriesPreview: false,
+      })
+    ).resolves.toMatchObject({
+      repositoryCache: {
+        status: 'available',
+        repositories: [],
+        syncedAt: CACHED_AT,
+        totalCount: 55,
+      },
+    });
+
+    const preview = await getBitbucketOAuthIntegrationStatus(
+      { type: 'user', id: user.id },
+      true,
+      user.id,
+      { includeRepositoriesPreview: true }
+    );
+    expect(preview?.repositoryCache).toMatchObject({
+      status: 'available',
+      syncedAt: CACHED_AT,
+      totalCount: 55,
+    });
+    if (preview?.repositoryCache.status !== 'available') throw new Error('expected available');
+    expect(preview.repositoryCache.repositories).toHaveLength(50);
+    expect(preview.repositoryCache.repositories[0]?.fullName).toBe('acme/repo-1');
+    expect(preview.repositoryCache.repositories[49]?.fullName).toBe('acme/repo-50');
+  });
+
+  it('pages cached repositories with deterministic offset cursors', async () => {
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      ...CACHED_REPOSITORY,
+      id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, '0')}`,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+    }));
+    await insertActiveIntegration(user.id, repositories);
+
+    const first = await listCachedBitbucketOAuthRepositories({
+      owner: { type: 'user', id: user.id },
+      limit: 25,
+    });
+    if (first.status !== 'available') throw new Error('expected available page');
+    expect(first.repositories).toHaveLength(25);
+    expect(first.repositories[0]?.fullName).toBe('acme/repo-1');
+    expect(first.totalCount).toBe(55);
+    expect(first.nextCursor).toBe(25);
+
+    const second = await listCachedBitbucketOAuthRepositories({
+      owner: { type: 'user', id: user.id },
+      cursor: first.nextCursor ?? 0,
+      limit: 25,
+    });
+    if (second.status !== 'available') throw new Error('expected available page');
+    expect(second.repositories[0]?.fullName).toBe('acme/repo-26');
+    expect(second.nextCursor).toBe(50);
+
+    const last = await listCachedBitbucketOAuthRepositories({
+      owner: { type: 'user', id: user.id },
+      cursor: second.nextCursor ?? 0,
+      limit: 25,
+    });
+    if (last.status !== 'available') throw new Error('expected available page');
+    expect(last.repositories).toHaveLength(5);
+    expect(last.repositories[4]?.fullName).toBe('acme/repo-55');
+    expect(last.nextCursor).toBeNull();
   });
 
   it.each([

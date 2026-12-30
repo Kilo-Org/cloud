@@ -324,6 +324,62 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
     expect(parseCachedMock).toHaveBeenCalledTimes(1);
   });
 
+  it('returns metadata-only status without selecting the repositories array', async () => {
+    await insertIntegration(organization.id, user.id);
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        getBitbucketWorkspaceAccessTokenStatus(organization.id, {
+          includeRepositoriesPreview: false,
+        })
+      ).resolves.toMatchObject({
+        status: 'connected',
+        repositoryCache: {
+          status: 'available',
+          repositories: [],
+          syncedAt: CACHED_AT,
+          totalCount: 1,
+        },
+      });
+
+      assertNoRepositoryProjection(selectSpy.mock.calls);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('returns a SQL-sliced preview without populating the full-list LRU cache', async () => {
+    const integration = await insertIntegration(organization.id, user.id);
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      ...CACHED_REPOSITORY,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories })
+      .where(eq(platform_integrations.id, integration.id));
+
+    const result = await getBitbucketWorkspaceAccessTokenStatus(organization.id, {
+      includeRepositoriesPreview: true,
+    });
+
+    expect(result.repositoryCache).toMatchObject({
+      status: 'available',
+      syncedAt: CACHED_AT,
+      totalCount: 55,
+    });
+    expect(result.repositoryCache.repositories).toHaveLength(50);
+    expect(result.repositoryCache.repositories[0]?.fullName).toBe('acme/repo-1');
+    expect(result.repositoryCache.repositories[49]?.fullName).toBe('acme/repo-50');
+    expect(
+      getCachedBitbucketRepositories(
+        cacheKey({ integrationId: integration.id, repositoryCount: 55 })
+      )
+    ).toBeNull();
+  });
+
   it('skips full repository-list parsing for an explicit forced refresh', async () => {
     const integration = await insertIntegration(organization.id, user.id);
     mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({

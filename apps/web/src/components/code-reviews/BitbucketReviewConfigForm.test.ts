@@ -157,6 +157,9 @@ const mockTrpc = {
     },
     bitbucket: {
       getStatus: { queryKey: () => ['organizations.bitbucket.getStatus'] },
+      listCachedRepositories: {
+        pathKey: () => ['organizations.bitbucket.listCachedRepositories'],
+      },
       refreshRepositories: {
         mutationOptions: (options: MockMutationOptions) => ({
           ...options,

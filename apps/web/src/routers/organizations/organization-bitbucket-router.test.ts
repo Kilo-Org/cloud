@@ -599,6 +599,94 @@ describe('organization Bitbucket router', () => {
     expect(fullResult.repositoryCache.totalCount).toBe(55);
   });
 
+  it('returns metadata-only status and paginated cached repositories when previews are disabled', async () => {
+    await insertStaticIntegration(organization.id, owner.id);
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+      private: true,
+      default_branch: 'main',
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories })
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const caller = await createCallerForUser(member.id);
+
+    const status = await caller.organizations.bitbucket.getStatus({
+      organizationId: organization.id,
+      includeRepositoriesPreview: false,
+    });
+
+    expect(status.repositoryCache).toEqual({
+      status: 'available',
+      repositories: [],
+      syncedAt: VALIDATED_AT,
+      totalCount: 55,
+    });
+
+    const firstPage = await caller.organizations.bitbucket.listCachedRepositories({
+      organizationId: organization.id,
+    });
+    if (firstPage.status !== 'available') throw new Error('expected available page');
+    expect(firstPage.repositories).toHaveLength(25);
+    expect(firstPage.repositories[0]?.fullName).toBe('acme/repo-1');
+    expect(firstPage.repositories[24]?.fullName).toBe('acme/repo-25');
+    expect(firstPage.totalCount).toBe(55);
+    expect(firstPage.nextCursor).toBe(25);
+
+    const secondPage = await caller.organizations.bitbucket.listCachedRepositories({
+      organizationId: organization.id,
+      cursor: firstPage.nextCursor ?? 0,
+      limit: 25,
+    });
+    if (secondPage.status !== 'available') throw new Error('expected available page');
+    expect(secondPage.repositories).toHaveLength(25);
+    expect(secondPage.repositories[0]?.fullName).toBe('acme/repo-26');
+    expect(secondPage.repositories[24]?.fullName).toBe('acme/repo-50');
+    expect(secondPage.totalCount).toBe(55);
+    expect(secondPage.nextCursor).toBe(50);
+
+    const lastPage = await caller.organizations.bitbucket.listCachedRepositories({
+      organizationId: organization.id,
+      cursor: secondPage.nextCursor ?? 0,
+      limit: 25,
+    });
+    if (lastPage.status !== 'available') throw new Error('expected available page');
+    expect(lastPage.repositories).toHaveLength(5);
+    expect(lastPage.repositories[0]?.fullName).toBe('acme/repo-51');
+    expect(lastPage.repositories[4]?.fullName).toBe('acme/repo-55');
+    expect(lastPage.totalCount).toBe(55);
+    expect(lastPage.nextCursor).toBeNull();
+  });
+
+  it('bounds cached repository page inputs and requires organization access', async () => {
+    await insertStaticIntegration(organization.id, owner.id);
+    const caller = await createCallerForUser(member.id);
+
+    await expect(
+      caller.organizations.bitbucket.listCachedRepositories({
+        organizationId: organization.id,
+        limit: 101,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.organizations.bitbucket.listCachedRepositories({
+        organizationId: organization.id,
+        cursor: 5001,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const outsider = await insertTestUser();
+    const outsiderCaller = await createCallerForUser(outsider.id);
+    await expect(
+      outsiderCaller.organizations.bitbucket.listCachedRepositories({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
   it('returns OAuth repository cache and disconnects OAuth integrations by id', async () => {
     const integration = await insertActiveOAuthIntegration(organization.id, owner.id);
     const caller = await createCallerForUser(owner.id);

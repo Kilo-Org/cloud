@@ -60,7 +60,15 @@ import {
   setCachedBitbucketRepositories,
   type BitbucketRepositoryCacheKey,
   type ParsedCachedBitbucketRepositories,
+  type ParsedCachedBitbucketRepository,
 } from './workspace-access-token-repository-cache-parse';
+import {
+  BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT,
+  bitbucketRepositoryCountSql,
+  bitbucketRepositoryPageSql,
+  normalizeBitbucketRepositoryCursor,
+  normalizeBitbucketRepositoryLimit,
+} from './repository-cache-sql';
 
 const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS);
 
@@ -108,6 +116,48 @@ type RefreshRepositoriesForMemberInput = {
 };
 
 type WorkspaceIdentity = BitbucketWorkspaceIdentity;
+
+type RepositoryCacheMode = 'full' | 'preview' | 'metadata';
+
+type LoadedRepositoryCacheView = {
+  cache: ParsedCachedBitbucketRepositories | null;
+  totalCount: number | null;
+};
+
+type RepositoryCacheStatus =
+  | (ParsedCachedBitbucketRepositories & { totalCount: number })
+  | {
+      status: 'uninitialized';
+      repositories: [];
+      syncedAt: null;
+      totalCount: 0;
+    };
+
+export type BitbucketCachedRepositoriesPageResult =
+  | {
+      status: 'available';
+      repositories: ParsedCachedBitbucketRepository[];
+      syncedAt: string;
+      totalCount: number;
+      nextCursor: number | null;
+    }
+  | {
+      status:
+        | 'not_connected'
+        | 'workspace_selection_required'
+        | 'reconnect_required'
+        | 'insufficient_permissions'
+        | 'temporarily_unavailable'
+        | 'invalid_request';
+    };
+
+function resolveRepositoryCacheMode(
+  includeRepositoriesPreview: boolean | undefined
+): RepositoryCacheMode {
+  if (includeRepositoriesPreview === true) return 'preview';
+  if (includeRepositoriesPreview === false) return 'metadata';
+  return 'full';
+}
 
 type ParsedIntegration = NonNullable<Awaited<ReturnType<typeof loadParsedIntegration>>>;
 type RefreshableParsedIntegration = ParsedIntegration & {
@@ -285,6 +335,100 @@ async function loadCachedParsedRepositories(
   return parsed;
 }
 
+function metadataRepositoryCacheView(row: LoadedIntegration): LoadedRepositoryCacheView {
+  if (row.repositoriesSyncedAt === null || row.workspaceUuid === null) {
+    return { cache: null, totalCount: row.repositoryCount };
+  }
+  const syncedAt = toIsoTimestamp(row.repositoriesSyncedAt);
+  const count = row.repositoryCount;
+  if (syncedAt === null || count === null || count < 0 || count > BITBUCKET_MAX_REPOSITORY_ITEMS) {
+    return { cache: null, totalCount: count };
+  }
+  return {
+    cache: { status: 'available', repositories: [], syncedAt },
+    totalCount: count,
+  };
+}
+
+async function loadPreviewCachedParsedRepositories(
+  row: LoadedIntegration,
+  workspace: WorkspaceIdentity,
+  organizationId: string,
+  connection: DrizzleConnection
+): Promise<LoadedRepositoryCacheView> {
+  const rawWorkspaceUuid = row.workspaceUuid;
+  if (row.repositoriesSyncedAt === null || rawWorkspaceUuid === null) {
+    return { cache: null, totalCount: row.repositoryCount };
+  }
+  if (row.repositoryCount !== null && row.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS) {
+    return { cache: null, totalCount: row.repositoryCount };
+  }
+  const rowSyncedAt = toIsoTimestamp(row.repositoriesSyncedAt);
+  if (row.repositoryCount !== null && rowSyncedAt !== null) {
+    const cacheKey: BitbucketRepositoryCacheKey = {
+      integrationId: row.integrationId,
+      workspaceUuid: workspace.uuid,
+      workspaceSlug: workspace.slug,
+      repositoriesSyncedAt: rowSyncedAt,
+      repositoryCount: row.repositoryCount,
+    };
+    const cached = getCachedBitbucketRepositories(cacheKey);
+    if (cached) {
+      return {
+        cache: {
+          ...cached,
+          repositories: cached.repositories.slice(0, BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT),
+        },
+        totalCount: row.repositoryCount,
+      };
+    }
+  }
+  const [followUp] = await connection
+    .select({
+      repositories: bitbucketRepositoryPageSql(
+        platform_integrations.repositories,
+        0,
+        BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT
+      ),
+      repositoriesSyncedAt: platform_integrations.repositories_synced_at,
+      repositoryCount: bitbucketRepositoryCountSql(platform_integrations.repositories),
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, row.integrationId),
+        eq(platform_integrations.owned_by_organization_id, organizationId),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        ),
+        eq(platform_integrations.platform_account_id, rawWorkspaceUuid),
+        eq(platform_integrations.platform_account_login, workspace.slug)
+      )
+    )
+    .limit(1);
+  if (followUp === undefined || followUp.repositoriesSyncedAt === null) {
+    return { cache: null, totalCount: null };
+  }
+  if (
+    followUp.repositoryCount === null ||
+    followUp.repositoryCount < 0 ||
+    followUp.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS
+  ) {
+    return { cache: null, totalCount: followUp.repositoryCount };
+  }
+  const parsed = parseCachedBitbucketRepositories(
+    followUp.repositories,
+    followUp.repositoriesSyncedAt,
+    workspace
+  );
+  if (!parsed) return { cache: null, totalCount: followUp.repositoryCount };
+  // A preview slice is partial, so it is never inserted into the full-list LRU.
+  return { cache: parsed, totalCount: followUp.repositoryCount };
+}
+
 function toIsoTimestamp(value: string | null): string | null {
   if (value === null) return null;
   const parsed = new Date(value);
@@ -297,6 +441,7 @@ async function parseIntegration(
   connection: DrizzleConnection,
   options: {
     includeRepositoryCache?: boolean;
+    repositoryCacheMode?: RepositoryCacheMode;
     expectedIntegrationId?: string;
     expectedWorkspaceSlug?: string;
   } = {}
@@ -342,14 +487,30 @@ async function parseIntegration(
   const expectedIntegrationMatches =
     options.expectedIntegrationId === undefined ||
     row.integrationId === options.expectedIntegrationId;
-  const cache =
-    workspace &&
+  const cacheEligible =
+    workspace !== null &&
     options.includeRepositoryCache !== false &&
     expectedWorkspaceMatches &&
     expectedIntegrationMatches &&
-    credentialProfile !== null
-      ? await loadCachedParsedRepositories(row, workspace, organizationId, connection)
-      : null;
+    credentialProfile !== null;
+  const repositoryCacheMode = options.repositoryCacheMode ?? 'full';
+  let cache: ParsedCachedBitbucketRepositories | null = null;
+  let cacheTotalCount: number | null = null;
+  if (cacheEligible && workspace !== null) {
+    if (repositoryCacheMode === 'metadata') {
+      ({ cache, totalCount: cacheTotalCount } = metadataRepositoryCacheView(row));
+    } else if (repositoryCacheMode === 'preview') {
+      ({ cache, totalCount: cacheTotalCount } = await loadPreviewCachedParsedRepositories(
+        row,
+        workspace,
+        organizationId,
+        connection
+      ));
+    } else {
+      cache = await loadCachedParsedRepositories(row, workspace, organizationId, connection);
+      cacheTotalCount = cache ? cache.repositories.length : row.repositoryCount;
+    }
+  }
   const rotatable =
     !disconnecting &&
     isPlatformIntegrationActive({
@@ -366,6 +527,7 @@ async function parseIntegration(
     workspaceIdentity,
     workspace,
     cache,
+    cacheTotalCount,
     parsedMetadata: metadata.success ? metadata.data : null,
     credential,
     credentialProfile,
@@ -383,6 +545,7 @@ async function loadParsedIntegration(
   connection: DrizzleConnection = db,
   options?: {
     includeRepositoryCache?: boolean;
+    repositoryCacheMode?: RepositoryCacheMode;
     expectedIntegrationId?: string;
     expectedWorkspaceSlug?: string;
   }
@@ -421,14 +584,37 @@ function notConnectedStatus() {
       status: 'uninitialized' as const,
       repositories: [],
       syncedAt: null,
+      totalCount: 0,
     },
   };
 }
 
-export async function getBitbucketWorkspaceAccessTokenStatus(organizationId: string) {
+function repositoryCacheStatusForIntegration(
+  integration: ParsedIntegration
+): RepositoryCacheStatus {
+  if (!integration.cache) {
+    return {
+      status: 'uninitialized',
+      repositories: [],
+      syncedAt: null,
+      totalCount: 0,
+    };
+  }
+  return {
+    ...integration.cache,
+    totalCount: integration.cacheTotalCount ?? integration.cache.repositories.length,
+  };
+}
+
+export async function getBitbucketWorkspaceAccessTokenStatus(
+  organizationId: string,
+  options: { includeRepositoriesPreview?: boolean } = {}
+) {
   const canonicalOrganizationId = canonicalizeUuid(organizationId);
   if (!canonicalOrganizationId) return notConnectedStatus();
-  const integration = await loadParsedIntegration(canonicalOrganizationId);
+  const integration = await loadParsedIntegration(canonicalOrganizationId, db, {
+    repositoryCacheMode: resolveRepositoryCacheMode(options.includeRepositoriesPreview),
+  });
   if (!integration) return notConnectedStatus();
 
   const invalidationReason = InvalidationReasonSchema.safeParse(integration.row.authInvalidReason);
@@ -443,11 +629,7 @@ export async function getBitbucketWorkspaceAccessTokenStatus(organizationId: str
     unexpectedScopes: getUnexpectedBitbucketWorkspaceAccessTokenScopes(
       integration.credentialProfile?.provider_scopes ?? []
     ),
-    repositoryCache: integration.cache ?? {
-      status: 'uninitialized' as const,
-      repositories: [],
-      syncedAt: null,
-    },
+    repositoryCache: repositoryCacheStatusForIntegration(integration),
   };
   if (integration.state === 'usable') {
     return { status: 'connected' as const, recoveryAction: null, ...statusDetails };
@@ -456,6 +638,99 @@ export async function getBitbucketWorkspaceAccessTokenStatus(organizationId: str
     status: 'reconnect_required' as const,
     recoveryAction: integration.recoveryAction,
     ...statusDetails,
+  };
+}
+
+export async function listCachedBitbucketWorkspaceAccessTokenRepositories(input: {
+  organizationId: string;
+  cursor?: number;
+  limit?: number;
+}): Promise<BitbucketCachedRepositoriesPageResult> {
+  const canonicalOrganizationId = canonicalizeUuid(input.organizationId);
+  if (!canonicalOrganizationId) return { status: 'invalid_request' };
+  const cursor = normalizeBitbucketRepositoryCursor(input.cursor);
+  const limit = normalizeBitbucketRepositoryLimit(input.limit);
+
+  const row = await loadIntegration(canonicalOrganizationId, db);
+  if (!row) return { status: 'not_connected' };
+  const integration = await parseIntegration(row, canonicalOrganizationId, db, {
+    includeRepositoryCache: false,
+  });
+  const workspace = integration.workspace;
+  const rawWorkspaceUuid = integration.row.workspaceUuid;
+  if (!workspace || !integration.credentialProfile || rawWorkspaceUuid === null) {
+    return { status: 'reconnect_required' };
+  }
+
+  const count = integration.row.repositoryCount;
+  const syncedAt = toIsoTimestamp(integration.row.repositoriesSyncedAt ?? null);
+  if (count === null || count < 0 || count > BITBUCKET_MAX_REPOSITORY_ITEMS || syncedAt === null) {
+    return { status: 'temporarily_unavailable' };
+  }
+
+  const cached = getCachedBitbucketRepositories({
+    integrationId: integration.row.integrationId,
+    workspaceUuid: workspace.uuid,
+    workspaceSlug: workspace.slug,
+    repositoriesSyncedAt: syncedAt,
+    repositoryCount: count,
+  });
+  if (cached) {
+    const page = cached.repositories.slice(cursor, cursor + limit);
+    return {
+      status: 'available',
+      repositories: page,
+      syncedAt: cached.syncedAt,
+      totalCount: count,
+      nextCursor: cursor + page.length < count ? cursor + page.length : null,
+    };
+  }
+
+  const [pageRow] = await db
+    .select({
+      repositories: bitbucketRepositoryPageSql(platform_integrations.repositories, cursor, limit),
+      repositoriesSyncedAt: platform_integrations.repositories_synced_at,
+      repositoryCount: bitbucketRepositoryCountSql(platform_integrations.repositories),
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, integration.row.integrationId),
+        eq(platform_integrations.owned_by_organization_id, canonicalOrganizationId),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        ),
+        eq(platform_integrations.platform_account_id, rawWorkspaceUuid),
+        eq(platform_integrations.platform_account_login, workspace.slug)
+      )
+    )
+    .limit(1);
+  if (
+    pageRow === undefined ||
+    pageRow.repositoryCount === null ||
+    pageRow.repositoryCount < 0 ||
+    pageRow.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS ||
+    pageRow.repositoriesSyncedAt === null
+  ) {
+    return { status: 'temporarily_unavailable' };
+  }
+  const parsed = parseCachedBitbucketRepositories(
+    pageRow.repositories,
+    pageRow.repositoriesSyncedAt,
+    workspace
+  );
+  if (!parsed) return { status: 'temporarily_unavailable' };
+  const totalCount = pageRow.repositoryCount;
+  return {
+    status: 'available',
+    repositories: parsed.repositories,
+    syncedAt: parsed.syncedAt,
+    totalCount,
+    nextCursor:
+      cursor + parsed.repositories.length < totalCount ? cursor + parsed.repositories.length : null,
   };
 }
 

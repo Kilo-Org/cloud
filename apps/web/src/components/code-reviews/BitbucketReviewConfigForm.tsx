@@ -446,8 +446,11 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       queryClient.invalidateQueries({
         queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
           organizationId,
-          includeRepositoriesPreview: true,
+          includeRepositoriesPreview: false,
         }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.organizations.bitbucket.listCachedRepositories.pathKey(),
       }),
       queryClient.invalidateQueries({
         queryKey: trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({

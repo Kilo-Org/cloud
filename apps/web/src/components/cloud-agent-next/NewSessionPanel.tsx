@@ -521,7 +521,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const { data: bitbucketStatusData, refetch: refetchBitbucketStatus } = useQuery({
     ...trpc.organizations.bitbucket.getStatus.queryOptions({
       organizationId: organizationId ?? '',
-      includeRepositoriesPreview: true,
+      includeRepositoriesPreview: false,
     }),
     enabled: Boolean(organizationId),
     staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
@@ -931,7 +931,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         void queryClient.invalidateQueries({
           queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
             organizationId,
-            includeRepositoriesPreview: true,
+            includeRepositoriesPreview: false,
           }),
         });
       },
@@ -951,7 +951,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
           queryClient.query(
             trpc.organizations.bitbucket.getStatus.queryOptions({
               organizationId,
-              includeRepositoriesPreview: true,
+              includeRepositoriesPreview: false,
             })
           ) as Promise<NonNullable<typeof bitbucketStatusData>>,
       });
@@ -986,7 +986,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       void queryClient.invalidateQueries({
         queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
           organizationId,
-          includeRepositoriesPreview: true,
+          includeRepositoriesPreview: false,
         }),
       });
       if (result.status !== 'available') {

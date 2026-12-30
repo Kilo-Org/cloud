@@ -2369,9 +2369,10 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the root project is installed: the check walks the web dependency
-      # graph from the repository root and reads no workspace's node_modules.
-      # Widen the filter when a step here imports a workspace outside the root.
+      # Only the root project is installed: the check imports only node:* and
+      # root oxc-parser, walking web/workspace sources and treating direct
+      # node_modules imports as external leaves. Widen the filter when a step
+      # here imports a workspace package outside the root.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo
 

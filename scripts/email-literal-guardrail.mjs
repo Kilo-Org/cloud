@@ -34,13 +34,8 @@ const MAILGUN_ACCESS_PATTERNS = [
 ];
 const SHARED_EMAIL_DEFINITION = 'packages/app-shared/src/support.ts';
 
-const fileCache = new Map();
-const contentCache = new Map();
-
 function sourceFiles(dir) {
-  let files = fileCache.get(dir);
-  if (files) return files;
-  files = [];
+  const files = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
       if (!SKIPPED_DIRECTORIES.has(entry.name)) {
@@ -50,17 +45,11 @@ function sourceFiles(dir) {
     }
     if (entry.isFile()) files.push(join(dir, entry.name));
   }
-  fileCache.set(dir, files);
   return files;
 }
 
 function readSource(file) {
-  let content = contentCache.get(file);
-  if (content === undefined) {
-    content = readFileSync(file, 'utf8');
-    contentCache.set(file, content);
-  }
-  return content;
+  return readFileSync(file, 'utf8');
 }
 
 function listProductionSourceFiles(dir, extensions = SOURCE_EXTENSIONS) {

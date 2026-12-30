@@ -8,6 +8,8 @@ import {
   SessionBlobCopyTooLargeError,
   copyBlobs,
   deleteBlobs,
+  deleteBlobsBatch,
+  getBlobKey,
   type BlobUrlKeys,
   type FileName,
   type FolderName,
@@ -464,9 +466,14 @@ export async function discardReservedFork(sessionId: string): Promise<void> {
 
 /** Delete the shared-sessions object copies in the given copy folders. */
 export async function deleteSharedSessionCopies(copyIds: string[]): Promise<void> {
-  for (const copyId of copyIds) {
-    await deleteBlobs(copyId, sessionBlobRefs('shared-sessions'));
-  }
+  if (copyIds.length === 0) return;
+
+  const keys = copyIds.flatMap(copyId =>
+    sessionBlobRefs('shared-sessions').map(blob =>
+      getBlobKey(copyId, blob.folderName, blob.filename)
+    )
+  );
+  await deleteBlobsBatch(keys);
 }
 
 /** Attempts at deleting a link's objects before the deletion reports failure. */

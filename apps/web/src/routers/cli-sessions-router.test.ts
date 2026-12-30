@@ -13,11 +13,18 @@ import {
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { CliSessionSharedState } from '@/types/cli-session-shared-state';
 import {
+  BLOB_TYPES,
   CLI_SESSION_FORK_MAX_PER_OWNER,
   CLI_SESSION_SHARE_MAX_PER_OWNER,
   resetOwnerCopyTurnsForTests,
 } from '@/lib/cli-sessions/session-copies';
-import { copyBlobs, deleteBlobs, generateSignedUrls } from '@/lib/r2/cli-sessions';
+import {
+  copyBlobs,
+  deleteBlobs,
+  deleteBlobsBatch,
+  generateSignedUrls,
+  getBlobKey,
+} from '@/lib/r2/cli-sessions';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import {
@@ -52,6 +59,7 @@ jest.mock('@/lib/r2/cli-sessions', () => {
     ...actual,
     generateSignedUrls: jest.fn(),
     deleteBlobs: jest.fn(),
+    deleteBlobsBatch: jest.fn(),
     copyBlobs: jest.fn(),
   };
 });
@@ -107,6 +115,12 @@ async function heldOwnerCopyLocks(): Promise<number> {
   return Number(result.rows[0]?.held ?? 0);
 }
 
+function expectedSharedCopyKeys(...copyIds: string[]): string[] {
+  return copyIds.flatMap(copyId =>
+    BLOB_TYPES.map(filename => getBlobKey(copyId, 'shared-sessions', filename))
+  );
+}
+
 jest.setTimeout(30_000);
 
 describe('cli-sessions-router', () => {
@@ -137,6 +151,7 @@ describe('cli-sessions-router', () => {
     jest.mocked(generateSignedUrls).mockResolvedValue(signedSessionBlobUrls);
     jest.mocked(copyBlobs).mockResolvedValue(copiedSessionBlobUrls);
     jest.mocked(deleteBlobs).mockResolvedValue(undefined);
+    jest.mocked(deleteBlobsBatch).mockResolvedValue(undefined);
   });
 
   // A copy that a test abandons keeps its in-process turn and its queued mock
@@ -147,6 +162,7 @@ describe('cli-sessions-router', () => {
     jest.mocked(generateSignedUrls).mockReset();
     jest.mocked(copyBlobs).mockReset();
     jest.mocked(deleteBlobs).mockReset();
+    jest.mocked(deleteBlobsBatch).mockReset();
   });
 
   describe('unfiltered list and search tenants', () => {
@@ -1890,8 +1906,9 @@ describe('cli-sessions-router', () => {
     });
 
     afterEach(async () => {
-      const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { deleteBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(deleteBlobs).mockReset().mockResolvedValue(undefined);
+      jest.mocked(deleteBlobsBatch).mockReset().mockResolvedValue(undefined);
       if (createdReportIds.length > 0) {
         await db
           .delete(app_reported_messages)
@@ -1927,6 +1944,7 @@ describe('cli-sessions-router', () => {
       });
 
       expect(deleteBlobs).toHaveBeenCalledWith(deleteSessionId, expect.any(Array));
+      expect(deleteBlobsBatch).not.toHaveBeenCalled();
 
       const sessions = await db
         .select()
@@ -1979,12 +1997,8 @@ describe('cli-sessions-router', () => {
 
       await caller.cliSessions.delete({ session_id: deleteSessionId });
 
-      expect(deleteBlobs).toHaveBeenCalledWith(share.share_id, [
-        { folderName: 'shared-sessions', filename: 'api_conversation_history' },
-        { folderName: 'shared-sessions', filename: 'task_metadata' },
-        { folderName: 'shared-sessions', filename: 'ui_messages' },
-        { folderName: 'shared-sessions', filename: 'git_state' },
-      ]);
+      expect(deleteBlobsBatch).toHaveBeenCalledTimes(1);
+      expect(deleteBlobsBatch).toHaveBeenCalledWith(expectedSharedCopyKeys(share.share_id));
       expect(deleteBlobs).toHaveBeenCalledWith(deleteSessionId, expect.any(Array));
 
       const remainingShares = await db
@@ -2080,14 +2094,11 @@ describe('cli-sessions-router', () => {
           .where(eq(sharedCliSessions.share_id, unrelatedShareId));
         expect(unrelatedShare?.share_id).toBe(unrelatedShareId);
 
-        const sharedBlobs = [
-          { folderName: 'shared-sessions', filename: 'api_conversation_history' },
-          { folderName: 'shared-sessions', filename: 'task_metadata' },
-          { folderName: 'shared-sessions', filename: 'ui_messages' },
-          { folderName: 'shared-sessions', filename: 'git_state' },
-        ];
-        expect(deleteBlobs).toHaveBeenCalledWith(ownedShareId, sharedBlobs);
-        expect(deleteBlobs).toHaveBeenCalledWith(otherPublisherShareId, sharedBlobs);
+        expect(deleteBlobsBatch).toHaveBeenCalledTimes(1);
+        const [batchedKeys] = jest.mocked(deleteBlobsBatch).mock.calls[0];
+        expect([...batchedKeys].sort()).toEqual(
+          expectedSharedCopyKeys(ownedShareId, otherPublisherShareId).sort()
+        );
 
         const otherCaller = await createCallerForUser(otherUser.id);
         await expect(
@@ -2104,16 +2115,14 @@ describe('cli-sessions-router', () => {
 
     it('retries transient blob cleanup failures after committing the delete', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       const shareId = await insertShare(deleteSessionId, otherUser.id);
       let shareDeletionAttempts = 0;
 
-      jest.mocked(deleteBlobs).mockImplementation(async (_id, blobs) => {
-        if (blobs.some(blob => blob.folderName === 'shared-sessions')) {
-          shareDeletionAttempts += 1;
-          if (shareDeletionAttempts < 2) {
-            throw new Error('Transient R2 failure');
-          }
+      jest.mocked(deleteBlobsBatch).mockImplementation(async () => {
+        shareDeletionAttempts += 1;
+        if (shareDeletionAttempts < 2) {
+          throw new Error('Transient R2 failure');
         }
       });
 
@@ -2132,15 +2141,13 @@ describe('cli-sessions-router', () => {
 
     it('removes session and share records atomically even when blob cleanup fails', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { deleteBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       const shareId = await insertShare(deleteSessionId, otherUser.id);
       let shareDeletionAttempts = 0;
 
-      jest.mocked(deleteBlobs).mockImplementation(async (_id, blobs) => {
-        if (blobs.some(blob => blob.folderName === 'shared-sessions')) {
-          shareDeletionAttempts += 1;
-          throw new Error('Persistent R2 failure');
-        }
+      jest.mocked(deleteBlobsBatch).mockImplementation(async () => {
+        shareDeletionAttempts += 1;
+        throw new Error('Persistent R2 failure');
       });
 
       await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).resolves.toEqual({
@@ -2164,30 +2171,43 @@ describe('cli-sessions-router', () => {
       expect(share).toBeUndefined();
     });
 
-    it('should remove share blobs before the source session blobs', async () => {
+    it('starts share-copy cleanup and session-folder deletion concurrently', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
-      const shareId = await insertShare(deleteSessionId, otherUser.id);
+      const { deleteBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
+      await insertShare(deleteSessionId, otherUser.id);
 
-      await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).resolves.toEqual({
+      const shareStarted = Promise.withResolvers<void>();
+      const sessionStarted = Promise.withResolvers<void>();
+      const releaseShare = Promise.withResolvers<void>();
+      const releaseSession = Promise.withResolvers<void>();
+
+      jest.mocked(deleteBlobsBatch).mockImplementation(async () => {
+        shareStarted.resolve();
+        await releaseShare.promise;
+      });
+      jest.mocked(deleteBlobs).mockImplementation(async () => {
+        sessionStarted.resolve();
+        await releaseSession.promise;
+      });
+
+      const pendingDelete = caller.cliSessions.delete({ session_id: deleteSessionId });
+      await Promise.all([shareStarted.promise, sessionStarted.promise]);
+      releaseShare.resolve();
+      releaseSession.resolve();
+      await expect(pendingDelete).resolves.toEqual({
         success: true,
         session_id: deleteSessionId,
       });
-
-      const calls = jest.mocked(deleteBlobs).mock.calls.map(([id]) => id);
-      expect(calls).toEqual([shareId, deleteSessionId]);
     });
 
     it('holds no owner copy lock while it deletes the link objects', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       await insertShare(deleteSessionId, regularUser.id);
       const locksDuringDelete: number[] = [];
 
-      jest.mocked(deleteBlobs).mockImplementation(async (_folderId, blobs) => {
-        if (blobs.some(blob => blob.folderName === 'shared-sessions')) {
-          locksDuringDelete.push(await heldOwnerCopyLocks());
-        }
+      jest.mocked(deleteBlobsBatch).mockImplementation(async () => {
+        locksDuringDelete.push(await heldOwnerCopyLocks());
       });
 
       await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).resolves.toEqual({
@@ -2196,12 +2216,12 @@ describe('cli-sessions-router', () => {
       });
 
       expect(locksDuringDelete).toEqual([0]);
-      jest.mocked(deleteBlobs).mockReset().mockResolvedValue(undefined);
+      jest.mocked(deleteBlobsBatch).mockReset().mockResolvedValue(undefined);
     });
 
     it('refuses republication before the deleted share’s blobs finish cleanup', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
 
       jest.mocked(copyBlobs).mockResolvedValueOnce({
         ui_messages_blob_url: 'shared-sessions/first-fold/ui_messages.json',
@@ -2215,10 +2235,9 @@ describe('cli-sessions-router', () => {
       const releaseFirstDelete = Promise.withResolvers<void>();
       const deletedFolders: string[] = [];
 
-      jest.mocked(deleteBlobs).mockReset();
-      jest.mocked(deleteBlobs).mockImplementation(async (folderId, blobs) => {
-        if (!blobs.some(blob => blob.folderName === 'shared-sessions')) return;
-        deletedFolders.push(folderId);
+      jest.mocked(deleteBlobsBatch).mockReset();
+      jest.mocked(deleteBlobsBatch).mockImplementation(async keys => {
+        deletedFolders.push(keys[0].split('/')[1]);
         if (deletedFolders.length === 1) {
           firstDeleteStarted.resolve();
           await releaseFirstDelete.promise;
@@ -2257,7 +2276,7 @@ describe('cli-sessions-router', () => {
         .where(eq(cliSessions.session_id, deleteSessionId));
       expect(remainingSessions).toHaveLength(0);
 
-      jest.mocked(deleteBlobs).mockReset().mockResolvedValue(undefined);
+      jest.mocked(deleteBlobsBatch).mockReset().mockResolvedValue(undefined);
     });
 
     it('should keep shares when a non-owner attempts deletion', async () => {
@@ -2352,9 +2371,9 @@ describe('cli-sessions-router', () => {
 
     it('refreshes a session share with the blobs present when it is published again', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
-      jest.mocked(deleteBlobs).mockClear();
+      jest.mocked(deleteBlobsBatch).mockClear();
       jest.mocked(copyBlobs).mockResolvedValueOnce({
         ui_messages_blob_url: 'shared-sessions/first-copy/ui_messages.json',
       });
@@ -2388,12 +2407,7 @@ describe('cli-sessions-router', () => {
 
       expect(shares).toHaveLength(1);
       expect(shares[0].ui_messages_blob_url).toBe('shared-sessions/second-copy/ui_messages.json');
-      expect(deleteBlobs).toHaveBeenCalledWith('first-copy', [
-        { folderName: 'shared-sessions', filename: 'api_conversation_history' },
-        { folderName: 'shared-sessions', filename: 'task_metadata' },
-        { folderName: 'shared-sessions', filename: 'ui_messages' },
-        { folderName: 'shared-sessions', filename: 'git_state' },
-      ]);
+      expect(deleteBlobsBatch).toHaveBeenCalledWith(expectedSharedCopyKeys('first-copy'));
     });
 
     it('completes an existing share row that has no blob urls', async () => {
@@ -2457,7 +2471,7 @@ describe('cli-sessions-router', () => {
 
     it('preserves the published share copy when a refresh copy fails', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockResolvedValueOnce({
         ui_messages_blob_url: 'shared-sessions/first-copy/ui_messages.json',
       });
@@ -2466,7 +2480,7 @@ describe('cli-sessions-router', () => {
         shared_state: CliSessionSharedState.Public,
       });
 
-      jest.mocked(deleteBlobs).mockClear();
+      jest.mocked(deleteBlobsBatch).mockClear();
       jest.mocked(copyBlobs).mockRejectedValueOnce(new Error('copy failed'));
 
       await expect(
@@ -2486,16 +2500,20 @@ describe('cli-sessions-router', () => {
 
       expect(stored.share_id).toBe(first.share_id);
       expect(stored.ui_messages_blob_url).toBe('shared-sessions/first-copy/ui_messages.json');
-      const [failedCopyId] = jest.mocked(deleteBlobs).mock.calls[0];
-      expect(deleteBlobs).toHaveBeenCalledTimes(1);
+      expect(deleteBlobsBatch).toHaveBeenCalledTimes(1);
+      const failedCopyIds = new Set(
+        jest.mocked(deleteBlobsBatch).mock.calls[0][0].map(key => key.split('/')[1])
+      );
+      expect(failedCopyIds.size).toBe(1);
+      const [failedCopyId] = failedCopyIds;
       expect(failedCopyId).not.toBe(first.share_id);
     });
 
     it('retains a copy folder for cleanup retry after a delete failure', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
-      jest.mocked(deleteBlobs).mockClear();
+      jest.mocked(deleteBlobsBatch).mockClear();
       jest
         .mocked(copyBlobs)
         .mockResolvedValueOnce({
@@ -2513,7 +2531,7 @@ describe('cli-sessions-router', () => {
         shared_state: CliSessionSharedState.Public,
       });
 
-      jest.mocked(deleteBlobs).mockRejectedValueOnce(new Error('temporary delete failure'));
+      jest.mocked(deleteBlobsBatch).mockRejectedValueOnce(new Error('temporary delete failure'));
       const second = await caller.cliSessions.share({
         session_id: shareSessionId,
         shared_state: CliSessionSharedState.Public,
@@ -2528,7 +2546,7 @@ describe('cli-sessions-router', () => {
 
       expect(pending.pending_copy_ids).toEqual(['first-copy']);
 
-      jest.mocked(deleteBlobs).mockRejectedValueOnce(new Error('cleanup still unavailable'));
+      jest.mocked(deleteBlobsBatch).mockRejectedValueOnce(new Error('cleanup still unavailable'));
       await expect(
         caller.cliSessions.share({
           session_id: shareSessionId,
@@ -2548,8 +2566,8 @@ describe('cli-sessions-router', () => {
         .where(eq(sharedCliSessions.share_id, first.share_id));
 
       expect(completed.pending_copy_ids).toEqual([]);
-      expect(deleteBlobs).toHaveBeenCalledWith('first-copy', expect.any(Array));
-      expect(deleteBlobs).toHaveBeenCalledWith('second-copy', expect.any(Array));
+      expect(deleteBlobsBatch).toHaveBeenCalledWith(expectedSharedCopyKeys('first-copy'));
+      expect(deleteBlobsBatch).toHaveBeenCalledWith(expectedSharedCopyKeys('second-copy'));
     });
 
     it('stores a share of a session that has no blobs', async () => {
@@ -2639,10 +2657,10 @@ describe('cli-sessions-router', () => {
 
     it('converges two publications of one session on one published copy', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       const copyIds: string[] = [];
       jest.mocked(copyBlobs).mockClear();
-      jest.mocked(deleteBlobs).mockClear();
+      jest.mocked(deleteBlobsBatch).mockClear();
 
       const copyOnce = async (_sourceId: string, _sourceFolder: string, copyId: string) => {
         copyIds.push(copyId);
@@ -2678,7 +2696,9 @@ describe('cli-sessions-router', () => {
       expect(copyIds).toContain(publishedCopyId);
       expect(shares[0].pending_copy_ids).toEqual([]);
 
-      const deletedFolders = jest.mocked(deleteBlobs).mock.calls.map(([folderId]) => folderId);
+      const deletedFolders = jest
+        .mocked(deleteBlobsBatch)
+        .mock.calls.flatMap(([keys]) => keys.map(key => key.split('/')[1]));
       for (const supersededCopyId of copyIds.filter(copyId => copyId !== publishedCopyId)) {
         expect(deletedFolders).toContain(supersededCopyId);
       }
@@ -2686,7 +2706,7 @@ describe('cli-sessions-router', () => {
 
     it('stops publishing when the link is deleted while it copies', async () => {
       const caller = await createCallerForUser(regularUser.id);
-      const { copyBlobs, deleteBlobs } = await import('@/lib/r2/cli-sessions');
+      const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
 
       jest
         .mocked(copyBlobs)
@@ -2696,7 +2716,7 @@ describe('cli-sessions-router', () => {
         shared_state: CliSessionSharedState.Public,
       });
 
-      jest.mocked(deleteBlobs).mockClear();
+      jest.mocked(deleteBlobsBatch).mockClear();
       const copyStarted = Promise.withResolvers<void>();
       const releaseCopy = Promise.withResolvers<void>();
       let abandonedCopyId = '';
@@ -2725,7 +2745,9 @@ describe('cli-sessions-router', () => {
         .where(eq(sharedCliSessions.session_id, shareSessionId));
       expect(remainingShares).toHaveLength(0);
 
-      const deletedFolders = jest.mocked(deleteBlobs).mock.calls.map(([folderId]) => folderId);
+      const deletedFolders = jest
+        .mocked(deleteBlobsBatch)
+        .mock.calls.flatMap(([keys]) => keys.map(key => key.split('/')[1]));
       expect(deletedFolders).toContain(abandonedCopyId);
     });
 

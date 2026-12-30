@@ -9,7 +9,7 @@ import {
   type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { useRouter } from 'expo-router';
@@ -56,6 +56,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatList, formatNumber, formatPrefixedMoney } from '@/lib/format';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -162,19 +166,24 @@ function useSpendAlertSettings(organizationId: string | undefined, enabled: bool
  * `spendAlerts.saveError` inline with a Retry and keeps the draft, the
  * inline-error pattern (P2) the low-balance sheet uses for org settings.
  */
-type SpendAlertSaveContext = Readonly<{ generation: number }>;
+type SpendAlertSaveContext = Readonly<{ generationKey: string; generation: number }>;
 
 function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const latestGeneration = useRef(0);
   const save = useMutation(
     trpc.spendAlerts.save.mutationOptions<SpendAlertSaveContext>({
-      // Stamp each call as it starts so a response that settles after a newer
-      // save can tell it has been superseded.
-      onMutate: () => ({ generation: (latestGeneration.current += 1) }),
+      // Stamp each call against the scope's query key so a response that
+      // settles after a newer save, a sign-out, or an account switch can tell
+      // it must not touch the shared cache or surface its stale confirmation.
+      onMutate: posted => {
+        const scope =
+          posted.organizationId == null ? {} : { organizationId: posted.organizationId };
+        const generationKey = hashKey(trpc.spendAlerts.get.queryOptions(scope).queryKey);
+        return { generationKey, generation: nextMutationGeneration(generationKey) };
+      },
       onSuccess: (data, posted, context) => {
-        if (context.generation !== latestGeneration.current) {
+        if (!isLatestMutationGeneration(context.generationKey, context.generation)) {
           return;
         }
         // The save returns the full scoped settings payload, so write it into
@@ -193,7 +202,7 @@ function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
   return {
     ...save,
     isLatestSave: (context: SpendAlertSaveContext | undefined) =>
-      context?.generation === latestGeneration.current,
+      context != null && isLatestMutationGeneration(context.generationKey, context.generation),
   };
 }
 

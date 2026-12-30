@@ -7,9 +7,11 @@
 
 import { createElement, type ReactNode, useState } from 'react';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type SpendAlertsFormDraft,
   SpendAlertsScreen,
@@ -403,6 +405,10 @@ beforeEach(() => {
   saveMutationFn.mockResolvedValue(settingsFixture());
 });
 
+afterEach(() => {
+  setSignOutActive(false);
+});
+
 describe('SpendAlertsScreen happy state', () => {
   it('renders the persisted values, the scope spend, and saves the draft', async () => {
     const { renderer } = await mountLoaded();
@@ -510,6 +516,44 @@ describe('SpendAlertsScreen happy state', () => {
       });
     });
     expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('ignores a save that settles after an account switch', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const initial = settingsFixture();
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    bumpAuthEpoch();
+    await act(async () => {
+      pending.resolve(settingsFixture({ scopeName: 'Previous Account' }));
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryData(key)).toEqual(initial);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('ignores a save that settles after sign-out starts', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const initial = settingsFixture();
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    setSignOutActive(true);
+    await act(async () => {
+      pending.resolve(settingsFixture({ scopeName: 'Previous Account' }));
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryData(key)).toEqual(initial);
     expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
   });
 

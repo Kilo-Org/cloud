@@ -835,7 +835,7 @@ test('seed publish prepare resolves to an x64 runner from production config', ()
   const binding = manifest.vars[variableName];
   assert.ok(binding, variableName);
   assert.ok(binding.targets.includes('github:repo'));
-  assert.equal(String(binding.production), 'ubuntu-latest');
+  assert.equal(String(binding.production), 'blacksmith-4vcpu-ubuntu-2404');
   assert.equal(fallback, 'ubuntu-latest');
   assert.equal(
     String(WORKFLOW.jobs.publish['runs-on']),

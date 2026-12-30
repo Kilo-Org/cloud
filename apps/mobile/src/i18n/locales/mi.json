@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "I whakawetoa a Code Reviewer mō Bitbucket, nō reira kua whakakorehia tēnei arotake. Whakahohea anō, ka whakahaerehia anō te arotake.",
       "cancelReasonBitbucketPullRequestChanged": "Kua huri te tono huki Bitbucket, nō reira kua whakakapihia tēnei arotake.",
       "cancelReasonCancelled": "Kua whakakorehia tēnei arotake.",
-      "cancelReasonInterrupted": "I whakamutua tēnei arotake."
+      "cancelReasonInterrupted": "I whakamutua tēnei arotake.",
+      "gitlabCredentialRejected": "I whakahē a GitLab i te waitohu hono i te wā e whakarite ana i tēnei arotake."
     },
     "reviewMemory": {
       "title": "Te mahara arotake",

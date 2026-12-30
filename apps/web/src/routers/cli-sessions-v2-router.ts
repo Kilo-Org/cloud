@@ -45,6 +45,7 @@ import {
   organization_memberships,
   organizations,
   operation_ledgers,
+  shared_cloud_agent_sessions,
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
@@ -2456,6 +2457,23 @@ export function buildPreviewStatus(session: {
   };
 }
 
+/**
+ * The columns the share-identity read needs: identity and tenant scope for
+ * authorization plus the public share id. Kept narrow so the share section
+ * never projects the full session row or its latest-run subqueries.
+ */
+export const shareIdentitySessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  organization_id: cli_sessions_v2.organization_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+  public_id: cli_sessions_v2.public_id,
+} as const;
+
+export function buildShareIdentity(session: { public_id: string | null }) {
+  return { public_id: session.public_id };
+}
+
 export function buildResumeTarget(session: { session_id: string; organization_id: string | null }) {
   return { session_id: session.session_id, organization_id: session.organization_id };
 }
@@ -3589,6 +3607,85 @@ export const cliSessionsV2Router = createTRPCRouter({
       await assertCliSessionTenant(ctx, session.organization_id);
 
       return buildPreviewStatus(session);
+    }),
+
+  /**
+   * Get only the public share identity a session currently carries. Keeps the
+   * same access refusals and hosted resolution as `get` without selecting the
+   * full session row, its latest-run subqueries, PR keys, or the hosted
+   * manifest/run fan-out. Withheld from the MCP catalog: MCP callers read
+   * sessions through `get`.
+   */
+  getShareIdentity: sessionLookupProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const sessions = await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Session details took too long to load. Try again.',
+        read: () =>
+          db
+            .select(shareIdentitySessionFields)
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, session_id)),
+      });
+
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const read = await lookupHostedSessionSummary(
+          { userId: ctx.user.id, organizationId: null },
+          { sessionId: session_id }
+        );
+        const summary = read.ok ? read.value : null;
+        if (summary !== null && summary.cloudAgentSessionId !== null) {
+          const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+          await assertCliSessionTenant(ctx, organizationId);
+          const [shared] = await db
+            .select({ publicId: shared_cloud_agent_sessions.public_id })
+            .from(shared_cloud_agent_sessions)
+            .where(
+              and(
+                eq(shared_cloud_agent_sessions.cloud_agent_session_id, summary.cloudAgentSessionId),
+                isNull(shared_cloud_agent_sessions.revoked_at)
+              )
+            )
+            .orderBy(shared_cloud_agent_sessions.created_at)
+            .limit(1);
+          return buildShareIdentity({ public_id: shared?.publicId ?? null });
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
+
+      await assertCliSessionTenant(ctx, session.organization_id);
+
+      return buildShareIdentity(session);
     }),
 
   /**

@@ -296,7 +296,7 @@ export async function getGitLabInstallationStatus(
       accountLogin: platform_integrations.platform_account_login,
       instanceUrl: sql<string | null>`${platform_integrations.metadata}->>'gitlab_instance_url'`,
       tokenExpiresAt: sql<string | null>`${platform_integrations.metadata}->>'token_expires_at'`,
-      authType: sql<string | null>`${platform_integrations.metadata}->>'auth_type'`,
+      authType: platform_integrations.integration_type,
       integrationStatus: platform_integrations.integration_status,
       suspendedAt: platform_integrations.suspended_at,
       authInvalidAt: platform_integrations.auth_invalid_at,
@@ -1350,7 +1350,6 @@ export type GitLabIntegrationMetadata = {
   client_id?: string;
   client_secret?: string;
   webhook_secret?: string;
-  auth_type?: GitLabAuthType;
   /** Configured webhooks per project */
   configured_webhooks?: Record<string, ConfiguredWebhook>;
   /** Project Access Tokens per project (keyed by project ID) */
@@ -2383,6 +2382,7 @@ async function writeStoredProjectAccessToken(
       .select({
         platform_account_id: platform_integrations.platform_account_id,
         platform_installation_id: platform_integrations.platform_installation_id,
+        integration_type: platform_integrations.integration_type,
         integration_status: platform_integrations.integration_status,
         suspended_at: platform_integrations.suspended_at,
         auth_invalid_at: platform_integrations.auth_invalid_at,
@@ -2401,8 +2401,10 @@ async function writeStoredProjectAccessToken(
     const currentProviderBaseUrl = normalizeInstanceUrl(
       readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
     );
-    const currentIntegrationType = readOptionalMetadataString(currentMetadata, 'auth_type');
-    if (currentProviderBaseUrl !== providerBaseUrl || currentIntegrationType !== integrationType) {
+    if (
+      currentProviderBaseUrl !== providerBaseUrl ||
+      currentIntegration?.integration_type !== integrationType
+    ) {
       throw new Error('GitLab integration changed while storing project credential');
     }
     if (!currentIntegration || readGitLabAccountId(currentIntegration) !== authorizedAccountId) {
@@ -2788,7 +2790,6 @@ export async function connectWithPAT(
         await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
           set: {
             gitlab_instance_url: normalizedInstanceUrl,
-            auth_type: 'pat',
             webhook_secret:
               isInstanceChange || isAccountChange
                 ? randomBytes(32).toString('hex')
@@ -2802,6 +2803,7 @@ export async function connectWithPAT(
             'token_expires_at',
             'client_id',
             'client_secret',
+            'auth_type',
             ...retirement.delete,
             ...(isInstanceChange
               ? ['configured_webhooks', 'project_tokens']
@@ -2972,7 +2974,6 @@ export async function connectWithPAT(
     // No refresh_token for PAT (PATs don't refresh)
     gitlab_instance_url: normalizedInstanceUrl,
     webhook_secret: webhookSecret,
-    auth_type: 'pat',
   };
 
   const integrationId = randomUUID();

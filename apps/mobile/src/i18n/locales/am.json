@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ለBitbucket ስለተጠፋ፣ ይህ ግምገማ ተሰርዟል። እባክዎ እንደገና ያንቁት፣ ከዚያም ግምገማውን እንደገና ያሂዱ።",
       "cancelReasonBitbucketPullRequestChanged": "የBitbucket pull request ስለተለወጠ፣ ይህ ግምገማ ተተካ።",
       "cancelReasonCancelled": "ይህ ግምገማ ተሰርዟል።",
-      "cancelReasonInterrupted": "ይህ ግምገማ ተቋርጧል።"
+      "cancelReasonInterrupted": "ይህ ግምገማ ተቋርጧል።",
+      "gitlabCredentialRejected": "GitLab ይህን ግምገማ በሚያዘጋጅበት ጊዜ የተገናኘውን ምስክር ወረቀት ውድቅ አድርጓል።"
     },
     "reviewMemory": {
       "title": "የግምገማ ትውስታ",

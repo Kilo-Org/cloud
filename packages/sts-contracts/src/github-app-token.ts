@@ -164,10 +164,25 @@ export const GithubRelayedInstallationReplySchema = GithubInstallationReplySchem
 });
 export type GithubRelayedInstallationReply = z.infer<typeof GithubRelayedInstallationReplySchema>;
 
+/** GitHub repository owners and names are bounded by GitHub's API limits. */
+export const GITHUB_REPOSITORY_OWNER_MAX_LENGTH = 39;
+export const GITHUB_REPOSITORY_NAME_MAX_LENGTH = 100;
+export const GITHUB_APP_TOKEN_MAX_REPOSITORIES = 32;
+export const GITHUB_APP_TOKEN_MAX_PERMISSIONS = 32;
+
+/** A bare repository name: up to 100 characters from GitHub's allowed set. */
+export const GITHUB_BARE_REPOSITORY_NAME_REGEX = new RegExp(
+  `^[A-Za-z0-9._-]{1,${GITHUB_REPOSITORY_NAME_MAX_LENGTH}}$`
+);
+
 /** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */
 export const GithubRepositoryNameSchema = z
   .string()
-  .regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/);
+  .regex(
+    new RegExp(
+      `^[A-Za-z0-9-]{1,${GITHUB_REPOSITORY_OWNER_MAX_LENGTH}}/[A-Za-z0-9._-]{1,${GITHUB_REPOSITORY_NAME_MAX_LENGTH}}$`
+    )
+  );
 
 /**
  * Every GitHub App permission STS may request on an installation token, by the name GitHub's API
@@ -270,6 +285,45 @@ export function isOrganizationOnlyGithubAppPermissions(
 
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
+
+const GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES = JSON.stringify({
+  repositories: [],
+  permissions: {},
+}).length;
+const GITHUB_APP_TOKEN_MAX_PERMISSION_LEVEL_BYTES = Math.max(
+  ...GITHUB_APP_PERMISSION_LEVELS.map(level => JSON.stringify(level).length)
+);
+const GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES = [...GITHUB_APP_PERMISSION_NAMES]
+  .sort((left, right) => right.length - left.length)
+  .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS);
+const GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES =
+  GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES.reduce(
+    (bytes, name) =>
+      bytes + JSON.stringify(name).length + 1 + GITHUB_APP_TOKEN_MAX_PERMISSION_LEVEL_BYTES,
+    0
+  ) +
+  (GITHUB_APP_TOKEN_LONGEST_PERMISSION_NAMES.length - 1);
+
+function maxContractMintBodyBytes(maxRepositoryNameLength: number): number {
+  const repositoryBytes =
+    GITHUB_APP_TOKEN_MAX_REPOSITORIES * JSON.stringify('x'.repeat(maxRepositoryNameLength)).length +
+    (GITHUB_APP_TOKEN_MAX_REPOSITORIES - 1);
+  return (
+    GITHUB_APP_TOKEN_MINT_BODY_WRAPPER_BYTES +
+    repositoryBytes +
+    GITHUB_APP_TOKEN_MINT_BODY_MAX_PERMISSION_BYTES
+  );
+}
+
+/** Maximum compact JSON size of a contract mint body with bare repository names. */
+export const GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES = maxContractMintBodyBytes(
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH
+);
+
+/** Maximum compact JSON size of a contract request body with owner-qualified repository names. */
+export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = maxContractMintBodyBytes(
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH + 1 + GITHUB_REPOSITORY_NAME_MAX_LENGTH
+);
 
 const GITHUB_ACCESS_TOKEN_VALUE = /^[A-Za-z0-9._~+/-]+=*$/;
 const GITHUB_ACCESS_TOKEN_MAX_LENGTH = 2048;
@@ -528,8 +582,8 @@ const GithubAppTokenPermissionMetadataBaseSchema = z
   });
 
 export const GithubAppPermissionMapSchema = GithubAppTokenPermissionMetadataBaseSchema.refine(
-  permissions => Object.keys(permissions).length <= 32,
-  { message: 'at most 32 permissions' }
+  permissions => Object.keys(permissions).length <= GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  { message: `at most ${GITHUB_APP_TOKEN_MAX_PERMISSIONS} permissions` }
 );
 
 /**
@@ -544,7 +598,11 @@ export const GithubAppTokenPermissionMetadataSchema = GithubAppTokenPermissionMe
  * from `write` to `read`.
  */
 export const GithubAppTokenRequestSchema = z.strictObject({
-  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32).optional(),
+  repositories: z
+    .array(GithubRepositoryNameSchema)
+    .min(1)
+    .max(GITHUB_APP_TOKEN_MAX_REPOSITORIES)
+    .optional(),
   permissions: GithubAppPermissionMapSchema.optional(),
 });
 

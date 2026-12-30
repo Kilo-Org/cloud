@@ -118,8 +118,8 @@ jobs:
       cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation; GitHub-hosted ubuntu-latest is x86_64.
-    runs-on: ubuntu-latest
+    # linux/amd64`) without QEMU emulation; temporary allowlisted x86_64 Blacksmith runner until switched to KWF.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     permissions:
       actions: read

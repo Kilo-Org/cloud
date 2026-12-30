@@ -1485,6 +1485,7 @@
       "findingsEndedWithoutResults": "This review ended before it produced any findings.",
       "serviceUnavailable": "Could not reach the code review service. Retry the review when the service is available.",
       "reviewFailed": "The review failed.",
+      "gitlabCredentialRejected": "GitLab rejected the connected credential while preparing this review.",
       "showMore": "Show more",
       "created": "Created",
       "started": "Started",

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ble slått av for Bitbucket, så denne gjennomgangen ble kansellert. Slå den på igjen, og kjør gjennomgangen på nytt.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull-forespørselen ble endret, så denne gjennomgangen ble erstattet.",
       "cancelReasonCancelled": "Denne gjennomgangen ble kansellert.",
-      "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt."
+      "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt.",
+      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen."
     },
     "reviewMemory": {
       "title": "Gjennomgangsminne",

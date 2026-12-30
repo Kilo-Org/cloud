@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer waa la damiyay Bitbucket, sidaa darteed dib-u-eegistan waa la joojiyay. Mar kale dami, kadibna dib-u-eegista mar kale samee.",
       "cancelReasonBitbucketPullRequestChanged": "Codsiga jiidista (pull request) ee Bitbucket ayaa isbedelay, sidaa darteed dib-u-eegistan waxaa lagu beddelay mid cusub.",
       "cancelReasonCancelled": "Dib-u-eegistan waa la joojiyay.",
-      "cancelReasonInterrupted": "Dib-u-eegistan ayaa la gooyay."
+      "cancelReasonInterrupted": "Dib-u-eegistan ayaa la gooyay.",
+      "gitlabCredentialRejected": "GitLab waxay diiday aqoonsiga xiriirka intii dib-u-eegistan la diyaarinayay."
     },
     "reviewMemory": {
       "title": "Xusuusta dib-u-eegista",

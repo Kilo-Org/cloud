@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket에서 Code Reviewer가 꺼져 있어 이 리뷰가 취소되었습니다. 다시 켠 후 리뷰를 다시 실행해 주세요.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 풀 리퀘스트가 변경되어 이 리뷰가 대체되었습니다.",
       "cancelReasonCancelled": "이 리뷰가 취소되었습니다.",
-      "cancelReasonInterrupted": "이 리뷰가 중단되었습니다."
+      "cancelReasonInterrupted": "이 리뷰가 중단되었습니다.",
+      "gitlabCredentialRejected": "이 리뷰를 준비하는 동안 GitLab이 연결된 자격 증명을 거부했습니다."
     },
     "reviewList": {
       "configureProvider": "연결 서비스 설정",

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "بازبین کد برای Bitbucket خاموش شد، بنابراین این بازبینی لغو شد. آن را دوباره فعال کنید، سپس بازبینی را دوباره انجام دهید.",
       "cancelReasonBitbucketPullRequestChanged": "درخواست ادغام Bitbucket تغییر کرد، بنابراین این بازبینی جایگزین شد.",
       "cancelReasonCancelled": "این بازبینی لغو شد.",
-      "cancelReasonInterrupted": "این بازبینی متوقف شد."
+      "cancelReasonInterrupted": "این بازبینی متوقف شد.",
+      "gitlabCredentialRejected": "GitLab هنگام آماده‌سازی این بازبینی، اعتبارنامهٔ متصل را رد کرد."
     },
     "reviewMemory": {
       "title": "حافظه بازبینی",

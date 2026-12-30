@@ -792,6 +792,29 @@ describe('mcp-catalog catalog', () => {
       });
       expect(schema?.required ?? []).not.toContain('excludePushTypes');
     });
+
+    it('publishes the optional includeDependabotAlerts switch for repository reads in both scopes', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+          }
+        | undefined
+      >;
+      for (const path of [
+        'securityAgent.getRepositories',
+        'organizations.securityAgent.getRepositories',
+      ]) {
+        const schema = catalog[path]?.inputSchema;
+        expect(schema?.properties?.['includeDependabotAlerts']).toMatchObject({
+          type: 'boolean',
+        });
+        expect(schema?.required ?? []).not.toContain('includeDependabotAlerts');
+      }
+    });
   });
 
   describe('generateMissingSummaries', () => {

@@ -7,6 +7,7 @@
 import { createElement, type ReactElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { expect, vi } from 'vitest';
+import type * as ReactQuery from '@tanstack/react-query';
 
 import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 
@@ -58,6 +59,7 @@ const hoisted = vi.hoisted(() => {
         fetchNextPage: vi.fn(),
         refetch: vi.fn(),
       },
+      queryKey: [['githubPrReview', 'listReviewThreads'], { type: 'infinite' }],
       threads: [] as unknown[],
       conversation: [] as unknown[],
       conversationTruncated: false,
@@ -96,6 +98,16 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ push: pushMock }),
   useIsFocused: () => focusState.value,
 }));
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
+  useRouteForegroundRefresh: vi.fn(),
+}));
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQuery>();
+  return {
+    ...actual,
+    useQueryClient: () => ({}),
+  };
+});
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => insetsState,
 }));

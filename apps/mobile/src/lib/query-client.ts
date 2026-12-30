@@ -272,6 +272,34 @@ function dropPermissionDeniedQuery(
  * remaining context. A list still holding the org (role-scoped denial, org
  * intact) changes nothing: the fresh snapshot matches the selection's own.
  */
+
+// Coalesce the staggered wave of org-scoped denials per organization.
+const ORGANIZATIONS_LIST_REFRESH_WINDOW_MS = 10_000;
+const MAX_TRACKED_ORGANIZATIONS = 64;
+const organizationsListRefreshTimes = new WeakMap<QueryClient, Map<unknown, number>>();
+function shouldRefreshOrganizationsList(
+  queryClient: QueryClient,
+  organizationId: unknown,
+  now: number
+): boolean {
+  const refreshes = organizationsListRefreshTimes.get(queryClient) ?? new Map<unknown, number>();
+  organizationsListRefreshTimes.set(queryClient, refreshes);
+  for (const [id, refreshedAt] of refreshes) {
+    if (now - refreshedAt >= ORGANIZATIONS_LIST_REFRESH_WINDOW_MS) {
+      refreshes.delete(id);
+    }
+  }
+  const lastRefresh = refreshes.get(organizationId);
+  if (lastRefresh !== undefined && now - lastRefresh < ORGANIZATIONS_LIST_REFRESH_WINDOW_MS) {
+    return false;
+  }
+  if (refreshes.size >= MAX_TRACKED_ORGANIZATIONS) {
+    refreshes.delete(refreshes.keys().next().value);
+  }
+  refreshes.set(organizationId, now);
+  return true;
+}
+
 function refreshOrganizationsListOnPermissionLoss(
   queryClient: QueryClient,
   error: unknown,
@@ -282,6 +310,9 @@ function refreshOrganizationsListOnPermissionLoss(
   }
   const organizationId = queryKeyInput(query.queryKey)?.organizationId;
   if (organizationId === undefined || organizationId === null) {
+    return;
+  }
+  if (!shouldRefreshOrganizationsList(queryClient, organizationId, Date.now())) {
     return;
   }
   // `cancelRefetch: false` keeps one in-flight list fetch alive when several

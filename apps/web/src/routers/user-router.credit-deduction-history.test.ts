@@ -601,4 +601,29 @@ describe('user router - credit summary first purchase', () => {
     expect(values).toContain(paidCase!.user.id);
     expect(values).toContain('settlement');
   });
+
+  it('expires due personal credits before answering the balance and expiring groups', async () => {
+    const expiry = new Date(Date.now() - 60_000).toISOString();
+    const user = await insertTestUser({
+      total_microdollars_acquired: 5_000_000,
+      microdollars_used: 0,
+      next_credit_expiration_at: expiry,
+    });
+    userIds.push(user.id);
+    await db.insert(credit_transactions).values({
+      kilo_user_id: user.id,
+      amount_microdollars: 5_000_000,
+      is_free: false,
+      expiry_date: expiry,
+      expiration_baseline_microdollars_used: 0,
+      original_baseline_microdollars_used: 0,
+      description: 'Paid credits due one minute ago',
+    });
+    const caller = await createCallerForUser(user.id);
+
+    const summary = await caller.user.getCreditSummary({});
+
+    expect(summary.totalBalance_mUsd).toBe(0);
+    expect(summary.expiringCreditGroups).toEqual([]);
+  });
 });

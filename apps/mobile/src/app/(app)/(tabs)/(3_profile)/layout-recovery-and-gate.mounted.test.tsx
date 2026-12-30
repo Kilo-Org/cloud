@@ -1,4 +1,9 @@
-import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -154,7 +159,6 @@ it('foreground-refreshes its prefixes except infinite and security-owned reads',
     trpcQueryKey(['organizations', 'groups', 'list']),
     trpcQueryKey(['personalReviewAgent', 'list']),
     trpcQueryKey(['kiloPass', 'summary']),
-    trpcQueryKey(['kiloPass', 'getState']),
     trpcQueryKey(['agentProfiles', 'list']),
   ];
   const excludedKeys: readonly (readonly unknown[])[] = [
@@ -168,6 +172,7 @@ it('foreground-refreshes its prefixes except infinite and security-owned reads',
     trpcQueryKey(['organizations', 'securityAgent']),
     trpcQueryKey(['kiloPass', 'getBillingHistory']),
     trpcQueryKey(['kiloPass', 'getCreditHistory']),
+    trpcQueryKey(['kiloPass', 'getState']),
   ];
   const securityKey = trpcQueryKey(['securityAgent', 'list']);
   for (const key of [...refreshedKeys, ...excludedKeys, securityKey]) {
@@ -234,6 +239,49 @@ it('performs zero refetches for an active multi-page infinite query under an exc
     renderer.unmount();
   });
 });
+
+it.each([
+  { name: 'fresh', staleTime: 5 * 60 * 1000, refetches: 0 },
+  { name: 'stale', staleTime: 0, refetches: 1 },
+])(
+  'refetches an active kiloPass.getState observer only while stale ($name)',
+  async ({ staleTime, refetches }) => {
+    const queryClient = new QueryClient();
+    const stateKey = [['kiloPass', 'getState'], { input: {}, type: 'query' }] as const;
+    const queryFn = vi.fn(() => Promise.resolve({ marker: true }));
+    const observer = new QueryObserver(queryClient, {
+      queryKey: stateKey,
+      queryFn,
+      staleTime,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await act(async () => {
+      await observer.refetch();
+    });
+    queryFn.mockClear();
+
+    const renderer = mount(queryClient);
+    act(() => {
+      appState.emit('background');
+    });
+    act(() => {
+      appState.emit('active');
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(queryFn).toHaveBeenCalledTimes(refetches);
+    expect(queryClient.getQueryState(stateKey)?.isInvalidated).not.toBe(true);
+
+    unsubscribe();
+    act(() => {
+      renderer.unmount();
+    });
+  }
+);
 
 it('registers every canonical trigger route with the stack-repair screen options', () => {
   const renderer = mount();

@@ -13,10 +13,6 @@ import {
   DEFAULT_GITLAB_INSTANCE_URL,
   parseGitLabCloneUrl,
 } from '@kilocode/worker-utils/gitlab-url';
-import {
-  GitLabAuthTypeSchema,
-  type GitLabAuthType,
-} from '@kilocode/worker-utils/gitlab-credential';
 
 export type GitLabLookupParams = {
   userId: string;
@@ -27,7 +23,6 @@ export type GitLabQueryDb = Pick<WorkerDb, 'select'>;
 
 export type GitLabIntegrationMetadata = {
   gitlab_instance_url?: string;
-  auth_type?: GitLabAuthType;
 };
 
 export type AuthorizedGitLabIntegration = {
@@ -61,7 +56,6 @@ export type GitLabRepositoryMatch = AuthorizedGitLabIntegration & {
 const GitLabMetadataSchema = z
   .object({
     gitlab_instance_url: z.string().optional(),
-    auth_type: GitLabAuthTypeSchema.optional(),
   })
   .passthrough();
 

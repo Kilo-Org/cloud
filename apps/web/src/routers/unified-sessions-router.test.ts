@@ -15,6 +15,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
+import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 
 const testRouter = createTRPCRouter({ unifiedSessions: unifiedSessionsRouter });
 const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
@@ -380,6 +381,36 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       'personal',
       'nonSso',
     ]);
+  });
+
+  it('restricts non-mobile personal UTS grants to the personal tenant', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+      headersList: new Headers(),
+    });
+    await expectUnfilteredScope(caller, ['personal']);
+    await expect(caller.list({ organizationId: nonSsoOrganization.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Session access denied',
+    });
+    await expect(
+      caller.search({ search_string: needle, organizationId: nonSsoOrganization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Session access denied' });
+  });
+
+  it('enforces live SSO policy for a mobile personal UTS grant naming an organization', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
+      headersList: new Headers(),
+    });
+    await expect(caller.list({ organizationId: directSsoOrganization.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
   });
 
   it('admits matching organizations for an interactive UTS bearer with SSO', async () => {

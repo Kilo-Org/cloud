@@ -1,5 +1,5 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   baseProcedure,
@@ -125,11 +125,13 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { isLiveOrganization } from '@kilocode/web-shared/lib/admin/support-access-resolver';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
-  assertOrganizationSso,
-  personalUtsBearerSsoContext,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+  assertSessionTenantAccess,
+  resolveSessionListTenants,
+  tenantCondition,
+  type SessionTenantContext,
+} from './accessible-organizations';
 import { resolveSidebarPrefetchOrganizationAccess } from './sidebar-prefetch-access';
 import {
   MAX_SEARCH_OFFSET,
@@ -741,38 +743,7 @@ function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
 }
 
-type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0] &
-  Pick<TRPCContext, 'userBearerClientId'>;
-
-/** A UTS history grant without a signed organization. */
-function isPersonalUtsBearer(ctx: CliSessionTenantContext): boolean {
-  return ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined;
-}
-
-/**
- * A personal UTS grant that never reads a session in any organization: a personal-only MCP grant,
- * or a personal grant of any client but the mobile app. The mobile app's personal grant names the
- * organization it reads, which then answers to membership and the organization's live SSO policy.
- */
-function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
-  return (
-    ctx.utsPersonalScopeOnly === true ||
-    (isPersonalUtsBearer(ctx) && ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID)
-  );
-}
-
-async function assertCliSessionTenant(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null
-): Promise<void> {
-  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId === null) return;
-  // A personal UTS grant reaches an organization's session only from the mobile app.
-  if (isPersonalOnlyUtsBearer(ctx)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-  }
-  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
-}
+type CliSessionTenantContext = SessionTenantContext;
 
 async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
@@ -821,11 +792,11 @@ async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTena
   // tenant index can resolve at all.
   if (!session && hostedSummariesConfigured()) {
     const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
-    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId);
+    if (hosted !== null) await assertSessionTenantAccess(ctx, hosted.organizationId);
     return hosted?.row;
   }
 
-  if (session) await assertCliSessionTenant(ctx, session.organization_id);
+  if (session) await assertSessionTenantAccess(ctx, session.organization_id);
 
   return session;
 }
@@ -921,7 +892,7 @@ export async function loadAuthorizedCliSession(
     : await loadCliSessionForPrefetch(sessionId, ctx.user.id);
   if (!row) throw sessionNotFound();
   if ((row.organization_id ?? null) !== organizationId) return null;
-  await assertCliSessionTenant(ctx, row.organization_id);
+  await assertSessionTenantAccess(ctx, row.organization_id);
   return row;
 }
 
@@ -1556,48 +1527,6 @@ function addCreatedOnPlatformConditions(
 function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] | undefined): void {
   const condition = gitUrlCondition(cli_sessions_v2.git_url, gitUrl);
   if (condition) whereConditions.push(condition);
-}
-
-/**
- * The tenants a list or search reads, where `null` is the personal tenant. The SQL and hosted
- * (Session Sync) arms share this one answer, so neither can read a tenant the other refuses.
- */
-async function resolveSessionTenants(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null | undefined
-): Promise<(string | null)[]> {
-  const scopedOrganizationId =
-    organizationId === undefined ? ctx.signedOrganizationId : organizationId;
-  assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
-  // Personal-only UTS history grants never list sessions in any organization.
-  if (isPersonalOnlyUtsBearer(ctx)) {
-    if (organizationId !== undefined && organizationId !== null) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
-    return [null];
-  }
-  // The mobile app's personal grant lists an organization only when the input names it; an
-  // omitted organization stays personal.
-  if (isPersonalUtsBearer(ctx) && (organizationId === undefined || organizationId === null)) {
-    return [null];
-  }
-
-  if (scopedOrganizationId === undefined) {
-    // Staff included: a session in an organization the caller does not belong
-    // to is listed only through an explicit `organizationId`, which the
-    // organization access check admits. An organization whose SSO policy refuses
-    // this credential is left out, as an explicit read of it would be.
-    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
-  }
-
-  if (scopedOrganizationId === null) {
-    return [null];
-  }
-
-  await resolveSidebarPrefetchOrganizationAccess(ctx, scopedOrganizationId, () =>
-    ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId)
-  );
-  return [scopedOrganizationId];
 }
 
 /** Hosted sessions of every resolved tenant, or a failure when any tenant read fails. */
@@ -3074,7 +3003,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const orderColumn = sessionOrderColumn(orderBy);
       const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
-      const tenants = await resolveSessionTenants(ctx, organizationId);
+      const tenants = await resolveSessionListTenants(ctx, organizationId);
       throwIfCallerAborted(signal);
       const sessionAssociatedPr = sessionAssociatedPrForTenants(tenants);
       const whereConditions: SQL[] = [
@@ -3241,7 +3170,7 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const orderColumn = sessionOrderColumn(orderBy);
 
-      const tenants = await resolveSessionTenants(ctx, organizationId);
+      const tenants = await resolveSessionListTenants(ctx, organizationId);
       const sessionAssociatedPr = sessionAssociatedPrForTenants(tenants);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
@@ -3388,7 +3317,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const tenants = await resolveSessionTenants(ctx, input.organizationId);
+      const tenants = await resolveSessionListTenants(ctx, input.organizationId);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -3499,7 +3428,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       ) {
         const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
         if (hosted !== null) {
-          await assertCliSessionTenant(ctx, hosted.organizationId);
+          await assertSessionTenantAccess(ctx, hosted.organizationId);
           return {
             ...hosted.row,
             prLinkVerificationKey: getPrLinkVerificationKey(hosted.row),
@@ -3527,7 +3456,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertSessionTenantAccess(ctx, session.organization_id);
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
     }),
@@ -3570,7 +3499,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         const summary = read.ok ? read.value : null;
         if (summary !== null && summary.cloudAgentSessionId !== null) {
           const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
-          await assertCliSessionTenant(ctx, organizationId);
+          await assertSessionTenantAccess(ctx, organizationId);
           return buildPreviewStatus({
             status: summary.status,
             status_updated_at:
@@ -3604,7 +3533,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertSessionTenantAccess(ctx, session.organization_id);
 
       return buildPreviewStatus(session);
     }),
@@ -3647,7 +3576,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         const summary = read.ok ? read.value : null;
         if (summary !== null && summary.cloudAgentSessionId !== null) {
           const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
-          await assertCliSessionTenant(ctx, organizationId);
+          await assertSessionTenantAccess(ctx, organizationId);
           const [shared] = await db
             .select({ publicId: shared_cloud_agent_sessions.public_id })
             .from(shared_cloud_agent_sessions)
@@ -3683,7 +3612,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertSessionTenantAccess(ctx, session.organization_id);
 
       return buildShareIdentity(session);
     }),
@@ -3721,7 +3650,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         const summary = read.ok ? read.value : null;
         if (summary !== null && summary.cloudAgentSessionId !== null) {
           const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
-          await assertCliSessionTenant(ctx, organizationId);
+          await assertSessionTenantAccess(ctx, organizationId);
           return buildResumeTarget({
             session_id: summary.sessionID,
             organization_id: organizationId,
@@ -3749,7 +3678,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertSessionTenantAccess(ctx, session.organization_id);
 
       return buildResumeTarget(session);
     }),
@@ -3961,7 +3890,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       ) {
         const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
         if (hosted !== null) {
-          await assertCliSessionTenant(ctx, hosted.organizationId);
+          await assertSessionTenantAccess(ctx, hosted.organizationId);
           throwIfCallerAborted(signal);
           // The joined legacy row already carries the workspace PR or the verified session link
           // PR when it exists. Hydrate the workspace PR for a hosted-only row (or one whose legacy
@@ -4017,7 +3946,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // A `cli_sessions_v2` row with our `kilo_user_id` is not proof of current
       // access — for org-scoped sessions, a removed member must not receive
       // cached PR metadata via the stale session row.
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertSessionTenantAccess(ctx, session.organization_id);
       throwIfCallerAborted(signal);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO

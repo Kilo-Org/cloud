@@ -5,6 +5,10 @@ import {
   API_METRICS_DOUBLE_COLUMNS,
   API_METRICS_DOUBLE_FIELDS,
   API_METRICS_INGEST_PATH,
+  API_METRICS_MAX_BATCH_BYTES,
+  API_METRICS_MAX_BATCH_RECORDS,
+  ApiMetricsBatchSchema,
+  ApiMetricsIngestSchema,
   ApiMetricsParamsSchema,
   STREAM_OUTCOMES,
   StreamOutcomeSchema,
@@ -107,5 +111,33 @@ describe('api metrics wire contract', () => {
       false
     );
     expect(ApiMetricsParamsSchema.safeParse({ ...valid, statusCode: 600 }).success).toBe(false);
+  });
+
+  it('accepts a single object or a bounded nonempty batch of valid metrics', () => {
+    const parsed = ApiMetricsIngestSchema.parse(valid);
+    expect(Array.isArray(parsed)).toBe(false);
+    expect(ApiMetricsIngestSchema.parse([valid, { ...valid, statusCode: 500 }])).toHaveLength(2);
+    expect(ApiMetricsBatchSchema.safeParse([]).success).toBe(false);
+  });
+
+  it('validates the entire batch before accepting it', () => {
+    expect(ApiMetricsBatchSchema.safeParse([valid, { ...valid, statusCode: 600 }]).success).toBe(
+      false
+    );
+  });
+
+  it('bounds batches by record count', () => {
+    const atLimit = Array.from({ length: API_METRICS_MAX_BATCH_RECORDS }, () => valid);
+    const overLimit = [...atLimit, valid];
+    expect(ApiMetricsBatchSchema.safeParse(atLimit).success).toBe(true);
+    expect(ApiMetricsBatchSchema.safeParse(overLimit).success).toBe(false);
+  });
+
+  it('bounds batches by serialized UTF-8 bytes', () => {
+    const oversized = [
+      { ...valid, toolsAvailable: ['function:' + 'x'.repeat(API_METRICS_MAX_BATCH_BYTES)] },
+      valid,
+    ];
+    expect(ApiMetricsBatchSchema.safeParse(oversized).success).toBe(false);
   });
 });

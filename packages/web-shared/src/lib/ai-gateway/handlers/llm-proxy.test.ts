@@ -6371,6 +6371,86 @@ describe('kilo-auto/efficient classifier billing', () => {
       await expectPinUpdate('forget');
     });
 
+    it('hides a platform 403 key-limit refusal behind 503 and drops the pin', async () => {
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: {
+            ...provider,
+            type: 'custom-public',
+            apiUrl: 'https://openrouter.ai/api/v1',
+          },
+          userByok: null,
+          isFree: true,
+          bypassAccessCheck: true,
+        })
+      );
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse(
+          {
+            error: {
+              message:
+                'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used; resets 2026-12-31T00:00:00.000Z. Limit: Per-API key limit.',
+              code: 403,
+            },
+          },
+          403
+        ),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(503);
+      const body = await response.json();
+      expect(body).toEqual({
+        error: 'Service Unavailable',
+        error_type: 'temporarily_unavailable',
+        message: 'The service is temporarily unavailable. Please try again later.',
+      });
+      expect(JSON.stringify(body)).not.toContain('openrouter.ai');
+      expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
+      await expectPinUpdate('forget');
+    });
+
+    it('hides raw upstream 403 text on a provider-managed route and drops the pin', async () => {
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: {
+            ...provider,
+            type: 'custom-public',
+            apiUrl: 'https://openrouter.ai/api/v1',
+          },
+          userByok: null,
+          isFree: true,
+          bypassAccessCheck: true,
+        })
+      );
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse(
+          {
+            error: {
+              message: 'Internal workspace policy rejected key synthetic-key-hash',
+              code: 403,
+            },
+          },
+          403
+        ),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(422);
+      const body = await response.json();
+      expect(body).toEqual({
+        error: 'The model provider refused this request.',
+        error_type: 'upstream_error',
+        message: 'The model provider refused this request.',
+      });
+      expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
+      await expectPinUpdate('forget');
+    });
+
     it('drops the pin when the gateway no longer lists the selected model', async () => {
       mockedIsValidOpenRouterModelId.mockResolvedValue(false);
 

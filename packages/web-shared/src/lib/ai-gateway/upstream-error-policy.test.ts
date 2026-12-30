@@ -19,7 +19,7 @@ function upstream(status: number) {
 function baseParams(response: Response) {
   return {
     response,
-    providerId: 'openrouter',
+    providerId: 'openrouter' as const,
     isUserByok: false,
     user: { id: 'user-1' },
     request: { model: 'a/b' },
@@ -53,6 +53,84 @@ describe('applyUpstreamErrorPolicy', () => {
     );
     expect(await response.json()).toEqual({ error: 'upstream 402' });
   });
+
+  it.each(['openrouter', 'custom-public', 'custom', 'partner', 'vercel'] as const)(
+    'replaces a platform-funded %s 403 key-limit response with 503 and reports it to Sentry once',
+    async providerId => {
+      const keyLimitMessage =
+        'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used; resets 2026-12-31T00:00:00.000Z. Limit: Per-API key limit.';
+      const response = Response.json(
+        { error: { message: keyLimitMessage, code: 403 } },
+        { status: 403 }
+      );
+      const replacement = await applyUpstreamErrorPolicy({
+        ...baseParams(response),
+        providerId,
+        isUserByok: false,
+      });
+
+      expect(replacement?.status).toBe(503);
+      const body = await replacement?.json();
+      expect(body).toEqual({
+        error: 'Service Unavailable',
+        error_type: 'temporarily_unavailable',
+        message: 'The service is temporarily unavailable. Please try again later.',
+      });
+      expect(JSON.stringify(body)).not.toContain('openrouter.ai');
+      expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
+      expect(captureMock).toHaveBeenCalledTimes(1);
+      expect(captureMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          response,
+          errorMessage: `${providerId} returned 403 Key limit exceeded`,
+          trackInSentry: true,
+        })
+      );
+      expect(response.bodyUsed).toBe(false);
+      expect(await response.json()).toEqual({ error: { message: keyLimitMessage, code: 403 } });
+    }
+  );
+
+  it('passes a BYOK 403 key-limit response through without reporting to Sentry', async () => {
+    const response = Response.json(
+      { error: { message: 'Key limit exceeded (daily limit). Limit: Per-API key limit.' } },
+      { status: 403 }
+    );
+    const replacement = await applyUpstreamErrorPolicy({
+      ...baseParams(response),
+      isUserByok: true,
+    });
+
+    expect(replacement).toBeUndefined();
+    expect(captureMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorMessage: 'openrouter returned error 403',
+        trackInSentry: false,
+      })
+    );
+    expect(response.bodyUsed).toBe(false);
+  });
+
+  it.each(['claude-billing', 'openai-chatgpt'] as const)(
+    'preserves caller-funded %s 403 key-limit and 402 refusals without Sentry',
+    async providerId => {
+      for (const status of [402, 403] as const) {
+        captureMock.mockClear();
+        const response = Response.json(
+          { error: { message: 'Key limit exceeded (daily limit).' } },
+          { status }
+        );
+        const replacement = await applyUpstreamErrorPolicy({
+          ...baseParams(response),
+          providerId,
+          isUserByok: false,
+        });
+
+        expect(replacement).toBeUndefined();
+        expect(captureMock).toHaveBeenCalledWith(expect.objectContaining({ trackInSentry: false }));
+      }
+    }
+  );
 
   it('preserves a connected customer’s billing refusal without reporting a Kilo payment outage', async () => {
     const response = new Response(

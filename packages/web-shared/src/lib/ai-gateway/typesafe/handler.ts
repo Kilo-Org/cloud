@@ -25,6 +25,7 @@ import {
   byokKiloCreditsFallbackRefusedResponse,
   kiloCreditsFallbackHint,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { classifyPlatformAccountLimit } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
 import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
@@ -594,19 +595,26 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const ttfbMs = Math.max(0, Math.round(performance.now() - startedAt));
 
   if (!response.ok) {
-    // Only Kilo's own account can run out of balance; an owner's key reports its own errors.
-    const kiloBalanceExhausted = response.status === 402 && !isByok;
-    if (kiloBalanceExhausted) {
+    // Only Kilo's own account can run out of balance or hit a per-key limit; an owner's key reports
+    // its own errors.
+    const platformAccountLimit = await classifyPlatformAccountLimit(
+      route.provider.type,
+      response,
+      isByok
+    );
+    if (platformAccountLimit !== null) {
       await response.body?.cancel();
       errorExceptInTest(
-        `${isVercelRoute ? 'Vercel AI Gateway' : 'OpenRouter'} System One balance exhausted`
+        `${isVercelRoute ? 'Vercel AI Gateway' : 'OpenRouter'} System One ${
+          platformAccountLimit === 'payment_required' ? 'balance' : 'key limit'
+        } exhausted`
       );
     }
     emitMetrics(response.status, ttfbMs);
     // The row reports the provider's own answer, so it agrees with the metrics
     // and with the ledger of every other upstream error response.
     deferZeroCostUsage(null, response.status, ttfbMs);
-    if (kiloBalanceExhausted) {
+    if (platformAccountLimit !== null) {
       return errorResponse('Service temporarily unavailable', 'upstream_error', 503);
     }
     const responseIds = archivedResponseIds(usageId, vercelRequestId);

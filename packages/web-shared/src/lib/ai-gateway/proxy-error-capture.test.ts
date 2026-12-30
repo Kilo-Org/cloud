@@ -130,6 +130,44 @@ describe('captureProxyError', () => {
     }
   );
 
+  it('alerts Sentry on a platform 403 key-limit response without logging the raw message text', async () => {
+    const leakedMessage =
+      'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used.';
+    const response = Response.json(
+      { error: { code: 403, message: leakedMessage, metadata: { provider_name: 'upstage' } } },
+      { status: 403 }
+    );
+
+    const replacement = await applyUpstreamErrorPolicy({
+      response,
+      providerId: 'custom-public',
+      isUserByok: false,
+      user: { id: 'synthetic-user' },
+      request: { model: 'upstage/solar-mini-4-5' },
+      organizationId: undefined,
+      model: 'upstage/solar-mini-4-5',
+      gatewayModel: 'upstage/solar-mini-4-5-free',
+    });
+
+    const data = await capturedErrorData();
+    expect(replacement?.status).toBe(503);
+    expect(mockedErrorExceptInTest).toHaveBeenCalledWith(
+      'custom-public returned 403 Key limit exceeded',
+      expect.objectContaining({
+        status: 403,
+        gatewayModel: 'upstage/solar-mini-4-5-free',
+        upstreamErrorCode: '403',
+        upstreamProviderName: 'upstage',
+      })
+    );
+    expect(JSON.stringify(data)).not.toContain('openrouter.ai');
+    expect(JSON.stringify(data)).not.toContain('synthetic-key-hash');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'custom-public returned 403 Key limit exceeded',
+      expect.objectContaining({ level: 'error' })
+    );
+  });
+
   it('logs the gateway model, BYOK providers, and request field names', async () => {
     await captureProxyError({
       errorMessage: 'direct-byok returned error 500',

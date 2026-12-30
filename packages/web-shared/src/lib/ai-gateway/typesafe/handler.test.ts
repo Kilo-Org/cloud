@@ -1563,6 +1563,46 @@ describe('handleSystemOneRequest', () => {
     }
   );
 
+  it('hides a platform 403 key-limit refusal behind 503 and releases the upstream body', async () => {
+    const upstreamResponse = Response.json(
+      {
+        error: {
+          message:
+            'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used. Limit: Per-API key limit.',
+          code: 403,
+        },
+      },
+      { status: 403 }
+    );
+    mockedFetch.mockResolvedValue(upstreamResponse);
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(503);
+    expect(upstreamResponse.bodyUsed).toBe(true);
+    const body = await response.json();
+    expect(body).toEqual({
+      message: 'Service temporarily unavailable',
+      error_type: 'upstream_error',
+    });
+    expect(JSON.stringify(body)).not.toContain('openrouter.ai');
+    expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
+    expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One key limit exhausted');
+    expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: null,
+        hasError: true,
+        cancelled: false,
+        status_code: 403,
+        cost_mUsd: 0,
+        market_cost: 0,
+      }),
+      expect.objectContaining({ api_kind: 'systemone', status_code: 403 })
+    );
+  });
+
   it('cancels the upstream body on credit exhaustion and records the attempt row', async () => {
     const cancel = jest.fn();
     mockedFetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 402 }));

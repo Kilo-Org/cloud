@@ -85,7 +85,7 @@ export function ProfilesListScreen({
     error,
     isRefetching,
     refetch,
-  } = useAgentProfileList(organizationId ?? undefined);
+  } = useAgentProfileList(organizationId ?? undefined, { enabled: isLoaded });
   // Reactive: a connectivity commit re-renders the error variant selection.
   const committedConnectivity = useCommittedConnectivityStatus();
   // An access outcome is terminal: naming it keeps the screen from reporting a

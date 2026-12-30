@@ -31,7 +31,13 @@ type ListResult = {
 const refetchFn = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 const connectivityState = vi.hoisted(() => ({ value: 'online' as string }));
-const organizationState = vi.hoisted(() => ({ organizationId: 'org-1' as string | null }));
+const organizationState = vi.hoisted(() => ({
+  organizationId: 'org-1' as string | null,
+  isLoaded: true,
+}));
+const listCalls = vi.hoisted(
+  () => [] as { organizationId?: string; options?: { enabled?: boolean } }[]
+);
 const listState = vi.hoisted<ListResult>(() => ({
   orgProfiles: [],
   personalProfiles: [],
@@ -45,7 +51,10 @@ const listState = vi.hoisted<ListResult>(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileList: () => listState,
+  useAgentProfileList: (organizationId?: string, options?: { enabled?: boolean }) => {
+    listCalls.push({ organizationId, options });
+    return listState;
+  },
 }));
 
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -56,7 +65,7 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({
     organizationId: organizationState.organizationId,
-    isLoaded: true,
+    isLoaded: organizationState.isLoaded,
   }),
 }));
 
@@ -130,6 +139,8 @@ describe('ProfilesListScreen', () => {
     refetchFn.mockReset();
     routerPush.mockReset();
     organizationState.organizationId = 'org-1';
+    organizationState.isLoaded = true;
+    listCalls.length = 0;
     connectivityState.value = 'online';
     Object.assign(listState, {
       orgProfiles: [],
@@ -150,6 +161,26 @@ describe('ProfilesListScreen', () => {
     // 3 placeholder rows x (icon tile + title bar + subtitle bar).
     expect(findAll(renderer.root, 'Skeleton')).toHaveLength(9);
     expect(findAll(renderer.root, 'ConfigureRow')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('keeps the list query disabled while organization state is settling', async () => {
+    organizationState.isLoaded = false;
+
+    const { renderer, unmount } = await mount();
+
+    expect(listCalls).toEqual([{ organizationId: 'org-1', options: { enabled: false } }]);
+    expect(findAll(renderer.root, 'Skeleton')).toHaveLength(9);
+    expect(findAll(renderer.root, 'ConfigureRow')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('enables the list query with the settled organization once organization state loads', async () => {
+    const { unmount } = await mount();
+
+    expect(listCalls).toEqual([{ organizationId: 'org-1', options: { enabled: true } }]);
 
     unmount();
   });
@@ -319,6 +350,7 @@ describe('ProfilesListScreen', () => {
     expect(groupChildren(findOne(renderer.root, 'ScrollView'))).toHaveLength(2);
     // `agentProfiles.list` does not tag owner, so every row is personal.
     expect(findOne(renderer.root, 'ConfigureRow').props.icon).toBe('User');
+    expect(listCalls).toEqual([{ organizationId: undefined, options: { enabled: true } }]);
 
     unmount();
   });

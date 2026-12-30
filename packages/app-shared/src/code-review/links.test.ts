@@ -180,6 +180,10 @@ describe('parseManualReviewUrl', () => {
     ['gitlab', 'https://[abc]/group/project/-/merge_requests/1', 'invalid-url'],
     ['gitlab', 'https://[1:2:3]/group/project/-/merge_requests/1', 'invalid-url'],
     ['gitlab', 'https://[1::2::3]/group/project/-/merge_requests/1', 'invalid-url'],
+    ['gitlab', 'https://[::ffff:0127.0.0.1]/group/project/-/merge_requests/1', 'invalid-url'],
+    ['gitlab', 'https://[::ffff:127.00.0.1]/group/project/-/merge_requests/1', 'invalid-url'],
+    ['gitlab', 'https://[::ffff:127.0.0.01]/group/project/-/merge_requests/1', 'invalid-url'],
+    ['gitlab', 'https://[::ffff:127.0.0.256]/group/project/-/merge_requests/1', 'invalid-url'],
   ] as const)('rejects %s %j with %s', (platform, url, reason) => {
     expect(parseManualReviewUrl(platform, url)).toEqual({ ok: false, reason });
   });
@@ -203,6 +207,35 @@ describe('parseManualReviewUrl', () => {
     expect(
       parseManualReviewUrl('gitlab', 'https://[2001:db8::1]/group/project/-/merge_requests/1')
     ).toMatchObject({ ok: true, origin: 'https://[2001:db8::1]', hostname: '[2001:db8::1]' });
+  });
+
+  it('canonicalizes IPv6 literals to match connected GitLab instance origins', () => {
+    expect(
+      parseManualReviewUrl(
+        'gitlab',
+        'https://[2001:0db8:0000:0000:0000:0000:0000:0001]/group/project/-/merge_requests/1'
+      )
+    ).toMatchObject({ ok: true, origin: 'https://[2001:db8::1]', hostname: '[2001:db8::1]' });
+    expect(
+      parseManualReviewUrl(
+        'gitlab',
+        'https://[2001:DB8:0:0:1:0:0:1]/group/project/-/merge_requests/1'
+      )
+    ).toMatchObject({
+      ok: true,
+      origin: 'https://[2001:db8::1:0:0:1]',
+      hostname: '[2001:db8::1:0:0:1]',
+    });
+    expect(
+      parseManualReviewUrl('gitlab', 'https://[::ffff:127.0.0.1]/group/project/-/merge_requests/1')
+    ).toMatchObject({
+      ok: true,
+      origin: 'https://[::ffff:7f00:1]',
+      hostname: '[::ffff:7f00:1]',
+    });
+    expect(
+      parseManualReviewUrl('gitlab', 'https://[0:0:0:0:0:0:0:0]/group/project/-/merge_requests/1')
+    ).toMatchObject({ ok: true, origin: 'https://[::]', hostname: '[::]' });
   });
 });
 

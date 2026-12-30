@@ -134,48 +134,118 @@ function splitValidRepositorySegments(repositoryPath: string): string[] | null {
   return segments.every(isValidRepositorySegment) ? segments : null;
 }
 
-function isValidIpv4(part: string): boolean {
+function parseIpv4Groups(part: string): [number, number] | null {
   const octets = part.split('.');
   if (octets.length !== 4) {
-    return false;
+    return null;
   }
-  return octets.every(octet => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+  const values: number[] = [];
+  for (const octet of octets) {
+    // The WHATWG URL parser rejects multi-digit octets with a leading zero.
+    if (!/^\d{1,3}$/.test(octet) || (octet.length > 1 && octet.startsWith('0'))) {
+      return null;
+    }
+    const value = Number(octet);
+    if (value > 255) {
+      return null;
+    }
+    values.push(value);
+  }
+  const [first = 0, second = 0, third = 0, fourth = 0] = values;
+  return [(first << 8) | second, (third << 8) | fourth];
 }
 
-function isValidIpv6Literal(host: string): boolean {
+function parseIpv6Groups(half: string, allowIpv4: boolean): number[] | null {
+  if (half.length === 0) {
+    return [];
+  }
+  const groups: number[] = [];
+  const parts = half.split(':');
+  for (const [partIndex, part] of parts.entries()) {
+    if (part.includes('.')) {
+      if (!allowIpv4 || partIndex !== parts.length - 1) {
+        return null;
+      }
+      const ipv4Groups = parseIpv4Groups(part);
+      if (ipv4Groups === null) {
+        return null;
+      }
+      groups.push(...ipv4Groups);
+      continue;
+    }
+    if (!/^[0-9a-fA-F]{1,4}$/.test(part)) {
+      return null;
+    }
+    groups.push(parseInt(part, 16));
+  }
+  return groups;
+}
+
+// Returns the WHATWG-canonical bracketed host, or null if the literal is
+// invalid. Canonicalizing here keeps `hostname` and `origin` identical to the
+// serialization stored for connected GitLab instances via `new URL()`.
+function canonicalizeIpv6Literal(host: string): string | null {
   if (!host.startsWith('[') || !host.endsWith(']')) {
-    return false;
+    return null;
   }
   const address = host.slice(1, -1);
   if (address.length === 0 || !address.includes(':')) {
-    return false;
+    return null;
   }
   const halves = address.split('::');
   if (halves.length > 2) {
-    return false;
+    return null;
   }
-  const groups: string[] = [];
+  const groupsByHalf: number[][] = [];
   for (const [index, half] of halves.entries()) {
-    if (half.length === 0) {
+    const groups = parseIpv6Groups(half, index === halves.length - 1);
+    if (groups === null) {
+      return null;
+    }
+    groupsByHalf.push(groups);
+  }
+  let fullGroups: number[];
+  if (halves.length === 1) {
+    const groups = groupsByHalf[0] ?? [];
+    if (groups.length !== 8) {
+      return null;
+    }
+    fullGroups = groups;
+  } else {
+    const first = groupsByHalf[0] ?? [];
+    const second = groupsByHalf[1] ?? [];
+    const total = first.length + second.length;
+    if (total > 7) {
+      return null;
+    }
+    fullGroups = [...first, ...Array<number>(8 - total).fill(0), ...second];
+  }
+  let bestStart = -1;
+  let bestLength = 0;
+  for (let index = 0; index < fullGroups.length; index += 1) {
+    if (fullGroups[index] !== 0) {
       continue;
     }
-    const parts = half.split(':');
-    for (const [partIndex, part] of parts.entries()) {
-      if (part.includes('.')) {
-        const isLastPart = index === halves.length - 1 && partIndex === parts.length - 1;
-        if (!isLastPart || !isValidIpv4(part)) {
-          return false;
-        }
-        groups.push('v4', 'v4');
-        continue;
-      }
-      if (!/^[0-9a-fA-F]{1,4}$/.test(part)) {
-        return false;
-      }
-      groups.push(part);
+    let end = index + 1;
+    while (end < fullGroups.length && fullGroups[end] === 0) {
+      end += 1;
     }
+    const length = end - index;
+    // Compress the longest run, preferring the leftmost on ties.
+    if (length >= 2 && length > bestLength) {
+      bestStart = index;
+      bestLength = length;
+    }
+    index = end - 1;
   }
-  return halves.length === 2 ? groups.length <= 7 : groups.length === 8;
+  const serialize = (groups: number[]) => groups.map(group => group.toString(16)).join(':');
+  const canonical =
+    bestStart === -1
+      ? serialize(fullGroups)
+      : `${serialize(fullGroups.slice(0, bestStart))}::${serialize(
+          fullGroups.slice(bestStart + bestLength)
+        )}`;
+  return `[${canonical}]`;
 }
 
 /**
@@ -202,9 +272,13 @@ export function parseManualReviewUrl(
   if (!authorityMatch || !hostnameText) {
     return { ok: false, reason: 'invalid-url' };
   }
-  const hostname = hostnameText.toLowerCase();
-  if (hostname.startsWith('[') && !isValidIpv6Literal(hostname)) {
-    return { ok: false, reason: 'invalid-url' };
+  let hostname = hostnameText.toLowerCase();
+  if (hostname.startsWith('[')) {
+    const canonicalHostname = canonicalizeIpv6Literal(hostname);
+    if (canonicalHostname === null) {
+      return { ok: false, reason: 'invalid-url' };
+    }
+    hostname = canonicalHostname;
   }
   const port = authorityMatch[2];
   const portNumber = port === undefined ? undefined : Number(port);

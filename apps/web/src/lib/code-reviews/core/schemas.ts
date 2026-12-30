@@ -77,11 +77,45 @@ export const UpdateReviewStatusParamsSchema = z.object({
   completedAt: z.date().optional(),
 });
 
+// Accepts the PostgreSQL timestamptz text shape the list endpoint returns
+// (e.g. `2026-03-04 05:06:07.123456+00`) as well as ISO-8601 timestamps from
+// clients, while rejecting values Postgres cannot parse before the cursor
+// reaches the query.
+const TIMESTAMPTZ_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+
+function isValidTimestamptz(value: string): boolean {
+  const match = TIMESTAMPTZ_PATTERN.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] === undefined ? 0 : Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const tzHour = match[9] === undefined ? 0 : Number(match[9]);
+  const tzMinute = match[10] === undefined ? 0 : Number(match[10]);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 15 ||
+    tzMinute > 59
+  ) {
+    return false;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day >= 1 && day <= daysInMonth;
+}
+
 /**
  * List reviews params schema
  */
 export const CodeReviewListCursorSchema = z.object({
-  createdAt: z.string().min(1),
+  createdAt: z.string().refine(isValidTimestamptz, { message: 'Invalid cursor timestamp' }),
   id: z.string().uuid(),
 });
 export type CodeReviewListCursor = z.infer<typeof CodeReviewListCursorSchema>;

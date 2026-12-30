@@ -233,15 +233,20 @@ describe('useCancelReview wiring', () => {
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
-  it('reconciles the review list and invalidates only the exact detail key on real success', () => {
+  it('refreshes all retained review list pages and invalidates only the exact detail key on real success', () => {
     const opts = getOptions('cancel');
     opts.onSuccess?.({ success: true, review: { id: 'r1' } }, { reviewId: 'r1' });
 
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      exact: true,
+      refetchType: 'none',
+    });
     expect(refetchQueriesMock).toHaveBeenCalledWith({
       queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
       exact: true,
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['codeReviews', 'get', { reviewId: 'r1' }],
       exact: true,
@@ -253,6 +258,11 @@ describe('useCancelReview wiring', () => {
     const opts = getOptions('cancel', 'org_42');
     opts.onSuccess?.({ success: true, review: { id: 'r1' } }, { reviewId: 'r1' });
 
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'org_42'),
+      exact: true,
+      refetchType: 'none',
+    });
     expect(refetchQueriesMock).toHaveBeenCalledWith({
       queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'org_42'),
       exact: true,
@@ -267,24 +277,26 @@ describe('useCancelReview wiring', () => {
     });
   });
 
-  it('reconciles page one instead of prefix-invalidating every retained list page', async () => {
+  it('refreshes every retained list page instead of reconciling only page one', async () => {
     const opts = getOptions('cancel');
     const existing = asListCache(
       [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
       [undefined, { createdAt: '2026-01-01T00:00:00.000Z', id: 'cursor-1' }]
     );
     getQueryDataMock.mockReturnValue(existing);
-    listForUserQueryMock.mockResolvedValueOnce(makePageWithIds(['a', 'b'], true));
     opts.onSuccess?.({ success: true, review: { id: 'r1' } }, { reviewId: 'r1' });
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(listForUserQueryMock).toHaveBeenCalledWith({
-      limit: REVIEW_PAGE_SIZE,
-      includeTotal: false,
-    });
-    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+    expect(listForUserQueryMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      exact: true,
+      refetchType: 'none',
+    });
+    expect(refetchQueriesMock).toHaveBeenCalledWith({
+      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      exact: true,
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['codeReviews', 'get', { reviewId: 'r1' }],
@@ -330,26 +342,36 @@ describe('useRetriggerReview wiring', () => {
     expect(toastErrorMock).toHaveBeenCalledWith(
       i18n.t('codeReviewer.reviewDetail.retryNotStarted')
     );
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      exact: true,
+      refetchType: 'none',
+    });
     expect(refetchQueriesMock).toHaveBeenCalledWith({
       queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
       exact: true,
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['codeReviews', 'get', { reviewId: 'r2' }],
       exact: true,
     });
   });
 
-  it('reconciles the review list and invalidates only the exact detail key on real success', () => {
+  it('refreshes all retained review list pages and invalidates only the exact detail key on real success', () => {
     const opts = getOptions('retrigger');
     opts.onSuccess?.({ success: true }, { reviewId: 'r2' });
 
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      exact: true,
+      refetchType: 'none',
+    });
     expect(refetchQueriesMock).toHaveBeenCalledWith({
       queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
       exact: true,
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['codeReviews', 'get', { reviewId: 'r2' }],
       exact: true,
@@ -470,11 +492,16 @@ describe('useCreateManualReview wiring', () => {
     const opts = getOptions('create', 'personal');
     opts.onSuccess?.({ reviewId: 'rev_abc123', outputMode: 'provider' }, undefined);
 
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
+      exact: true,
+      refetchType: 'none',
+    });
     expect(refetchQueriesMock).toHaveBeenCalledWith({
       queryKey: buildReviewListQueryKey(createReviewTrpcStub(), 'personal'),
       exact: true,
     });
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
@@ -1010,6 +1037,7 @@ describe('reconcileReviewListFirstPage', () => {
     return {
       getQueryData: getQueryDataMock,
       setQueryData: setQueryDataMock,
+      invalidateQueries: invalidateQueriesMock,
       refetchQueries: refetchQueriesMock,
       cancelQueries: cancelQueriesMock,
       query: queryMock,
@@ -1058,7 +1086,7 @@ describe('reconcileReviewListFirstPage', () => {
     expect(setQueryDataMock).not.toHaveBeenCalled();
   });
 
-  it('refetches the exact active list query with zero or one retained page', async () => {
+  it('marks the exact list stale before refetching with zero or one retained page', async () => {
     const cases = [
       undefined,
       asListCache([makePageWithIds(['a'])], [undefined]),
@@ -1066,11 +1094,17 @@ describe('reconcileReviewListFirstPage', () => {
     ];
     for (const existing of cases) {
       refetchQueriesMock.mockReset();
+      invalidateQueriesMock.mockReset();
       getQueryDataMock.mockReturnValue(existing);
 
       // eslint-disable-next-line no-await-in-loop -- each cache shape is checked in sequence
       await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
 
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: LIST_KEY,
+        exact: true,
+        refetchType: 'none',
+      });
       expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
       expect(listForUserQueryMock).not.toHaveBeenCalled();
       expect(setQueryDataMock).not.toHaveBeenCalled();

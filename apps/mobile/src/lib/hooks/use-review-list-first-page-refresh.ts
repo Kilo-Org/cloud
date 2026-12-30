@@ -88,15 +88,70 @@ async function publishReconcileFailure(
 }
 
 /**
+ * Mark the exact list query stale without starting a fetch. A later mount then
+ * refetches it, while an active observer's full refetch still replaces the
+ * cached pages on delivery.
+ */
+async function markReviewListStale(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[]
+): Promise<void> {
+  await queryClient.invalidateQueries({
+    queryKey: listQueryKey,
+    exact: true,
+    refetchType: 'none',
+  });
+}
+
+/**
+ * Mark the exact list query stale and refetch it so every retained page stays
+ * consistent. Marking stale happens first so an unmounted query still refetches
+ * on its next mount even though `refetchQueries` only targets active observers.
+ */
+async function refetchExactReviewList(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[]
+): Promise<void> {
+  const stale = markReviewListStale(queryClient, listQueryKey);
+  await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+  await stale;
+}
+
+/**
+ * Refresh every retained page of the exact review list after a mutation.
+ * Mutations can change an existing row's status in place without shifting the
+ * page-one row-ID boundary, so page-one reconciliation would leave later cached
+ * pages stale.
+ */
+export async function refreshReviewListPages(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[]
+): Promise<void> {
+  const attempt = beginReconcileAttempt(queryClient, listQueryKey);
+  try {
+    if (attempt.isCurrent()) {
+      await refetchExactReviewList(queryClient, listQueryKey);
+    }
+  } catch {
+    // A failed mutation refresh must not reject the mutation lifecycle; the
+    // query was marked stale first, so the next mount still refetches it.
+  } finally {
+    attempt.finish();
+  }
+}
+
+/**
  * Reconcile the cached review list with a fresh page one when the app returns
  * to the foreground or the route regains focus.
  *
  * With multiple retained pages, fetch only the first page (no cursor) and merge
  * it into page one when the row-ID boundary is unchanged, leaving later pages
  * untouched. When the boundary shifted, or fewer than two pages are retained,
- * refetch the exact active list query so cursor pages stay contiguous. Failures are published on
- * the list query (and routed through `QueryCache.onError`) while the cached
- * pages stay in place, so the screen shows its stale/offline notice and Retry.
+ * mark the exact list query stale and refetch it so cursor pages stay
+ * contiguous and an unmounted list refetches on its next mount. Failures are
+ * published on the list query (and routed through `QueryCache.onError`) while
+ * the cached pages stay in place, so the screen shows its stale/offline notice
+ * and Retry.
  * Failure publication runs even when a newer cache write such as the page-one
  * probe landed during the request: a failed query fetch keeps its cached data,
  * so the newer rows stay while the refusal still reaches the cache handlers. A
@@ -115,7 +170,7 @@ export async function reconcileReviewListFirstPage(
       existing != null && existing.pages.length > 1 && existing.pageParams[0] === undefined;
     if (!reconciledInPlace) {
       if (attempt.isCurrent()) {
-        await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+        await refetchExactReviewList(queryClient, listQueryKey);
       }
       return;
     }
@@ -123,6 +178,7 @@ export async function reconcileReviewListFirstPage(
       // Let React Query's online manager hold the list query paused instead of
       // firing a direct request that bypasses the offline state; the reconnect
       // path refreshes the retained query.
+      void markReviewListStale(queryClient, listQueryKey);
       void queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
       return;
     }
@@ -151,7 +207,7 @@ export async function reconcileReviewListFirstPage(
       return;
     }
     if (selectReviewFirstPageAction(current, page) === 'refetch') {
-      await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
+      await refetchExactReviewList(queryClient, listQueryKey);
       return;
     }
     queryClient.setQueryData<ReviewListData>(listQueryKey, cache =>

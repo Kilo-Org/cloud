@@ -15,7 +15,7 @@ import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import { withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
 import { trpcClient, useTRPC } from '@/lib/trpc';
-import { reconcileReviewListFirstPage } from './use-review-list-first-page-refresh';
+import { refreshReviewListPages } from './use-review-list-first-page-refresh';
 
 function isPersonal(scope: string) {
   return scope === PERSONAL_SCOPE;
@@ -461,9 +461,10 @@ function useInvalidateReviews(scope: string) {
   const queryClient = useQueryClient();
   const listQueryKey = buildReviewListQueryKey(trpc, scope);
   return (reviewId?: string) => {
-    // Reconcile only page one instead of prefix-invalidating every retained
-    // infinite-list page and the child page-one probe.
-    void reconcileReviewListFirstPage(queryClient, listQueryKey, scope);
+    // Mutations can change an existing row's status in place on any retained
+    // page, so refresh every retained list page while still leaving the child
+    // page-one probe out of the invalidation prefix.
+    void refreshReviewListPages(queryClient, listQueryKey);
     if (reviewId) {
       void queryClient.invalidateQueries({
         queryKey: trpc.codeReviews.get.queryKey({ reviewId }),

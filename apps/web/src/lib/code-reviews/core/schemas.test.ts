@@ -157,12 +157,22 @@ describe('code review list pagination schemas', () => {
     expect(parsed.offset).toBe(DEFAULT_LIST_OFFSET);
 
     expect(schema.parse(input({ cursor, includeTotal: true })).includeTotal).toBe(true);
+
+    const postgresCursor = {
+      createdAt: '2026-03-04 05:06:07.123456+00',
+      id: organizationId,
+    };
+    expect(schema.parse(input({ cursor: postgresCursor })).cursor).toEqual(postgresCursor);
   });
 
   it.each(cases)('$name rejects invalid keyset cursors', ({ schema, input }) => {
     const emptyCreatedAt = { createdAt: '', id: organizationId };
+    const invalidCreatedAt = { createdAt: 'not-a-timestamp', id: organizationId };
+    const outOfRangeCreatedAt = { createdAt: '2026-02-30T05:06:07.000Z', id: organizationId };
     const invalidId = { createdAt: '2026-03-04T05:06:07.000Z', id: 'not-a-uuid' };
     expect(schema.safeParse(input({ cursor: emptyCreatedAt })).success).toBe(false);
+    expect(schema.safeParse(input({ cursor: invalidCreatedAt })).success).toBe(false);
+    expect(schema.safeParse(input({ cursor: outOfRangeCreatedAt })).success).toBe(false);
     expect(schema.safeParse(input({ cursor: invalidId })).success).toBe(false);
     expect(schema.safeParse(input({ includeTotal: 'false' })).success).toBe(false);
   });

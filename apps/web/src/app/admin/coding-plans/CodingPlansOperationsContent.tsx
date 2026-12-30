@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useReducer, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, ExternalLink, RefreshCw, Search, ShieldAlert, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -41,8 +41,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { SubscriptionStatusBadge } from '@/components/subscriptions/SubscriptionStatusBadge';
 import {
   CODING_PLAN_MUTATION_REFRESH_TARGETS,
-  CODING_PLAN_OPERATIONS_QUERY_KEYS,
+  CODING_PLAN_TAB_REFRESH_TARGETS,
   type CodingPlanOperationsQueryKey,
+  type CodingPlanOperationsTab,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   formatCurrencyValue,
@@ -157,7 +158,9 @@ function updateOperationsState(state: OperationsState, update: Partial<Operation
 
 export function CodingPlansOperationsContent() {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [state, updateState] = useReducer(updateOperationsState, INITIAL_OPERATIONS_STATE);
+  const [activeTab, setActiveTab] = useState<CodingPlanOperationsTab>('insights');
   const [insightsRangeDays, setInsightsRangeDays] = useState<InsightsRangeDays>(
     CODING_PLAN_INSIGHTS_RANGE_DAYS[0]
   );
@@ -223,7 +226,10 @@ export function CodingPlansOperationsContent() {
   const setReduceCount = (reduceCount: string) => updateState({ reduceCount });
 
   const countsQuery = useQuery(trpc.codingPlans.adminKeyInventory.queryOptions({}));
-  const queueQuery = useQuery(trpc.codingPlans.adminRevocationQueue.queryOptions({}));
+  const queueQuery = useQuery({
+    ...trpc.codingPlans.adminRevocationQueue.queryOptions({}),
+    enabled: activeTab === 'inventory-management',
+  });
   const subscriptionsQuery = useQuery({
     ...trpc.codingPlans.adminListSubscriptions.queryOptions({
       page: subscriptionPage,
@@ -231,26 +237,29 @@ export function CodingPlansOperationsContent() {
       status: subscriptionStatus === 'all' ? undefined : subscriptionStatus,
     }),
     placeholderData: keepPreviousData,
+    enabled: activeTab === 'subscriptions',
   });
-  const subscriptionOverviewQuery = useQuery(
-    trpc.codingPlans.adminSubscriptionOverview.queryOptions()
-  );
-  const insightsQuery = useQuery(
-    trpc.codingPlans.adminInsights.queryOptions({ rangeDays: insightsRangeDays })
-  );
+  const subscriptionOverviewQuery = useQuery({
+    ...trpc.codingPlans.adminSubscriptionOverview.queryOptions(),
+    enabled: activeTab === 'subscriptions',
+  });
+  const insightsQuery = useQuery({
+    ...trpc.codingPlans.adminInsights.queryOptions({ rangeDays: insightsRangeDays }),
+    enabled: activeTab === 'insights',
+  });
   const catalogQuery = useQuery(trpc.codingPlans.catalog.queryOptions());
 
   const refreshOperations = async (
-    targets: readonly CodingPlanOperationsQueryKey[] = CODING_PLAN_OPERATIONS_QUERY_KEYS
+    targets: readonly CodingPlanOperationsQueryKey[] = CODING_PLAN_TAB_REFRESH_TARGETS[activeTab]
   ) => {
-    const queries: Record<CodingPlanOperationsQueryKey, { refetch: () => Promise<unknown> }> = {
-      inventoryCounts: countsQuery,
-      revocationQueue: queueQuery,
-      subscriptions: subscriptionsQuery,
-      subscriptionOverview: subscriptionOverviewQuery,
-      insights: insightsQuery,
+    const filters: Record<CodingPlanOperationsQueryKey, { queryKey: readonly unknown[] }> = {
+      inventoryCounts: trpc.codingPlans.adminKeyInventory.queryFilter(),
+      revocationQueue: trpc.codingPlans.adminRevocationQueue.queryFilter(),
+      subscriptions: trpc.codingPlans.adminListSubscriptions.queryFilter(),
+      subscriptionOverview: trpc.codingPlans.adminSubscriptionOverview.queryFilter(),
+      insights: trpc.codingPlans.adminInsights.queryFilter(),
     };
-    await Promise.all(targets.map(target => queries[target].refetch()));
+    await Promise.all(targets.map(target => queryClient.invalidateQueries(filters[target])));
   };
 
   const uploadMutation = useMutation(
@@ -474,7 +483,11 @@ export function CodingPlansOperationsContent() {
         </Button>
       </div>
 
-      <Tabs defaultValue="insights" className="space-y-4">
+      <Tabs
+        value={activeTab}
+        onValueChange={value => setActiveTab(value as CodingPlanOperationsTab)}
+        className="space-y-4"
+      >
         <TabsList className="h-auto w-full flex-col items-stretch justify-start gap-1 rounded-xl p-1 sm:w-fit sm:flex-row sm:items-center">
           <TabsTrigger value="insights">Insights</TabsTrigger>
           <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>

@@ -19,6 +19,18 @@ export const CODING_PLAN_OPERATIONS_QUERY_KEYS = [
 
 export type CodingPlanOperationsQueryKey = (typeof CODING_PLAN_OPERATIONS_QUERY_KEYS)[number];
 
+export type CodingPlanOperationsTab = 'insights' | 'subscriptions' | 'inventory-management';
+
+// Each top-level tab only refreshes the queries it displays. Shared inventory
+// counts are included on every tab because they feed the plan selectors.
+export const CODING_PLAN_TAB_REFRESH_TARGETS: Readonly<
+  Record<CodingPlanOperationsTab, readonly CodingPlanOperationsQueryKey[]>
+> = {
+  insights: ['inventoryCounts', 'insights'],
+  subscriptions: ['inventoryCounts', 'subscriptions', 'subscriptionOverview'],
+  'inventory-management': ['inventoryCounts', 'revocationQueue'],
+};
+
 export type CodingPlanAdminMutationName =
   | 'uploadKeys'
   | 'markRevocationComplete'

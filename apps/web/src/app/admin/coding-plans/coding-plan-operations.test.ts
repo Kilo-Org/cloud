@@ -1,6 +1,7 @@
 import {
   CODING_PLAN_OPERATIONS_QUERY_KEYS,
   CODING_PLAN_MUTATION_REFRESH_TARGETS,
+  CODING_PLAN_TAB_REFRESH_TARGETS,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   getCancelSubscriptionDialogCopy,
@@ -52,6 +53,29 @@ describe('CODING_PLAN_MUTATION_REFRESH_TARGETS', () => {
     expect(totalRefetches).toBe(19);
     expect(overviewRefetches).toBe(2);
     expect(insightsRefetches).toBe(2);
+  });
+});
+
+describe('CODING_PLAN_TAB_REFRESH_TARGETS', () => {
+  it('maps each tab to exactly the queries displayed on that tab', () => {
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS).toEqual({
+      insights: ['inventoryCounts', 'insights'],
+      subscriptions: ['inventoryCounts', 'subscriptions', 'subscriptionOverview'],
+      'inventory-management': ['inventoryCounts', 'revocationQueue'],
+    });
+  });
+
+  it('never includes queries owned by hidden tabs', () => {
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.insights).not.toContain('subscriptions');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.insights).not.toContain('subscriptionOverview');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.insights).not.toContain('revocationQueue');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.subscriptions).not.toContain('insights');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS.subscriptions).not.toContain('revocationQueue');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain('insights');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain('subscriptions');
+    expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain(
+      'subscriptionOverview'
+    );
   });
 });
 

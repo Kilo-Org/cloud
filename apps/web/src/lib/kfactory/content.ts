@@ -4,20 +4,27 @@ import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { contentVersions } from './schema';
 
+export const KFACTORY_CONTENT_STAGING_CHUNK_SIZE = 16;
+
 export class KFactoryContentUnavailableError extends Error {
   constructor() {
     super('KFactory content version is not available');
   }
 }
 
-async function insertPendingKFactoryContentVersion(
-  db: KFactoryDatabase,
-  ownerId: string
-): Promise<{ id: string; objectKey: string }> {
+function createPendingKFactoryContentVersion(ownerId: string) {
   const id = randomUUID();
-  const objectKey = `content/${id}`;
-  await db.insert(contentVersions).values({ id, ownerId, objectKey });
-  return { id, objectKey };
+  return { id, ownerId, objectKey: `content/${id}` };
+}
+
+async function insertPendingKFactoryContentVersions(
+  db: KFactoryDatabase,
+  ownerId: string,
+  count: number
+): Promise<Array<{ id: string; objectKey: string }>> {
+  const rows = Array.from({ length: count }, () => createPendingKFactoryContentVersion(ownerId));
+  await db.insert(contentVersions).values(rows);
+  return rows;
 }
 
 export async function stageKFactoryContent(
@@ -26,9 +33,10 @@ export async function stageKFactoryContent(
   ownerId: string,
   text: string
 ): Promise<string> {
-  const { id, objectKey } = await insertPendingKFactoryContentVersion(db, ownerId);
-  await store.put(objectKey, text);
-  return id;
+  const [row] = await insertPendingKFactoryContentVersions(db, ownerId, 1);
+  if (!row) throw new Error('KFactory content version was not staged');
+  await store.put(row.objectKey, text);
+  return row.id;
 }
 
 export async function stageKFactoryContentBatch(
@@ -37,12 +45,24 @@ export async function stageKFactoryContentBatch(
   ownerId: string,
   texts: readonly string[]
 ): Promise<string[]> {
+  if (texts.length === 0) return [];
   const staged: Array<{ id: string; objectKey: string }> = [];
   try {
-    for (const text of texts) {
-      const row = await insertPendingKFactoryContentVersion(db, ownerId);
-      staged.push(row);
-      await store.put(row.objectKey, text);
+    for (let offset = 0; offset < texts.length; offset += KFACTORY_CONTENT_STAGING_CHUNK_SIZE) {
+      const chunk = texts.slice(offset, offset + KFACTORY_CONTENT_STAGING_CHUNK_SIZE);
+      const rows = await insertPendingKFactoryContentVersions(db, ownerId, chunk.length);
+      staged.push(...rows);
+      const results = await Promise.allSettled(
+        chunk.map(async (text, index) => {
+          const row = rows[index];
+          if (!row) throw new Error('KFactory content version was not staged');
+          await store.put(row.objectKey, text);
+        })
+      );
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      );
+      if (rejected) throw rejected.reason;
     }
     return staged.map(row => row.id);
   } catch (error) {
@@ -119,6 +139,28 @@ export async function publishKFactoryContent(
     )
     .returning({ id: contentVersions.id });
   if (!published) throw new KFactoryContentUnavailableError();
+  return published;
+}
+
+export async function publishKFactoryContentBatch(
+  tx: KFactoryTransaction,
+  ownerId: string,
+  versionIds: readonly string[]
+) {
+  const uniqueIds = [...new Set(versionIds)];
+  if (uniqueIds.length === 0) return [];
+  const published = await tx
+    .update(contentVersions)
+    .set({ state: 'ready' })
+    .where(
+      and(
+        eq(contentVersions.ownerId, ownerId),
+        inArray(contentVersions.id, uniqueIds),
+        eq(contentVersions.state, 'pending')
+      )
+    )
+    .returning({ id: contentVersions.id });
+  if (published.length !== uniqueIds.length) throw new KFactoryContentUnavailableError();
   return published;
 }
 

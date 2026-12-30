@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
@@ -45,7 +45,7 @@ import {
   listKFactoryHandoffs,
   publishKFactoryHandoff,
 } from './handoffs';
-import { handoffRevisions, handoffs } from './handoff-schema';
+import { handoffRevisionOutputs, handoffRevisions, handoffs } from './handoff-schema';
 
 jest.setTimeout(120_000);
 
@@ -195,6 +195,10 @@ async function pendingContentCount(db: KFactoryDatabase, ownerId: string) {
     .from(contentVersions)
     .where(eq(contentVersions.ownerId, ownerId));
   return rows.filter(row => row.state !== 'ready').length;
+}
+
+function countStatements(statements: readonly string[], pattern: RegExp) {
+  return statements.filter(statement => pattern.test(statement)).length;
 }
 
 describe('KFactory artifacts, handoffs and context links with real PostgreSQL', () => {
@@ -1804,5 +1808,169 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
         }
       }
     }
+  });
+
+  it('batched handoff output links and content publication preserve ordered readback, replay and rollback', async () => {
+    const { store } = memoryStore();
+    const ownerId = `batched-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow);
+    const publications: Array<{ id: string; documentId: string; revisionId: string }> = [];
+    for (const name of ['first.md', 'second.md', 'third.md']) {
+      const document = await createDocument(db, store, ownerId, task.id, {
+        name,
+        content: `content for ${name}`,
+      });
+      const publication = await publishKFactoryArtifact(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `publish-${randomUUID()}`,
+        input: { producerUnitId: 'A', documentRevisionId: document.currentRevision.id },
+      });
+      if (publication.status !== 'applied') throw new Error('Expected applied publication');
+      publications.push({
+        id: publication.response.id,
+        documentId: document.id,
+        revisionId: document.currentRevision.id,
+      });
+    }
+    const [first, second, third] = publications;
+    if (!first || !second || !third) throw new Error('Expected three publications');
+    const orderedIds = [third.id, first.id, second.id];
+    const statements: string[] = [];
+    const countingDb = drizzle(pool!, {
+      logger: {
+        logQuery: (query: string) => {
+          statements.push(query);
+        },
+      },
+    });
+    const handoffKey = `handoff-${randomUUID()}`;
+    const handoffInput = {
+      unitId: 'A',
+      expectedVersion: 0,
+      kind: 'final' as const,
+      summary: 'batched handoff summary',
+      notes: 'batched handoff notes',
+      outputPublicationIds: orderedIds,
+    };
+
+    const published = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: handoffInput,
+    });
+    if (published.status !== 'applied') {
+      throw new Error(`Expected applied handoff, got ${published.status}`);
+    }
+    expect(published.response.currentRevision.outputPublicationIds).toEqual(orderedIds);
+    expect(countStatements(statements, /insert into "factory"\."handoff_revision_outputs"/i)).toBe(
+      1
+    );
+    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(1);
+
+    const revisionId = published.response.currentRevision.id;
+    const outputRows = await db
+      .select({
+        position: handoffRevisionOutputs.position,
+        publicationId: handoffRevisionOutputs.publicationId,
+        documentId: handoffRevisionOutputs.documentId,
+        documentRevisionId: handoffRevisionOutputs.documentRevisionId,
+      })
+      .from(handoffRevisionOutputs)
+      .where(eq(handoffRevisionOutputs.revisionId, revisionId))
+      .orderBy(asc(handoffRevisionOutputs.position));
+    expect(outputRows).toEqual([
+      {
+        position: 0,
+        publicationId: third.id,
+        documentId: third.documentId,
+        documentRevisionId: third.revisionId,
+      },
+      {
+        position: 1,
+        publicationId: first.id,
+        documentId: first.documentId,
+        documentRevisionId: first.revisionId,
+      },
+      {
+        position: 2,
+        publicationId: second.id,
+        documentId: second.documentId,
+        documentRevisionId: second.revisionId,
+      },
+    ]);
+
+    const readBack = await getKFactoryHandoff(db, store, ownerId, task.id, published.response.id);
+    expect(readBack?.currentRevision.summary).toBe('batched handoff summary');
+    expect(readBack?.currentRevision.notes).toBe('batched handoff notes');
+    expect(readBack?.currentRevision.outputPublicationIds).toEqual(orderedIds);
+    expect(readBack?.currentRevision.outputs.map(output => output.id)).toEqual(orderedIds);
+    expect(readBack?.currentRevision.outputs.map(output => output.documentId)).toEqual([
+      third.documentId,
+      first.documentId,
+      second.documentId,
+    ]);
+
+    statements.length = 0;
+    const replay = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: handoffInput,
+    });
+    expect(replay.status).toBe('replayed');
+    if (replay.status === 'replayed') {
+      expect(replay.response).toEqual(published.response);
+    }
+    expect(countStatements(statements, /insert into "factory"\."handoff_revision_outputs"/i)).toBe(
+      0
+    );
+    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(0);
+
+    const stale = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: { ...handoffInput, expectedVersion: 4, outputPublicationIds: [first.id] },
+    });
+    expect(stale.status).toBe('stale_version');
+    const afterStale = await getKFactoryHandoff(db, store, ownerId, task.id, published.response.id);
+    expect(afterStale?.currentRevision.id).toBe(revisionId);
+    expect(afterStale?.revisions).toHaveLength(1);
+    expect(afterStale?.currentRevision.outputPublicationIds).toEqual(orderedIds);
+
+    statements.length = 0;
+    const emptyOutputs = await publishKFactoryHandoff(countingDb, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'B',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'empty outputs summary',
+        notes: 'empty outputs notes',
+        outputPublicationIds: [],
+      },
+    });
+    if (emptyOutputs.status !== 'applied') {
+      throw new Error(`Expected applied handoff without outputs, got ${emptyOutputs.status}`);
+    }
+    expect(emptyOutputs.response.currentRevision.outputPublicationIds).toEqual([]);
+    expect(countStatements(statements, /insert into "factory"\."handoff_revision_outputs"/i)).toBe(
+      0
+    );
+    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(1);
+    const emptyReadBack = await getKFactoryHandoff(
+      db,
+      store,
+      ownerId,
+      task.id,
+      emptyOutputs.response.id
+    );
+    expect(emptyReadBack?.currentRevision.summary).toBe('empty outputs summary');
+    expect(emptyReadBack?.currentRevision.notes).toBe('empty outputs notes');
+    expect(emptyReadBack?.currentRevision.outputs).toEqual([]);
   });
 });

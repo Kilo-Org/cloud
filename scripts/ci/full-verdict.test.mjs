@@ -1994,8 +1994,9 @@ async function runCli(args, env = process.env) {
     });
     return { status: 0, stdout, stderr };
   } catch (error) {
+    if (typeof error.code === 'string') throw error;
     return {
-      status: typeof error.code === 'number' ? error.code : 1,
+      status: typeof error.code === 'number' ? error.code : null,
       stdout: error.stdout ?? '',
       stderr: error.stderr ?? '',
     };

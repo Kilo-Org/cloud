@@ -845,10 +845,9 @@ for (const {
 }
 
 test('mint fails when STS is unreachable', async () => {
-  const closed = await stub({});
-  closed.server.close();
+  // Port 1 is outside the ephemeral range so concurrent listen(0) stubs cannot claim it.
   const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
-    env: { STS_URL: closed.url },
+    env: { STS_URL: 'http://127.0.0.1:1' },
   });
   assert.equal(result.code, 1);
   assert.equal(errorLine(result.stdout), '::error::STS is unreachable (curl exit 7)');

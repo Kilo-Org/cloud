@@ -140,7 +140,7 @@ type ActionHarness = {
   };
   disabled: ReturnType<typeof vi.fn>;
   draft: ReturnType<typeof vi.fn>;
-  onDraftChange: ReturnType<typeof vi.fn>;
+  onTranscript: ReturnType<typeof vi.fn>;
   openTranscriptionModelPicker: ReturnType<typeof vi.fn>;
   owner: string;
   setOwnerAlive: (alive: boolean) => void;
@@ -158,7 +158,7 @@ function buildActions(
 ): ActionHarness {
   const owner = overrides.owner ?? 'owner-A';
   const draft = vi.fn<() => string>(() => overrides.draft ?? 'draft text');
-  const onDraftChange = vi.fn<(nextDraft: string) => void>();
+  const onTranscript = vi.fn<(nextTranscript: string) => void>();
   const disabled = vi.fn<() => boolean>(() => overrides.disabled ?? false);
   // Mutable so a test can change the account while an alert is open.
   const account = { current: overrides.userId };
@@ -172,7 +172,7 @@ function buildActions(
     getDisabled: disabled,
     getDraft: draft,
     getLanguageTag: languageTag === undefined ? undefined : () => languageTag,
-    getOnDraftChange: () => onDraftChange,
+    getOnTranscript: () => onTranscript,
     getOwner: () => owner,
     getUserId: userId,
     isOwnerAlive: () => ownerAlive.current,
@@ -183,7 +183,7 @@ function buildActions(
     actions,
     disabled,
     draft,
-    onDraftChange,
+    onTranscript,
     openTranscriptionModelPicker,
     owner,
     setOwnerAlive: (alive: boolean) => {
@@ -263,8 +263,8 @@ describe('useVoiceInput integration', () => {
     });
 
     describe('toggle', () => {
-      it('starts when idle, using the app language and passing draft/feedback callbacks', async () => {
-        const { actions, onDraftChange, openTranscriptionModelPicker, owner } = buildActions({
+      it('starts when idle, preparing the draft and passing transcript callbacks', async () => {
+        const { actions, draft, onTranscript, openTranscriptionModelPicker, owner } = buildActions({
           draft: 'hello',
         });
         mockController.setSnapshot(idleSnapshot());
@@ -277,10 +277,10 @@ describe('useVoiceInput integration', () => {
         if (!startOptions) {
           throw new Error('controller.start was not called');
         }
-        expect(startOptions.baseDraft).toBe('hello');
+        expect(draft).toHaveBeenCalledTimes(1);
         expect(startOptions.languageTag).toBe('en-US');
         expect(startOptions.owner).toBe(owner);
-        expect(startOptions.onDraftChange).toBe(onDraftChange);
+        expect(startOptions.onDraftChange).toBe(onTranscript);
         // The engine's feedback is delivered through the owner's bound
         // navigation, so an alert raised long after this render still knows
         // which root owns it.

@@ -30,7 +30,6 @@ describe('createVoiceInputController - events and serialization', () => {
       const drafts: string[] = [];
       const started = await controller.start(
         makeStartOptions({
-          baseDraft: 'hi ',
           onDraftChange: (d): void => {
             drafts.push(d);
           },

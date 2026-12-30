@@ -20,7 +20,7 @@ import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
  * Requirement 3 surface: a free-text area in voice settings that shows the
  * live effect of the current configuration. Interim and final transcripts —
  * gateway streaming segments and OS interim results alike — arrive through
- * `onDraftChange`, so the user can confirm the chosen language and model
+ * `onTranscript`, so the user can confirm the chosen language and model
  * without leaving the screen.
  *
  * The input stays uncontrolled on iOS (AGENTS.md): text lives in `textRef`,
@@ -48,7 +48,7 @@ export function VoiceTestField(): React.ReactElement {
       voiceBaseDraftRef.current = textRef.current;
       return textRef.current;
     },
-    onDraftChange: transcript => {
+    onTranscript: transcript => {
       const draft = appendVoiceTranscript(voiceBaseDraftRef.current, transcript);
       applyVoiceDraftToInput({ draft, input: inputRef.current, onChangeText: handleTextChange });
     },

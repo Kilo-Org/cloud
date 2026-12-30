@@ -163,7 +163,6 @@ export function makeStartOptions(
   overrides: Partial<VoiceInputStartOptions> = {}
 ): VoiceInputStartOptions {
   return {
-    baseDraft: '',
     languageTag: 'en-US',
     onDraftChange: (): void => undefined,
     onFeedback: (): void => undefined,

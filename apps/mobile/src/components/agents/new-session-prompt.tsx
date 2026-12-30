@@ -404,9 +404,9 @@ export function NewSessionPrompt({
   const voiceInput = useVoiceInput({
     disabled: isCloneEntry || isCreating,
     getDraft: () => {
-      // The controller calls getDraft exactly once, at session start, to
-      // snapshot the base draft. Capture the caret and prepare the insertion
-      // cuts at the same instant so each result reuses them.
+      // Voice input calls getDraft once at session start to snapshot the base
+      // draft. Capture the caret and prepare the insertion cuts at the same
+      // instant so each result reuses them.
       const baseDraft = promptRef.current;
       voicePreparedInsertionRef.current = prepareVoiceInsertion({
         baseDraft,
@@ -416,7 +416,7 @@ export function NewSessionPrompt({
       voiceExpectedDraftRef.current = baseDraft;
       return baseDraft;
     },
-    onDraftChange: transcript => {
+    onTranscript: transcript => {
       const preparedInsertion = voicePreparedInsertionRef.current;
       if (preparedInsertion === null) {
         return;

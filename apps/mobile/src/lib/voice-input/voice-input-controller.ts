@@ -80,7 +80,6 @@ export type VoiceInputControllerSnapshot = {
 };
 
 export type VoiceInputStartOptions = {
-  baseDraft: string;
   languageTag: string;
   /** Receives the cumulative session transcript for each non-empty result. */
   onDraftChange: (transcript: string) => void;

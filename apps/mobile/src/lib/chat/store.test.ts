@@ -14,6 +14,7 @@ import {
   type ChatPageCursor,
   chatSummaryOf,
   deleteChat,
+  forgetSession,
   listChats,
   listChatsPage,
   mergeAppendedPageRows,
@@ -86,8 +87,8 @@ const chatDatabase = (database: DatabaseSync): ChatDatabase => {
 
 /**
  * The same database with a `runSync` a test can count and refuse at a chosen
- * statement. The wipe runs its own transaction, so the rollback it takes on a
- * refusal is the wipe's own.
+ * statement. A transaction wraps its own statements, so a refusal rolls back
+ * everything that transaction deleted.
  */
 const watchedDatabase = (database: DatabaseSync, refuseAt?: number) => {
   const counts = { statements: [] as string[], transactions: 0, reads: [] as number[] };
@@ -777,6 +778,71 @@ describe('deleteChat', () => {
     for (const table of ['sessions', 'turns', 'parts']) {
       expect(database.prepare(`select count(*) as n from ${table}`).get()).toEqual({ n: 0 });
     }
+  });
+
+  it('deletes all four tables in one transaction, children first', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    const watched = watchedDatabase(database);
+
+    deleteChat(watched.db, 's1');
+
+    expect(watched.counts.transactions).toBe(1);
+    expect(watched.counts.statements).toHaveLength(4);
+    expect(watched.counts.statements[0]).toMatch(/^delete from parts /);
+    expect(watched.counts.statements[1]).toMatch(/^delete from turns /);
+    expect(watched.counts.statements[2]).toMatch(/^delete from sessions /);
+    expect(watched.counts.statements[3]).toMatch(/^delete from chats /);
+  });
+
+  it('rolls back every table when a statement fails midway', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    const watched = watchedDatabase(database, 3);
+
+    expect(() => {
+      deleteChat(watched.db, 's1');
+    }).toThrow('the database refused the statement');
+
+    expect(tally('select count(*) as n from parts')).toBeGreaterThan(0);
+    expect(tally('select count(*) as n from turns')).toBeGreaterThan(0);
+    expect(tally('select count(*) as n from sessions')).toBe(1);
+    expect(tally('select count(*) as n from chats')).toBe(1);
+  });
+});
+
+describe('forgetSession', () => {
+  it('deletes parts, turns and sessions in one transaction', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    const watched = watchedDatabase(database);
+
+    forgetSession(watched.db, 's1');
+
+    expect(watched.counts.transactions).toBe(1);
+    expect(watched.counts.statements).toHaveLength(3);
+    expect(watched.counts.statements[0]).toMatch(/^delete from parts /);
+    expect(watched.counts.statements[1]).toMatch(/^delete from turns /);
+    expect(watched.counts.statements[2]).toMatch(/^delete from sessions /);
+    expect(tally('select count(*) as n from parts')).toBe(0);
+    expect(tally('select count(*) as n from turns')).toBe(0);
+    expect(tally('select count(*) as n from sessions')).toBe(0);
+    expect(tally('select count(*) as n from chats')).toBe(1);
+  });
+
+  it('rolls back all three tables when a statement fails midway', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    const watched = watchedDatabase(database, 2);
+
+    expect(() => {
+      forgetSession(watched.db, 's1');
+    }).toThrow('the database refused the statement');
+
+    expect(tally('select count(*) as n from parts')).toBeGreaterThan(0);
+    expect(tally('select count(*) as n from turns')).toBeGreaterThan(0);
+    expect(tally('select count(*) as n from sessions')).toBe(1);
+    expect(tally('select count(*) as n from chats')).toBe(1);
   });
 });
 

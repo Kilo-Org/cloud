@@ -59,47 +59,64 @@ function sqlite(): DatabaseSync {
   return database.current;
 }
 
-vi.mock('@/lib/persist/encrypted-kv', () => ({
-  encryptedDatabase: () =>
-    Promise.resolve({
-      getAllSync: (source: string, params: (string | number)[]) =>
-        sqlite()
-          .prepare(source)
-          .all(...params),
-      runSync: (source: string, params: (string | number)[]) => {
-        sqlite()
-          .prepare(source)
-          .run(...params);
-      },
-    }),
-  getItem: (scope: string, key: string) => Promise.resolve(kv.get(`${scope}:${key}`) ?? null),
-  setItem: (scope: string, key: string, value: string) => {
-    if (refuse.scope === scope) {
-      refuse.scope = null;
-      backends.refuseNext = refuse.close;
-      return Promise.reject(new Error('the store refused the write'));
-    }
-    kv.set(`${scope}:${key}`, value);
-    return Promise.resolve();
-  },
-  setItemWithSignal: (scope: string, key: string, write: { value: string }) => {
-    kv.set(`${scope}:${key}`, write.value);
-    return Promise.resolve();
-  },
-  removeItem: (scope: string, key: string) => {
-    kv.delete(`${scope}:${key}`);
-    return Promise.resolve();
-  },
-  removeKeyPrefix: (scope: string, prefix: string) => {
-    const fullPrefix = `${scope}:${prefix}`;
-    for (const key of kv.keys()) {
-      if (key.startsWith(fullPrefix)) {
-        kv.delete(key);
+vi.mock('@/lib/persist/encrypted-kv', () => {
+  let inTransaction = false;
+  return {
+    encryptedDatabase: () =>
+      Promise.resolve({
+        getAllSync: (source: string, params: (string | number)[]) =>
+          sqlite()
+            .prepare(source)
+            .all(...params),
+        runSync: (source: string, params: (string | number)[]) => {
+          sqlite()
+            .prepare(source)
+            .run(...params);
+        },
+        withTransactionSync: (work: () => void) => {
+          sqlite().exec('begin');
+          inTransaction = true;
+          try {
+            work();
+            sqlite().exec('commit');
+          } catch (error) {
+            sqlite().exec('rollback');
+            throw error;
+          } finally {
+            inTransaction = false;
+          }
+        },
+        isInTransactionSync: () => inTransaction,
+      }),
+    getItem: (scope: string, key: string) => Promise.resolve(kv.get(`${scope}:${key}`) ?? null),
+    setItem: (scope: string, key: string, value: string) => {
+      if (refuse.scope === scope) {
+        refuse.scope = null;
+        backends.refuseNext = refuse.close;
+        return Promise.reject(new Error('the store refused the write'));
       }
-    }
-    return Promise.resolve();
-  },
-}));
+      kv.set(`${scope}:${key}`, value);
+      return Promise.resolve();
+    },
+    setItemWithSignal: (scope: string, key: string, write: { value: string }) => {
+      kv.set(`${scope}:${key}`, write.value);
+      return Promise.resolve();
+    },
+    removeItem: (scope: string, key: string) => {
+      kv.delete(`${scope}:${key}`);
+      return Promise.resolve();
+    },
+    removeKeyPrefix: (scope: string, prefix: string) => {
+      const fullPrefix = `${scope}:${prefix}`;
+      for (const key of kv.keys()) {
+        if (key.startsWith(fullPrefix)) {
+          kv.delete(key);
+        }
+      }
+      return Promise.resolve();
+    },
+  };
+});
 vi.mock('./layers', () => ({
   chatLayers: () =>
     Layer.mergeAll(

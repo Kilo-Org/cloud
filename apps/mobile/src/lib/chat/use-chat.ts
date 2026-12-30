@@ -25,8 +25,9 @@ import {
   type Displaced,
   notifyChatsChanged,
   snapshotOf,
-  watch,
+  watchAnswer,
   watchChats,
+  watchSettled,
 } from './state';
 import { forgetQuestions, titledByAsked } from './pending';
 import {
@@ -510,7 +511,7 @@ export type OpenChat = {
 
 export function useChat(place: ChatPlace | null, opened: string): OpenChat {
   const state = useSyncExternalStore(
-    useCallback(listener => watch(opened, listener), [opened]),
+    useCallback(listener => watchSettled(opened, listener), [opened]),
     useCallback(() => snapshotOf(opened), [opened])
   );
 
@@ -558,8 +559,24 @@ export function useChat(place: ChatPlace | null, opened: string): OpenChat {
  */
 export function useChatStatus(sessionId: string): ChatState['status'] {
   return useSyncExternalStore(
-    useCallback(listener => watch(sessionId, listener), [sessionId]),
+    useCallback(listener => watchSettled(sessionId, listener), [sessionId]),
     useCallback(() => snapshotOf(sessionId).status, [sessionId])
+  );
+}
+
+/**
+ * The answer arriving right now, for a screen's live answer subtree. Streaming
+ * deltas coalesce to at most one notification per animation frame; structural
+ * and terminal changes notify immediately so tools, status and clearing stay
+ * in step without re-rendering the settled screen.
+ */
+export function useChatAnswer(sessionId: string, subscribed = true): ChatState['answering'] {
+  return useSyncExternalStore(
+    useCallback(
+      listener => (subscribed ? watchAnswer(sessionId, listener) : () => undefined),
+      [sessionId, subscribed]
+    ),
+    useCallback(() => snapshotOf(sessionId).answering, [sessionId])
   );
 }
 

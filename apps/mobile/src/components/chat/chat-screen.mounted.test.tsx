@@ -67,6 +67,11 @@ const state = vi.hoisted(() => ({
   selection: null as Selection | null,
   version: 0,
   listeners: new Set<() => void>(),
+  answering: [] as { id: string; type: string; text?: string }[],
+  answerVersion: 0,
+  answerListeners: new Set<() => void>(),
+  waitingMessages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
+  chatHookCalls: 0,
   selectTarget: (_selection: Selection | null): undefined => undefined,
   images: false,
   record: {
@@ -76,6 +81,12 @@ const state = vi.hoisted(() => ({
     prompted: 0,
     effort: null,
   },
+}));
+
+const turnsWork = vi.hoisted(() => ({
+  asMessagesCalls: 0,
+  asTranscriptCalls: 0,
+  liveAnswerMessageCalls: 0,
 }));
 
 type AlertAction = { onPress?: () => void };
@@ -178,9 +189,16 @@ vi.mock('@/lib/chat/use-chat', async () => {
       state.listeners.delete(listener);
     };
   };
+  const answerSubscribe = (listener: () => void) => {
+    state.answerListeners.add(listener);
+    return () => {
+      state.answerListeners.delete(listener);
+    };
+  };
   return {
     useChatPlace: () => chatPlace.value,
     useChat: () => {
+      state.chatHookCalls += 1;
       useSyncExternalStore(subscribe, () => state.version);
       return {
         state: {
@@ -206,6 +224,10 @@ vi.mock('@/lib/chat/use-chat', async () => {
         selectTarget: state.selectTarget,
       };
     },
+    useChatAnswer: () => {
+      useSyncExternalStore(answerSubscribe, () => state.answerVersion);
+      return state.answering;
+    },
     useChatSummary: (_place: unknown, sessionId: string) => {
       summaryUi.summaryCalls += 1;
       summaryUi.lastSessionId = sessionId;
@@ -224,7 +246,24 @@ vi.mock('@/lib/chat/use-chat', async () => {
   };
 });
 vi.mock('@/lib/chat/turns', () => ({
-  asMessages: () => state.messages,
+  asMessages: () => {
+    turnsWork.asMessagesCalls += 1;
+    return state.messages;
+  },
+  asTranscript: () => {
+    turnsWork.asTranscriptCalls += 1;
+    return { base: state.messages, answering: null, waiting: state.waitingMessages };
+  },
+  liveAnswerMessage: (sessionId: string, answering: { id: string; type: string }[]) => {
+    turnsWork.liveAnswerMessageCalls += 1;
+    if (!answering.some(part => part.type !== 'reasoning')) {
+      return null;
+    }
+    return {
+      info: { id: `${sessionId}:answering`, role: 'assistant' },
+      parts: answering,
+    };
+  },
   askedMessageId: (sessionId: string) => `${sessionId}:asked`,
   displacedMessageId: (sessionId: string, id: string) => `${sessionId}:displaced:${id}`,
   partialAnswerMessageId: (questionId: string) => `${questionId}:partial`,
@@ -305,9 +344,28 @@ vi.mock('@/components/agents/message-details-sheet', () => ({
 vi.mock('@/components/agents/part-detail-sheet-host', () => ({
   PartDetailSheetHost: 'PartDetailSheetHost',
 }));
-vi.mock('@/components/agents/session-message-list', () => ({
-  SessionMessageList: 'SessionMessageList',
-}));
+vi.mock('@/components/agents/session-message-list', async () => {
+  const React = await import('react');
+  return {
+    SessionMessageList: function SessionMessageList(props: {
+      items?: unknown[];
+      keyExtractor?: (item: unknown, index: number) => string;
+      renderItem?: (info: { item: unknown; index: number }) => unknown;
+    }) {
+      return React.createElement(
+        'SessionMessageList',
+        props,
+        ...(props.items ?? []).map((item, index) =>
+          React.createElement(
+            React.Fragment,
+            { key: props.keyExtractor?.(item, index) ?? String(index) },
+            (props.renderItem?.({ item, index }) ?? null) as React.ReactNode
+          )
+        )
+      );
+    },
+  };
+});
 vi.mock('@/components/empty-state', () => ({
   EmptyState: (props: { action?: ReactElement }) =>
     createElement('EmptyState', props, props.action),
@@ -429,6 +487,14 @@ beforeEach(() => {
   state.selection = null;
   state.version = 0;
   state.listeners.clear();
+  state.answering = [];
+  state.answerVersion = 0;
+  state.answerListeners.clear();
+  state.waitingMessages = [];
+  state.chatHookCalls = 0;
+  turnsWork.asMessagesCalls = 0;
+  turnsWork.asTranscriptCalls = 0;
+  turnsWork.liveAnswerMessageCalls = 0;
   state.selectTarget = selection => {
     state.selection = selection;
     state.version += 1;
@@ -1454,6 +1520,13 @@ type BubbleProps = {
 type RenderItem = (info: { item: unknown; index: number }) => { props: BubbleProps };
 
 /** The props the transcript hands the bubble of one message. */
+function bubbleForLive(node: ReactTestInstance | undefined): BubbleProps {
+  if (node === undefined) {
+    throw new TypeError('No live answer bubble');
+  }
+  return node.props as BubbleProps;
+}
+
 function bubbleFor(tree: ReactTestRenderer, id: string): BubbleProps {
   const list = tree.root.find(node => (node.type as string) === 'SessionMessageList');
   const renderItem = list.props.renderItem as RenderItem;
@@ -1513,6 +1586,50 @@ describe('message actions', () => {
       });
       expect(sheetOf(tree).visible).toBe(false);
     }
+  });
+
+  it('closes live-answer details when the answer ends and does not reopen them on the next send', async () => {
+    state.status = 'working';
+    state.messages = [{ info: { id: 's1:asked', role: 'user' } }];
+    state.answering = [{ id: 's1:answering:0', type: 'text', text: 'hi' }];
+    const tree = await mount();
+    const liveBubble = tree.root
+      .findAll(node => (node.type as string) === 'MessageBubble')
+      .find(
+        node =>
+          (node.props as { message?: { info?: { id?: string } } }).message?.info?.id ===
+          's1:answering'
+      );
+    const liveMessage = (liveBubble?.props as { message?: unknown } | undefined)?.message;
+    expect(liveMessage).toBeDefined();
+    act(() => {
+      bubbleForLive(liveBubble).onLongPressDetails?.(liveMessage);
+    });
+    expect(sheetOf(tree)).toMatchObject({
+      visible: true,
+      message: { info: { id: 's1:answering' } },
+    });
+
+    act(() => {
+      state.status = 'idle';
+      state.answering = [];
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    expect(sheetOf(tree).visible).toBe(false);
+
+    act(() => {
+      state.status = 'working';
+      state.answering = [{ id: 's1:answering:1', type: 'reasoning', text: 'thinking' }];
+      state.version += 1;
+      state.answerVersion += 1;
+      for (const listener of [...state.listeners, ...state.answerListeners]) {
+        listener();
+      }
+    });
+    expect(sheetOf(tree)).toMatchObject({ visible: false, message: null });
   });
 
   it('puts Retry, Copy to composer and the cause on the failed question, and nothing above the composer', async () => {
@@ -1796,6 +1913,63 @@ describe('message actions', () => {
     const tree = await mount();
 
     expect(bubbleFor(tree, 's1:asked').onRetryMessage).toBeUndefined();
+  });
+});
+
+describe('streaming answer isolation', () => {
+  it('renders queued questions after the live answer and keeps settled work bounded across one frame', async () => {
+    state.status = 'working';
+    state.asked = 'question';
+    state.messages = Array.from({ length: 200 }, (_, index) => ({
+      info: { id: `m-${index}`, role: index % 2 === 0 ? 'user' : 'assistant' },
+      parts: [],
+    }));
+    state.waitingMessages = [{ info: { id: 's1:waiting:0', role: 'user' }, parts: [] }];
+    const tree = await mount();
+    const list = tree.root.find(node => (node.type as string) === 'SessionMessageList');
+    const items = list.props.items as {
+      info?: { id?: string };
+      chatLiveAnswerSessionId?: string;
+    }[];
+    const liveIndex = items.findIndex(item => 'chatLiveAnswerSessionId' in item);
+    const waitingIndex = items.findIndex(item => item.info?.id === 's1:waiting:0');
+    expect(liveIndex).toBeGreaterThan(0);
+    expect(liveIndex).toBeLessThan(waitingIndex);
+
+    const chatRendersBefore = state.chatHookCalls;
+    const transcriptCallsBefore = turnsWork.asTranscriptCalls;
+    const messageCallsBefore = turnsWork.asMessagesCalls;
+    act(() => {
+      for (const text of ['a', 'ab', 'abc', 'abcd']) {
+        state.answering = [{ id: 's1:answering:0', type: 'text', text }];
+        state.answerVersion += 1;
+      }
+      for (const listener of state.answerListeners) {
+        listener();
+      }
+    });
+
+    expect(state.chatHookCalls).toBe(chatRendersBefore);
+    expect(turnsWork.asTranscriptCalls).toBe(transcriptCallsBefore);
+    expect(turnsWork.asMessagesCalls).toBe(messageCallsBefore);
+    const liveBubble = tree.root
+      .findAll(node => (node.type as string) === 'MessageBubble')
+      .find(
+        node =>
+          (node.props as { message?: { info?: { id?: string } } }).message?.info?.id ===
+          's1:answering'
+      );
+    expect(
+      (
+        liveBubble?.props as
+          | { message?: { parts?: { id: string; type: string; text: string }[] } }
+          | undefined
+      )?.message?.parts
+    ).toEqual([{ id: 's1:answering:0', type: 'text', text: 'abcd' }]);
+    const detailHost = tree.root.find(node => (node.type as string) === 'PartDetailSheetHost');
+    expect(
+      (detailHost.props as { liveMessage?: { info: { id: string } } }).liveMessage?.info.id
+    ).toBe('s1:answering');
   });
 });
 

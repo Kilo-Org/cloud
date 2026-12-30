@@ -19,7 +19,7 @@ import { type Directory } from 'expo-file-system';
 export const ARTIFACT_MIRROR_VERIFICATION_TTL_MS = 15 * 60 * 1000;
 
 /** Matches the mirror's session-page bound (`MIRROR_SESSION_LIMIT`). */
-export const MAX_CACHED_MIRROR_SESSIONS = 50;
+const MAX_CACHED_MIRROR_SESSIONS = 50;
 
 type StoredVerification = {
   /** When the directory listing that proved the files present happened. */
@@ -34,17 +34,17 @@ export type MirrorVerificationContext = {
 };
 
 /** Filesystem resolver function shape; its identity survives WeakMap keys. */
-export type MirrorResolver = (sessionId: string) => Directory | null;
+type MirrorResolver = (sessionId: string) => Directory | null;
 
 /** Observed session folder, revision, and files a verification is bound to. */
-export type MirrorVerificationObservation = {
+type MirrorVerificationObservation = {
   directoryUri: string;
   fileIds: readonly string[];
   updatedAt: string;
 };
 
 /** Input for recording one successful verification. */
-export type RememberMirrorVerificationOptions = {
+type RememberMirrorVerificationOptions = {
   generation: number;
   key: string;
   maxEntries?: number;

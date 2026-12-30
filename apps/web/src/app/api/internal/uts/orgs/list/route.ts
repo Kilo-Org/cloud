@@ -33,6 +33,7 @@ import {
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import { errorDetails } from '../../error-details';
 
 /**
  * The organizations a Web account may act in, read live for UTS: a third-party consent names one
@@ -43,48 +44,6 @@ import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_ORGS_LIST_BODY_BYTES = 16 * 1024;
-const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-function errorDetails(error: unknown): {
-  name: string;
-  status?: number;
-  code?: string;
-} {
-  const record =
-    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
-  const rawName =
-    error instanceof Error
-      ? error.name
-      : record !== undefined && typeof record.name === 'string'
-        ? record.name
-        : typeof error;
-  const details: { name: string; status?: number; code?: string } = {
-    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
-  };
-  if (
-    record !== undefined &&
-    typeof record.status === 'number' &&
-    Number.isInteger(record.status)
-  ) {
-    details.status = record.status;
-  }
-  if (
-    record !== undefined &&
-    typeof record.code === 'string' &&
-    SAFE_ERROR_CODE.test(record.code)
-  ) {
-    details.code = record.code;
-  } else {
-    const cause =
-      record !== undefined && record.cause !== null && typeof record.cause === 'object'
-        ? (record.cause as Record<string, unknown>)
-        : undefined;
-    if (typeof cause?.code === 'string' && SAFE_ERROR_CODE.test(cause.code)) {
-      details.code = cause.code;
-    }
-  }
-  return details;
-}
 
 type Membership = Omit<UtsOrgsListItem, 'ssoEnforcement'>;
 

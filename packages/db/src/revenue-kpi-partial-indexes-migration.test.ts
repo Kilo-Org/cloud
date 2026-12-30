@@ -17,15 +17,15 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0659_revenue_kpi_partial_indexes';
-const PREVIOUS_TAG = '0658_cli_sessions_v2_worktree_pr_refresh_index';
+const MIGRATION_TAG = '0660_revenue_kpi_partial_indexes';
+const PREVIOUS_TAG = '0659_shared_cli_sessions_user_created_index';
 const FREE_INDEX = 'IDX_credit_transactions_user_free_created_category';
 const SETTLED_INDEX = 'IDX_stripe_service_fee_assessments_settled_at';
 const FREE_PREDICATE = '"credit_transactions"."is_free" = true';
 const SETTLED_PREDICATE = '"stripe_service_fee_assessments"."settled_at" is not null';
 
 describe('revenue KPI partial indexes migration', () => {
-  it('appends after 0658 with a linked snapshot', () => {
+  it('appends after 0659 with a linked snapshot', () => {
     const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     const previous = journal.entries.find(candidate => candidate.tag === PREVIOUS_TAG);

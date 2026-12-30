@@ -51,7 +51,7 @@ function normalizeApiMetricsModelIndex(resolvedModel: string): string {
 
 /**
  * Bound organization presence to a two-value label so raw organization IDs are never
- * exported to Analytics Engine; the exported stream keeps the raw value.
+ * exported to Analytics Engine or the append-only stream.
  */
 function normalizeApiMetricsOrganizationScope(organizationId: string | undefined): string {
   return organizationId !== undefined && organizationId.trim().length > 0 ? 'organization' : '';
@@ -190,12 +190,12 @@ function buildApiMetricsEntry(
     is_error: isError,
     inference_provider: params.inferenceProvider,
     user_byok: params.userByok,
-    kilo_user_id: params.kiloUserId,
+    kilo_user_id: '',
     ttfb_ms: params.ttfbMs,
     complete_request_ms: params.completeRequestMs,
     status_code: params.statusCode,
     created_at: Date.now(),
-    organization_id: params.organizationId,
+    organization_id: undefined,
     requested_model: params.requestedModel,
     mode: params.mode,
     is_streaming: params.isStreaming,

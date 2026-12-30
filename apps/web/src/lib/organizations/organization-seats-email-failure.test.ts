@@ -7,6 +7,7 @@ import type * as SentryModule from '@sentry/nextjs';
 import type { SubscriptionMetadata } from './organization-seats';
 
 const mockAfterCallbacks: Array<() => unknown> = [];
+const mockPostHogCapture = jest.fn();
 
 jest.mock('next/server', () => ({
   after: (callback: () => unknown) => {
@@ -25,7 +26,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   __esModule: true,
-  default: jest.fn(() => ({ capture: jest.fn() })),
+  default: jest.fn(() => ({ capture: mockPostHogCapture })),
 }));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendOrgCancelledEmail: jest.fn(),
@@ -106,11 +107,21 @@ function capturedPayloads(): string {
   return JSON.stringify(capture.mock.calls);
 }
 
+function postHogPayloads(): string {
+  return JSON.stringify(mockPostHogCapture.mock.calls);
+}
+
 describe('organization billing email failures', () => {
   test('renewed email failure reports to Sentry without the recipient email', async () => {
     capture.mockClear();
+    mockPostHogCapture.mockClear();
     sendRenewed.mockReset();
     sendRenewed.mockRejectedValue(new Error('synthetic renewed delivery failure'));
+    findUser.mockReset();
+    findUser.mockResolvedValue({
+      id: 'user-synthetic-canary',
+      google_user_email: renewedCanary,
+    } as Awaited<ReturnType<typeof findUserById>>);
     findMembers.mockResolvedValue([
       {
         id: 'member-1',
@@ -139,12 +150,25 @@ describe('organization billing email failures', () => {
       extra: { organizationId },
     });
     expect(capturedPayloads()).not.toContain(renewedCanary);
+    expect(mockPostHogCapture).toHaveBeenCalledWith({
+      event: 'organization_subscription_renewed',
+      distinctId: meta.kiloUserId,
+      properties: { organizationId, seatCount: 3 },
+    });
+    expect(postHogPayloads()).not.toContain(renewedCanary);
+    expect(findUser).not.toHaveBeenCalled();
   });
 
   test('cancelled email failure reports to Sentry without the recipient email', async () => {
     capture.mockClear();
+    mockPostHogCapture.mockClear();
     sendCancelled.mockReset();
     sendCancelled.mockRejectedValue(new Error('synthetic cancelled delivery failure'));
+    findUser.mockReset();
+    findUser.mockResolvedValue({
+      id: 'user-synthetic-canary',
+      google_user_email: cancelledCanary,
+    } as Awaited<ReturnType<typeof findUserById>>);
     findMembers.mockResolvedValue([
       {
         id: 'member-2',
@@ -170,12 +194,21 @@ describe('organization billing email failures', () => {
       extra: { organizationId },
     });
     expect(capturedPayloads()).not.toContain(cancelledCanary);
+    expect(mockPostHogCapture).toHaveBeenCalledWith({
+      event: 'organization_subscription_cancelled',
+      distinctId: meta.kiloUserId,
+      properties: { organizationId },
+    });
+    expect(postHogPayloads()).not.toContain(cancelledCanary);
+    expect(findUser).not.toHaveBeenCalled();
   });
 
   test('created email failure reports to Sentry without the recipient email', async () => {
     capture.mockClear();
+    mockPostHogCapture.mockClear();
     sendSubscription.mockReset();
     sendSubscription.mockRejectedValue(new Error('synthetic created delivery failure'));
+    findUser.mockReset();
     findUser.mockResolvedValue({
       id: 'user-synthetic-canary',
       google_user_email: createdCanary,
@@ -194,5 +227,11 @@ describe('organization billing email failures', () => {
       extra: { organizationId },
     });
     expect(capturedPayloads()).not.toContain(createdCanary);
+    expect(mockPostHogCapture).toHaveBeenCalledWith({
+      event: 'organization_created',
+      distinctId: meta.kiloUserId,
+      properties: { organizationId, seatCount: 3 },
+    });
+    expect(postHogPayloads()).not.toContain(createdCanary);
   });
 });

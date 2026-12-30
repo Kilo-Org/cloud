@@ -228,12 +228,12 @@ describe('o11y worker', () => {
         is_error: false,
         inference_provider: 'openai',
         user_byok: false,
-        kilo_user_id: 'user_123',
+        kilo_user_id: '',
         ttfb_ms: 45,
         complete_request_ms: 123,
         status_code: 200,
         created_at: expect.any(Number) as number,
-        organization_id: 'org_456',
+        organization_id: undefined,
         requested_model: 'kilo-auto/frontier',
         mode: 'build',
         is_streaming: true,
@@ -296,11 +296,12 @@ describe('o11y worker', () => {
     expect(pipelineSpy.send).toHaveBeenCalledOnce();
     const records = pipelineSpy.send.mock.calls[0][0];
     expect(records).toHaveLength(3);
-    expect(records.map(record => record.kilo_user_id)).toEqual([
-      'batch-user-1',
-      'batch-user-2',
-      'batch-user-3',
-    ]);
+    expect(records.map(record => record.kilo_user_id)).toEqual(['', '', '']);
+    const serializedBatch = JSON.stringify(records);
+    expect(serializedBatch).not.toContain('batch-user-1');
+    expect(serializedBatch).not.toContain('batch-user-2');
+    expect(serializedBatch).not.toContain('batch-user-3');
+    expect(serializedBatch).not.toContain('org_456');
     expect(records.map(record => record.status_code)).toEqual([200, 404, 502]);
     expect(records.map(record => record.is_error)).toEqual([false, true, true]);
     expect(aeSpy.writeDataPoint.mock.calls.map(([point]) => point.blobs?.[13])).toEqual(
@@ -501,6 +502,7 @@ describe('o11y worker', () => {
     expect(record.organization_id).toBeUndefined();
     expect(record.mode).toBeUndefined();
     expect(record.stream_outcome).toBeUndefined();
+    expect(record.kilo_user_id).toBe('');
     expect(record.input_tokens).toBeUndefined();
     expect(record.output_tokens).toBeUndefined();
     expect(record.cache_write_tokens).toBeUndefined();
@@ -537,6 +539,39 @@ describe('o11y worker', () => {
       durationMs: expect.any(Number) as number,
       errorClass: 'Error',
     });
+  });
+
+  it('redacts synthetic canary user and organization markers from the API metrics stream', async () => {
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(
+        makeValidApiMetricsBody({
+          kiloUserId: 'canary-user-marker',
+          organizationId: 'canary-org-marker',
+        })
+      ),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(204);
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    const exported = pipelineSpy.send.mock.calls[0][0][0];
+    expect(exported.kilo_user_id).toBe('');
+    expect(exported.organization_id).toBeUndefined();
+    const serialized = JSON.stringify(exported);
+    expect(serialized).not.toContain('canary-user-marker');
+    expect(serialized).not.toContain('canary-org-marker');
   });
 
   it('defaults inferenceProvider to empty string', async () => {

@@ -4618,8 +4618,15 @@
     {
       "idx": 659,
       "version": "7",
+      "when": 1798690001000,
+      "tag": "0659_shared_cli_sessions_user_created_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 660,
+      "version": "7",
       "when": 1798691000000,
-      "tag": "0659_revenue_kpi_partial_indexes",
+      "tag": "0660_revenue_kpi_partial_indexes",
       "breakpoints": true
     }
   ]

@@ -43,22 +43,33 @@ type InitiateOperation =
 
 function sanitizedErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'NonError';
+  if (normalizeConnectionId(error.name) !== null) return 'Error';
   return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
 }
 
 /** One structured line per unexpected initiate exception: bounded operation and error metadata only. */
 function reportInitiateError(operation: InitiateOperation, error: unknown): void {
   const errorCode = getPostgresErrorCode(error);
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'uts.sso_initiate.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
       ...(errorCode === null ? {} : { errorCode }),
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  const reported = new Error(`UTS SSO initiate failed: ${operation}`);
+  reported.name = errorName;
+  captureException(reported, {
+    tags: {
+      route: ROUTE,
+      operation,
+      errorName,
+      ...(errorCode === null ? {} : { errorCode }),
+    },
+  });
 }
 
 /**

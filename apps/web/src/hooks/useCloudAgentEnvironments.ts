@@ -9,7 +9,8 @@ import type {
   EnvironmentSecretChange,
   EnvironmentSummary,
 } from '@kilocode/cloud-agent-profile';
-import { useTRPC } from '@/lib/trpc/utils';
+import type { EnvironmentBuildLogs } from '@cloud-agent-shared/environment-build-status';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 export type { EnvironmentResponse, EnvironmentSecretChange, EnvironmentSummary };
 
@@ -179,6 +180,20 @@ export function useCloudAgentEnvironmentMutations() {
 }
 
 const BUILD_POLL_MS = 3_000;
+const BUILD_LOG_WINDOW = 500;
+
+function mergeBuildLogs(
+  cached: EnvironmentBuildLogs,
+  latest: EnvironmentBuildLogs
+): EnvironmentBuildLogs {
+  const linesBySeq = new Map<number, EnvironmentBuildLogs['lines'][number]>();
+  for (const line of cached.lines) linesBySeq.set(line.seq, line);
+  for (const line of latest.lines) linesBySeq.set(line.seq, line);
+  return {
+    ...latest,
+    lines: [...linesBySeq.values()].sort((a, b) => a.seq - b.seq).slice(-BUILD_LOG_WINDOW),
+  };
+}
 
 /**
  * Snapshot build status for one environment. It polls only while `poll` is set
@@ -211,15 +226,28 @@ export function useEnvironmentBuildLogs(
 ) {
   const { organizationId, enabled = true, live = false } = options;
   const trpc = useTRPC();
-  return useQuery(
-    trpc.cloudEnvironments.buildLogs.queryOptions(
-      { organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' },
-      {
-        enabled: enabled && !!environmentId && !!buildId,
-        refetchInterval: live ? BUILD_POLL_MS : false,
+  const trpcClient = useRawTRPCClient();
+  const queryClient = useQueryClient();
+  const input = { organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' };
+  const queryOptions = trpc.cloudEnvironments.buildLogs.queryOptions(input, {
+    enabled: enabled && !!environmentId && !!buildId,
+    refetchInterval: query => (live && query.state.data?.complete !== true ? BUILD_POLL_MS : false),
+  });
+
+  return useQuery({
+    ...queryOptions,
+    queryFn: async ({ signal }) => {
+      const cached = queryClient.getQueryData<EnvironmentBuildLogs>(queryOptions.queryKey);
+      if (!cached || cached.buildId !== input.buildId) {
+        return trpcClient.cloudEnvironments.buildLogs.query(input, { signal });
       }
-    )
-  );
+      const latest = await trpcClient.cloudEnvironments.buildLogs.query(
+        { ...input, cursor: cached.nextCursor },
+        { signal }
+      );
+      return mergeBuildLogs(cached, latest);
+    },
+  });
 }
 
 /**

@@ -10,7 +10,12 @@ import {
 import { getSessionLiveActivity } from '@/glanceable-ios/session-live-activity';
 import { trpcClient } from '@/lib/trpc';
 
-import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
+import {
+  type ActivityTokenCleanupInput,
+  getGlanceableDelivery,
+  type GlanceableActivity,
+  isActivityTokenBatch,
+} from './sink-registry';
 import { enqueueTokenMutation } from './token-mutation-queue';
 import {
   deleteActivityTokens,
@@ -268,24 +273,38 @@ export async function collectSessionScopeTokens(): Promise<void> {
  * unauthorized delete keeps the token for a tombstoned retry.
  */
 export async function unregisterSessionActivityToken(
-  activityToken?: Promise<string | null>
+  activityToken?: ActivityTokenCleanupInput
 ): Promise<{ ok: boolean; tokens: string[] }> {
   const result = await enqueueTokenMutation(async () => {
-    let token: string | null = null;
-    try {
-      token = (await activityToken) ?? null;
-    } catch {
-      // No token to delete.
+    let reads: readonly Promise<string | null>[] = [];
+    if (isActivityTokenBatch(activityToken)) {
+      reads = activityToken;
+    } else if (activityToken !== undefined) {
+      reads = [activityToken];
     }
-    if (token === null) {
+    const settled = await Promise.allSettled(reads);
+    const tokens: string[] = [];
+    const seen = new Set<string>();
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        const token = outcome.value ?? null;
+        if (token !== null && token.length > 0 && !seen.has(token)) {
+          seen.add(token);
+          tokens.push(token);
+        }
+      }
+    }
+    if (tokens.length === 0) {
       return { ok: true, tokens: [] };
     }
-    sessionActivityTokens.add(token);
+    for (const token of tokens) {
+      sessionActivityTokens.add(token);
+    }
     const authToken = await readUnregisterAuthToken();
     if (authToken === null) {
-      return { ok: false, tokens: [token] };
+      return { ok: false, tokens };
     }
-    const failed = await deleteActivityTokens([token], authToken, [sessionActivityTokens]);
+    const failed = await deleteActivityTokens(tokens, authToken, [sessionActivityTokens]);
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

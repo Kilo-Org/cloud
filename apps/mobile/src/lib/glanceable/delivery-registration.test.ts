@@ -44,6 +44,7 @@ const sessionCardsMock = vi.hoisted(() => ({
 
 const authToken = vi.hoisted(() => ({
   current: null as { value: string; epoch: number } | null,
+  reads: 0,
 }));
 
 /* eslint-disable import/first */
@@ -98,6 +99,7 @@ vi.mock('@/lib/auth/uts-api', async () => {
   const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
   return {
     kiloApiAccessToken: () => {
+      authToken.reads += 1;
       const held = authToken.current;
       return held === null || held.epoch !== currentAuthEpoch()
         ? Promise.reject(new Error('not authenticated'))
@@ -1865,6 +1867,7 @@ describe('delivery session card tokens', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    authToken.reads = 0;
     platformMock.OS = 'ios';
     _resetDeliveryRegistrationForTests();
     sessionCardsMock.instances = [];
@@ -2086,6 +2089,23 @@ describe('delivery session card tokens', () => {
     expect(isAndroidSessionTokenPending('session-1')).toBe(false);
   });
 
+  it('retires a batch of non-session activity tokens without falling back to a live activity', async () => {
+    activityMock.getPushToken.mockResolvedValue('live-activity-token');
+
+    const result = await getGlanceableDelivery().unregisterTokens('activity', [
+      Promise.resolve('batch-token-a'),
+      Promise.resolve(undefined as unknown as string | null),
+      Promise.resolve('batch-token-b'),
+    ]);
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(
+      trpcMock.unregisterActivityToken.mutate.mock.calls.flatMap(([input]) =>
+        unregisteredTokens(input as { registrations?: { id: string }[] })
+      )
+    ).toEqual(['batch-token-a', 'batch-token-b']);
+  });
+
   it('a session cleanup deletes only its own token', async () => {
     sessionCardsMock.instances = [
       { getPushToken: vi.fn().mockResolvedValue('session-token-other') },
@@ -2098,5 +2118,73 @@ describe('delivery session card tokens', () => {
         unregisteredTokens(input as { registrations?: { id: string }[] })
       )
     ).toEqual(['session-token-own']);
+  });
+
+  it('batches session card token cleanup into one auth read and one delete pass', async () => {
+    const result = await unregisterSessionActivityToken([
+      Promise.resolve('session-token-a'),
+      Promise.reject(new Error('read failed')),
+      Promise.resolve(null),
+      Promise.resolve(''),
+      Promise.resolve(undefined as unknown as string | null),
+      Promise.resolve('session-token-b'),
+      Promise.resolve('session-token-a'),
+    ]);
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(authToken.reads).toBe(1);
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledTimes(1);
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith({
+      activityTokens: ['session-token-a', 'session-token-b'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(
+      trpcMock.unregisterActivityToken.mutate.mock.calls.flatMap(([input]) =>
+        unregisteredTokens(input as { registrations?: { id: string }[] })
+      )
+    ).toEqual(['session-token-a', 'session-token-b']);
+  });
+
+  it('skips auth and remote traffic when a batch yields no tokens', async () => {
+    const result = await unregisterSessionActivityToken([
+      Promise.reject(new Error('read failed')),
+      Promise.resolve(null),
+      Promise.resolve(''),
+    ]);
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(authToken.reads).toBe(0);
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+  });
+
+  it('returns every unique failed batch token once when auth is unavailable', async () => {
+    authToken.current = null;
+
+    const result = await unregisterSessionActivityToken([
+      Promise.resolve('session-token-a'),
+      Promise.resolve('session-token-b'),
+      Promise.resolve('session-token-a'),
+      Promise.resolve(''),
+    ]);
+
+    expect(result).toEqual({ ok: false, tokens: ['session-token-a', 'session-token-b'] });
+    expect(authToken.reads).toBe(1);
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+  });
+
+  it('returns every unique failed batch token once when the delete fails', async () => {
+    trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('offline'));
+
+    const result = await unregisterSessionActivityToken([
+      Promise.resolve('session-token-a'),
+      Promise.resolve('session-token-b'),
+      Promise.resolve('session-token-a'),
+    ]);
+
+    expect(result).toEqual({ ok: false, tokens: ['session-token-a', 'session-token-b'] });
+    expect(authToken.reads).toBe(1);
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledTimes(1);
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
   });
 });

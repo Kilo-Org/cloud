@@ -8,10 +8,11 @@ import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 
 import * as cardScopes from './session-card-scope';
 import {
+  cleanupSessionTokens,
   discoverSessionCards,
   dropFollowedSessions,
   endAllSessionCards,
-  endCard,
+  endCardForCleanupCollectingErrors,
   isSessionCardDiscoveryReadable,
 } from './session-follow';
 
@@ -96,26 +97,38 @@ export async function restoreFollowedSessionCards(
   }
   const kept: string[] = [];
   const dropped: string[] = [];
-  for (const activity of live) {
-    const sessionId = activity.getProps()?.sessionId;
-    const scope = sessionId === undefined ? undefined : records.get(sessionId);
-    if (sessionId === undefined) {
-      endCard(activity, 'immediate');
-    } else if (scope !== undefined && cardScopes.isSessionCardScopeCurrent(scope, ctx)) {
-      kept.push(sessionId);
-      registerSessionActivityToken(activity.getId(), activity, {
-        sessionId,
-        userId: scope.userId,
-        organizationId: scope.organizationId,
-      });
-    } else {
-      // A card no record names (an earlier build kept none), or one followed
-      // under another account or organization: it is out of scope.
-      dropped.push(sessionId);
-      endCard(activity, 'immediate');
+  const tokens: Promise<string | null>[] = [];
+  const endErrors: unknown[] = [];
+  try {
+    for (const activity of live) {
+      const sessionId = activity.getProps()?.sessionId;
+      const scope = sessionId === undefined ? undefined : records.get(sessionId);
+      if (sessionId === undefined) {
+        endCardForCleanupCollectingErrors(activity, 'immediate', { tokens, errors: endErrors });
+      } else if (scope !== undefined && cardScopes.isSessionCardScopeCurrent(scope, ctx)) {
+        kept.push(sessionId);
+        registerSessionActivityToken(activity.getId(), activity, {
+          sessionId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+        });
+      } else {
+        // A card no record names (an earlier build kept none), or one followed
+        // under another account or organization: it is out of scope.
+        dropped.push(sessionId);
+        endCardForCleanupCollectingErrors(activity, 'immediate', { tokens, errors: endErrors });
+      }
+    }
+  } finally {
+    try {
+      cleanupSessionTokens(tokens);
+    } finally {
+      dropFollowedSessions(dropped);
     }
   }
-  dropFollowedSessions(dropped);
+  if (endErrors.length > 0) {
+    throw endErrors[0];
+  }
   // An unreadable ActivityKit read proves nothing about which cards are live, so
   // its empty result must not prune the records the cards still rely on.
   if (discoveryRead) {

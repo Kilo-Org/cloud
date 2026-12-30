@@ -7,7 +7,11 @@ import {
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 
-import { type ActivityTokenLifetime, getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
+import {
+  type ActivityTokenCleanupInput,
+  type ActivityTokenLifetime,
+  getGlanceableDelivery,
+} from '@/lib/glanceable/sink-registry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
   type ObservedRegistrationVersion,
@@ -346,7 +350,7 @@ export async function awaitActivityCleanupSettled(): Promise<void> {
  */
 export async function unregisterActivityTokensAndTombstone(
   lifetime: ActivityTokenLifetime = 'scope',
-  activityToken?: Promise<string | null>
+  activityToken?: ActivityTokenCleanupInput
 ): Promise<void> {
   const previous = activityCleanupInFlight;
   const cleanup = (async () => {
@@ -365,7 +369,7 @@ export async function unregisterActivityTokensAndTombstone(
 async function runActivityCleanup(
   previous: Promise<void> | null,
   lifetime: ActivityTokenLifetime,
-  activityToken?: Promise<string | null>
+  activityToken?: ActivityTokenCleanupInput
 ): Promise<void> {
   try {
     const userId = readCachedUserId(queryClient);

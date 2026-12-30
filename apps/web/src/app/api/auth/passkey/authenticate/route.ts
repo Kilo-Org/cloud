@@ -31,6 +31,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
+  PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN,
   PASSKEY_BROWSER_SESSION_STATUS,
   PASSKEY_WEB_SIGN_IN_HEADER,
   type PasskeyBrowserSessionError,
@@ -61,7 +62,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('options') }),
   z.object({
     action: z.literal('continue'),
-    receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    receipt: z.string().regex(PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN),
     callbackUrl: z.string().optional(),
   }),
   z.object({

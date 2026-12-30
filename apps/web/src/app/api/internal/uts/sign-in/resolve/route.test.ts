@@ -646,12 +646,14 @@ it('names the colliding account providers only to a step-up caller', async () =>
   const fixture = await seed('linkedin');
   const collision = { provider: 'google', subject: randomUUID(), emailHint: fixture.email };
   expect(await (await call(collision)).json()).toEqual({ outcome: 'email_in_use' });
+  mockSsoAuthority.mockClear();
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     expect(await (await call(collision, stepUpHeaders())).json()).toEqual({
       outcome: 'email_in_use',
       providers: ['linkedin'],
     });
+    expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls).toEqual([
       [
         JSON.stringify({

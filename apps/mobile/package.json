@@ -16,7 +16,7 @@
     "assert:names": "node scripts/assert-language-search-names.mjs",
     "assert:resolution": "node scripts/assert-react-native-resolution.mjs",
     "assert:config": "node scripts/assert-expo-config.mjs",
-    "assert:all": "node scripts/assert-theme-colors.mjs & colors_pid=$!; node scripts/assert-language-search-names.mjs & names_pid=$!; node scripts/assert-react-native-resolution.mjs & resolution_pid=$!; node scripts/assert-expo-config.mjs & config_pid=$!; wait $colors_pid; colors_ec=$?; wait $names_pid; names_ec=$?; wait $resolution_pid; resolution_ec=$?; wait $config_pid; config_ec=$?; test $colors_ec -eq 0 -a $names_ec -eq 0 -a $resolution_ec -eq 0 -a $config_ec -eq 0",
+    "assert:all": "node scripts/assert-theme-colors.mjs & colors_pid=$!; node scripts/assert-language-search-names.mjs & names_pid=$!; node scripts/assert-react-native-resolution.mjs & resolution_pid=$!; node scripts/assert-expo-config.mjs & config_pid=$!; ec=0; for item in \"colors:$colors_pid\" \"names:$names_pid\" \"resolution:$resolution_pid\" \"config:$config_pid\"; do name=${item%%:*}; pid=${item#*:}; if ! wait \"$pid\"; then echo \"assert:$name failed\" >&2; ec=1; fi; done; exit $ec",
     "eas-build-pre-install": "bash modules/kilo-ssh/scripts/ensure-rust.sh && bash modules/kilo-ssh/scripts/build-native.sh",
     "eas-build-post-install": "pnpm --filter @kilocode/harness-sdk run build",
     "typecheck": "tsrs --noEmit",

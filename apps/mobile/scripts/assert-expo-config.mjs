@@ -219,7 +219,9 @@ if (args.config !== undefined) {
     const cliBin =
       typeof cliPackage.bin === 'string'
         ? cliPackage.bin
-        : Object.values(cliPackage.bin ?? {}).find(entry => typeof entry === 'string');
+        : typeof cliPackage.bin?.expo === 'string'
+          ? cliPackage.bin.expo
+          : Object.values(cliPackage.bin ?? {}).find(entry => typeof entry === 'string');
     if (typeof cliBin !== 'string') {
       throw new Error('@expo/cli exposes no CLI entry point');
     }

@@ -84,6 +84,7 @@ beforeAll(async () => {
 });
 
 let admin: User;
+let creditManager: User;
 let nonAdmin: User;
 let personalOwner: User;
 
@@ -104,6 +105,11 @@ beforeEach(async () => {
     google_user_email: `admin-disputes-${Math.random()}@admin.example.com`,
     is_admin: true,
   });
+  creditManager = await insertTestUser({
+    google_user_email: `credit-manager-disputes-${Math.random()}@admin.example.com`,
+    is_admin: true,
+    can_manage_credits: true,
+  });
   nonAdmin = await insertTestUser({
     google_user_email: `non-admin-disputes-${Math.random()}@example.com`,
   });
@@ -119,6 +125,24 @@ describe('admin disputes router', () => {
     await expect(caller.admin.disputes.list({ page: 1, limit: 25 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+  });
+
+  it('rejects an admin without credit management permission when accepting a dispute', async () => {
+    const caseId = crypto.randomUUID();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(caller.admin.disputes.accept({ caseId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(await adminAuditRows(admin.id)).toEqual([
+      {
+        action: 'stripe_dispute.accept',
+        outcome: 'failure',
+        target_type: null,
+        target_id: null,
+        metadata: { errorCode: 'FORBIDDEN' },
+      },
+    ]);
   });
 
   it('maps admin-actionable accept errors to bad request', () => {
@@ -460,14 +484,14 @@ describe('admin disputes router', () => {
       client: { disputes: { close: jest.Mock<() => Promise<unknown>> } };
     };
     client.disputes.close.mockResolvedValue({ id: 'dp_accept_audit', status: 'lost' });
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(creditManager.id);
 
     await expect(caller.admin.disputes.accept({ caseId: caseRow.id })).resolves.toEqual({
       status: 'accepted',
       failures: [],
     });
 
-    expect(await adminAuditRows(admin.id)).toEqual([
+    expect(await adminAuditRows(creditManager.id)).toEqual([
       {
         action: 'stripe_dispute.accept',
         outcome: 'success',
@@ -480,13 +504,13 @@ describe('admin disputes router', () => {
 
   it('records a failure row when the dispute case cannot be accepted', async () => {
     const caseId = crypto.randomUUID();
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(creditManager.id);
 
     await expect(caller.admin.disputes.accept({ caseId })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
 
-    expect(await adminAuditRows(admin.id)).toEqual([
+    expect(await adminAuditRows(creditManager.id)).toEqual([
       {
         action: 'stripe_dispute.accept',
         outcome: 'failure',

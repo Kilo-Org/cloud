@@ -12,6 +12,10 @@ import {
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
 } from '@kilocode/uts-contracts';
+import {
+  credentialSignInPath,
+  readCredentialRefusal,
+} from '@/components/auth/AccountCredentialsCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -193,9 +197,16 @@ export function ServiceAccountCredentialsPanel({
   const reauthHref =
     reauthMode === 'none'
       ? null
-      : `/api/auth/uts/start?callbackPath=${encodeURIComponent(callbackPath)}${
-          sessionRef ? `&reauth=${encodeURIComponent(sessionRef)}` : ''
-        }${reauthMode === 'sso' ? '&sso=true' : ''}`;
+      : credentialSignInPath(true, sessionRef, callbackPath, reauthMode === 'sso');
+  async function readFailure(res: Response): Promise<{ code?: string; stepUp: boolean }> {
+    if (res.status === 401 || res.status === 403) {
+      const code = await readCredentialRefusal(res);
+      applyReauthFromError(code);
+      return { code, stepUp: code === 'insufficient_user_authentication' };
+    }
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    return { code: err.error, stepUp: false };
+  }
   const [openTab, setOpenTab] = useState<'closed' | 'keys' | 'oidc'>('closed');
 
   const [keys, setKeys] = useState<BotKeyRow[]>([]);
@@ -250,16 +261,8 @@ export function ServiceAccountCredentialsPanel({
         }
       );
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        if (err.error === 'org_sso_required') {
-          setReauthMode('sso');
-        } else if (
-          err.error === 'uts_session_stale' ||
-          err.error === 'insufficient_user_authentication'
-        ) {
-          setReauthMode('reauth');
-        }
-        setKeysError(`Failed to load API keys (${err.error ?? res.status}).`);
+        const { code } = await readFailure(res);
+        setKeysError(`Failed to load API keys (${code ?? res.status}).`);
         return;
       }
       const data = (await res.json()) as { keys?: BotKeyRow[] };
@@ -289,16 +292,8 @@ export function ServiceAccountCredentialsPanel({
         }
       );
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        if (err.error === 'org_sso_required') {
-          setReauthMode('sso');
-        } else if (
-          err.error === 'uts_session_stale' ||
-          err.error === 'insufficient_user_authentication'
-        ) {
-          setReauthMode('reauth');
-        }
-        setPoliciesError(`Failed to load OIDC trust policies (${err.error ?? res.status}).`);
+        const { code } = await readFailure(res);
+        setPoliciesError(`Failed to load OIDC trust policies (${code ?? res.status}).`);
         return;
       }
       const data = (await res.json()) as { policies?: OidcPolicyRow[] };
@@ -346,12 +341,11 @@ export function ServiceAccountCredentialsPanel({
         }),
       });
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        applyReauthFromError(err.error);
+        const { code, stepUp } = await readFailure(res);
         setKeysError(
-          err.error === 'insufficient_user_authentication'
+          stepUp
             ? 'Fresh sign-in or passkey step-up required to mint a bot key.'
-            : `Failed to mint key (${err.error ?? res.status}).`
+            : `Failed to mint key (${code ?? res.status}).`
         );
         return;
       }
@@ -376,9 +370,8 @@ export function ServiceAccountCredentialsPanel({
         headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        applyReauthFromError(err.error);
-        setKeysError(`Failed to revoke key (${err.error ?? res.status}).`);
+        const { code } = await readFailure(res);
+        setKeysError(`Failed to revoke key (${code ?? res.status}).`);
         return;
       }
       await loadKeys();
@@ -428,11 +421,10 @@ export function ServiceAccountCredentialsPanel({
         }),
       });
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        applyReauthFromError(err.error);
+        const { code } = await readFailure(res);
         setPoliciesError(
-          err.error
-            ? `Failed to create OIDC policy (${err.error}).`
+          code
+            ? `Failed to create OIDC policy (${code}).`
             : `Failed to create OIDC policy (${res.status}).`
         );
         return;
@@ -457,9 +449,8 @@ export function ServiceAccountCredentialsPanel({
         headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        applyReauthFromError(err.error);
-        setPoliciesError(`Failed to revoke OIDC policy (${err.error ?? res.status}).`);
+        const { code } = await readFailure(res);
+        setPoliciesError(`Failed to revoke OIDC policy (${code ?? res.status}).`);
         return;
       }
       await loadPolicies();

@@ -16,6 +16,8 @@ import {
   type ChunkMetadata,
 } from '@/lib/managed-index-chunking';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
+import { BoundedBatchPipeline } from '@/lib/code-indexing/batch-pipeline';
+import type { PreparedMilvusBatch } from '@/lib/code-indexing/milvus-storage';
 import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
@@ -157,6 +159,7 @@ export async function PUT(
     );
 
     const storage = getIndexStorage();
+    const upload = storage.createUploadSession();
 
     setTags({
       projectId,
@@ -167,7 +170,7 @@ export async function PUT(
     let chunksProcessed = 0;
 
     try {
-      await storage.deleteByFilePath({
+      await upload.deleteByFilePath({
         organizationId,
         projectId,
         gitBranch,
@@ -197,9 +200,10 @@ export async function PUT(
 
       const userId = validationResult.data.organizationId ? null : ctx.user.id;
 
-      const processBatch = async (batchToProcess: ChunkWithMetadata[]): Promise<number> => {
-        return await storage.processBatch(batchToProcess);
-      };
+      const pipeline = new BoundedBatchPipeline<ChunkWithMetadata[], PreparedMilvusBatch>({
+        prepare: batchToProcess => upload.prepareBatch(batchToProcess),
+        upsert: prepared => upload.upsertPrepared(prepared),
+      });
 
       try {
         for await (const { chunk, text } of streamIndexedChunks(file.stream(), metadata)) {
@@ -221,18 +225,21 @@ export async function PUT(
 
           if (batch.length >= BATCH_SIZE) {
             chunksProcessed += batch.length;
-            await processBatch(batch);
+            const batchToProcess = batch;
             batch = [];
+            await pipeline.submit(batchToProcess);
           }
         }
 
         if (batch.length > 0) {
           chunksProcessed += batch.length;
-          await processBatch(batch);
+          await pipeline.submit(batch);
         }
-      } finally {
-        // The stream should be automatically closed when the async generator completes
-        // No explicit cleanup needed as the generator's finally block handles reader.releaseLock()
+
+        await pipeline.drain();
+      } catch (error) {
+        await pipeline.settle();
+        throw error;
       }
 
       const { totalLines, totalAiLines } = await aiAttributionTracker.getStats();

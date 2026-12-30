@@ -1117,6 +1117,37 @@
       "toast_zero": "Revisor de código ativado; {{count}} repositórios foram desativados. Confira os detalhes abaixo.",
       "title_zero": "{{count}} repositórios foram desativados ao ativar o Code Reviewer",
       "description_zero": "O Code Reviewer está ativado para seus outros repositórios selecionados. Os repositórios abaixo não puderam ser configurados e foram removidos da sua seleção:"
+    },
+    "compute": {
+      "description": "Escolha a máquina em que cada revisão de código será executada. O padrão do Kilo usa a computação dedicada para revisões.",
+      "kiloDefaultDescription": "Computação dedicada para revisões",
+      "rowTitle": "Alocação",
+      "rowLabel": "Computação: {{value}}",
+      "savedUnavailable": "A alocação de computação salva está indisponível. Escolha o padrão do Kilo ou outra opção.",
+      "loadFailed": "Não foi possível carregar as opções de computação.",
+      "reason": {
+        "kiloHosted": "Os tamanhos de contêiner hospedados pelo Kilo não estão disponíveis para revisões de código. Escolha o padrão do Kilo ou uma alocação BYOC.",
+        "unsupportedProvider": "Este provedor de computação não está disponível para revisões de código. Escolha o padrão do Kilo ou uma alocação BYOC compatível.",
+        "disabled": "A seleção de computação não está ativada para esta organização.",
+        "notOffered": "Esta alocação de computação não é mais oferecida."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A computação selecionada está indisponível",
+      "fallbackDefaultReason": "A alocação de computação selecionada está indisponível.",
+      "fallbackRunsOnDefault": "As revisões de código são executadas na computação padrão do Kilo.",
+      "byocTitle": "As revisões de código usam sua computação na nuvem",
+      "byocDescription": "Cada revisão de código é executada em {{compute}}. Seu provedor de nuvem cobra essa computação na sua conta; os créditos do Kilo cobrem apenas o uso de modelos.",
+      "errorTitle": "O preço do Cloud Agent está indisponível",
+      "errorDescription": "As revisões de código usam Cloud Agents. Não foi possível verificar o faturamento da computação para esta conta.",
+      "policyTitle": "Computação para revisão de código",
+      "policyIncluded": "Incluído",
+      "policyRollout": "Sem cobrança (implantação)",
+      "policyUnavailable": "Indisponível para revisões de código",
+      "paidTitle": "As revisões de código usam Cloud Agents pagos",
+      "paidDescription": "Cada revisão de código usa a computação do Cloud Agent, um recurso pago.",
+      "paidUsage": "Uso de computação: {{rate}}. Os custos de computação são cobrados dos seus créditos do Kilo, separadamente do uso de modelos.",
+      "priceUnavailable": "Preço indisponível"
     }
   },
   "securityAgent": {
@@ -5287,7 +5318,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "Última execução interrompida",
-    "metadataFailureOther": "erro não especificado"
+    "metadataFailureOther": "erro não especificado",
+    "capped": "Mostrando os relatórios mais recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Não foi possível abrir este resultado da pesquisa"
@@ -5455,6 +5487,7 @@
     "triggers": {
       "title": "Gatilhos e webhooks",
       "subtitle": "Automatize execuções do Cloud Agent a partir de uma chamada de webhook ou de um agendamento.",
+      "capped": "Mostrando os gatilhos mais recentes.",
       "new": "Novo gatilho",
       "create": "Criar gatilho",
       "emptyTitle": "Ainda não há gatilhos",
@@ -5676,7 +5709,24 @@
     "enableNewModels": "Ativar novos modelos por padrão",
     "enableNewModelsNote": "Os membros podem usar novos modelos assim que um provedor ativado os oferecer.",
     "disableNewModelsNote": "Novos modelos permanecem desativados até que um administrador os ative na aba Modelos. Cada novo modelo é listado no log de auditoria.",
-    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto usado como rota ou fallback antes de desativar novos modelos por padrão."
+    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto usado como rota ou fallback antes de desativar novos modelos por padrão.",
+    "providersFilteredEmpty": "Nenhum provedor corresponde a estes filtros.",
+    "providerFiltersTitle": "Filtros de provedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sem treinamento",
+    "providerFilterZdr": "Retenção zero de dados (ZDR)",
+    "providerFilterReported": "Reportado",
+    "providerFilterNotGuaranteed": "Não garantido",
+    "providerFilterLocation": "Sede",
+    "providerFilterLocationEmpty": "Nenhuma informação de sede disponível.",
+    "providerFilterChipNoTraining": "Sem treinamento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Localização: {{value}}",
+    "providerFilterRemove": "Remover {{filter}}",
+    "providerMetadataError": "Não foi possível carregar os detalhes do provedor.",
+    "providerMetadataErrorDescription": "Tente novamente para ver os selos de política e os filtros de sede.",
+    "providerBadgeSafetyOnly": "Somente segurança",
+    "providerBadgeByokRequired": "BYOK obrigatório"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",
@@ -5709,7 +5759,14 @@
     "billingDateRenewsAt": "Renova em",
     "attentionPastDue": "É necessário regularizar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acesso permanece ativo até {{date}}.",
-    "staleRefresh": "Não foi possível atualizar seus Planos de Programação."
+    "staleRefresh": "Não foi possível atualizar seus Planos de Programação.",
+    "cancelDialogTitle": "Cancelar {{plan}}?",
+    "cancelDialogMessage": "Sua assinatura {{plan}} permanece ativa até {{date}}. Nesse momento, a cobrança é interrompida, a Kilo exclui a chave {{provider}} instalada se você não a tiver substituído e revoga a credencial emitida para esta assinatura.",
+    "cancelAtPeriodEnd": "Cancelar no fim do período",
+    "keepSubscription": "Manter assinatura",
+    "cancelled": "A assinatura do Plano de Programação será cancelada no fim do período",
+    "detailEmptyTitle": "Assinatura não encontrada",
+    "detailEmptyDescription": "Esta assinatura de Plano de Programação não está mais disponível."
   },
   "ssh": {
     "title": "SSH",

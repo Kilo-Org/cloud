@@ -71,13 +71,23 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
   } = useReviewList(scope);
   const refreshFirstPage = useReviewListFirstPageRefresh(scope);
   useRouteForegroundRefresh([[['codeReviews']]], { onRefresh: refreshFirstPage });
-  const githubStatus = useGitHubStatus(scope);
-  const gitlabStatus = useGitLabStatus(scope);
+  const pages = data?.pages;
+  const firstPage = pages?.[0];
+  const reviews = useMemo(
+    () => dedupeById(pages?.flatMap(page => (page.success ? page.reviews : [])) ?? []),
+    [pages]
+  );
+  // Provider answers only shape the empty state, so the three authenticated
+  // status reads stay idle until a successful first page confirms there are no
+  // rows. On populated, loading, or errored lists they cannot change the body.
+  const confirmedEmpty = !isLoading && firstPage?.success === true && reviews.length === 0;
+  const githubStatus = useGitHubStatus(scope, { enabled: confirmedEmpty });
+  const gitlabStatus = useGitLabStatus(scope, { enabled: confirmedEmpty });
   // The manual-review action exists only for the platforms whose review it can
   // start, so the connected check behind that action stays GitHub and GitLab.
   const hasConnectedProvider =
     githubStatus.data?.connected === true || gitlabStatus.data?.connected === true;
-  const bitbucketReadiness = useBitbucketReadiness(scope);
+  const bitbucketReadiness = useBitbucketReadiness(scope, confirmedEmpty);
   // Any connected reviewer platform changes what the empty list says: Bitbucket
   // runs automatic reviews without offering a manual one, so a scope connected
   // only to Bitbucket is still a configured scope and must not read as though
@@ -114,13 +124,6 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
   // cached answer still says what the connection is.
   const providerReadFailed = (status: { data?: unknown; isError?: boolean }) =>
     status.isError === true && status.data === undefined;
-
-  const pages = data?.pages;
-  const firstPage = pages?.[0];
-  const reviews = useMemo(
-    () => dedupeById(pages?.flatMap(page => (page.success ? page.reviews : [])) ?? []),
-    [pages]
-  );
 
   // A terminal tRPC error can't be fixed by retrying — mirror the review-detail
   // screen and show a permanent state with no retry. The domain classifier
@@ -184,7 +187,7 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
       <RowSkeleton lines={3} last />
     </Animated.View>
   );
-  if (!isLoading && firstPage?.success && reviews.length === 0) {
+  if (confirmedEmpty) {
     const offersAction = hasConnectedProvider || canConnect;
     // The role notice must be true: it appears only when no reviewer platform is
     // connected at all. A scope connected to Bitbucket keeps the neutral

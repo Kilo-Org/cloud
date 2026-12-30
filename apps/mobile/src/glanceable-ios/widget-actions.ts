@@ -31,9 +31,8 @@ import {
  *    covers a cold start, where the intent patched the marker long before JS
  *    subscribed.
  *
- * New agent's intent foregrounds the app (`openAppWhenRun`), so one of the two
- * paths answers it at once with the new-session screen. Approve's intent stays
- * in the background and is answered at the next launch or foreground.
+ * Both intents foreground the app (`openAppWhenRun`), so either path can
+ * receive the same press first.
  *
  * Both paths funnel through one sweep that clears the marker from the timeline
  * before invoking the action, so a crash mid-action — or the foreground sweep
@@ -112,11 +111,24 @@ function stripPendingAction(props: WidgetProps | null | undefined): WidgetProps 
 }
 
 /**
- * One press: the action its entry carries, the approval it displayed, and the
- * entry's date, which identifies the entry — the App Intent merges the press
- * marker into the pressed entry's props and never touches its date.
+ * The press time survives a timeline rebuild and distinguishes a second tap
+ * on the same entry. Legacy markers without a time use the entry date.
  */
-type PressedEntry = { date: number; action: GlanceableWidgetAction; approvalKey: string | null };
+type PressedEntry = {
+  date: number;
+  pressedAt: number | undefined;
+  action: GlanceableWidgetAction;
+  approvalKey: string | null;
+};
+
+function samePress(a: PressedEntry, b: PressedEntry): boolean {
+  return (
+    a.action === b.action &&
+    a.approvalKey === b.approvalKey &&
+    a.pressedAt === b.pressedAt &&
+    (a.pressedAt !== undefined || a.date === b.date)
+  );
+}
 
 /**
  * The pressed entry a user-interaction event maps to, or null when the event
@@ -139,6 +151,7 @@ function pressedEntryForEvent(
       // reaches it.
       return {
         date: entry.date?.getTime() ?? 0,
+        pressedAt: pressActionAtOf(entry.props),
         action,
         approvalKey: pressApprovalKeyOf(entry.props),
       };
@@ -303,15 +316,7 @@ async function carryPendingPress(
   }
   try {
     const press = pressedEntryForEvent(event, await ActiveAgentsWidget.getTimeline());
-    if (
-      press !== null &&
-      !carriedPresses.some(
-        carried =>
-          carried.date === press.date &&
-          carried.action === press.action &&
-          carried.approvalKey === press.approvalKey
-      )
-    ) {
+    if (press !== null && !carriedPresses.some(carried => samePress(carried, press))) {
       carriedPresses.push(press);
     }
   } catch {
@@ -348,7 +353,7 @@ function takeResweepRequest(): boolean {
  * extension stops carrying a press after `PENDING_ACTION_TTL_MS`, and a marker
  * that somehow outlived one must not be answered late.
  */
-async function sweepPendingActions(): Promise<void> {
+async function sweepPendingActions(): Promise<PressedEntry[]> {
   const timeline = await ActiveAgentsWidget.getTimeline();
   const pending = new Set<number>();
   const pressed: PressedEntry[] = [];
@@ -364,15 +369,18 @@ async function sweepPendingActions(): Promise<void> {
       if (action !== null) {
         pressed.push({
           date: entry.date.getTime(),
+          pressedAt: pressActionAtOf(entry.props),
           action,
           approvalKey: pressApprovalKeyOf(entry.props),
         });
       }
     }
   }
-  const carried = takeCarriedPresses().filter(
-    press => !pressed.some(read => read.date === press.date && read.action === press.action)
-  );
+  for (const carried of takeCarriedPresses()) {
+    if (!pressed.some(read => samePress(read, carried))) {
+      pressed.push(carried);
+    }
+  }
   if (pending.size > 0) {
     ActiveAgentsWidget.updateTimeline(
       timeline.map((entry, index) =>
@@ -380,12 +388,13 @@ async function sweepPendingActions(): Promise<void> {
       )
     );
   }
-  for (const press of [...pressed, ...carried]) {
+  for (const press of pressed) {
     // Sequential by design: each action can republish the surface, and two
     // overlapping republishes could push the props out of order.
     // eslint-disable-next-line no-await-in-loop -- one answer on screen at a time
     await performWidgetAction(press);
   }
+  return pressed;
 }
 
 /**
@@ -439,12 +448,19 @@ export async function runPendingWidgetActions(
     }
     do {
       // eslint-disable-next-line no-await-in-loop -- a pass republishes the surface, so passes must not overlap
-      await sweepPendingActions();
+      const answered = await sweepPendingActions();
       // The running pass may have finished while a press it has to answer was
       // still reading the timeline. Wait that read out before deciding to stop,
       // so the pass below answers the held press instead of the next launch.
       // eslint-disable-next-line no-await-in-loop -- the follow-up pass owes these reads their answer
       await settleCarries();
+      // A live read can snapshot the marker before the foreground pass
+      // clears it but resolve afterwards. Don't replay it on the next pass.
+      if (carriedPresses.length > 0) {
+        carriedPresses = carriedPresses.filter(
+          press => !answered.some(read => samePress(read, press))
+        );
+      }
     } while (takeResweepRequest());
   } catch {
     // A native timeline read/write failure must not throw into the caller;

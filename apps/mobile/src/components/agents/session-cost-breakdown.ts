@@ -1,14 +1,5 @@
 import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
-import {
-  getStepFinishRoutedModel,
-  type RoutedModelRef,
-} from '@kilocode/cloud-agent-sdk/part-utils';
-import {
-  type AssistantMessage,
-  type Part,
-  type StepFinishPart,
-  type StoredMessage,
-} from '@kilocode/cloud-agent-sdk';
+import { getSessionUsageSummary, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { CURRENCY_ZERO_THRESHOLD } from '@/lib/format';
 
@@ -44,19 +35,6 @@ export type SessionCostBreakdown = {
   subagentCostUsd: number;
 };
 
-type Step = {
-  providerID: string;
-  modelID: string;
-  costUsd: number;
-  tokens: {
-    input: number;
-    output: number;
-    reasoning: number;
-    cacheRead: number;
-    cacheWrite: number;
-  };
-};
-
 // One micro-dollar — below the sheet's 4-decimal display precision.
 const COST_RECONCILIATION_EPSILON_USD = 1e-6;
 
@@ -78,76 +56,28 @@ export function getSessionCostBreakdown(
   messages: StoredMessage[],
   totalCostUsd: number
 ): SessionCostBreakdown {
-  const steps: Step[] = [];
+  const summary = getSessionUsageSummary(messages);
+  const models: SessionCostBreakdownModel[] = summary.models.map(model => ({
+    providerID: model.providerID,
+    modelID: model.modelID,
+    steps: model.steps,
+    costUsd: model.costUsd,
+    tokens: {
+      ...model.tokens,
+      total:
+        model.tokens.input +
+        model.tokens.output +
+        model.tokens.reasoning +
+        model.tokens.cacheRead +
+        model.tokens.cacheWrite,
+    },
+  }));
 
-  for (const message of messages) {
-    if (message.info.role === 'assistant') {
-      const stepFinishParts = collectStepFinishParts(message.parts);
-      if (stepFinishParts.length > 0) {
-        for (const part of stepFinishParts) {
-          steps.push(stepFromStepFinish(message.info, part));
-        }
-      } else {
-        steps.push(stepFromAssistantInfo(message.info));
-      }
-    }
-  }
-
-  const grouped = new Map<string, SessionCostBreakdownModel>();
-  for (const step of steps) {
-    const key = `${step.providerID}:${step.modelID}`;
-    const existing = grouped.get(key);
-    if (existing) {
-      existing.steps += 1;
-      existing.costUsd += step.costUsd;
-      existing.tokens.input += step.tokens.input;
-      existing.tokens.output += step.tokens.output;
-      existing.tokens.reasoning += step.tokens.reasoning;
-      existing.tokens.cacheRead += step.tokens.cacheRead;
-      existing.tokens.cacheWrite += step.tokens.cacheWrite;
-      existing.tokens.total =
-        existing.tokens.input +
-        existing.tokens.output +
-        existing.tokens.reasoning +
-        existing.tokens.cacheRead +
-        existing.tokens.cacheWrite;
-    } else {
-      grouped.set(key, {
-        providerID: step.providerID,
-        modelID: step.modelID,
-        steps: 1,
-        costUsd: step.costUsd,
-        tokens: {
-          input: step.tokens.input,
-          output: step.tokens.output,
-          reasoning: step.tokens.reasoning,
-          cacheRead: step.tokens.cacheRead,
-          cacheWrite: step.tokens.cacheWrite,
-          total:
-            step.tokens.input +
-            step.tokens.output +
-            step.tokens.reasoning +
-            step.tokens.cacheRead +
-            step.tokens.cacheWrite,
-        },
-      });
-    }
-  }
-
-  const models = [...grouped.values()];
-
-  let totalsInput = 0;
-  let totalsOutput = 0;
-  let totalsReasoning = 0;
-  let totalsCacheRead = 0;
-  let totalsCacheWrite = 0;
-  for (const model of models) {
-    totalsInput += model.tokens.input;
-    totalsOutput += model.tokens.output;
-    totalsReasoning += model.tokens.reasoning;
-    totalsCacheRead += model.tokens.cacheRead;
-    totalsCacheWrite += model.tokens.cacheWrite;
-  }
+  const totalsInput = summary.tokens.input;
+  const totalsOutput = summary.tokens.output;
+  const totalsReasoning = summary.tokens.reasoning;
+  const totalsCacheRead = summary.tokens.cacheRead;
+  const totalsCacheWrite = summary.tokens.cacheWrite;
 
   const cacheDenominator = totalsInput + totalsCacheRead + totalsCacheWrite;
   const cacheRatePct = cacheDenominator > 0 ? (totalsCacheRead / cacheDenominator) * 100 : null;
@@ -234,45 +164,4 @@ export function getModelsSectionCount(
     (subagentCostUsd > 0 ? 1 : 0) +
     (olderActivityCostUsd > 0 ? 1 : 0)
   );
-}
-
-function collectStepFinishParts(parts: Part[]): StepFinishPart[] {
-  const out: StepFinishPart[] = [];
-  for (const part of parts) {
-    if (part.type === 'step-finish') {
-      out.push(part);
-    }
-  }
-  return out;
-}
-
-function stepFromStepFinish(info: AssistantMessage, part: StepFinishPart): Step {
-  const routed: RoutedModelRef | undefined = getStepFinishRoutedModel(part);
-  return {
-    providerID: routed?.providerID ?? info.providerID,
-    modelID: routed?.modelID ?? info.modelID,
-    costUsd: part.cost,
-    tokens: {
-      input: part.tokens.input,
-      output: part.tokens.output,
-      reasoning: part.tokens.reasoning,
-      cacheRead: part.tokens.cache.read,
-      cacheWrite: part.tokens.cache.write,
-    },
-  };
-}
-
-function stepFromAssistantInfo(info: AssistantMessage): Step {
-  return {
-    providerID: info.providerID,
-    modelID: info.modelID,
-    costUsd: info.cost,
-    tokens: {
-      input: info.tokens.input,
-      output: info.tokens.output,
-      reasoning: info.tokens.reasoning,
-      cacheRead: info.tokens.cache.read,
-      cacheWrite: info.tokens.cache.write,
-    },
-  };
 }

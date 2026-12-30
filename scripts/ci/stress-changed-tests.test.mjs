@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import test from 'node:test';
+
+import { load } from 'js-yaml';
+
 import {
   DEFAULT_BUDGET_MS,
   DEFAULT_LIMIT,
@@ -465,4 +468,66 @@ test('invalid base SHA fails closed', () => {
   const code = main(['--base', 'not-a-sha'], { stdout, stderr });
   assert.equal(code, 1);
   assert.match(output.stderr, /invalid base SHA/);
+});
+
+test('pr-test-flake-gate path filters cover every stress runner entry', () => {
+  const source = readFileSync(new URL('./stress-changed-tests.mjs', import.meta.url), 'utf8');
+  const patterns = Array.from(
+    source.matchAll(/^\s*pattern:\s*\/(.+)\/,\s*$/gm),
+    match => new RegExp(match[1].replaceAll('\\/', '/'))
+  );
+  assert.ok(patterns.length > 0, 'stress runner entries declare path patterns');
+  const workflow = load(
+    readFileSync(new URL('../../.github/workflows/pr-test-flake-gate.yml', import.meta.url), 'utf8')
+  );
+  const paths = workflow.on?.pull_request?.paths;
+  assert.ok(Array.isArray(paths) && paths.length > 0, 'flake gate filters pull_request paths');
+  for (const required of [
+    '.github/workflows/pr-test-flake-gate.yml',
+    '.github/actions/ci-tools/action.yml',
+    '.github/actions/pnpm-store/action.yml',
+    'scripts/ci/stress-changed-tests.mjs',
+    'scripts/ci/resolve-base-sha.mjs',
+    'scripts/ci/run-packed-tests.mjs',
+    'scripts/ci-wiring-suites.mjs',
+    'scripts/validate.mjs',
+  ]) {
+    assert.ok(
+      paths.some(pattern => posix.matchesGlob(required, pattern)),
+      `${required} triggers the flake gate`
+    );
+  }
+  const samples = [
+    'scripts/example.test.mjs',
+    'scripts/ci/nested/example.test.mjs',
+    'services/sts/test/worker/example.test.ts',
+    'services/sts/test/worker/nested/example.test.ts',
+    'services/sts/test/repo/example.test.ts',
+    'services/sts/test/repo/nested/example.test.ts',
+    'services/internal-read-proxy/test/worker/example.test.ts',
+    'services/internal-read-proxy/test/worker/nested/example.test.ts',
+    'packages/app-shared/src/example.test.ts',
+    'packages/app-shared/src/nested/example.test.ts',
+    'packages/app-shared/src/example.test.tsx',
+    'packages/app-shared/src/nested/example.test.tsx',
+    'packages/worker-utils/src/example.test.ts',
+    'packages/worker-utils/src/nested/example.test.ts',
+    'packages/sts-contracts/src/example.test.ts',
+    'packages/sts-contracts/src/nested/example.test.ts',
+    'packages/uts-contracts/src/example.test.ts',
+    'packages/uts-contracts/src/nested/example.test.ts',
+  ];
+  for (const sample of samples) {
+    assert.equal(isPureUnitTestFile(sample), true, `${sample} is a stress-gated unit test`);
+    assert.ok(
+      paths.some(pattern => posix.matchesGlob(sample, pattern)),
+      `${sample} is covered by pr-test-flake-gate paths`
+    );
+  }
+  for (const pattern of patterns) {
+    assert.ok(
+      samples.some(sample => pattern.test(sample)),
+      `sample path covers runner entry ${pattern.source}`
+    );
+  }
 });

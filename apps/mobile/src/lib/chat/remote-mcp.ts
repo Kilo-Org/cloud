@@ -31,14 +31,12 @@ import {
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
 import {
-  connectingOf,
   discoveryOf,
   type RemoteMcpDiscovery,
+  type RemoteMcpPublicationSnapshot,
   type RemoteMcpServerState,
   type RemoteMcpToolView,
-  remoteServerStates,
-  remoteServerToolsFor,
-  remoteServerViewsFor,
+  updateRemoteMcpPublication,
 } from './remote-mcp-state';
 import {
   forgetViewDocuments,
@@ -112,6 +110,10 @@ const deadlineFor = (request: RemoteMcpRequest): number =>
 /** The snapshot React draws. Replaced whole, so a watcher can compare it by reference. */
 let snapshot: readonly RemoteMcpServerState[] = [];
 const listeners = new Set<() => void>();
+
+/** The current publication and the revision of its in-place discovery/attempt inputs. */
+let publication: RemoteMcpPublicationSnapshot | undefined = undefined;
+let publicationRevision = 0;
 
 /** What has been discovered, keyed by server id and valid for that server's observed config. */
 let discovered = new Map<string, RemoteMcpDiscovery>();
@@ -223,6 +225,7 @@ function lostConnection(
     }
     armCooldown(server.id);
     discovered.set(server.id, failureOf(server, error));
+    publicationRevision += 1;
     publish();
   };
 }
@@ -233,8 +236,9 @@ async function discover(
   timeoutMs: number,
   attempt: DiscoveryAttempt
 ): Promise<void> {
+  const deps = depsFor(server, timeoutMs, attempt);
   const outcome = await Effect.runPromise(
-    remoteMcpTools(serverValue(server), depsFor(server, timeoutMs, attempt)).pipe(
+    remoteMcpTools(serverValue(server), deps).pipe(
       Effect.match({
         onFailure: (error: RemoteMcpError) => ({ ok: false as const, error }),
         onSuccess: (tools: readonly RemoteMcpOfferedTool[]) => ({ ok: true as const, tools }),
@@ -261,22 +265,28 @@ async function discover(
   }
   discovered.set(
     server.id,
-    outcome.ok ? discoveryOf(server.id, outcome.tools) : failureOf(server, outcome.error)
+    outcome.ok ? discoveryOf(server.id, outcome.tools, deps) : failureOf(server, outcome.error)
   );
+  publicationRevision += 1;
   publish();
 }
 
-/** The states the module holds, with a running discovery shown as `connecting`. */
-function currentStates(): RemoteMcpServerState[] {
-  const states = remoteServerStates(listRemoteMcpServers(), discovered);
-  return states.map(state =>
-    attempts.has(state.id) && state.status === 'idle' ? connectingOf(state) : state
-  );
-}
-
 function publish(): void {
-  snapshot = currentStates();
-  publishRemoteMcpViews(remoteServerViewsFor(listRemoteMcpServers(), discovered));
+  const previous = publication;
+  const update = updateRemoteMcpPublication(previous, {
+    servers: listRemoteMcpServers(),
+    discovered,
+    attempts,
+    revision: publicationRevision,
+  });
+  publication = update.snapshot;
+  snapshot = update.snapshot.states;
+  if (previous === undefined || previous.views !== update.snapshot.views) {
+    publishRemoteMcpViews(update.snapshot.views);
+  }
+  if (!update.changed) {
+    return;
+  }
   for (const listener of listeners) {
     listener();
   }
@@ -288,11 +298,15 @@ function publish(): void {
  * costs the others nothing.
  */
 function dropStaleAnswers(): void {
-  for (const id of reconcile(listRemoteMcpServers())) {
+  const stale = reconcile(listRemoteMcpServers());
+  for (const id of stale) {
     discovered.delete(id);
     closeAppsFor(id);
     inFlightByServer.delete(id);
     forgetViewDocumentsFor(id);
+  }
+  if (stale.length > 0) {
+    publicationRevision += 1;
   }
 }
 
@@ -364,6 +378,7 @@ function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly Remote
       outcome: 'failed',
     });
   }
+  publicationRevision += 1;
   publish();
   return snapshot;
 }
@@ -427,6 +442,7 @@ async function ensurePass(
     beginAttempt(server.id, attempt);
     return { server, attempt };
   });
+  publicationRevision += 1;
   publish();
   const discoveries = planned.map(({ server, attempt }) =>
     trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt))
@@ -477,6 +493,7 @@ async function ensureServerPass(
   discovered.delete(server.id);
   clearCooldown(server.id);
   beginAttempt(server.id, attempt);
+  publicationRevision += 1;
   publish();
   await trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt));
   return snapshot;
@@ -497,6 +514,7 @@ function resetRuntime(nextScope: string | undefined): void {
   inFlight = undefined;
   inFlightByServer.clear();
   closeAllApps();
+  publicationRevision += 1;
   publish();
 }
 
@@ -541,9 +559,17 @@ export async function ensureRemoteMcp(
   }
   dropStaleAnswers();
   if (request.serverId !== undefined) {
-    return ensureServerPass(scope, request.serverId, request);
+    await ensureServerPass(scope, request.serverId, request);
+    if (publication?.inputs.revision !== publicationRevision) {
+      publish();
+    }
+    return snapshot;
   }
-  return ensurePass(scope, keyFor(place), request);
+  await ensurePass(scope, keyFor(place), request);
+  if (publication?.inputs.revision !== publicationRevision) {
+    publish();
+  }
+  return snapshot;
 }
 
 /** The snapshot a screen draws: one entry per stored server, whether or not it is discovered. */
@@ -553,12 +579,12 @@ export function remoteMcpState(): readonly RemoteMcpServerState[] {
 
 /** The union of the enabled servers' discovered tools, which is what a registry is built from. */
 export function remoteServerTools(): readonly Tool[] {
-  return remoteServerToolsFor(listRemoteMcpServers(), discovered);
+  return publication?.tools ?? [];
 }
 
 /** The names of those tools, which is what a session is opened with. */
 export function remoteServerToolNames(): readonly string[] {
-  return remoteServerTools().map(tool => tool.definition.name);
+  return publication?.toolNames ?? [];
 }
 
 /** The source a view is read and driven from: the server, its deps and its tools. */
@@ -568,10 +594,12 @@ function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined 
   if (server === undefined || found?.outcome !== 'ready') {
     return undefined;
   }
-  const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, {
-    generation,
-    config: configOf(server),
-  });
+  const deps =
+    found.deps ??
+    depsFor(server, AUTOMATIC_TIMEOUT_MS, {
+      generation,
+      config: configOf(server),
+    });
   return { server: serverValue(server), deps, tools: found.serverTools };
 }
 

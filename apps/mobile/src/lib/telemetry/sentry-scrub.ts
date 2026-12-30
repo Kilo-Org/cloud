@@ -19,7 +19,12 @@ import {
   scrubBreadcrumbData,
   scrubSpanData,
 } from '@/lib/telemetry/sentry-scrub-attributes';
-import { redactString, redactTokens, redactValue } from '@/lib/telemetry/sentry-redact';
+import {
+  redactBoundedString,
+  redactString,
+  redactTokens,
+  redactValue,
+} from '@/lib/telemetry/sentry-redact';
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
 
 export { redactNamedText, redactUrlText, scrubSpanData };
@@ -222,13 +227,30 @@ function hasFingerprint(event: Record<string, unknown>): boolean {
 export const FINGERPRINT_MESSAGE_LIMIT = 512;
 
 /**
+ * How many characters past {@link FINGERPRINT_MESSAGE_LIMIT} a fingerprint part
+ * is read so a token-shaped run or a redaction placeholder that crosses the
+ * cutoff is still recognized and replaced rather than truncated into a leak.
+ */
+const FINGERPRINT_REDACTION_LOOKAHEAD = 64;
+
+/**
+ * Redact one fingerprint string part from a bounded prefix. The lookahead lets
+ * the token patterns recognize a run that starts before the limit and extends
+ * past it; the result is then capped back to the limit.
+ */
+function redactFingerprintPart(part: string): string {
+  return redactBoundedString(part, FINGERPRINT_MESSAGE_LIMIT, FINGERPRINT_REDACTION_LOOKAHEAD);
+}
+
+/**
  * The redacted, length-bounded message form a Sentry fingerprint uses: volatile
  * values (host, path, port, query) removed and long opaque runs replaced,
  * keeping the surrounding words readable. {@link fallbackFingerprint} and the
  * app-error reporter both build from it, so both paths group on the same text.
  */
 export function fingerprintMessage(message: string): string {
-  return redactString(stripVolatileValues(message.slice(0, FINGERPRINT_MESSAGE_LIMIT)), false);
+  const scrubbed = stripVolatileValues(message.slice(0, FINGERPRINT_MESSAGE_LIMIT));
+  return redactString(scrubbed, false).slice(0, FINGERPRINT_MESSAGE_LIMIT);
 }
 
 /** Fallback fingerprint part for a throw that carries no name or message. */
@@ -268,7 +290,10 @@ function fallbackFingerprint(event: Record<string, unknown>): string[] | undefin
   if (message === undefined || message.length === 0) {
     return undefined;
   }
-  return [stringField(exception, 'type') ?? 'Error', fingerprintMessage(message)];
+  return [
+    redactFingerprintPart(stringField(exception, 'type') ?? 'Error'),
+    fingerprintMessage(message),
+  ];
 }
 
 /** Scrub exception messages in one pass. */
@@ -351,7 +376,7 @@ function scrubFingerprint(fingerprint: unknown[]): void {
     const part = fingerprint[index];
     fingerprint[index] =
       typeof part === 'string'
-        ? redactString(part, true).slice(0, FINGERPRINT_MESSAGE_LIMIT)
+        ? redactFingerprintPart(part)
         : redactValue(part, new WeakMap(), ['fingerprint', index]);
   }
 }
@@ -429,13 +454,18 @@ export function scrubEvent<T>(event: T): T | null {
     // Fingerprint fallback. Only fills a gap: an app-set fingerprint is kept.
     // It reads the unredacted message; the redaction below would not change
     // its result, but the fingerprint is the one copy that must stay stable.
+    // The fallback constructs already-redacted, bounded parts, so it is not
+    // scrubbed again; only a caller-supplied fingerprint goes through
+    // scrubFingerprint.
+    let builtFallback = false;
     if (!hasFingerprint(e)) {
       const fallback = fallbackFingerprint(e);
       if (fallback !== undefined) {
         e.fingerprint = fallback;
+        builtFallback = true;
       }
     }
-    if (Array.isArray(e.fingerprint)) {
+    if (!builtFallback && Array.isArray(e.fingerprint)) {
       scrubFingerprint(e.fingerprint);
     }
 

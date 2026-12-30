@@ -97,8 +97,8 @@ it('does not fetch git changes just to open a standalone workspace', () => {
 
 it('does not read saved changes while the stack menu is closed', () => {
   mockParentWorktreeId = parentWorktreeId;
-  mockParentSummaryCloudId = workspaceCloudSessionId;
   renderToStaticMarkup(createElement(Probe, { stackMenuOpen: false }));
+  expect(mockGetSessionQueryOptions).toHaveBeenCalledWith(expect.any(Symbol), expect.anything());
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', currentWorktreeId]],

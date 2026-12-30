@@ -60,6 +60,17 @@ const skippedRepositories = vi.hoisted(() => ({
   }[],
 }));
 const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
+const computeSectionProps = vi.hoisted(
+  () =>
+    [] as {
+      scope?: string;
+      repositoryType?: string;
+      savedAllocation?: string | null;
+      canEdit?: boolean;
+      isSaving?: boolean;
+      onSelect?: (allocation: string | null) => void;
+    }[]
+);
 
 const handoffUrl = vi.hoisted(() =>
   vi.fn((_target: unknown): Promise<string> =>
@@ -79,6 +90,20 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeNoticeCalls = vi.hoisted(
+  () =>
+    [] as {
+      organizationId?: string;
+      repositoryType?: string;
+      allocation?: string | null;
+      enabled?: boolean;
+    }[]
+);
+const computeNotice = vi.hoisted(() => ({
+  isLoading: false,
+  state: null as null | { kind: 'paid'; hourlyUsd: number },
+  onRetry: vi.fn(),
+}));
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -159,6 +184,18 @@ vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
 }));
+vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
+  useCodeReviewComputeNotice: (props: {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+    enabled?: boolean;
+  }) => {
+    computeNoticeCalls.push(props);
+    return computeNotice;
+  },
+  CodeReviewComputeNoticeCard: 'CodeReviewComputeNoticeCard',
+}));
 vi.mock('@/components/ui/configure-row', () => ({
   // The row primitive is a stub that records what it was handed: this suite
   // asks which rows the screen wires and what a press does, not how a row looks.
@@ -228,10 +265,24 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
     bitbucket: { label: 'Bitbucket', reviewMd: false, council: false },
+  },
+}));
+vi.mock('@/components/code-reviewer/compute-allocation-section', () => ({
+  ComputeAllocationSection: (props: {
+    scope?: string;
+    repositoryType?: string;
+    savedAllocation?: string | null;
+    canEdit?: boolean;
+    isSaving?: boolean;
+    onSelect?: (allocation: string | null) => void;
+  }) => {
+    computeSectionProps.push(props);
+    return null;
   },
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
@@ -267,6 +318,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     };
   },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
+  reviewerOrganizationId: (scope: string) => (scope === 'personal' ? undefined : scope),
   useGitLabSkippedRepositories: () => ({ skippedRepositories: skippedRepositories.list }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
@@ -410,6 +462,7 @@ beforeEach(() => {
   skippedRepositories.list = [];
   saveMutation.isPending = false;
   saveMutation.mutate.mockClear();
+  computeSectionProps.length = 0;
   provider.status = 'connected';
   integrationAccount.login = 'alice';
   connectivity.known = true;
@@ -434,6 +487,10 @@ beforeEach(() => {
   councilEntry.available = false;
   configureRows.length = 0;
   preferenceRows.length = 0;
+  computeNoticeCalls.length = 0;
+  computeNotice.isLoading = false;
+  computeNotice.state = null;
+  computeNotice.onRetry.mockReset();
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1309,6 +1366,101 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
     expect(collectText(renderer.toJSON())).not.toContain(
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute notice', () => {
+  it('passes the organization, platform and saved allocation to the notice', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      repositoryType: 'gitlab',
+      allocation: 'aws-ec2-8g',
+      enabled: true,
+    });
+    renderer.unmount();
+  });
+
+  it('passes no organization on the personal scope and defaults a missing allocation to null', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      repositoryType: 'github',
+      allocation: null,
+      enabled: true,
+    });
+    renderer.unmount();
+  });
+
+  it('keeps the overview on its skeleton until the compute notice query settles', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+    computeNotice.isLoading = true;
+
+    const loading = await render('org-1', 'gitlab');
+
+    expect(skeletonRenders.count).toBeGreaterThan(0);
+    expect(configureRows).toHaveLength(0);
+    loading.unmount();
+
+    skeletonRenders.count = 0;
+    computeNotice.isLoading = false;
+    const ready = await render('org-1', 'gitlab');
+
+    expect(skeletonRenders.count).toBe(0);
+    expect(configureRows.length).toBeGreaterThan(0);
+    ready.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen organization compute allocation', () => {
+  it('wires the organization Compute section and saves the selected allocation', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'github');
+    const section = computeSectionProps.at(-1);
+
+    expect(section).toMatchObject({
+      scope: 'org-1',
+      repositoryType: 'github',
+      savedAllocation: 'aws-ec2-8g',
+      canEdit: true,
+      isSaving: false,
+    });
+
+    act(() => {
+      section?.onSelect?.('aws-ec2-4g');
+    });
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ sandboxAllocation: 'aws-ec2-4g' });
+
+    renderer.unmount();
+  });
+
+  it('wires the GitLab organization section with the GitLab repository type', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-4g' });
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(computeSectionProps.at(-1)).toMatchObject({
+      scope: 'org-1',
+      repositoryType: 'gitlab',
+      savedAllocation: 'aws-ec2-4g',
+    });
+    renderer.unmount();
+  });
+
+  it('omits the Compute section for a personal scope', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeSectionProps).toEqual([]);
     renderer.unmount();
   });
 });

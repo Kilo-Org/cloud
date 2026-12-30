@@ -2,8 +2,13 @@ import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -97,7 +102,7 @@ const liveGrant: GrantState = {
   versionFenced: false,
 };
 
-function grantRows(row: GrantState) {
+function grantRows(row: GrantState, boundOrg: string | null = ORG, parentId: string | null = null) {
   return [
     [
       row.live,
@@ -108,6 +113,9 @@ function grantRows(row: GrantState) {
       row.organization,
       row.authorityHeld,
       row.versionFenced,
+      boundOrg,
+      parentId,
+      ['passkey'],
     ],
   ];
 }
@@ -411,9 +419,39 @@ describe('delegated exchange statements', () => {
     expect(queries.some(isClaim)).toBe(true);
   });
 
+  it.each([
+    {
+      reason: 'non-allowlisted scope',
+      parentId: null,
+      subjectScope: input.subjectScope,
+      scope: input.scope,
+      actor: input.actor,
+    },
+    {
+      // The widget constraint also limits child scopes today. Check the independent parent gate.
+      reason: 'child even with the write scope',
+      parentId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      subjectScope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      actor: UTS_RUNTIME_DELEGATION_ACTOR,
+    },
+  ])('refuses a silent org exchange: $reason', async ({ parentId, subjectScope, scope, actor }) => {
+    const grant = { ...liveGrant, scopes: [KILO_API_PROFILE_READ_SCOPE, subjectScope] };
+    const { db } = database(query =>
+      isGrantSelect(query) ? grantRows(grant, null, parentId) : undefined
+    );
+    await expect(
+      exchangeDelegated(
+        db,
+        { ...input, clientId: KILO_MOBILE_CLIENT_ID, subjectScope, scope, actor },
+        authority
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+  });
+
   it('does not probe organization fences on a personal exchange', async () => {
     const { db, queries } = database(query =>
-      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+      isGrantSelect(query) ? grantRows(liveGrant, null) : undefined
     );
     await expect(
       exchangeDelegated(db, { ...input, orgId: null }, authority)

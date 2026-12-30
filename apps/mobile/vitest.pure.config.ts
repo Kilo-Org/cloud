@@ -2,13 +2,14 @@ import { fileURLToPath } from 'node:url';
 
 import { defineProject } from 'vitest/config';
 
+import { countMarkdownWorkPlugin } from './vitest-markdown-work-plugin';
 import { inlineSqlPlugin } from './vitest.sql-plugin';
 
 // Pure-logic tests: node environment, no React mounting. This is the original
 // mobile vitest project, kept unchanged so the existing ~205 suites are
 // unaffected by the mounted-test harness.
 export default defineProject({
-  plugins: [inlineSqlPlugin()],
+  plugins: [inlineSqlPlugin(), countMarkdownWorkPlugin()],
   // Vendored text assets resolve to a URL, like images, instead of being run as JS.
   assetsInclude: ['**/*.txt'],
   resolve: {

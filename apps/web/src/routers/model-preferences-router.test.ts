@@ -36,8 +36,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => {
   };
 });
 
-import { customRouterModelId } from '@kilocode/auto-routing-contracts';
-import { createCallerForUser } from '@/routers/test-utils';
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => ({
+  getAutoFreeCandidates: jest.fn(async () => []),
+}));
+
+import {
+  MAX_CUSTOM_ROUTERS_PER_OWNER,
+  customRouterModelId,
+} from '@kilocode/auto-routing-contracts';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { modelPreferencesRouter } from './model-preferences-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_routing_custom_routers,
@@ -50,16 +59,26 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getEnkryptBenchmarks } from '@kilocode/web-shared/lib/model-stats/enkrypt';
+import { getAutoFreeCandidates } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import type { User } from '@kilocode/db/schema';
 import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
+const testRouter = createTRPCRouter({ modelPreferences: modelPreferencesRouter });
+
 const mockedGetEnhancedOpenRouterModels =
   getEnhancedOpenRouterModels as unknown as jest.MockedFunction<typeof getEnhancedOpenRouterModels>;
 const mockedGetEnkryptBenchmarks = getEnkryptBenchmarks as unknown as jest.MockedFunction<
   typeof getEnkryptBenchmarks
+>;
+const mockedGetAutoFreeCandidates = getAutoFreeCandidates as unknown as jest.MockedFunction<
+  typeof getAutoFreeCandidates
+>;
+const mockedAddAutoRoutingModels = addAutoRoutingModels as unknown as jest.MockedFunction<
+  typeof addAutoRoutingModels
 >;
 
 function makeOpenRouterModel(id: string): OpenRouterCatalogModel {
@@ -100,7 +119,7 @@ describe('modelPreferences', () => {
 
   describe('get', () => {
     it('returns empty preferences for a fresh user', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       const result = await caller.modelPreferences.get({});
       expect(result).toEqual({ favorites: [], lastSelected: null });
     });
@@ -112,7 +131,7 @@ describe('modelPreferences', () => {
         0
       );
       mockedGetEnhancedOpenRouterModels.mockClear();
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
 
       const result = await caller.modelPreferences.get({ organizationId: organization.id });
 
@@ -121,7 +140,7 @@ describe('modelPreferences', () => {
     });
 
     it('returns persisted preferences after writes', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
@@ -133,7 +152,7 @@ describe('modelPreferences', () => {
 
   describe('setLastSelected', () => {
     it('upserts last selected model without variant', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({ model: 'anthropic/claude-3.5-sonnet' });
 
       const row = await db.query.user_model_preferences.findFirst({
@@ -143,7 +162,7 @@ describe('modelPreferences', () => {
     });
 
     it('upserts last selected model with variant', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({
         model: 'anthropic/claude-3.5-sonnet',
         variant: 'thinking',
@@ -159,7 +178,7 @@ describe('modelPreferences', () => {
     });
 
     it('clears last selected when given null', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.setLastSelected({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.clearLastSelected();
 
@@ -172,7 +191,7 @@ describe('modelPreferences', () => {
 
   describe('favorites', () => {
     it('adds a favorite', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
       const row = await db.query.user_model_preferences.findFirst({
@@ -182,7 +201,7 @@ describe('modelPreferences', () => {
     });
 
     it('does not duplicate when adding the same favorite twice', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
@@ -193,7 +212,7 @@ describe('modelPreferences', () => {
     });
 
     it('removes a favorite', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.removeFavorite({ model: 'openai/gpt-4o' });
@@ -205,7 +224,7 @@ describe('modelPreferences', () => {
     });
 
     it('is a no-op when removing a favorite that is not present', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.removeFavorite({ model: 'anthropic/claude-3.5-sonnet' });
 
@@ -216,7 +235,7 @@ describe('modelPreferences', () => {
     });
 
     it('does not lose favorites on concurrent adds', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await Promise.all([
         caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' }),
@@ -234,7 +253,7 @@ describe('modelPreferences', () => {
     });
 
     it('replaces the full favorites set', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.setFavorites({ models: ['openai/gpt-4o-mini'] });
@@ -248,7 +267,7 @@ describe('modelPreferences', () => {
 
   describe('org filtering', () => {
     it('rejects an organization the user is not a member of', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await expect(
         caller.modelPreferences.get({
           organizationId: '00000000-0000-0000-0000-000000000000',
@@ -264,7 +283,7 @@ describe('modelPreferences', () => {
       } satisfies OpenRouterModelsResponse);
       const organization = await createTestOrganization('Model Preferences Org', testUser.id, 0);
 
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
       await caller.modelPreferences.setLastSelected({ model: 'openai/gpt-4o' });
@@ -273,11 +292,59 @@ describe('modelPreferences', () => {
       expect(result.favorites).toEqual(['anthropic/claude-3.5-sonnet']);
       expect(result.lastSelected).toBeNull();
       expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledWith(
-        expect.objectContaining({ fromDb: db })
+        expect.objectContaining({ fromDb: db, includeEnkrypt: false })
       );
-      expect(mockedGetEnkryptBenchmarks).toHaveBeenCalledWith(
-        expect.objectContaining({ fromDb: db })
+      expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
+    });
+
+    it('skips building the organization catalog when only custom routers are saved', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnkryptBenchmarks.mockClear();
+      const organization = await createTestOrganization(
+        'Model Preferences Router Only Org',
+        testUser.id,
+        0
       );
+      const slug = 'only-router';
+      await db.insert(auto_routing_custom_routers).values({
+        owned_by_organization_id: organization.id,
+        created_by_user_id: testUser.id,
+        slug,
+        name: 'Only Router',
+        base_router: 'efficient',
+        mode: 'cost_per_accuracy',
+        entries: [{ kind: 'gateway', model: 'anthropic/claude-3.5-sonnet' }],
+        default_entry_key: 'gateway:anthropic/claude-3.5-sonnet',
+      });
+      const customModelId = customRouterModelId('org', slug);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
+      await caller.modelPreferences.addFavorite({ model: customModelId });
+
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result.favorites).toEqual([customModelId]);
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+      expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
+    });
+
+    it('drops personal custom routers in an organization scope', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+        data: [makeOpenRouterModel('anthropic/claude-3.5-sonnet')],
+      } satisfies OpenRouterModelsResponse);
+      const organization = await createTestOrganization(
+        'Model Preferences Personal Router Org',
+        testUser.id,
+        0
+      );
+      const personalModelId = customRouterModelId('user', 'personal-router');
+      const caller = await createCallerForRouter(testRouter, testUser.id);
+      await caller.modelPreferences.addFavorite({ model: personalModelId });
+      await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
+
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result.favorites).toEqual(['anthropic/claude-3.5-sonnet']);
     });
 
     it('keeps saved custom router models that the organization picker lists', async () => {
@@ -302,7 +369,7 @@ describe('modelPreferences', () => {
         default_entry_key: 'gateway:anthropic/claude-3.5-sonnet',
       });
       const customModelId = customRouterModelId('org', slug);
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: customModelId });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
@@ -326,7 +393,7 @@ describe('modelPreferences', () => {
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
 
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
 
@@ -349,7 +416,7 @@ describe('modelPreferences', () => {
         0
       );
 
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'kilo-auto/free' });
       await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
 
@@ -369,7 +436,7 @@ describe('modelPreferences', () => {
         0
       );
 
-      const caller = await createCallerForUser(testUser.id, {
+      const caller = await createCallerForRouter(testRouter, testUser.id, {
         headers: { 'x-vercel-ip-country': 'de' },
       });
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
@@ -379,14 +446,105 @@ describe('modelPreferences', () => {
 
       expect(result.favorites).toEqual(['anthropic/claude-3.5-sonnet']);
       expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledWith(
-        expect.objectContaining({ countryCode: 'DE' })
+        expect.objectContaining({ countryCode: 'DE', includeEnkrypt: false })
       );
+      expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
+    });
+
+    it('reads auto-free candidates once when validating a saved free auto favorite', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+        data: [
+          makeOpenRouterModel('kilo-auto/free'),
+          makeOpenRouterModel('anthropic/claude-3.5-sonnet'),
+        ],
+      } satisfies OpenRouterModelsResponse);
+      mockedGetAutoFreeCandidates.mockClear();
+      mockedGetAutoFreeCandidates.mockResolvedValueOnce(['anthropic/claude-3.5-sonnet']);
+      mockedAddAutoRoutingModels.mockClear();
+      const organization = await createTestOrganization(
+        'Model Preferences Auto Once Org',
+        testUser.id,
+        0
+      );
+      const caller = await createCallerForRouter(testRouter, testUser.id);
+      await caller.modelPreferences.addFavorite({ model: 'kilo-auto/free' });
+
+      await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(mockedGetAutoFreeCandidates).toHaveBeenCalledTimes(1);
+      expect(mockedAddAutoRoutingModels).toHaveBeenCalledWith(expect.any(Array), undefined, [
+        'anthropic/claude-3.5-sonnet',
+      ]);
+    });
+
+    it('keeps a saved org router after many saved router slugs', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+        data: [makeOpenRouterModel('anthropic/claude-3.5-sonnet')],
+      } satisfies OpenRouterModelsResponse);
+      const organization = await createTestOrganization(
+        'Model Preferences Many Routers Org',
+        testUser.id,
+        0
+      );
+      const slug = 'bounded-router';
+      await db.insert(auto_routing_custom_routers).values({
+        owned_by_organization_id: organization.id,
+        created_by_user_id: testUser.id,
+        slug,
+        name: 'Bounded Router',
+        base_router: 'efficient',
+        mode: 'cost_per_accuracy',
+        entries: [{ kind: 'gateway', model: 'anthropic/claude-3.5-sonnet' }],
+        default_entry_key: 'gateway:anthropic/claude-3.5-sonnet',
+      });
+      const customModelId = customRouterModelId('org', slug);
+      const missingSlugs = Array.from({ length: MAX_CUSTOM_ROUTERS_PER_OWNER * 4 }, (_, index) =>
+        customRouterModelId('org', `missing-${index}`)
+      );
+      await db.insert(user_model_preferences).values({
+        user_id: testUser.id,
+        favorites: [...missingSlugs, customModelId],
+      });
+
+      const caller = await createCallerForRouter(testRouter, testUser.id);
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result.favorites).toEqual([customModelId]);
+    });
+
+    it('falls back to the full catalog when auto-free candidates cannot be read', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+        data: [
+          makeOpenRouterModel('kilo-auto/free'),
+          makeOpenRouterModel('anthropic/claude-3.5-sonnet'),
+        ],
+      } satisfies OpenRouterModelsResponse);
+      mockedGetAutoFreeCandidates.mockRejectedValueOnce(new Error('unavailable'));
+      const organization = await createTestOrganization(
+        'Model Preferences Auto Fallback Org',
+        testUser.id,
+        0
+      );
+      const caller = await createCallerForRouter(testRouter, testUser.id);
+      await caller.modelPreferences.addFavorite({ model: 'kilo-auto/free' });
+      await caller.modelPreferences.addFavorite({ model: 'anthropic/claude-3.5-sonnet' });
+
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result.favorites).toEqual(['anthropic/claude-3.5-sonnet']);
+      expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledWith(
+        expect.objectContaining({ includeEnkrypt: false })
+      );
+      expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
     });
   });
 
   describe('cascade on user delete', () => {
     it('removes the row when the user is hard-deleted', async () => {
-      const caller = await createCallerForUser(testUser.id);
+      const caller = await createCallerForRouter(testRouter, testUser.id);
       await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
 
       const before = await db.query.user_model_preferences.findFirst({

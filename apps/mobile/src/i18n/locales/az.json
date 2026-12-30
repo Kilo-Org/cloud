@@ -1697,6 +1697,37 @@
       "description_other": "Seçdiyin digər repozitoriyalar üçün Kod yoxlayıcısı aktivləşdirilib. Aşağıdakı repozitoriyalar quraşdırıla bilmədi və seçimindən çıxarıldı:",
       "toast_one": "Kod yoxlayıcısı aktivləşdirildi; {{count}} repozitoriya söndürüldü. Təfərrüatlara aşağıda bax.",
       "title_one": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü"
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. Kilo default yoxlama üçün ayrılmış hesablamadan istifadə edir.",
+      "kiloDefaultDescription": "Yoxlama üçün ayrılmış hesablama",
+      "rowTitle": "Ayrılma",
+      "rowLabel": "Hesablama: {{value}}",
+      "savedUnavailable": "Saxlanılmış hesablama ayrılması əlçatan deyil. Kilo standartını və ya digər seçimi seç.",
+      "loadFailed": "Hesablama variantlarını yükləmək mümkün olmadı.",
+      "reason": {
+        "kiloHosted": "Kilo-da yerləşdirilmiş konteyner ölçüləri kod yoxlamaları üçün əlçatan deyil. Kilo default və ya BYOC ayrılması seç.",
+        "unsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün əlçatan deyil. Kilo default və ya dəstəklənən BYOC ayrılması seç.",
+        "disabled": "Bu təşkilat üçün hesablama seçimi aktiv deyil.",
+        "notOffered": "Bu hesablama ayrılması artıq təklif edilmir."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilmiş hesablama mövcud deyil",
+      "fallbackDefaultReason": "Seçilmiş hesablama ayrılması mövcud deyil.",
+      "fallbackRunsOnDefault": "Kod yoxlamaları Kilo standart hesablamasında işləyir.",
+      "byocTitle": "Kod yoxlamaları sizin bulud hesablamanızdan istifadə edir",
+      "byocDescription": "Hər kod yoxlaması {{compute}} üzərində işləyir. Bulud provayderiniz həmin hesablamanı hesabınıza fakturalaşdırır; Kilo kreditləri yalnız model istifadəsini əhatə edir.",
+      "errorTitle": "Cloud Agent qiymətləri mövcud deyil",
+      "errorDescription": "Kod yoxlamaları Cloud Agents-dən istifadə edir. Bu hesab üçün hesablama fakturalaşdırmasını yoxlaya bilmədik.",
+      "policyTitle": "Kod yoxlaması hesablaması",
+      "policyIncluded": "Daxildir",
+      "policyRollout": "Ödənişsiz (istifadəyə verilmə)",
+      "policyUnavailable": "Kod yoxlamaları üçün əlçatan deyil",
+      "paidTitle": "Kod yoxlamaları ödənişli Cloud Agents-dən istifadə edir",
+      "paidDescription": "Hər kod yoxlaması ödənişli resurs olan Cloud Agent hesablamasından istifadə edir.",
+      "paidUsage": "Hesablama istifadəsi: {{rate}}. Hesablama xərcləri model istifadəsindən ayrı olaraq Kilo kreditlərinizdən tutulur.",
+      "priceUnavailable": "Qiymət əlçatan deyil"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "provayder xətası",
     "metadataFailureTool": "alət xətası",
     "metadataStopped": "Son tur dayandırıldı",
-    "metadataFailureOther": "müəyyən edilməmiş xəta"
+    "metadataFailureOther": "müəyyən edilməmiş xəta",
+    "capped": "Ən son hesabatlar göstərilir."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu axtarış nəticəsi açılmadı"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Tətikləyicilər və vebhuklar",
       "subtitle": "Cloud Agent icralarını vebhuk çağırışı və ya cədvəl vasitəsilə avtomatlaşdırın.",
+      "capped": "Ən son tətikləyicilər göstərilir.",
       "new": "Yeni tətikləyici",
       "create": "Tətikləyici yaradın",
       "emptyTitle": "Hələ tətikləyici yoxdur",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "Yeni modelləri standart olaraq aktivləşdir",
     "enableNewModelsNote": "Üzvlər yeni modelləri aktivləşdirilmiş provayder onları təqdim edən kimi istifadə edə bilər.",
     "disableNewModelsNote": "Yeni modellər inzibatçı onları Modellər nişanında aktivləşdirənə qədər deaktiv qalır. Hər yeni model audit jurnalında qeyd olunur.",
-    "newModelsAutoTierRefusal": "Yeni modelləri standart olaraq söndürməzdən əvvəl marşrut və ya ehtiyat kimi istifadə olunan hər hansı Organization Auto səviyyəsini əvəz edin."
+    "newModelsAutoTierRefusal": "Yeni modelləri standart olaraq söndürməzdən əvvəl marşrut və ya ehtiyat kimi istifadə olunan hər hansı Organization Auto səviyyəsini əvəz edin.",
+    "providersFilteredEmpty": "Bu filtrlərə uyğun provayder yoxdur.",
+    "providerFiltersTitle": "Provayder filtrləri",
+    "providerFiltersOpen": "Filtrlər",
+    "providerFilterNoTraining": "Təlim yoxdur",
+    "providerFilterZdr": "Sıfır məlumat saxlanması (ZDR)",
+    "providerFilterReported": "Bildirilib",
+    "providerFilterNotGuaranteed": "Zəmanət verilmir",
+    "providerFilterLocation": "Baş qərargah",
+    "providerFilterLocationEmpty": "Baş qərargah haqqında məlumat mövcud deyil.",
+    "providerFilterChipNoTraining": "Təlim yoxdur: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Yerləşmə: {{value}}",
+    "providerFilterRemove": "{{filter}} filtrini çıxar",
+    "providerMetadataError": "Provayder təfərrüatları yüklənmədi.",
+    "providerMetadataErrorDescription": "Siyasət nişanlarını və baş qərargah filtrlərini görmək üçün yenidən cəhd edin.",
+    "providerBadgeSafetyOnly": "Yalnız təhlükəsizlik",
+    "providerBadgeByokRequired": "BYOK tələb olunur"
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Yenilənir",
     "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
     "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
-    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı.",
+    "cancelDialogTitle": "{{plan}} ləğv edilsin?",
+    "cancelDialogMessage": "{{plan}} abunəliyiniz {{date}} tarixinə qədər aktiv qalır. Həmin vaxt ödəniş dayanır, Kilo əvəzləməsəniz quraşdırılmış {{provider}} açarını silir və bu abunəlik üçün verilmiş etimadnaməni ləğv edir.",
+    "cancelAtPeriodEnd": "Dövrün sonunda ləğv et",
+    "keepSubscription": "Abunəliyi saxla",
+    "cancelled": "Kodlaşdırma Planı abunəliyi dövrün sonunda ləğv ediləcək",
+    "detailEmptyTitle": "Abunəlik tapılmadı",
+    "detailEmptyDescription": "Bu Kodlaşdırma Planı abunəliyi artıq əlçatan deyil."
   },
   "ssh": {
     "title": "SSH",

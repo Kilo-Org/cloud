@@ -5,8 +5,9 @@ import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCred
 import pLimit from 'p-limit';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { SCRIPT_APPLY_FLAG, isScriptDryRun } from '@/scripts/lib/dry-run';
 
-const isDryRun = !process.argv.includes('--apply');
+const isDryRun = isScriptDryRun();
 
 // Resume support: If script crashes, you can resume from the last processed user ID
 // Example: pnpm script src/scripts/d2025-11-24_autocomplete-rollout-2025-11.ts --resume=user-abc-123
@@ -39,7 +40,7 @@ async function run() {
 
   if (isDryRun) {
     console.log('🔍 DRY RUN MODE - No changes will be made to the database');
-    console.log('Run with --apply flag to actually grant credits\n');
+    console.log(`Run with ${SCRIPT_APPLY_FLAG} flag to actually grant credits\n`);
   }
 
   const scriptStartTime = Date.now();
@@ -198,7 +199,7 @@ async function run() {
 
   if (isDryRun) {
     console.log('\n🔍 This was a DRY RUN. No actual changes were made.');
-    console.log('To apply changes, run with --apply flag');
+    console.log(`To apply changes, run with ${SCRIPT_APPLY_FLAG} flag`);
   } else {
     console.log(`\n💰 Total credits granted: $${stats.successful.toFixed(2)}`);
   }

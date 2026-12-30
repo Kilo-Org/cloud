@@ -237,6 +237,7 @@ function runHook(args: {
   setRunOnInstance?: (next: InstancePickerInstance | null) => void;
   refetchInstances?: () => Promise<{ data: { instances: InstancePickerInstance[] } | undefined }>;
   instanceList?: InstancePickerInstance[];
+  instancesDataUpdatedAt?: number;
 }) {
   const runWithFakeHooks = createFakeHookDispatcher();
 
@@ -268,6 +269,7 @@ function runHook(args: {
           // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
           (() => Promise.resolve({ data: { instances: [INSTANCE] } })),
         instanceList: args.instanceList ?? [INSTANCE],
+        instancesDataUpdatedAt: args.instancesDataUpdatedAt,
         getSubmitPayload: args.getSubmitPayload,
         onSpawnAdmitted: args.onSpawnAdmitted,
         onSpawnFailed: args.onSpawnFailed,
@@ -1160,6 +1162,233 @@ describe('useRemoteSpawnDispatch live-instance remap', () => {
     expect(spawnMock).not.toHaveBeenCalled();
     expect(setRunOnInstanceMock).not.toHaveBeenCalled();
   });
+});
+
+describe('useRemoteSpawnDispatch cached-list freshness', () => {
+  const LIVE_INSTANCE: InstancePickerInstance = {
+    connectionId: 'conn-live',
+    name: 'laptop',
+    projectName: 'kilo',
+    kind: 'cli',
+    startedAt: null,
+    gitBranch: null,
+  };
+
+  beforeEach(() => {
+    spawnMock.mockClear();
+    useRemoteInstanceSpawnMock.mockClear();
+    routerReplace.mockClear();
+    toastErrorMock.mockClear();
+    __resetSharePayloadStoreForTests();
+  });
+
+  it('skips the pre-spawn refetch when the cached list is fresh and resolves the selection', async () => {
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [INSTANCE] } }));
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [INSTANCE],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+    });
+
+    expect(await captureSpawnCall(onStart)).toEqual([
+      'conn-abc',
+      { orgId: 'org-xyz' },
+      { operationKey: expect.any(String) },
+    ]);
+    expect(refetchInstancesMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the cached live row connectionId without refetching', async () => {
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [INSTANCE] } }));
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [LIVE_INSTANCE],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+    });
+
+    expect(await captureSpawnCall(onStart)).toEqual([
+      'conn-live',
+      { orgId: 'org-xyz' },
+      { operationKey: expect.any(String) },
+    ]);
+    expect(refetchInstancesMock).not.toHaveBeenCalled();
+  });
+
+  it('runs live admission against the fresh cached row before spawning', async () => {
+    const refusingRow: InstancePickerInstance = {
+      ...LIVE_INSTANCE,
+      connectionId: 'conn-abc',
+      capabilities: { attachments: false },
+    };
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [INSTANCE] } }));
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [refusingRow],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+      getSubmitPayload: () => filesPayload,
+    });
+
+    onStart();
+    await vi.waitFor(() => {
+      expect(rerenderLastHook().remoteSpawnFailure).toEqual({
+        retryable: false,
+        message: remoteSpawnFilesNotSupportedToast(),
+      });
+    });
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(refetchInstancesMock).not.toHaveBeenCalled();
+  });
+
+  it('runs the live clone-capability refusal against the fresh cached row', async () => {
+    const refusingRow: InstancePickerInstance = {
+      ...LIVE_INSTANCE,
+      connectionId: 'conn-abc',
+      capabilities: { sessionClone: false },
+    };
+    const onCloneImportFailure = vi.fn();
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [INSTANCE] } }));
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [refusingRow],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+      cloneFromKiloSessionId: 'ses_source',
+      onCloneImportFailure: key => {
+        onCloneImportFailure(key);
+      },
+    });
+
+    onStart();
+    await vi.waitFor(() => {
+      expect(onCloneImportFailure).toHaveBeenCalledWith('agentChat.newSession.cliCannotContinue');
+    });
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(refetchInstancesMock).not.toHaveBeenCalled();
+  });
+
+  it('refetches exactly once before the post-spawn settlement on a fresh retryable outcome', async () => {
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [INSTANCE] } }));
+    const onSpawnFailed = vi.fn();
+    spawnMock.mockResolvedValueOnce({
+      status: 'retryable',
+      reason: 'transport failure',
+      cause: new Error('socket gone'),
+    });
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [INSTANCE],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+      onSpawnFailed: () => {
+        onSpawnFailed();
+      },
+    });
+
+    onStart();
+    await vi.waitFor(() => {
+      expect(refetchInstancesMock).toHaveBeenCalledTimes(1);
+      expect(rerenderLastHook().remoteSpawnFailure).toEqual({
+        retryable: true,
+        message: remoteSpawnRetryableToast(),
+      });
+    });
+    expect(onSpawnFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refetch on a fresh non-retryable outcome', async () => {
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [INSTANCE] } }));
+    spawnMock.mockResolvedValueOnce({
+      status: 'nonRetryable',
+      reason: 'rejected',
+      cause: new Error('rejected'),
+    });
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [INSTANCE],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+    });
+
+    onStart();
+    await vi.waitFor(() => {
+      expect(rerenderLastHook().remoteSpawnFailure).not.toBeNull();
+    });
+    expect(refetchInstancesMock).not.toHaveBeenCalled();
+  });
+
+  it('refetches once when the cached list is fresh but does not resolve the selection', async () => {
+    const refetchInstancesMock = vi.fn(() =>
+      Promise.resolve({ data: { instances: [LIVE_INSTANCE] } })
+    );
+    const setRunOnInstanceMock = vi.fn();
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+      setRunOnInstance: next => {
+        setRunOnInstanceMock(next);
+      },
+    });
+
+    expect(await captureSpawnCall(onStart)).toEqual([
+      'conn-live',
+      { orgId: 'org-xyz' },
+      { operationKey: expect.any(String) },
+    ]);
+    expect(refetchInstancesMock).toHaveBeenCalledTimes(1);
+    expect(setRunOnInstanceMock).toHaveBeenCalledWith(LIVE_INSTANCE);
+  });
+
+  it('refetches once before reporting a retryable failure when the fresh list cannot resolve', async () => {
+    const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [] } }));
+    const onSpawnFailed = vi.fn();
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      instanceList: [],
+      instancesDataUpdatedAt: Date.now(),
+      refetchInstances: refetchInstancesMock,
+      onSpawnFailed: () => {
+        onSpawnFailed();
+      },
+    });
+
+    onStart();
+    await vi.waitFor(() => {
+      expect(onSpawnFailed).toHaveBeenCalledTimes(1);
+      expect(rerenderLastHook().remoteSpawnFailure).toEqual({
+        retryable: true,
+        message: remoteSpawnRetryableToast(),
+      });
+    });
+    expect(refetchInstancesMock).toHaveBeenCalledTimes(1);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 0, Date.now() - 5001])(
+    'refetches once when the cached list timestamp is stale (%s)',
+    async instancesDataUpdatedAt => {
+      const refetchInstancesMock = vi.fn(() =>
+        Promise.resolve({ data: { instances: [LIVE_INSTANCE] } })
+      );
+      const { onStart } = runHook({
+        organizationId: 'org-xyz',
+        instanceList: [INSTANCE],
+        instancesDataUpdatedAt,
+        refetchInstances: refetchInstancesMock,
+      });
+
+      expect(await captureSpawnCall(onStart)).toEqual([
+        'conn-live',
+        { orgId: 'org-xyz' },
+        { operationKey: expect.any(String) },
+      ]);
+      expect(refetchInstancesMock).toHaveBeenCalledTimes(1);
+    }
+  );
 });
 
 describe('useRemoteSpawnDispatch stall watchdog', () => {

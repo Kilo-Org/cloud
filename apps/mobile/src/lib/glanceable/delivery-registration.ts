@@ -23,7 +23,7 @@ import {
   emptyActivityObservation,
   observeActivity,
 } from './delivery-activity-observation';
-import { type Registration } from './delivery-registration-types';
+import { type Registration, type RegistrationOutcome } from './delivery-registration-types';
 
 import {
   _resetSessionActivityTokensForTests,
@@ -101,21 +101,24 @@ async function canRegister(target: Registration): Promise<boolean> {
   );
 }
 
-async function registerToken(target: Registration, token: string): Promise<void> {
+async function registerToken(target: Registration, token: string): Promise<RegistrationOutcome> {
   if (!isCurrent(target) || !token || !canRegisterActivityTokenKind(target.kind)) {
-    return;
+    return 'obsolete';
   }
   target.token = token;
   if (target.registeredToken === token) {
-    return;
+    return 'success';
   }
   try {
     if (!(await canRegister(target))) {
-      return;
+      return isCurrent(target) ? 'cleanup-blocked' : 'obsolete';
     }
-    await enqueueTokenMutation(async () => {
-      if (!isCurrent(target) || target.token !== token || target.registeredToken === token) {
-        return;
+    return await enqueueTokenMutation(async (): Promise<RegistrationOutcome> => {
+      if (!isCurrent(target) || target.token !== token) {
+        return 'obsolete';
+      }
+      if (target.registeredToken === token) {
+        return 'success';
       }
       target.tokens.add(token);
       const { kind, userId } = target;
@@ -130,9 +133,11 @@ async function registerToken(target: Registration, token: string): Promise<void>
       });
       noteObservedRegistration(token, undefined, answer.registration);
       target.registeredToken = token;
+      return 'success';
     });
   } catch {
     // Retry on the next token event or scope refresh; an uncertain upsert still needs cleanup.
+    return isCurrent(target) ? 'transient-failure' : 'obsolete';
   }
 }
 

@@ -211,6 +211,113 @@ describe('poolBenchmarkWarnings', () => {
     expect(warnings[0]?.message).toContain('go to vendor/model-3, which has no measurement');
   });
 
+  it('prefers the status row serving model over the catalog alias target', () => {
+    const warnings = poolBenchmarkWarnings(
+      summary({
+        entries: [
+          {
+            key: 'gateway:~vendor/model-latest',
+            entry: {
+              kind: 'gateway',
+              model: '~vendor/model-latest',
+              servingPin: { model: 'vendor/model-2', pinnedAt: '2026-11-19T00:00:00.000Z' },
+            },
+            needsClientEval: false,
+            variants: [
+              {
+                variant: null,
+                status: 'ready',
+                failureReason: null,
+                linked: false,
+                servingFallback: true,
+                servingModel: 'vendor/model-status',
+              },
+            ],
+          },
+        ],
+      }),
+      new Map([['~vendor/model-latest', 'vendor/model-catalog']])
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.tone).toBe('warning');
+    expect(warnings[0]?.message).toContain(
+      'go to vendor/model-status, which is measured in this pool'
+    );
+    expect(warnings[0]?.message).not.toContain('vendor/model-catalog');
+  });
+
+  it('reports a fallback being measured as a warning', () => {
+    const warnings = poolBenchmarkWarnings(
+      summary({
+        entries: [
+          {
+            key: 'gateway:~vendor/model-latest',
+            entry: {
+              kind: 'gateway',
+              model: '~vendor/model-latest',
+              servingPin: { model: 'vendor/model-2', pinnedAt: '2026-11-19T00:00:00.000Z' },
+            },
+            needsClientEval: false,
+            variants: [
+              {
+                variant: null,
+                status: 'running',
+                failureReason: null,
+                linked: false,
+                servingFallback: true,
+                servingModel: 'vendor/model-3',
+              },
+            ],
+          },
+        ],
+      })
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.tone).toBe('warning');
+    expect(warnings[0]?.message).toContain('go to vendor/model-3; it is being measured now');
+    expect(warnings[0]?.message).not.toContain('has no measurement');
+  });
+
+  it('suppresses stale failure and moved-alias warnings while measuring', () => {
+    const warnings = poolBenchmarkWarnings(
+      summary({
+        entries: [
+          {
+            key: 'gateway:~vendor/model-latest',
+            entry: {
+              kind: 'gateway',
+              model: '~vendor/model-latest',
+              servingPin: { model: 'vendor/model-2', pinnedAt: '2026-11-19T00:00:00.000Z' },
+            },
+            needsClientEval: false,
+            variants: [
+              {
+                variant: null,
+                status: 'ready',
+                failureReason: null,
+                linked: false,
+              },
+              {
+                variant: 'high',
+                status: 'failed',
+                failureReason: 'provider returned 404',
+                linked: false,
+              },
+              {
+                variant: 'low',
+                status: 'pending',
+                failureReason: null,
+                linked: false,
+              },
+            ],
+          },
+        ],
+      }),
+      new Map([['~vendor/model-latest', 'vendor/model-3']])
+    );
+    expect(warnings).toEqual([]);
+  });
+
   it('reports a moved alias while the pinned target still serves', () => {
     const warnings = poolBenchmarkWarnings(
       summary({

@@ -5,6 +5,7 @@ import {
   NotificationPreferenceUpdateSchema,
 } from '@kilocode/notifications';
 import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -1191,7 +1192,6 @@ const personalProcedure = baseProcedure.use(({ ctx, next }) => {
 });
 
 const DELIVERY_TOKEN_MAX_LENGTH = 1024;
-const DELIVERY_SESSION_ID_MAX_LENGTH = 200;
 /** Newest registrations kept per account; the oldest rows past the cap are removed. */
 const MAX_PUSH_TOKENS_PER_USER = 50;
 const MAX_ACTIVITY_TOKENS_PER_USER = 200;
@@ -3314,7 +3314,7 @@ export const userRouter = createTRPCRouter({
           platform: z.enum(['ios', 'android']),
           organizationId: z.string().min(1).max(64).nullable(),
           /** The followed session; required for a session kind, rejected for every other kind. */
-          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
+          sessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
         })
         .refine(input => isSessionTokenKind(input.kind) === (input.sessionId !== undefined), {
           message: 'sessionId is required for a session card and rejected for every other kind',
@@ -3541,7 +3541,7 @@ export const userRouter = createTRPCRouter({
            * across its followed sessions, so an unfollow names the session.
            * Without it, every row of the token goes: the device left the scope.
            */
-          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
+          sessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
         }),
         z.object({
           registrations: z.array(registrationVersion).min(1).max(MAX_ACTIVITY_TOKENS_PER_USER),

@@ -26,8 +26,19 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { retireUnreferencedClaudeBillingPayer } from '@/lib/claude-billing/delete';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminClaudeBillingRouter } from './claude-billing-router';
 import { withAdminStepUpEnabled } from '@/tests/helpers/admin-network.helper';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ claudeBilling: adminClaudeBillingRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 const mockIsOperatorConfigured = jest.mocked(isClaudeOperatorConfigured);
 const mockUnlink = jest.mocked(unlinkClaudeUserProfile);

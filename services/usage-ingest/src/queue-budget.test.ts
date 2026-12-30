@@ -1,3 +1,4 @@
+import { MAX_LLM_USAGE_BATCH_SIZE } from '@kilocode/usage-contracts';
 import { USAGE_INGEST_PRODUCER_BINDINGS, USAGE_INGEST_QUEUES } from '@kilocode/worker-utils';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
@@ -44,7 +45,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
   expect(production.queues.consumers).toEqual([
     {
       queue: USAGE_INGEST_QUEUES.eu.source,
-      max_batch_size: 6,
+      max_batch_size: MAX_LLM_USAGE_BATCH_SIZE,
       max_batch_timeout: 0,
       max_concurrency: 225,
       max_retries: QUEUE_MAX_RETRIES,

@@ -35,15 +35,18 @@ function sanitizedErrorName(error: unknown): string {
 
 /** One structured line per unexpected start exception: bounded operation and error name only. */
 function reportStartError(operation: StartOperation, error: unknown): void {
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'openai.connect.start.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  const reported = new Error(`OpenAI connect start failed during ${operation}`);
+  reported.name = errorName;
+  captureException(reported, { tags: { route: ROUTE, operation } });
 }
 
 /**

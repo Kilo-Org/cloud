@@ -56,6 +56,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
   getOrCreateProjectAccessToken: async () => null,
+  invalidateGitLabCredentialStatusCache: () => {},
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
@@ -271,7 +272,7 @@ function requestUrl() {
 
 async function request(
   body: unknown,
-  options: { workload?: string; grantedScope?: string } = {}
+  options: { workload?: string; grantedScope?: string; signal?: AbortSignal } = {}
 ): Promise<Response> {
   return POST(
     new Request(requestUrl(), {
@@ -281,6 +282,7 @@ async function request(
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
+      ...(options.signal ? { signal: options.signal } : {}),
     })
   );
 }
@@ -600,7 +602,8 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
     expect(projectAccess).toHaveBeenLastCalledWith(
       'provider-fixture',
       String(gitlabProject),
-      gitlabInstance
+      gitlabInstance,
+      expect.any(AbortSignal)
     );
     projectAccess.mockResolvedValueOnce(10);
     await expectNotFound(gitlabQueued);
@@ -615,6 +618,41 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
       .update(integrations)
       .set({ repositories: [repository(gitlabProject)] })
       .where(integration);
+  }
+});
+
+it('forwards the request abort signal to live GitLab checks', async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  let started: (() => void) | undefined;
+  const startedPromise = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  projectAccess.mockImplementationOnce(async (_token, _project, _instance, signal) => {
+    received = signal;
+    started?.();
+    return await new Promise<number | null>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  try {
+    const pending = request(gitlabQueued, { signal: controller.signal });
+    await startedPromise;
+    const reason = new Error('request cancelled');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(received).toBeInstanceOf(AbortSignal);
+    expect(received?.aborted).toBe(true);
+  } finally {
+    projectAccess.mockImplementation(async (_token, project, instance) => {
+      if (
+        instance === gitlabInstance &&
+        (project === String(gitlabProject) || project === String(otherProject))
+      )
+        return 30;
+      if (project === String(orgProject) && instance === undefined) return 30;
+      return null;
+    });
   }
 });
 

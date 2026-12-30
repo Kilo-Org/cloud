@@ -1711,6 +1711,23 @@
         "disabled": "Valg av datakraft er ikke aktivert for denne organisasjonen.",
         "notOffered": "Denne datakrafttildelingen tilbys ikke lenger."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valgt beregning er utilgjengelig",
+      "fallbackDefaultReason": "Den valgte beregningstildelingen er utilgjengelig.",
+      "fallbackRunsOnDefault": "Kodegjennomganger kjører på Kilo-standardberegningen.",
+      "byocTitle": "Kodegjennomganger bruker beregning i din egen sky",
+      "byocDescription": "Hver kodegjennomgang kjører på {{compute}}. Skyleverandøren din fakturerer denne beregningen til kontoen din; Kilo-kreditter dekker bare modellbruk.",
+      "errorTitle": "Priser for Cloud Agent er utilgjengelige",
+      "errorDescription": "Kodegjennomganger bruker Cloud Agents. Vi kunne ikke verifisere fakturering av beregning for denne kontoen.",
+      "policyTitle": "Beregning for kodegjennomgang",
+      "policyIncluded": "Inkludert",
+      "policyRollout": "Ingen kostnad (utrulling)",
+      "policyUnavailable": "Ikke tilgjengelig for kodegjennomganger",
+      "paidTitle": "Kodegjennomganger bruker betalte Cloud Agents",
+      "paidDescription": "Hver kodegjennomgang bruker beregning fra Cloud Agent, en betalt ressurs.",
+      "paidUsage": "Beregningsbruk: {{rate}}. Beregningskostnader belastes Kilo-kredittene dine, separat fra modellbruk.",
+      "priceUnavailable": "Pris ikke tilgjengelig"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "leverandørfeil",
     "metadataFailureTool": "verktøyfeil",
     "metadataStopped": "Forrige kjøring ble stoppet",
-    "metadataFailureOther": "uspesifisert feil"
+    "metadataFailureOther": "uspesifisert feil",
+    "capped": "Viser de nyeste briefene."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åpne dette søkeresultatet"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Triggere og webhooker",
       "subtitle": "Automatiser Cloud Agent-kjøringer fra et webhook-kall eller en tidsplan.",
+      "capped": "Viser de nyeste triggerne.",
       "new": "Ny trigger",
       "create": "Opprett trigger",
       "emptyTitle": "Ingen triggere ennå",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Slå på nye modeller som standard",
     "enableNewModelsNote": "Medlemmer kan bruke nye modeller så snart en påslått leverandør tilbyr dem.",
     "disableNewModelsNote": "Nye modeller forblir deaktivert til en administrator slår dem på i Modeller-fanen. Hver nye modell føres i revisjonsloggen.",
-    "newModelsAutoTierRefusal": "Erstatt alle Organisasjon Auto-nivåer som brukes som rute eller reserve, før du deaktiverer nye modeller som standard."
+    "newModelsAutoTierRefusal": "Erstatt alle Organisasjon Auto-nivåer som brukes som rute eller reserve, før du deaktiverer nye modeller som standard.",
+    "providersFilteredEmpty": "Ingen leverandører samsvarer med disse filtrene.",
+    "providerFiltersTitle": "Leverandørfiltre",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Ingen trening",
+    "providerFilterZdr": "Ingen datalagring (ZDR)",
+    "providerFilterReported": "Rapportert",
+    "providerFilterNotGuaranteed": "Ikke garantert",
+    "providerFilterLocation": "Hovedkontor",
+    "providerFilterLocationEmpty": "Ingen informasjon om hovedkontor er tilgjengelig.",
+    "providerFilterChipNoTraining": "Ingen trening: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Plassering: {{value}}",
+    "providerFilterRemove": "Fjern {{filter}}",
+    "providerMetadataError": "Leverandørdetaljene kunne ikke lastes inn.",
+    "providerMetadataErrorDescription": "Prøv på nytt for å se retningslinjemerker og hovedkontorfiltre.",
+    "providerBadgeSafetyOnly": "Kun sikkerhet",
+    "providerBadgeByokRequired": "BYOK kreves"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "Fornyes",
     "attentionPastDue": "Betalingen må ordnes før {{date}}.",
     "attentionPendingCancellation": "Tilgangen er aktiv til og med {{date}}.",
-    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine."
+    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine.",
+    "cancelDialogTitle": "Kansellere {{plan}}?",
+    "cancelDialogMessage": "{{plan}}-abonnementet ditt er aktivt til og med {{date}}. På det tidspunktet stopper faktureringen, Kilo sletter den installerte {{provider}}-nøkkelen hvis du ikke har erstattet den, og tilbakekaller legitimasjonen som ble utstedt for dette abonnementet.",
+    "cancelAtPeriodEnd": "Kanseller ved periodens slutt",
+    "keepSubscription": "Behold abonnementet",
+    "cancelled": "Kodeplanabonnementet kanselleres ved periodens slutt",
+    "detailEmptyTitle": "Fant ikke abonnementet",
+    "detailEmptyDescription": "Dette Kodeplan-abonnementet er ikke lenger tilgjengelig."
   },
   "ssh": {
     "title": "SSH",

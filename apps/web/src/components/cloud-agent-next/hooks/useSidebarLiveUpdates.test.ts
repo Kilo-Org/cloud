@@ -1405,6 +1405,43 @@ describe('useSidebarLiveUpdates', () => {
     expect(queryClient.getQueryState(recentKeyB)?.isInvalidated).toBe(false);
   });
 
+  it('invalidates sidebar queries for a normalized-equivalent repository URL', async () => {
+    const options = scope(ORGANIZATION, REPOSITORY, USER_ID);
+    const recentInput = { organizationId: ORGANIZATION };
+    const recentKey = sidebarUserQueryKey(
+      mockTrpc.cliSessionsV2.recentRepositories.queryKey(recentInput),
+      USER_ID
+    );
+    queryClient.setQueryData(recentKey, { repositories: [REPOSITORY] });
+    await render(options);
+    await act(async () =>
+      emit('session.created', {
+        source: 'v2',
+        session: session({ gitUrl: 'https://github.com/example/repository' }),
+        changedAt: NEWER,
+      })
+    );
+
+    expect(queryClient.getQueryState(recentKey)?.isInvalidated).toBe(true);
+  });
+
+  it('treats an empty platform selection as unfiltered when matching live rows', async () => {
+    const options = scope(ORGANIZATION, REPOSITORY, USER_ID);
+    options.listInput = { ...options.listInput, createdOnPlatform: [] };
+    const recentInput = { organizationId: ORGANIZATION };
+    const recentKey = sidebarUserQueryKey(
+      mockTrpc.cliSessionsV2.recentRepositories.queryKey(recentInput),
+      USER_ID
+    );
+    queryClient.setQueryData(recentKey, { repositories: [REPOSITORY] });
+    await render(options);
+    await act(async () =>
+      emit('session.created', { source: 'v2', session: session(), changedAt: NEWER })
+    );
+
+    expect(queryClient.getQueryState(recentKey)?.isInvalidated).toBe(true);
+  });
+
   it('skips cliSessionsV2.get lookup on short status updates for cached standalone sessions', async () => {
     const options = scope();
     options.workspaces = [workspace(WORKTREE_A)];

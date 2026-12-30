@@ -90,6 +90,21 @@ jest.mock('@/lib/code-indexing/storage', () => {
         calls.batches.push(batch);
         for (const chunk of batch) uploaded.set(chunk.filePath, chunk.fileHash);
       },
+      createUploadSession: () => ({
+        deleteByFilePath: async () => {},
+        prepareBatch: async (batch: { filePath: string; fileHash: string }[]) => ({
+          batch,
+          chunkCount: batch.length,
+        }),
+        upsertPrepared: async (prepared: {
+          batch: { filePath: string; fileHash: string }[];
+          chunkCount: number;
+        }) => {
+          calls.batches.push(prepared.batch);
+          for (const chunk of prepared.batch) uploaded.set(chunk.filePath, chunk.fileHash);
+          return prepared.chunkCount;
+        },
+      }),
     }),
   };
 });

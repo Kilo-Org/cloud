@@ -71,7 +71,7 @@ jobs:
   mobile-changes:
     # ci.yml runs this suite for a main push while the deploy gate enforces.
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     permissions:
@@ -209,9 +209,11 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       # `trpc_only` marks a change whose only route to the app is the tRPC
       # declaration program: none of the explicit families matched, and the
-      # workspace selection drops the direct apps/mobile -> packages/trpc
-      # manifest edge without selecting anything else for the app. Any error
-      # in that second selection keeps trpc_only=false.
+      # workspace selection projects the direct apps/mobile -> packages/trpc
+      # manifest edge away without selecting anything else for the app. That
+      # projection rides the same single-pass selection document
+      # (`without_reader_edge`), and any error reading it keeps
+      # trpc_only=false.
       - name: Detect mobile-relevant changes
         id: detect
         env:
@@ -314,7 +316,10 @@ jobs:
           # The app also reads every workspace it depends on, directly or
           # through a relative import, and its tests may read other
           # workspaces' files as data. A detection error runs the suite.
-          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base") \
+          # The omitted-edge projection is computed in the same pass from the
+          # same diff and import graph, so one selector call answers both the
+          # selection and whether the app is reached only through tRPC.
+          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base" --also-omit-reader-edge apps/mobile:packages/trpc) \
             || ! selected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$affected"); then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
@@ -324,8 +329,7 @@ jobs:
           else
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             trpc_only=false
-            if projection=$(node scripts/affected-workspaces.mjs "$resolved_base" --omit-reader-edge apps/mobile:packages/trpc) \
-              && projected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$projection") \
+            if projected=$(jq -r '(.without_reader_edge // error("missing without_reader_edge")) | (.full or (.packages + .test_only_packages | index("kilo-app") != null))' <<< "$affected") \
               && [ "$projected" = false ]; then
               trpc_only=true
             fi
@@ -350,7 +354,7 @@ jobs:
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
     outputs:
       types_changed: ${{ steps.trpc.outputs.types_changed }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -464,17 +468,21 @@ jobs:
         if: steps.trpc.outputs.types_changed != 'false'
         run: pnpm --filter kilo-app run typecheck
 
-      # The release preflight is the only other job that evaluates app.config.ts,
-      # and it runs on the twice-daily schedule. Read the config here so a broken
-      # import fails the PR.
+      # mobile-test's shard 1 runs `pnpm assert:all`, which evaluates
+      # app.config.ts through `expo config --json`, so a broken import fails
+      # every run whose shards execute. mobile-test skips a trpc_only change,
+      # and that is the only non-lint-only selection where mobile-typecheck
+      # runs without the shards; read the config there so the two cover the
+      # selection table. The release preflight is the only other job that
+      # evaluates app.config.ts, and it runs on the twice-daily schedule.
       - name: Read Expo config
-        if: steps.trpc.outputs.types_changed != 'false'
+        if: needs.mobile-changes.outputs.trpc_only == 'true' && steps.trpc.outputs.types_changed != 'false'
         run: pnpm --filter kilo-app exec expo config --type public > /dev/null
 
   mobile-lint:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -622,7 +630,7 @@ jobs:
   i18n-leftover:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -756,7 +764,7 @@ jobs:
   i18n-catalogs:
     needs: mobile-changes
     if: inputs.force_full || (needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     steps:
       - name: Fast warm checkout
@@ -852,7 +860,7 @@ jobs:
   check-unused:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -960,7 +968,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 20
     env:
       BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || ((((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}

@@ -21,12 +21,6 @@ export const SANDBOX_STATUS_FRESHNESS_MS = 15_000;
 export const SANDBOX_SLEEP_ESTIMATE_DELAY_MS = 120_000;
 export const SANDBOX_SLEEP_SOON_MS = 60_000;
 
-export type SandboxObservation = { snapshot: unknown; requestedAt: number; receivedAt: number };
-
-export function sandboxObservationKey(scopeId: string, organizationId?: string) {
-  return ['cloud-agent-sandbox-observation', organizationId ?? null, scopeId];
-}
-
 export type SandboxStreamState = 'idle' | 'live' | 'transient' | 'refused';
 
 /**

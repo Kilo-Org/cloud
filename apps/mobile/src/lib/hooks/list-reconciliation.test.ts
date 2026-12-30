@@ -8,12 +8,45 @@ import { isListReconciling, markListNeedsReconcile, reconcileList } from './list
 
 type QueryCacheEvent = {
   type: 'updated' | 'removed';
-  query: { queryKey: readonly unknown[] };
+  query: { queryKey: readonly unknown[]; queryHash: string };
   action?: { type: string; manual?: boolean; error?: unknown };
 };
 
-function createFakeClient() {
+function createFakeCache() {
   const listeners = new Set<(event: QueryCacheEvent) => void>();
+  const queryCache = {
+    subscribe: (listener: (event: QueryCacheEvent) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  const emitEvent = (event: QueryCacheEvent) => {
+    for (const listener of listeners) {
+      listener(event);
+    }
+  };
+  const emit = (
+    actionType: string,
+    queryKey: readonly unknown[] = ['keys'],
+    extra: { manual?: boolean; error?: unknown } = {}
+  ) => {
+    emitEvent({
+      type: 'updated',
+      query: { queryKey, queryHash: hashKey(queryKey) },
+      action: { type: actionType, ...extra },
+    });
+  };
+  return {
+    queryCache,
+    emit,
+    emitEvent,
+    listenerCount: () => listeners.size,
+  };
+}
+
+function createFakeClient(cache: ReturnType<typeof createFakeCache> = createFakeCache()) {
   const invalidateQueries = vi.fn().mockResolvedValue(undefined);
   const cancelQueries = vi.fn().mockResolvedValue(undefined);
   const getQueryState = vi.fn();
@@ -21,35 +54,16 @@ function createFakeClient() {
     invalidateQueries,
     cancelQueries,
     getQueryState,
-    getQueryCache: () => ({
-      subscribe: (listener: (event: QueryCacheEvent) => void) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
-      },
-    }),
+    getQueryCache: () => cache.queryCache,
   } as unknown as QueryClient;
-  const emit = (
-    actionType: string,
-    queryKey: readonly unknown[] = ['keys'],
-    extra: { manual?: boolean; error?: unknown } = {}
-  ) => {
-    for (const listener of listeners) {
-      listener({
-        type: 'updated',
-        query: { queryKey },
-        action: { type: actionType, ...extra },
-      });
-    }
-  };
   return {
     client,
     invalidateQueries,
     cancelQueries,
     getQueryState,
-    emit,
-    listenerCount: () => listeners.size,
+    emit: cache.emit,
+    emitEvent: cache.emitEvent,
+    listenerCount: cache.listenerCount,
   };
 }
 
@@ -283,5 +297,120 @@ describe('list-reconciliation', () => {
     vi.advanceTimersByTime(RECONCILIATION_TTL_MS + 1);
     expect(isListReconciling(client, hash)).toBe(false);
     expect(invalidateQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one dispatcher across barriers and routes without reading query keys', () => {
+    const { client, emit, emitEvent, listenerCount } = createFakeClient();
+    const firstKey = ['keys', 'first'];
+    const secondKey = ['keys', 'second'];
+    const firstHash = hashKey(firstKey);
+    const secondHash = hashKey(secondKey);
+    reconcileList(client, firstHash, firstKey);
+    reconcileList(client, secondHash, secondKey);
+    expect(listenerCount()).toBe(1);
+
+    let queryKeyReads = 0;
+    emitEvent({
+      type: 'updated',
+      query: {
+        get queryKey() {
+          queryKeyReads += 1;
+          return ['unrelated'];
+        },
+        queryHash: hashKey(['unrelated']),
+      },
+      action: { type: 'invalidate' },
+    });
+    expect(queryKeyReads).toBe(0);
+    expect(isListReconciling(client, firstHash)).toBe(true);
+    expect(isListReconciling(client, secondHash)).toBe(true);
+    expect(listenerCount()).toBe(1);
+
+    emit('fetch', firstKey);
+    emit('success', firstKey);
+    expect(isListReconciling(client, firstHash)).toBe(false);
+    expect(isListReconciling(client, secondHash)).toBe(true);
+    expect(listenerCount()).toBe(1);
+
+    emit('fetch', secondKey);
+    emit('success', secondKey);
+    expect(isListReconciling(client, secondHash)).toBe(false);
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('notifies matching active barriers across clients sharing a cache', () => {
+    const cache = createFakeCache();
+    const first = createFakeClient(cache);
+    const second = createFakeClient(cache);
+    const queryKey = ['keys'];
+    const hash = hashKey(queryKey);
+    const otherKey = ['other'];
+    const otherHash = hashKey(otherKey);
+    reconcileList(first.client, hash, queryKey);
+    reconcileList(second.client, otherHash, otherKey);
+    expect(cache.listenerCount()).toBe(1);
+
+    cache.emit('fetch', queryKey);
+    cache.emit('success', queryKey);
+    expect(isListReconciling(first.client, hash)).toBe(false);
+    expect(isListReconciling(second.client, otherHash)).toBe(true);
+    expect(cache.listenerCount()).toBe(1);
+
+    cache.emit('fetch', otherKey);
+    cache.emit('success', otherKey);
+    expect(isListReconciling(second.client, otherHash)).toBe(false);
+    expect(cache.listenerCount()).toBe(0);
+  });
+
+  it('replaces the registration before cancellation and before invalidation events', () => {
+    const { client, invalidateQueries, cancelQueries, getQueryState, emit, listenerCount } =
+      createFakeClient();
+    const queryKey = ['keys'];
+    const hash = hashKey(queryKey);
+    let inFlight = false;
+    getQueryState.mockImplementation(() => ({
+      fetchStatus: inFlight ? 'fetching' : 'idle',
+    }));
+    invalidateQueries.mockImplementation(() => {
+      inFlight = true;
+      emit('fetch', queryKey);
+      return Promise.resolve();
+    });
+    cancelQueries.mockImplementation(() => {
+      inFlight = false;
+      // Cancellation events happen after the old registration is removed and
+      // before the replacement is registered, so they must not seed a fetch.
+      emit('fetch', queryKey);
+      emit('success', queryKey);
+      return Promise.resolve();
+    });
+
+    reconcileList(client, hash, queryKey);
+    expect(isListReconciling(client, hash)).toBe(true);
+    expect(listenerCount()).toBe(1);
+
+    reconcileList(client, hash, queryKey);
+    expect(isListReconciling(client, hash)).toBe(true);
+    expect(listenerCount()).toBe(1);
+
+    emit('success', queryKey);
+    expect(isListReconciling(client, hash)).toBe(false);
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('cleans up stale registered barriers on non-updated events after an auth epoch change', () => {
+    const { client, emitEvent, listenerCount } = createFakeClient();
+    const queryKey = ['keys'];
+    const hash = hashKey(queryKey);
+    reconcileList(client, hash, queryKey);
+    expect(listenerCount()).toBe(1);
+
+    bumpAuthEpoch();
+    emitEvent({
+      type: 'removed',
+      query: { queryKey: ['other'], queryHash: hashKey(['other']) },
+    });
+    expect(listenerCount()).toBe(0);
+    expect(isListReconciling(client, hash)).toBe(false);
   });
 });

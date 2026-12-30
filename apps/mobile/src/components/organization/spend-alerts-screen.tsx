@@ -3,12 +3,13 @@ load states, and two rule cards with their channel rows in one surface; splittin
 the pieces would re-encode the same draft state across files. */
 
 import {
-  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  normalizeSpendAlertMultiplierBasisPoints,
+  normalizeSpendAlertThresholdUsd,
   SPEND_ALERT_WINDOW_HOURS,
   type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { useRouter } from 'expo-router';
@@ -22,8 +23,6 @@ import { PermissionDenied } from '@/components/organization/permission-denied';
 import {
   DEFAULT_MULTIPLIER,
   DEFAULT_WINDOW_HOURS,
-  DISABLED_MULTIPLIER,
-  DISABLED_THRESHOLD_USD,
   multiplierBasisPoints,
   multiplierError,
   multiplierErrorMessages,
@@ -57,6 +56,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatList, formatNumber, formatPrefixedMoney } from '@/lib/format';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -163,23 +166,44 @@ function useSpendAlertSettings(organizationId: string | undefined, enabled: bool
  * `spendAlerts.saveError` inline with a Retry and keeps the draft, the
  * inline-error pattern (P2) the low-balance sheet uses for org settings.
  */
+type SpendAlertSaveContext = Readonly<{ generationKey: string; generation: number }>;
+
 function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const settingsFilter = trpc.spendAlerts.get.pathFilter();
-  return useMutation(
-    trpc.spendAlerts.save.mutationOptions({
-      // The posted input travels to `onSaved`, so the form can tell whether the
-      // draft it sent is still the one on screen.
-      onSuccess: async (_data, posted) => {
-        // The row now holds what the draft held, so the draft is dropped before
-        // the refetch settles: a restored copy could otherwise outlive the
+  const save = useMutation(
+    trpc.spendAlerts.save.mutationOptions<SpendAlertSaveContext>({
+      // Stamp each call against the scope's query key so a response that
+      // settles after a newer save, a sign-out, or an account switch can tell
+      // it must not touch the shared cache or surface its stale confirmation.
+      onMutate: posted => {
+        const scope =
+          posted.organizationId == null ? {} : { organizationId: posted.organizationId };
+        const generationKey = hashKey(trpc.spendAlerts.get.queryOptions(scope).queryKey);
+        return { generationKey, generation: nextMutationGeneration(generationKey) };
+      },
+      onSuccess: (data, posted, context) => {
+        if (!isLatestMutationGeneration(context.generationKey, context.generation)) {
+          return;
+        }
+        // The save returns the full scoped settings payload, so write it into
+        // the matching query entry instead of invalidating and refetching. The
+        // key is built from the scope alone to match `useSpendAlertSettings`.
+        const scope =
+          posted.organizationId == null ? {} : { organizationId: posted.organizationId };
+        queryClient.setQueryData(trpc.spendAlerts.get.queryOptions(scope).queryKey, data);
+        // The row now holds what the draft held, so the draft is dropped
+        // before any later render: a restored copy could otherwise outlive the
         // record it was typed over.
         onSaved(posted);
-        await queryClient.invalidateQueries(settingsFilter);
       },
     })
   );
+  return {
+    ...save,
+    isLatestSave: (context: SpendAlertSaveContext | undefined) =>
+      context != null && isLatestMutationGeneration(context.generationKey, context.generation),
+  };
 }
 
 // Every type here is derived from the procedure, so the form cannot drift from
@@ -489,17 +513,11 @@ function SpendAlertsForm({
     }));
 
   // What a hidden rule field falls back to when its draft is unusable: the last
-  // saved value, kept rather than clobbered by the stand-in. The server's schema
-  // already bounded both, so the checks only guard a legacy zero limit.
-  const storedThresholdUsd =
-    threshold?.threshold != null && threshold.threshold > 0
-      ? threshold.threshold
-      : DISABLED_THRESHOLD_USD;
+  // saved value, kept rather than clobbered by the stand-in. Normalize against
+  // the shared bounds so a legacy out-of-range value falls back safely.
+  const storedThresholdUsd = normalizeSpendAlertThresholdUsd(threshold?.threshold);
   const storedMultiplierTimes =
-    anomaly?.multiplierBasisPoints != null &&
-    anomaly.multiplierBasisPoints >= SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS
-      ? anomaly.multiplierBasisPoints / 100
-      : DISABLED_MULTIPLIER;
+    normalizeSpendAlertMultiplierBasisPoints(anomaly?.multiplierBasisPoints) / 100;
 
   const buildInput = (pushOverride?: PushOverride): SpendAlertSaveInput | null => {
     const limit = parseThreshold(thresholdRef.current);
@@ -556,7 +574,10 @@ function SpendAlertsForm({
       return;
     }
     save.mutate(input, {
-      onSuccess: () => {
+      onSuccess: (_data, _posted, context) => {
+        if (!save.isLatestSave(context)) {
+          return;
+        }
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
         // No toast here: the confirmation below the fields is the single
         // announcement owner (AccessibleStatus), and it describes the values

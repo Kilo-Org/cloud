@@ -40,6 +40,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
   };
 });
 
+jest.mock('@/lib/after-response', () => ({
+  runAfterResponse: jest.fn(
+    async (work: () => Promise<void>, onFailure?: (error: unknown) => void) => {
+      if (onFailure) await work().catch(onFailure);
+      else await work();
+    }
+  ),
+}));
+
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   const actual = jest.requireActual<typeof organizationsUtilsModule>(
     '@kilocode/web-shared/routers/organizations/utils'
@@ -63,6 +72,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { runAfterResponse } from '@/lib/after-response';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   isClaudeOperatorConfigured,
@@ -133,6 +143,13 @@ async function seedConnectedOrganization(organizationId: string, createdBy: stri
 beforeEach(() => {
   jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(false);
   jest.mocked(isClaudeBillingLinkingConfigured).mockReset().mockResolvedValue(true);
+  jest
+    .mocked(runAfterResponse)
+    .mockReset()
+    .mockImplementation(async (work, onFailure) => {
+      if (onFailure) await work().catch(onFailure);
+      else await work();
+    });
   jest
     .mocked(unlinkClaudeUserProfile)
     .mockReset()
@@ -305,6 +322,7 @@ describe('claudeBillingRouter.share and multi-account flows', () => {
     await caller.remove({ organizationId: targetOrg.id });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+    expect(runAfterResponse).not.toHaveBeenCalled();
 
     await caller.remove({});
     expect(jest.mocked(unlinkClaudeUserProfile).mock.calls).toEqual([
@@ -466,6 +484,7 @@ describe('claudeBillingRouter.remove', () => {
     await expect(caller.remove({})).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
 
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(runAfterResponse).not.toHaveBeenCalled();
     expect(
       await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
     ).toMatchObject({ status: 'connected', user_profile_id: payer.user_profile_id });
@@ -479,9 +498,82 @@ describe('claudeBillingRouter.remove', () => {
     await expect(caller.remove({})).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(runAfterResponse).not.toHaveBeenCalled();
     expect(
       await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
     ).toMatchObject({ status: 'connected', user_profile_id: payer.user_profile_id });
+  });
+
+  it('schedules remote profile retirement after the response and returns not_connected first', async () => {
+    const { payer, caller } = await connectedPersonalCaller();
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ type: 'user_profile_deleted' }), { status: 200 })
+      );
+    const scheduled: Array<() => Promise<void>> = [];
+    jest.mocked(runAfterResponse).mockImplementation(async work => {
+      scheduled.push(work);
+    });
+
+    const status = await caller.remove({});
+
+    expect(status).toMatchObject({ state: 'not_connected' });
+    expect(unlinkClaudeUserProfile).toHaveBeenCalledWith(payer.user_profile_id, 15_000);
+    expect(runAfterResponse).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(scheduled).toHaveLength(1);
+
+    await scheduled[0]();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(payer.user_profile_id);
+  });
+
+  it('schedules remote profile retirement before reading the returned status', async () => {
+    const { caller } = await connectedPersonalCaller();
+    const scheduled: Array<() => Promise<void>> = [];
+    jest.mocked(runAfterResponse).mockImplementation(async work => {
+      scheduled.push(work);
+    });
+    mockGetGrantedClaudeBillingConnection.mockRejectedValue(new Error('status read failed'));
+
+    await expect(caller.remove({})).rejects.toThrow('status read failed');
+
+    expect(runAfterResponse).toHaveBeenCalledTimes(1);
+    expect(scheduled).toHaveLength(1);
+  });
+
+  it('logs only the error name when scheduled retirement fails and does not reject remove', async () => {
+    const { caller } = await connectedPersonalCaller();
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('remote detail'));
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(caller.remove({})).resolves.toMatchObject({ state: 'not_connected' });
+
+    expect(consoleError).toHaveBeenCalledWith(
+      '[claude-billing] remote profile retirement deferred',
+      { error: 'Error' }
+    );
+  });
+
+  it('logs a non-Error scheduling failure without rejecting remove', async () => {
+    const { caller } = await connectedPersonalCaller();
+    let onFailure: ((error: unknown) => void) | undefined;
+    jest.mocked(runAfterResponse).mockImplementation(async (_work, failure) => {
+      onFailure = failure;
+    });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(caller.remove({})).resolves.toMatchObject({ state: 'not_connected' });
+
+    expect(onFailure).toEqual(expect.any(Function));
+    onFailure?.('scheduling failed');
+
+    expect(consoleError).toHaveBeenCalledWith(
+      '[claude-billing] remote profile retirement deferred',
+      { error: 'unknown' }
+    );
   });
 });
 

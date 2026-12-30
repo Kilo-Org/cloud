@@ -1779,6 +1779,23 @@
         "disabled": "Výber výpočtového prostredia nie je pre túto organizáciu povolený.",
         "notOffered": "Toto pridelenie výpočtových prostriedkov sa už neponúka."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočtový výkon nie je dostupný",
+      "fallbackDefaultReason": "Vybraná alokácia výpočtového výkonu nie je dostupná.",
+      "fallbackRunsOnDefault": "Kontroly kódu bežia na predvolenom výpočtovom výkone Kilo.",
+      "byocTitle": "Kontroly kódu používajú váš cloudový výpočtový výkon",
+      "byocDescription": "Každá kontrola kódu beží na {{compute}}. Váš poskytovateľ cloudu účtuje tento výpočtový výkon na váš účet; kredity Kilo pokrývajú iba používanie modelov.",
+      "errorTitle": "Cenník cloudových agentov nie je dostupný",
+      "errorDescription": "Kontroly kódu používajú cloudových agentov. Pre tento účet sa nepodarilo overiť fakturáciu výpočtového výkonu.",
+      "policyTitle": "Výpočtový výkon pre kontrolu kódu",
+      "policyIncluded": "Zahrnuté",
+      "policyRollout": "Bez poplatku (zavádzanie)",
+      "policyUnavailable": "Nedostupné pre kontroly kódu",
+      "paidTitle": "Kontroly kódu používajú platených cloudových agentov",
+      "paidDescription": "Každá kontrola kódu používa výpočtový výkon cloudového agenta, ktorý je plateným zdrojom.",
+      "paidUsage": "Využitie výpočtového výkonu: {{rate}}. Náklady na výpočtový výkon sa účtujú na vaše kredity Kilo oddelene od používania modelov.",
+      "priceUnavailable": "Cena nie je dostupná"
     }
   },
   "securityAgent": {
@@ -5301,7 +5318,8 @@
     "metadataFailureProvider": "chyba poskytovateľa",
     "metadataFailureTool": "chyba nástroja",
     "metadataStopped": "Posledné kolo bolo zastavené",
-    "metadataFailureOther": "nešpecifikovaná chyba"
+    "metadataFailureOther": "nešpecifikovaná chyba",
+    "capped": "Zobrazujú sa najnovšie prehľady."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepodarilo sa otvoriť tento výsledok vyhľadávania"
@@ -5469,6 +5487,7 @@
     "triggers": {
       "title": "Spúšťače a webhooky",
       "subtitle": "Automatizujte spustenia Cloud Agent pomocou volania webhooku alebo podľa plánu.",
+      "capped": "Zobrazujú sa najnovšie spúšťače.",
       "new": "Nový spúšťač",
       "create": "Vytvorte spúšťač",
       "emptyTitle": "Zatiaľ žiadne spúšťače",
@@ -5690,7 +5709,24 @@
     "enableNewModels": "Predvolene zapnúť nové modely",
     "enableNewModelsNote": "Členovia môžu nové modely používať hneď, ako ich ponúkne povolený poskytovateľ.",
     "disableNewModelsNote": "Nové modely zostanú vypnuté, kým ich správca nezapne na karte Modely. Každý nový model sa zaznamená do auditného protokolu.",
-    "newModelsAutoTierRefusal": "Pred vypnutím predvoleného zapínania nových modelov nahraďte akúkoľvek úroveň Organization Auto použitú ako trasu alebo záložné smerovanie."
+    "newModelsAutoTierRefusal": "Pred vypnutím predvoleného zapínania nových modelov nahraďte akúkoľvek úroveň Organization Auto použitú ako trasu alebo záložné smerovanie.",
+    "providersFilteredEmpty": "Týmto filtrom nezodpovedajú žiadni poskytovatelia.",
+    "providerFiltersTitle": "Filtre poskytovateľov",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Bez trénovania",
+    "providerFilterZdr": "Nulové uchovávanie údajov (ZDR)",
+    "providerFilterReported": "Nahlásené",
+    "providerFilterNotGuaranteed": "Negarantované",
+    "providerFilterLocation": "Sídlo",
+    "providerFilterLocationEmpty": "Informácie o sídle nie sú dostupné.",
+    "providerFilterChipNoTraining": "Bez trénovania: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Poloha: {{value}}",
+    "providerFilterRemove": "Odstrániť {{filter}}",
+    "providerMetadataError": "Podrobnosti poskytovateľa sa nepodarilo načítať.",
+    "providerMetadataErrorDescription": "Skúste to znova, aby sa zobrazili štítky politík a filtre sídla.",
+    "providerBadgeSafetyOnly": "Iba bezpečnosť",
+    "providerBadgeByokRequired": "Vyžaduje sa BYOK"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",
@@ -5723,7 +5759,14 @@
     "billingDateRenewsAt": "Obnoví sa dňa",
     "attentionPastDue": "Pred {{date}} je potrebné obnoviť platbu.",
     "attentionPendingCancellation": "Prístup zostáva aktívny do {{date}}.",
-    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania."
+    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania.",
+    "cancelDialogTitle": "Zrušiť {{plan}}?",
+    "cancelDialogMessage": "Vaše predplatné {{plan}} zostáva aktívne do {{date}}. V tom okamihu sa zastaví fakturácia, Kilo vymaže nainštalovaný kľúč {{provider}}, ak ste ho nenahradili, a odvolá prihlasovacie údaje vydané pre toto predplatné.",
+    "cancelAtPeriodEnd": "Zrušiť na konci obdobia",
+    "keepSubscription": "Ponechať predplatné",
+    "cancelled": "Predplatné plánu kódovania sa zruší na konci obdobia",
+    "detailEmptyTitle": "Predplatné sa nenašlo",
+    "detailEmptyDescription": "Toto predplatné plánu kódovania už nie je dostupné."
   },
   "ssh": {
     "title": "SSH",

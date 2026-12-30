@@ -397,6 +397,35 @@ describe('UserDetailPage', () => {
     expect(settled).toBe(true);
   });
 
+  it('overrides stale top-level credit fields with the reconciled balance snapshot', async () => {
+    jest.mocked(toClientUser).mockReturnValue({
+      id: 'user-1',
+      microdollars_used: 1,
+      total_microdollars_acquired: 2,
+      next_credit_expiration_at: '1999-01-01T00:00:00.000Z',
+    } as never);
+    jest.mocked(getBalanceForUser).mockResolvedValue({
+      balance: 42,
+      microdollars_used: 333,
+      total_microdollars_acquired: 444,
+      next_credit_expiration_at: '2030-01-01T00:00:00.000Z',
+    });
+
+    const element = await UserDetailPage({ params: Promise.resolve({ id: 'user-1' }) });
+
+    expect(element.props).toMatchObject({
+      creditInfo: {
+        balance: 42,
+        microdollars_used: 333,
+        total_microdollars_acquired: 444,
+        next_credit_expiration_at: '2030-01-01T00:00:00.000Z',
+      },
+      microdollars_used: 333,
+      total_microdollars_acquired: 444,
+      next_credit_expiration_at: '2030-01-01T00:00:00.000Z',
+    });
+  });
+
   it('preserves conflict, primary, and different email relation precedence and props', async () => {
     authProvidersQuery = () =>
       Promise.resolve([

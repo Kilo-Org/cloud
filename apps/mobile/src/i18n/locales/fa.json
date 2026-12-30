@@ -1711,6 +1711,23 @@
         "disabled": "انتخاب محاسبات برای این سازمان فعال نیست.",
         "notOffered": "این تخصیص محاسبات دیگر ارائه نمی‌شود."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "منبع محاسباتی انتخاب‌شده در دسترس نیست",
+      "fallbackDefaultReason": "تخصیص محاسباتی انتخاب‌شده در دسترس نیست.",
+      "fallbackRunsOnDefault": "بازبینی‌های کد روی محاسبات پیش‌فرض Kilo اجرا می‌شوند.",
+      "byocTitle": "بازبینی‌های کد از محاسبات ابری شما استفاده می‌کنند",
+      "byocDescription": "هر بازبینی کد روی {{compute}} اجرا می‌شود. ارائه‌دهنده ابری شما آن محاسبات را به حساب شما صورت‌حساب می‌کند؛ اعتبارهای Kilo فقط هزینه استفاده از مدل را پوشش می‌دهند.",
+      "errorTitle": "قیمت‌گذاری عامل ابری در دسترس نیست",
+      "errorDescription": "بازبینی‌های کد از عامل‌های ابری استفاده می‌کنند. نتوانستیم صورت‌حساب محاسبات را برای این حساب تأیید کنیم.",
+      "policyTitle": "محاسبات بازبینی کد",
+      "policyIncluded": "شامل‌شده",
+      "policyRollout": "بدون هزینه (عرضه تدریجی)",
+      "policyUnavailable": "برای بازبینی کد در دسترس نیست",
+      "paidTitle": "بازبینی‌های کد از عامل‌های ابری پولی استفاده می‌کنند",
+      "paidDescription": "هر بازبینی کد از محاسبات عامل ابری استفاده می‌کند که منبعی پولی است.",
+      "paidUsage": "استفاده محاسباتی: {{rate}}. هزینه‌های محاسبات جدا از استفاده از مدل از اعتبارهای Kilo شما کسر می‌شوند.",
+      "priceUnavailable": "قیمت در دسترس نیست"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "خطای ارائهدهنده",
     "metadataFailureTool": "خطای ابزار",
     "metadataStopped": "آخرین نوبت متوقف شد",
-    "metadataFailureOther": "خطای نامشخص"
+    "metadataFailureOther": "خطای نامشخص",
+    "capped": "جدیدترین گزارش‌ها نمایش داده می‌شوند."
   },
   "systemSearch": {
     "couldNotOpenResult": "باز کردن این نتیجه جست‌وجو ممکن نشد"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "تریگرها و وب‌هوک‌ها",
       "subtitle": "اجراهای Cloud Agent را از طریق فراخوانی وب‌هوک یا زمان‌بندی خودکار کنید.",
+      "capped": "جدیدترین تریگرها نمایش داده می‌شوند.",
       "new": "تریگر جدید",
       "create": "ساخت تریگر",
       "emptyTitle": "هنوز تریگری وجود ندارد",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "فعال‌سازی مدل‌های جدید به‌طور پیش‌فرض",
     "enableNewModelsNote": "اعضا می‌توانند به‌محض اینکه ارائه‌دهندهٔ فعالی آن‌ها را ارائه کند، از مدل‌های جدید استفاده کنند.",
     "disableNewModelsNote": "مدل‌های جدید غیرفعال می‌مانند تا زمانی که یک مدیر آن‌ها را در زبانهٔ مدل‌ها فعال کند. هر مدل جدید در گزارش ممیزی درج می‌شود.",
-    "newModelsAutoTierRefusal": "پیش از غیرفعال کردن مدل‌های جدید به‌طور پیش‌فرض، هر سطح Organization Auto را که به‌عنوان مسیر یا جایگزین استفاده می‌شود جایگزین کنید."
+    "newModelsAutoTierRefusal": "پیش از غیرفعال کردن مدل‌های جدید به‌طور پیش‌فرض، هر سطح Organization Auto را که به‌عنوان مسیر یا جایگزین استفاده می‌شود جایگزین کنید.",
+    "providersFilteredEmpty": "هیچ ارائه‌دهنده‌ای با این فیلترها مطابقت ندارد.",
+    "providerFiltersTitle": "فیلترهای ارائه‌دهنده",
+    "providerFiltersOpen": "فیلترها",
+    "providerFilterNoTraining": "بدون آموزش",
+    "providerFilterZdr": "عدم نگهداری داده (ZDR)",
+    "providerFilterReported": "گزارش‌شده",
+    "providerFilterNotGuaranteed": "تضمین‌نشده",
+    "providerFilterLocation": "دفتر مرکزی",
+    "providerFilterLocationEmpty": "هیچ اطلاعاتی دربارهٔ دفتر مرکزی در دسترس نیست.",
+    "providerFilterChipNoTraining": "بدون آموزش: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "مکان: {{value}}",
+    "providerFilterRemove": "حذف {{filter}}",
+    "providerMetadataError": "جزئیات ارائه‌دهنده بارگیری نشد.",
+    "providerMetadataErrorDescription": "برای دیدن نشان‌های سیاست و فیلترهای دفتر مرکزی دوباره تلاش کنید.",
+    "providerBadgeSafetyOnly": "فقط ایمنی",
+    "providerBadgeByokRequired": "BYOK الزامی است"
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "تمدید در",
     "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
     "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
-    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
+    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد.",
+    "cancelDialogTitle": "{{plan}} لغو شود؟",
+    "cancelDialogMessage": "اشتراک {{plan}} شما تا {{date}} فعال باقی می‌ماند. در آن زمان، صورت‌حساب متوقف می‌شود، اگر آن را جایگزین نکرده باشید Kilo کلید نصب‌شدهٔ {{provider}} را حذف می‌کند، و اعتبارنامهٔ صادرشده برای این اشتراک را باطل می‌کند.",
+    "cancelAtPeriodEnd": "لغو در پایان دوره",
+    "keepSubscription": "نگه‌داشتن اشتراک",
+    "cancelled": "اشتراک طرح کدنویسی در پایان دوره لغو می‌شود",
+    "detailEmptyTitle": "اشتراک یافت نشد",
+    "detailEmptyDescription": "این اشتراک طرح کدنویسی دیگر در دسترس نیست."
   },
   "ssh": {
     "title": "SSH",

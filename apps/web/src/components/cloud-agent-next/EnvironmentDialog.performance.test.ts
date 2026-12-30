@@ -654,6 +654,93 @@ describe('environment editor parsing and profile impact work', () => {
     }
   });
 
+  test('newly polled pending setup secrets are seeded without overwriting edits', () => {
+    const secretRequest = (key: string) => ({
+      key,
+      state: 'pending' as const,
+      reason: 'Required for setup',
+      references: [],
+      highPrivilege: false,
+      requestedAt: createdAt,
+    });
+    const setupRun = (keys: string[]) =>
+      ({
+        id: 'run-1',
+        environmentName: 'Kilo Environment',
+        secretRequests: keys.map(secretRequest),
+      }) as unknown as SetupRunResponse;
+    const mounted = mount(dialogElement(setupRun(['FIRST']), 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'FIRST='
+      );
+
+      clickTestId(content(), 'append-variable');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toContain(
+        'NEW_VAR=entered-value'
+      );
+
+      omitUnresolvedSeededSecrets.mockClear();
+      mounted.rerender(dialogElement(setupRun(['FIRST', 'SECOND']), 'variables'));
+
+      const text = content().querySelector('[data-testid="variables-text"]')?.textContent ?? '';
+      expect(text).toContain('FIRST=');
+      expect(text).toContain('SECOND=');
+      expect(text).toContain('NEW_VAR=entered-value');
+      expect(omitUnresolvedSeededSecrets).toHaveBeenLastCalledWith(
+        expect.stringContaining('SECOND='),
+        ['FIRST', 'SECOND'],
+        []
+      );
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('defers seeding newly polled pending setup secrets while variables text is invalid', () => {
+    const secretRequest = (key: string) => ({
+      key,
+      state: 'pending' as const,
+      reason: 'Required for setup',
+      references: [],
+      highPrivilege: false,
+      requestedAt: createdAt,
+    });
+    const setupRun = (keys: string[]) =>
+      ({
+        id: 'run-1',
+        environmentName: 'Kilo Environment',
+        secretRequests: keys.map(secretRequest),
+      }) as unknown as SetupRunResponse;
+    const mounted = mount(dialogElement(setupRun(['FIRST']), 'variables'));
+    try {
+      const content = () => dialogContent(mounted.container);
+      clickTestId(content(), 'break-variables');
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe(
+        'BROKEN LINE'
+      );
+      expect(content().querySelector('[data-testid="variables-error"]')?.textContent).toBe(
+        'Line 1: use KEY=value.'
+      );
+
+      expect(() =>
+        mounted.rerender(dialogElement(setupRun(['FIRST', 'SECOND']), 'variables'))
+      ).not.toThrow();
+      expect(content().querySelector('[data-testid="variables-text"]')?.textContent).toBe(
+        'BROKEN LINE'
+      );
+
+      clickTestId(content(), 'change-variable');
+      const text = content().querySelector('[data-testid="variables-text"]')?.textContent ?? '';
+      expect(text).toContain('NODE_ENV="changed"');
+      expect(text).toContain('SECOND=');
+      expect(content().querySelector('[data-testid="variables-error"]')).toBeNull();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
   test('useEnvironmentProfiles keeps profile identity until a profile query changes', () => {
     const snapshots: unknown[] = [];
     function Probe({ tick }: { tick: number }) {

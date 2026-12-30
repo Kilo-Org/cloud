@@ -12,6 +12,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   CachedBitbucketRepositorySchema,
+  normalizeBitbucketUuid,
   type BitbucketRepository,
   type BitbucketRepositoryListResult,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
@@ -36,7 +37,7 @@ import {
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
 } from './bitbucket-workspace-access-token-authorization-service.js';
 import { availableAccountCondition } from './account-availability.js';
-import { normalizeBitbucketUuid, parseBitbucketCloneUrl } from './bitbucket-url.js';
+import { parseBitbucketCloneUrl } from './bitbucket-url.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 export type { BitbucketRepositoryListResult };

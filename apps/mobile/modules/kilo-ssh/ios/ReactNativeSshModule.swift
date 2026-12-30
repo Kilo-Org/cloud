@@ -34,15 +34,22 @@ public final class ReactNativeSshModule: Module {
       )
     }
 
-    Function("parsePrivateKey") { (pem: String, passphrase: String?) throws -> ParsedKeyRecord in
-      let key = try translate { try parsePrivateKey(pem: pem, passphrase: passphrase) }
-
-      return ParsedKeyRecord(
-        algorithm: key.algorithm,
-        publicKeyOpenssh: key.publicKeyOpenssh,
-        fingerprintSha256: key.fingerprintSha256,
-        encrypted: key.encrypted
-      )
+    AsyncFunction("parsePrivateKey") { (pem: String, passphrase: String?) async throws -> ParsedKeyRecord in
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ParsedKeyRecord, Error>) in
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            let key = try translate { try parsePrivateKey(pem: pem, passphrase: passphrase) }
+            continuation.resume(returning: ParsedKeyRecord(
+              algorithm: key.algorithm,
+              publicKeyOpenssh: key.publicKeyOpenssh,
+              fingerprintSha256: key.fingerprintSha256,
+              encrypted: key.encrypted
+            ))
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
     }
 
     AsyncFunction("encryptExport") { (plaintextJson: String, passphrase: String) throws -> String in

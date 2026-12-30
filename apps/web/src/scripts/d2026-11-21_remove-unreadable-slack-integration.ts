@@ -17,9 +17,11 @@
  * Before running it: remove the Kilo app in the Slack workspace named in the output, then
  * confirm the integration row is still present. The command prints that workspace id.
  *
- * Requires SLACK_CREDENTIAL_KEYSET_JSON and POSTGRES_SCRIPT_URL. Prints no credential
- * material: no token, ciphertext, or key data. The envelope key id is a label, not key
- * material, so it is printed to let the operator name one with --confirm-missing-key.
+ * Requires POSTGRES_SCRIPT_URL, and SLACK_CREDENTIAL_KEYSET_JSON only for legacy RSA
+ * rows: Cloud KMS rows use the production Cloud KMS identity instead. Prints no
+ * credential material: no token, ciphertext, or key data. The envelope key id is a
+ * label, not key material, so it is printed to let the operator name one with
+ * --confirm-missing-key.
  */
 
 import '../lib/load-env';
@@ -28,7 +30,9 @@ import { and, eq } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations, type SlackOAuthCredential } from '@kilocode/db/schema';
 import {
+  classifyEnvelope,
   hasKeyedEnvelopePrivateKey,
+  parseGcpKmsEnvelope,
   parseKeyedEnvelope,
   type EnvelopePrivateKeySlots,
 } from '@kilocode/encryption';
@@ -41,7 +45,11 @@ import {
   SlackCredentialKeysetError,
   requireSlackCredentialKeyset,
 } from '@/lib/integrations/platforms/slack/credential-keyset';
-import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
+import {
+  SlackCredentialDecryptionError,
+  SlackCredentialDecryptionUnavailableError,
+} from '@/lib/integrations/platforms/slack/credential-encryption';
+import { isWebGcpKmsEnabled } from '@/lib/gcp/kms-envelope';
 import {
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
@@ -55,15 +63,19 @@ type Decision =
   | { action: 'remove'; envelope: EnvelopeState }
   | { action: 'skip'; code: SkipCode; envelope?: EnvelopeState };
 
-/** What the stored ciphertext itself says: its key id, and whether we can use that key. */
-type EnvelopeState = { keyId: string; privateKeyPresent: boolean };
+/** What the stored ciphertext itself says: its format, key id, and legacy key availability. */
+type EnvelopeState =
+  | { format: 'legacy-rsa'; keyId: string; privateKeyPresent: boolean }
+  | { format: 'gcp-kms'; keyId: string };
 
 type SkipCode =
   | 'not_found'
   | 'no_owner'
   | 'no_stored_credential'
   | 'ciphertext_invalid'
+  | 'keyset_not_configured'
   | 'keyset_missing_private_key'
+  | 'kms_unavailable'
   | 'stored_credential_usable'
   | 'stored_credential_revoked';
 
@@ -107,19 +119,25 @@ function parseArgs(): {
 }
 
 /** Separates "this ciphertext is broken" from "we cannot read it right now". */
-function readEnvelope(
-  ciphertext: string,
-  privateKeys: EnvelopePrivateKeySlots
-): EnvelopeState | null {
-  let keyId: string;
+function readGcpKmsEnvelope(ciphertext: string): EnvelopeState | null {
   try {
-    ({ keyId } = parseKeyedEnvelope(ciphertext, SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME));
+    return { format: 'gcp-kms', keyId: parseGcpKmsEnvelope(ciphertext).kmsKeyVersionName };
   } catch {
-    // A stored value that is not a valid envelope is not a credential at all, so there is
-    // no decryption to attempt and no key to blame.
     return null;
   }
-  return { keyId, privateKeyPresent: hasKeyedEnvelopePrivateKey(keyId, privateKeys) };
+}
+
+/**
+ * Parses a legacy envelope without needing the keyset. A stored value that is not a
+ * valid envelope is not a credential at all, so there is no decryption to attempt and
+ * no key to blame.
+ */
+function readLegacyKeyId(ciphertext: string): string | null {
+  try {
+    return parseKeyedEnvelope(ciphertext, SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).keyId;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -130,7 +148,7 @@ async function attemptDecrypt(
   credential: SlackOAuthCredential,
   owner: SlackCredentialOwner,
   envelope: EnvelopeState,
-  privateKeys: EnvelopePrivateKeySlots
+  privateKeys?: EnvelopePrivateKeySlots
 ): Promise<Decision> {
   try {
     const token = await decryptSlackBotToken(credential, owner, privateKeys);
@@ -140,22 +158,54 @@ async function attemptDecrypt(
       envelope,
     };
   } catch (error) {
+    if (error instanceof SlackCredentialDecryptionUnavailableError) {
+      return { action: 'skip', code: 'kms_unavailable', envelope };
+    }
     if (error instanceof SlackCredentialDecryptionError) return { action: 'remove', envelope };
     throw error;
   }
 }
 
-async function decide(
+export async function decide(
   integrationId: string,
   owner: SlackCredentialOwner,
-  confirmMissingKey: string | null,
-  privateKeys: EnvelopePrivateKeySlots
+  confirmMissingKey: string | null
 ): Promise<Decision> {
   const credential = await getSlackCredentialByIntegrationId(integrationId);
   if (!credential) return { action: 'skip', code: 'no_stored_credential' };
 
-  const envelope = readEnvelope(credential.access_token_encrypted, privateKeys);
-  if (!envelope) return { action: 'skip', code: 'ciphertext_invalid' };
+  const format = classifyEnvelope(credential.access_token_encrypted);
+  if (format === 'gcp-kms') {
+    const envelope = readGcpKmsEnvelope(credential.access_token_encrypted);
+    if (!envelope) return { action: 'skip', code: 'ciphertext_invalid' };
+
+    if (!isWebGcpKmsEnabled()) {
+      return { action: 'skip', code: 'kms_unavailable', envelope };
+    }
+
+    return attemptDecrypt(credential, owner, envelope);
+  }
+
+  if (format !== 'legacy-rsa') return { action: 'skip', code: 'ciphertext_invalid' };
+
+  const keyId = readLegacyKeyId(credential.access_token_encrypted);
+  if (!keyId) return { action: 'skip', code: 'ciphertext_invalid' };
+
+  let privateKeys: EnvelopePrivateKeySlots;
+  try {
+    ({ privateKeys } = await requireSlackCredentialKeyset());
+  } catch (error) {
+    if (error instanceof SlackCredentialKeysetError) {
+      return { action: 'skip', code: 'keyset_not_configured' };
+    }
+    throw error;
+  }
+
+  const envelope: EnvelopeState = {
+    format: 'legacy-rsa',
+    keyId,
+    privateKeyPresent: hasKeyedEnvelopePrivateKey(keyId, privateKeys),
+  };
 
   if (envelope.privateKeyPresent) return attemptDecrypt(credential, owner, envelope, privateKeys);
 
@@ -173,18 +223,6 @@ async function main(): Promise<void> {
   const { integrationId, execute, confirmMissingKey } = parseArgs();
 
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
-
-  // Fail before touching a row: with no usable keyset every credential is undecryptable,
-  // so the eligibility check below cannot tell a broken key from a stale ciphertext.
-  const keyset = await requireSlackCredentialKeyset().catch((error: unknown) => {
-    if (error instanceof SlackCredentialKeysetError) return null;
-    throw error;
-  });
-  if (!keyset) {
-    console.error('Refused: keyset_not_configured');
-    process.exitCode = 1;
-    return;
-  }
 
   const [integration] = await db
     .select({
@@ -215,7 +253,7 @@ async function main(): Promise<void> {
     integration.platform_installation_id ?? integration.platform_account_id ?? '(none)';
 
   const decision: Decision = owner
-    ? await decide(integrationId, owner, confirmMissingKey, keyset.privateKeys)
+    ? await decide(integrationId, owner, confirmMissingKey)
     : { action: 'skip', code: 'no_owner' };
   const envelope = decision.envelope;
 
@@ -271,9 +309,11 @@ async function main(): Promise<void> {
   process.exitCode = 1;
 }
 
-void main()
-  .catch(error => {
-    console.error('Fatal error:', error);
-    process.exit(1);
-  })
-  .finally(() => closeAllDrizzleConnections());
+if (require.main === module) {
+  void main()
+    .catch(error => {
+      console.error('Fatal error:', error);
+      process.exit(1);
+    })
+    .finally(() => closeAllDrizzleConnections());
+}

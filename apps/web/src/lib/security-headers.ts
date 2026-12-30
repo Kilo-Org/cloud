@@ -1,4 +1,4 @@
-import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
+import { PROVIDER_ICON_IMG_SRC } from '@/lib/providers/vercel-logo-url';
 
 export type ContentSecurityPolicyOptions = {
   isDevelopment?: boolean;
@@ -145,10 +145,7 @@ export function buildContentSecurityPolicy({
       'https://assets.churnkey.co',
       'https://*.churnkey.co',
       'https://www.gravatar.com',
-      'https://openrouter.ai',
-      'https://t0.gstatic.com/faviconV2',
-      'https://placehold.co/100',
-      VERCEL_LOGO_BASE,
+      ...PROVIDER_ICON_IMG_SRC,
       KILO_CHAT_R2_ATTACHMENT_ORIGIN,
     ],
     'style-src': ["'self'", "'unsafe-inline'"],

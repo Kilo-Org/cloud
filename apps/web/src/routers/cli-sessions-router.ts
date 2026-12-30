@@ -675,21 +675,31 @@ export const cliSessionsRouter = createTRPCRouter({
       ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl })
     );
 
-    const [[countResult], results] = await Promise.all([
-      db
-        .select({ count: sql<string>`count(*)` })
-        .from(cliSessions)
-        .where(whereCondition),
-      db
-        .select(commonSessionFields)
-        .from(cliSessions)
-        .where(whereCondition)
-        .orderBy(desc(cliSessions.created_at))
-        .limit(limit)
-        .offset(offset),
-    ]);
+    const rows = await db
+      .select({
+        ...commonSessionFields,
+        total_count: sql<number>`count(*) over()`,
+      })
+      .from(cliSessions)
+      .where(whereCondition)
+      .orderBy(desc(cliSessions.created_at))
+      .limit(limit)
+      .offset(offset);
 
-    const total = countResult?.count ? Number(countResult.count) : 0;
+    if (rows.length === 0) {
+      let total = 0;
+      if (offset > 0) {
+        const [countRow] = await db
+          .select({ total: sql<string>`count(*)` })
+          .from(cliSessions)
+          .where(whereCondition);
+        total = countRow?.total ? Number(countRow.total) : 0;
+      }
+      return { results: [], total, limit, offset };
+    }
+
+    const total = Number(rows[0]?.total_count ?? 0);
+    const results = rows.map(({ total_count: _totalCount, ...session }) => session);
 
     return {
       results,

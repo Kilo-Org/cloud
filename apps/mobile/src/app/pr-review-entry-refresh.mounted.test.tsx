@@ -1,7 +1,8 @@
 // The provider-neutral PR review entry route renders the merged GitHub,
 // GitLab and Bitbucket inboxes. GitHub's inbox lives under `githubPrReview`
 // while GitLab and Bitbucket live under `providerReview`, so returning to the
-// route has to refresh both roots or the provider inboxes stay stale.
+// route refreshes page one of both inbox lists without invalidating the whole
+// namespace or refetching every retained page.
 
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,8 @@ import PrReviewIndexRoute from './(app)/pr-review/index';
 
 const GITHUB_INBOX_KEY = [['githubPrReview', 'listInbox'], { personal: true }];
 const PROVIDER_INBOX_KEY = [['providerReview', 'listInbox'], { platform: 'gitlab' }];
+const GITHUB_DETAIL_KEY = [['githubPrReview', 'getPullRequest'], { owner: 'kilo', repo: 'cloud' }];
+const PROVIDER_DETAIL_KEY = [['providerReview', 'getPullRequest'], { platform: 'gitlab' }];
 const OTHER_KEY = [['githubApps', 'getUserAuthorization']];
 
 const nav = vi.hoisted(() => ({
@@ -55,6 +58,20 @@ vi.mock('react-native', () => ({
 vi.mock('@/components/pr-review/pr-review-entry-screen', () => ({
   PrReviewEntryScreen: 'PrReviewEntryScreen',
 }));
+vi.mock('@/lib/trpc', () => ({
+  useTRPC: () => ({
+    githubPrReview: {
+      listInbox: {
+        pathFilter: () => ({ queryKey: [['githubPrReview', 'listInbox']] }),
+      },
+    },
+    providerReview: {
+      listInbox: {
+        pathFilter: () => ({ queryKey: [['providerReview', 'listInbox']] }),
+      },
+    },
+  }),
+}));
 
 let mounted: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 
@@ -69,12 +86,15 @@ afterEach(() => {
 });
 
 describe('PR review entry route foreground refresh', () => {
-  it('refreshes both inbox roots and records them as the recovery scope', async () => {
+  it('reconciles both inbox lists while keeping the namespace recovery scope', async () => {
     const result = await renderWithProviders(createElement(PrReviewIndexRoute));
     mounted = result;
     result.queryClient.setQueryData(GITHUB_INBOX_KEY, { pages: [] });
     result.queryClient.setQueryData(PROVIDER_INBOX_KEY, { pages: [] });
+    result.queryClient.setQueryData(GITHUB_DETAIL_KEY, { id: 1 });
+    result.queryClient.setQueryData(PROVIDER_DETAIL_KEY, { id: 2 });
     result.queryClient.setQueryData(OTHER_KEY, { connected: true });
+    const invalidateSpy = vi.spyOn(result.queryClient, 'invalidateQueries');
 
     expect(getRouteRecoveryScope(nav.navigation)).toEqual([
       [['githubPrReview']],
@@ -91,6 +111,27 @@ describe('PR review entry route foreground refresh', () => {
         result.queryClient.getQueryState(PROVIDER_INBOX_KEY)?.isInvalidated === true
     );
 
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: [['githubPrReview', 'listInbox']],
+        refetchType: 'none',
+      })
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: [['providerReview', 'listInbox']],
+        refetchType: 'none',
+      })
+    );
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: [['githubPrReview']] })
+    );
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: [['providerReview']] })
+    );
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    expect(result.queryClient.getQueryState(GITHUB_DETAIL_KEY)?.isInvalidated).toBe(false);
+    expect(result.queryClient.getQueryState(PROVIDER_DETAIL_KEY)?.isInvalidated).toBe(false);
     expect(result.queryClient.getQueryState(OTHER_KEY)?.isInvalidated).toBe(false);
   });
 });

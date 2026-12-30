@@ -157,6 +157,9 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
 
   return {
     ...toClientUser(user),
+    microdollars_used: creditInfo.microdollars_used,
+    total_microdollars_acquired: creditInfo.total_microdollars_acquired,
+    next_credit_expiration_at: creditInfo.next_credit_expiration_at,
     paymentMethodStatus: describePaymentMethods(
       (paymentMethodsByUserId[user.id] as PaymentMethod[]) || [],
       user,

@@ -114,6 +114,19 @@ export function canManageOrganizationOwners(role: OrganizationRole | undefined):
 }
 
 /**
+ * Audit logs are an Enterprise-only owner surface: customer members must hold
+ * the owner role (not billing_manager), and the organization must be on the
+ * enterprise plan. Callers that admit support grants keep their own grant check
+ * and apply this rule for the plan gate.
+ */
+export function canViewOrganizationAuditLogs(
+  role: OrganizationRole | undefined,
+  plan: 'teams' | 'enterprise' | undefined
+): boolean {
+  return canManageOrganizationOwners(role) && plan === 'enterprise';
+}
+
+/**
  * Ported from web's `canManageBilling`
  * (components/organizations/subscription/utils.ts) and mobile's
  * `isMoneyRole` (lib/hooks/use-organization-queries.ts) — both had the

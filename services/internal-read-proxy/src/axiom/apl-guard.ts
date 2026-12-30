@@ -29,44 +29,32 @@ const SOURCE_FUNCTIONS = {
   cluster: true,
   materialize: true,
 };
-const SCALAR_STAGES = {
-  count: true,
+/** Allowed scalar stages; `true` when the stage's items can give a value a new column name. */
+const SCALAR_STAGES: Readonly<Record<string, boolean>> = {
+  count: false,
   distinct: true,
   extend: true,
   'extend-valid': true,
-  getschema: true,
-  limit: true,
-  order: true,
+  getschema: false,
+  limit: false,
+  order: false,
   parse: true,
   'parse-kv': true,
   'parse-where': true,
   project: true,
-  'project-away': true,
-  'project-keep': true,
+  'project-away': false,
+  'project-keep': false,
   'project-rename': true,
-  'project-reorder': true,
-  redact: true,
-  sample: true,
-  search: true,
+  'project-reorder': false,
+  redact: false,
+  sample: false,
+  search: false,
   serialize: true,
-  sort: true,
+  sort: false,
   summarize: true,
-  take: true,
-  top: true,
-  where: true,
-};
-/** Stages whose items can give a value a new column name. */
-const DERIVING_STAGES = {
-  distinct: true,
-  extend: true,
-  'extend-valid': true,
-  parse: true,
-  'parse-kv': true,
-  'parse-where': true,
-  project: true,
-  'project-rename': true,
-  serialize: true,
-  summarize: true,
+  take: false,
+  top: false,
+  where: false,
 };
 const MAX_NESTING = 64;
 const NUMBER = /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
@@ -221,7 +209,8 @@ function derivedColumns(tokens: readonly AplToken[]): DerivedColumn[] {
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i].text !== '|') continue;
     const stage = tokens[i + 1]?.text.toLowerCase();
-    if (stage === undefined || !Object.hasOwn(DERIVING_STAGES, stage)) continue;
+    if (stage === undefined || !Object.hasOwn(SCALAR_STAGES, stage) || !SCALAR_STAGES[stage])
+      continue;
     const args: AplToken[] = [];
     let depth = 0;
     for (let j = i + 2; j < tokens.length; j += 1) {

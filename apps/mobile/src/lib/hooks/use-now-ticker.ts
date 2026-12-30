@@ -1,7 +1,8 @@
-import { useSyncExternalStore } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 
 import { timestampMs } from '@kilocode/app-shared/utils';
 
+import { calendarDayStartMs } from '@/lib/device-calendar-day';
 import { getNowTicker } from '@/lib/hooks/now-ticker-store';
 import { RELATIVE_TIME_UNITS } from '@/lib/relative-time-units';
 
@@ -24,8 +25,27 @@ const RELATIVE_TIME_BUCKET_TICK_MS = 10_000;
  * the rendered label does. The unit table is shared with the formatter so the
  * two always agree on the bucket edges.
  */
-export function quantizeRelativeTimeNow(nowMs: number, anchorMs: number): number {
+export function quantizeRelativeTimeNow(
+  nowMs: number,
+  anchorMs: number,
+  calendarDayTimeZone?: string
+): number {
   const elapsed = Math.max(0, nowMs - anchorMs);
+  if (calendarDayTimeZone !== undefined) {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const monthMs = 30 * dayMs;
+    if (elapsed >= dayMs && elapsed < monthMs) {
+      // In this window the sectioned row reads calendar days, not elapsed
+      // units, so the snapshot must roll over at local midnight. Keep the
+      // quantized instant inside the current local day and at least 24 hours
+      // past the anchor so both branches of `calendarDayRelativeLabel` stay
+      // the same as for the live clock.
+      const dayStart = calendarDayStartMs(new Date(nowMs), calendarDayTimeZone);
+      if (Number.isFinite(dayStart)) {
+        return Math.min(nowMs, Math.max(dayStart, anchorMs + dayMs));
+      }
+    }
+  }
   for (const { seconds } of RELATIVE_TIME_UNITS) {
     const unitMs = seconds * 1000;
     if (elapsed >= unitMs) {
@@ -65,6 +85,19 @@ type RelativeTimeBucketNowOptions = {
    * the relative-time label has not crossed a bucket boundary.
    */
   refreshOnTick?: boolean;
+  /**
+   * When set, the 24-hour to 30-day window counts calendar days in this zone
+   * (matching `calendarDayRelativeLabel`) and its snapshot rolls over at local
+   * midnight instead of the anchor's own time of day.
+   */
+  calendarDayTimeZone?: string;
+  /**
+   * Called with the quantized snapshot; when it returns `true` the row is
+   * rendering a device-format clock (which follows the device's time zone and
+   * 12/24-hour setting), so return the live tick instead of the bucket snapshot
+   * to keep that clock current.
+   */
+  needsLiveClock?: (quantizedNowMs: number) => boolean;
 };
 
 /**
@@ -81,6 +114,13 @@ export function useRelativeTimeBucketNow(
 ): number | undefined {
   const parsed = timestamp == null ? null : timestampMs(timestamp);
   const refreshOnTick = options?.refreshOnTick === true;
+  const calendarDayTimeZone = options?.calendarDayTimeZone;
+  const needsLiveClock = options?.needsLiveClock;
+  const liveClockCacheRef = useRef<{
+    quantized: number;
+    callback: (quantizedNowMs: number) => boolean;
+    result: boolean;
+  } | null>(null);
   const ticker =
     parsed === null && !refreshOnTick ? null : getNowTicker(RELATIVE_TIME_BUCKET_TICK_MS);
   const getSnapshot = () => {
@@ -91,7 +131,17 @@ export function useRelativeTimeBucketNow(
     if (refreshOnTick || parsed === null) {
       return nowMs;
     }
-    return quantizeRelativeTimeNow(nowMs, parsed);
+    const quantized = quantizeRelativeTimeNow(nowMs, parsed, calendarDayTimeZone);
+    if (needsLiveClock === undefined) {
+      return quantized;
+    }
+    const cached = liveClockCacheRef.current;
+    if (cached?.callback === needsLiveClock && cached.quantized === quantized) {
+      return cached.result ? nowMs : quantized;
+    }
+    const result = needsLiveClock(quantized);
+    liveClockCacheRef.current = { quantized, callback: needsLiveClock, result };
+    return result ? nowMs : quantized;
   };
   return useSyncExternalStore(ticker ? ticker.subscribe : noopSubscribe, getSnapshot);
 }

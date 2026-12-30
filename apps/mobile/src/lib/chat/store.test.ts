@@ -6,24 +6,46 @@ import { SessionStore, type Turn } from '@kilocode/harness-sdk';
 import { layerNodeStore } from '@kilocode/harness-sdk/plugins/store/node';
 import { Effect } from 'effect';
 import { monotonicFactory } from 'ulid';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  CHAT_PAGE_SIZE,
   type ChatDatabase,
+  type ChatPageCursor,
+  chatSummaryOf,
   deleteChat,
   listChats,
+  listChatsPage,
+  mergeAppendedPageRows,
+  mergeFirstPageRows,
   moveChat,
   NO_RECORD,
+  reconcileChatRows,
   recordOfChat,
   recordUsage,
   rememberChat,
   renameChat,
   scopeOfChat,
+  summaryOfChat,
   toolsOfSession,
   wipeChats,
 } from './store';
 import { chatPlaceOf } from './scope';
 import { DERIVED_CHAT_TEXT_MAX_LENGTH, DERIVED_CHAT_TEXT_SOURCE_WINDOW } from './title';
+import type * as TitleModule from './title';
+
+const derivedCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('./title', async importOriginal => {
+  const actual = await importOriginal<typeof TitleModule>();
+  return {
+    ...actual,
+    derivedChatText: (text: string) => {
+      derivedCalls.count += 1;
+      return actual.derivedChatText(text);
+    },
+  };
+});
 
 /**
  * The list and the delete run against the real schema of both owners: the SDK's
@@ -100,14 +122,17 @@ const watchedDatabase = (database: DatabaseSync, refuseAt?: number) => {
 const recordingDatabase = (database: DatabaseSync) => {
   const plain = chatDatabase(database);
   const queries: { readonly source: string; readonly params: (string | number)[] }[] = [];
+  const rowCounts: number[] = [];
   const db: ChatDatabase = {
     ...plain,
     getAllSync: <T>(source: string, params: (string | number)[]) => {
       queries.push({ source, params });
-      return plain.getAllSync<T>(source, params);
+      const rows = plain.getAllSync<T>(source, params);
+      rowCounts.push(rows.length);
+      return rows;
     },
   };
-  return { db, queries };
+  return { db, queries, rowCounts };
 };
 
 /**
@@ -150,6 +175,7 @@ const write = async (work: Effect.Effect<void, unknown, SessionStore>) => {
 };
 
 beforeEach(async () => {
+  derivedCalls.count = 0;
   database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
   for (const statement of CHATS.split('--> statement-breakpoint')) {
@@ -299,6 +325,326 @@ describe('listChats', () => {
       .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
       .all(...query.params)
       .map(row => String(row.detail));
+    expect(details.filter(detail => detail.includes('parts'))).toEqual([
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+    ]);
+    expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);
+    expect(details.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+  });
+
+  it('reads only one bounded page of a large scope and derives bounded labels', () => {
+    for (let index = 0; index < 25; index += 1) {
+      const sessionId = `bulk-${String(index).padStart(2, '0')}`;
+      database
+        .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+        .run(sessionId, 'be brief', 'kilo/one');
+      database
+        .prepare('insert into turns (id, session_id, role) values (?, ?, ?)')
+        .run(`${sessionId}-t0`, sessionId, 'user');
+      database
+        .prepare('insert into turns (id, session_id, role) values (?, ?, ?)')
+        .run(`${sessionId}-t1`, sessionId, 'assistant');
+      database
+        .prepare('insert into parts (id, turn_id, session_id, kind, body) values (?, ?, ?, ?, ?)')
+        .run(`${sessionId}-p0`, `${sessionId}-t0`, sessionId, 'text', `question ${index}`);
+      database
+        .prepare('insert into parts (id, turn_id, session_id, kind, body) values (?, ?, ?, ?, ?)')
+        .run(`${sessionId}-p1`, `${sessionId}-t1`, sessionId, 'text', 'answer');
+      rememberChat(db, { sessionId, scope: 'me:personal', at: index + 1 });
+    }
+    const plain = chatDatabase(database);
+    const readRows: number[] = [];
+    const counting: ChatDatabase = {
+      ...plain,
+      getAllSync: <T>(source: string, params: (string | number)[]) => {
+        const rows = plain.getAllSync<T>(source, params);
+        readRows.push(rows.length);
+        return rows;
+      },
+    };
+
+    derivedCalls.count = 0;
+    const page = listChatsPage(counting, 'me:personal');
+    expect(page.chats).toHaveLength(CHAT_PAGE_SIZE);
+    expect(page.nextCursor).not.toBeNull();
+    expect(readRows).toEqual([CHAT_PAGE_SIZE + 1]);
+    expect(derivedCalls.count).toBeLessThanOrEqual(page.chats.length * 2);
+
+    derivedCalls.count = 0;
+    readRows.length = 0;
+    const first = listChats(counting, 'me:personal');
+    expect(first).toHaveLength(CHAT_PAGE_SIZE);
+    expect(readRows).toEqual([CHAT_PAGE_SIZE + 1]);
+    expect(derivedCalls.count).toBeLessThanOrEqual(first.length * 2);
+  });
+
+  it('walks every page through the keyset cursor without duplicates', () => {
+    for (let index = 1; index <= 7; index += 1) {
+      const sessionId = `page-${index}`;
+      database
+        .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+        .run(sessionId, 'be brief', 'kilo/one');
+      rememberChat(db, { sessionId, scope: 'me:personal', at: index * 10 });
+    }
+    const seen: string[] = [];
+    let cursor: ChatPageCursor | null = null;
+    let pages = 0;
+    do {
+      const page = listChatsPage(db, 'me:personal', { pageSize: 3, cursor });
+      expect(page.chats.length).toBeLessThanOrEqual(3);
+      seen.push(...page.chats.map(row => row.sessionId));
+      cursor = page.nextCursor;
+      pages += 1;
+    } while (cursor !== null && pages < 10);
+
+    expect(pages).toBe(3);
+    expect(seen).toEqual(['page-7', 'page-6', 'page-5', 'page-4', 'page-3', 'page-2', 'page-1']);
+  });
+
+  it('keeps every equal-timestamp chat reachable across page boundaries', () => {
+    for (let index = 1; index <= 6; index += 1) {
+      const sessionId = `tie-${index}`;
+      database
+        .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+        .run(sessionId, 'be brief', 'kilo/one');
+      rememberChat(db, { sessionId, scope: 'me:personal', at: 100 });
+    }
+    const seen: string[] = [];
+    let cursor: ChatPageCursor | null = null;
+    let pages = 0;
+    do {
+      const page = listChatsPage(db, 'me:personal', { pageSize: 2, cursor });
+      expect(page.chats).toHaveLength(2);
+      seen.push(...page.chats.map(row => row.sessionId));
+      cursor = page.nextCursor;
+      pages += 1;
+    } while (cursor !== null && pages < 10);
+
+    expect(pages).toBe(3);
+    expect(seen).toEqual(['tie-6', 'tie-5', 'tie-4', 'tie-3', 'tie-2', 'tie-1']);
+  });
+
+  it('answers no trailing page at an exact boundary and answers empty for an empty scope', () => {
+    expect(listChatsPage(db, 'me:personal', { pageSize: 2 })).toEqual({
+      chats: [],
+      nextCursor: null,
+    });
+    for (let index = 1; index <= 4; index += 1) {
+      const sessionId = `exact-${index}`;
+      database
+        .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+        .run(sessionId, 'be brief', 'kilo/one');
+      rememberChat(db, { sessionId, scope: 'me:personal', at: index });
+    }
+    const first = listChatsPage(db, 'me:personal', { pageSize: 2 });
+    expect(first.chats.map(row => row.sessionId)).toEqual(['exact-4', 'exact-3']);
+    expect(first.nextCursor).not.toBeNull();
+    const second = listChatsPage(db, 'me:personal', {
+      pageSize: 2,
+      cursor: first.nextCursor,
+    });
+    expect(second.chats.map(row => row.sessionId)).toEqual(['exact-2', 'exact-1']);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('excludes ghost chats while still reaching older real chats on the next page', () => {
+    const seed = (sessionId: string, at: number, real: boolean) => {
+      if (real) {
+        database
+          .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+          .run(sessionId, 'be brief', 'kilo/one');
+      }
+      rememberChat(db, { sessionId, scope: 'me:personal', at });
+    };
+    seed('real-new', 50, true);
+    seed('ghost-new', 40, false);
+    seed('real-mid', 30, true);
+    seed('ghost-mid', 20, false);
+    seed('real-old', 10, true);
+    seed('ghost-only', 60, false);
+
+    const seen: string[] = [];
+    let cursor: ChatPageCursor | null = null;
+    do {
+      const page = listChatsPage(db, 'me:personal', { pageSize: 1, cursor });
+      seen.push(...page.chats.map(row => row.sessionId));
+      cursor = page.nextCursor;
+    } while (cursor !== null && seen.length < 10);
+
+    expect(seen).toEqual(['real-new', 'real-mid', 'real-old']);
+    expect(cursor).toBeNull();
+  });
+
+  it('isolates pages by scope and keeps the plan on the scope index without sorting', () => {
+    const seed = (sessionId: string, scope: string, at: number) => {
+      database
+        .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+        .run(sessionId, 'be brief', 'kilo/one');
+      rememberChat(db, { sessionId, scope, at });
+    };
+    seed('mine-new', 'me:personal', 30);
+    seed('theirs-new', 'you:personal', 25);
+    seed('mine-old', 'me:personal', 10);
+    seed('theirs-old', 'you:personal', 5);
+    seed('mine-other-org', 'me:acme', 40);
+
+    const recording = recordingDatabase(database);
+    const first = listChatsPage(recording.db, 'me:personal', { pageSize: 1 });
+    expect(first.chats.map(row => row.sessionId)).toEqual(['mine-new']);
+    const second = listChatsPage(recording.db, 'me:personal', {
+      pageSize: 1,
+      cursor: first.nextCursor,
+    });
+    expect(second.chats.map(row => row.sessionId)).toEqual(['mine-old']);
+    expect(second.nextCursor).toBeNull();
+
+    expect(recording.queries).toHaveLength(2);
+    for (const query of recording.queries) {
+      const details = database
+        .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
+        .all(...query.params)
+        .map(row => String(row.detail));
+      expect(
+        details.some(detail => detail.includes('SEARCH chats USING INDEX chats_scope_updated_at'))
+      ).toBe(true);
+      expect(details.some(detail => detail.includes('SCAN chats'))).toBe(false);
+      expect(details.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+      expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);
+    }
+  });
+
+  it('reconciles a refreshed first page without dropping loaded older rows', () => {
+    for (let index = 1; index <= 4; index += 1) {
+      const sessionId = `merge-${index}`;
+      database
+        .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+        .run(sessionId, 'be brief', 'kilo/one');
+      rememberChat(db, { sessionId, scope: 'me:personal', at: index * 10 });
+    }
+    const first = listChatsPage(db, 'me:personal', { pageSize: 2 });
+    expect(first.chats.map(row => row.sessionId)).toEqual(['merge-4', 'merge-3']);
+
+    const second = listChatsPage(db, 'me:personal', {
+      pageSize: 2,
+      cursor: first.nextCursor,
+    });
+    const loaded = mergeAppendedPageRows(first.chats, second.chats);
+    expect(loaded.map(row => row.sessionId)).toEqual(['merge-4', 'merge-3', 'merge-2', 'merge-1']);
+
+    database
+      .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+      .run('merge-5', 'be brief', 'kilo/one');
+    rememberChat(db, { sessionId: 'merge-5', scope: 'me:personal', at: 50 });
+    const refreshed = listChatsPage(db, 'me:personal', { pageSize: 2 });
+    expect(refreshed.chats.map(row => row.sessionId)).toEqual(['merge-5', 'merge-4']);
+
+    const merged = mergeFirstPageRows(loaded, first.nextCursor !== null, {
+      chats: refreshed.chats,
+      hasMore: refreshed.nextCursor !== null,
+    });
+    expect(merged.rows.map(row => row.sessionId)).toEqual([
+      'merge-5',
+      'merge-4',
+      'merge-3',
+      'merge-2',
+      'merge-1',
+    ]);
+    expect(merged.hasMore).toBe(true);
+
+    const renamed = chatSummaryOf(db, 'me:personal', 'merge-2');
+    const updated = renamed === null ? null : { ...renamed, title: 'Renamed' };
+    const afterRename = reconcileChatRows(merged.rows, new Map([['merge-2', updated]]));
+    expect(afterRename.changed).toBe(true);
+    expect(afterRename.rows.find(row => row.sessionId === 'merge-2')?.title).toBe('Renamed');
+    const afterDelete = reconcileChatRows(afterRename.rows, new Map([['merge-3', null]]));
+    expect(afterDelete.rows.map(row => row.sessionId)).toEqual([
+      'merge-5',
+      'merge-4',
+      'merge-2',
+      'merge-1',
+    ]);
+  });
+
+  it('reads one scoped session summary without the rest of the list', () => {
+    database
+      .prepare('insert into sessions (id, system, model) values (?, ?, ?)')
+      .run('old', 'be brief', 'kilo/one');
+    database
+      .prepare('insert into turns (id, session_id, role) values (?, ?, ?)')
+      .run('old-t0', 'old', 'user');
+    database
+      .prepare('insert into parts (id, turn_id, session_id, kind, body) values (?, ?, ?, ?, ?)')
+      .run('old-p0', 'old-t0', 'old', 'text', 'an old question');
+    rememberChat(db, { sessionId: 'old', scope: 'me:personal', at: 10 });
+    rememberChat(db, { sessionId: 'ghost', scope: 'me:personal', at: 20 });
+
+    expect(chatSummaryOf(db, 'me:personal', 'old')).toMatchObject({
+      sessionId: 'old',
+      model: 'kilo/one',
+      title: 'an old question',
+      preview: 'an old question',
+      updatedAt: 10,
+    });
+    expect(chatSummaryOf(db, 'other:scope', 'old')).toBeNull();
+    expect(chatSummaryOf(db, 'me:personal', 'ghost')).toBeNull();
+  });
+});
+
+describe('summaryOfChat', () => {
+  it('answers the same row the list draws for one chat in its own scope', async () => {
+    await write(conversation('s1', 'kilo/one', 'what is a monad'));
+    await write(conversation('s2', 'kilo/two', 'and a functor'));
+    await write(conversation('s3', 'kilo/one', 'not yours'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    rememberChat(db, { sessionId: 's2', scope: 'me:personal', at: 200 });
+    rememberChat(db, { sessionId: 's3', scope: 'me:acme', at: 300 });
+    renameChat(db, 's2', '  Named chat  ');
+
+    const listed = new Map(listChats(db, 'me:personal').map(chat => [chat.sessionId, chat]));
+    expect(summaryOfChat(db, 'me:personal', 's1')).toEqual(listed.get('s1'));
+    expect(summaryOfChat(db, 'me:personal', 's2')).toEqual(listed.get('s2'));
+    expect(summaryOfChat(db, 'me:personal', 's2')?.title).toBe('  Named chat  ');
+  });
+
+  it('answers null for a missing session or a chat in another scope', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+
+    expect(summaryOfChat(db, 'me:personal', 'missing')).toBeNull();
+    expect(summaryOfChat(db, 'me:acme', 's1')).toBeNull();
+  });
+
+  it('reads one row through the session lookup instead of scanning chats', async () => {
+    await write(
+      Effect.forEach(
+        Array.from({ length: 12 }, (_, index) => index),
+        index => conversation(`s${index}`, 'kilo/one', `question ${index}`)
+      ).pipe(Effect.asVoid)
+    );
+    for (let index = 0; index < 12; index += 1) {
+      rememberChat(db, { sessionId: `s${index}`, scope: 'me:personal', at: index });
+    }
+    const recording = recordingDatabase(database);
+
+    const summary = summaryOfChat(recording.db, 'me:personal', 's7');
+
+    expect(summary?.sessionId).toBe('s7');
+    expect(recording.queries).toHaveLength(1);
+    expect(recording.rowCounts).toEqual([1]);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the summary did not query the database');
+    }
+    const details = database
+      .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
+      .all(...query.params)
+      .map(row => String(row.detail));
+    const chats = details.filter(detail => detail.includes('chats'));
+    expect(chats).toHaveLength(1);
+    expect(chats[0]).toContain('SEARCH chats');
+    expect(chats[0]).toContain('(session_id=?)');
+    expect(details.some(detail => detail.includes('SCAN chats'))).toBe(false);
     expect(details.filter(detail => detail.includes('parts'))).toEqual([
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',

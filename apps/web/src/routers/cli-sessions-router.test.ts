@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -38,6 +39,8 @@ import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-
 import type * as SessionOwnershipModule from '@/lib/cloud-agent/session-ownership';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
+
+const testRouter = createTRPCRouter({ cliSessions: cliSessionsRouter });
 
 const signedSessionBlobUrls = {
   api_conversation_history_blob_url: 'https://signed-url.example.com/api_conversation_history',
@@ -199,7 +202,7 @@ describe('cli-sessions-router', () => {
         }))
       );
 
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const listed = await caller.cliSessions.list({});
       const searched = await caller.cliSessions.search({ search_string: 'Tenant' });
 
@@ -212,7 +215,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('refuses an unbounded search string', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessions.search({ search_string: 'x'.repeat(257) })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -258,7 +261,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should list all sessions for user without cursor', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.list({});
 
@@ -277,7 +280,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should include version field in list response', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.list({});
 
@@ -288,7 +291,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should include git_url in list response when set', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Create a session with git_url
       const sessionWithGitUrl = await caller.cliSessions.createV2({
@@ -310,7 +313,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should return null git_url in list response when not set', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // The sessions created in beforeAll don't have git_url set
       const result = await caller.cliSessions.list({});
@@ -326,7 +329,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should paginate sessions with cursor', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const firstPage = await caller.cliSessions.list({ limit: 2 });
       expect(firstPage.cliSessions).toHaveLength(2);
@@ -349,7 +352,7 @@ describe('cli-sessions-router', () => {
         google_user_name: 'CLI Sessions Tied Cursor User',
         is_admin: false,
       });
-      const caller = await createCallerForUser(tiedUser.id);
+      const caller = await createCallerForRouter(testRouter, tiedUser.id);
 
       const tiedExact = '2026-06-01T12:00:00.123456Z';
       const subMsEarlier = '2026-06-01T12:00:00.123100Z';
@@ -420,7 +423,7 @@ describe('cli-sessions-router', () => {
         google_user_name: 'CLI Sessions Created Order User',
         is_admin: false,
       });
-      const caller = await createCallerForUser(createdOrderUser.id);
+      const caller = await createCallerForRouter(testRouter, createdOrderUser.id);
 
       try {
         await db.insert(cliSessions).values([
@@ -467,7 +470,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should reject malformed and year-zero pagination cursors with BAD_REQUEST', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       for (const badCursor of [
         '0000-01-01T00:00:00Z',
@@ -483,7 +486,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should respect custom limit', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.list({ limit: 1 });
 
@@ -492,7 +495,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should not return sessions from other users', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       const result = await caller.cliSessions.list({});
 
@@ -501,7 +504,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should validate limit boundaries', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessions.list({ limit: 0 })).rejects.toThrow();
       await expect(caller.cliSessions.list({ limit: 101 })).rejects.toThrow();
@@ -529,7 +532,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should search sessions by title', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.search({ search_string: 'Unique Search' });
 
@@ -544,7 +547,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should include version field in search results', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.search({ search_string: 'Unique Search' });
 
@@ -555,7 +558,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should search sessions by session_id', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.search({
         search_string: searchSessionId.substring(0, 8),
@@ -566,7 +569,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should return empty results for non-matching search', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.search({
         search_string: 'NonExistentSessionTitle12345',
@@ -577,7 +580,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should respect limit and offset', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const firstPage = await caller.cliSessions.search({
         search_string: 'Test',
@@ -596,7 +599,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should validate search input', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessions.search({ search_string: '' })).rejects.toThrow();
       await expect(
@@ -608,6 +611,105 @@ describe('cli-sessions-router', () => {
       await expect(
         caller.cliSessions.search({ search_string: 'test', offset: -1 })
       ).rejects.toThrow();
+    });
+  });
+
+  describe('search pagination totals and work count', () => {
+    const searchPrefix = 'Window Count Paging';
+    const insertedIds: string[] = [];
+
+    beforeAll(async () => {
+      const inserted = await db
+        .insert(cliSessions)
+        .values(
+          [0, 1, 2].map(index => ({
+            kilo_user_id: regularUser.id,
+            title: `${searchPrefix} ${index}`,
+            created_on_platform: 'vscode',
+          }))
+        )
+        .returning({ session_id: cliSessions.session_id });
+      insertedIds.push(...inserted.map(row => row.session_id));
+    });
+
+    afterAll(async () => {
+      if (insertedIds.length > 0) {
+        await db.delete(cliSessions).where(inArray(cliSessions.session_id, insertedIds));
+      }
+    });
+
+    it('reports the full total on a non-empty page and keeps only session fields', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+      const result = await caller.cliSessions.search({
+        search_string: searchPrefix,
+        limit: 1,
+        offset: 1,
+        organizationId: null,
+      });
+
+      expect(result.results).toHaveLength(1);
+      expect(result.total).toBe(3);
+      expect(result.limit).toBe(1);
+      expect(result.offset).toBe(1);
+      expect(Object.keys(result.results[0] ?? {}).sort()).toEqual(
+        [
+          'session_id',
+          'title',
+          'git_url',
+          'cloud_agent_session_id',
+          'created_on_platform',
+          'created_at',
+          'updated_at',
+          'version',
+          'organization_id',
+          'last_mode',
+          'last_model',
+          'parent_session_id',
+        ].sort()
+      );
+    });
+
+    it('reports the true total for an offset beyond the last match', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+      const result = await caller.cliSessions.search({
+        search_string: searchPrefix,
+        limit: 5,
+        offset: 10,
+        organizationId: null,
+      });
+
+      expect(result.results).toHaveLength(0);
+      expect(result.total).toBe(3);
+      expect(result.limit).toBe(5);
+      expect(result.offset).toBe(10);
+    });
+
+    it('uses one select for non-empty pages and a fallback count only past the end', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+      const selectSpy = jest.spyOn(db, 'select');
+      try {
+        await caller.cliSessions.search({
+          search_string: searchPrefix,
+          limit: 2,
+          offset: 0,
+          organizationId: null,
+        });
+        expect(selectSpy).toHaveBeenCalledTimes(1);
+
+        selectSpy.mockClear();
+
+        await caller.cliSessions.search({
+          search_string: searchPrefix,
+          limit: 2,
+          offset: 10,
+          organizationId: null,
+        });
+        expect(selectSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        selectSpy.mockRestore();
+      }
     });
   });
 
@@ -658,7 +760,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('normalizes git URL filters and keeps exact legacy matches on list and search', async () => {
-      const caller = await createCallerForUser(filterUser.id);
+      const caller = await createCallerForRouter(testRouter, filterUser.id);
 
       const listed = await caller.cliSessions.list({
         gitUrl: 'git@github.com:Kilo/FilterParity.git',
@@ -680,7 +782,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('treats other combined with concrete platforms as their union', async () => {
-      const caller = await createCallerForUser(filterUser.id);
+      const caller = await createCallerForRouter(testRouter, filterUser.id);
 
       const listed = await caller.cliSessions.list({
         createdOnPlatform: ['other', 'vscode'],
@@ -700,7 +802,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('rejects empty platform filters and non-integer offsets', async () => {
-      const caller = await createCallerForUser(filterUser.id);
+      const caller = await createCallerForRouter(testRouter, filterUser.id);
 
       await expect(caller.cliSessions.list({ createdOnPlatform: '' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
@@ -716,7 +818,7 @@ describe('cli-sessions-router', () => {
 
   describe('create procedure', () => {
     it('should create a new session with required fields', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         created_on_platform: 'vscode',
@@ -739,7 +841,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should create a session with a specific version', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session with Version',
@@ -758,7 +860,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should default version to 0 when not provided', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session without Version',
@@ -776,7 +878,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should create a session with optional title and git_url', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'My Project',
@@ -798,7 +900,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should create a session with last_mode', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session with Mode',
@@ -817,7 +919,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should default last_mode to null when not provided', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session without Mode',
@@ -835,7 +937,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should create a session with last_model', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session with Model',
@@ -854,7 +956,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should default last_model to null when not provided', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session without Model',
@@ -878,7 +980,7 @@ describe('cli-sessions-router', () => {
         role: 'owner',
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session with Org',
@@ -905,7 +1007,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should default organization_id to null when not provided', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session without Org',
@@ -931,7 +1033,7 @@ describe('cli-sessions-router', () => {
       });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessions.create({
             created_on_platform: 'vscode',
@@ -952,7 +1054,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should sanitize git_url by stripping credentials and query params', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Sanitized URL Test',
@@ -971,7 +1073,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should accept SSH git URLs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'SSH URL Test',
@@ -990,7 +1092,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should set git_url to null for invalid URLs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Invalid URL Test',
@@ -1009,7 +1111,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should validate created_on_platform length', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessions.createV2({ created_on_platform: '' })).rejects.toThrow();
 
@@ -1025,7 +1127,7 @@ describe('cli-sessions-router', () => {
         role: 'member',
       });
 
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       const result = await caller.cliSessions.createV2({
         title: 'Session with Org - Member',
@@ -1047,7 +1149,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw UNAUTHORIZED when creating session with organization_id user is not a member of', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.createV2({
@@ -1059,7 +1161,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should create a session with parent_session_id when parent has no organization', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Create parent session without organization
       const parentSession = await caller.cliSessions.createV2({
@@ -1087,7 +1189,7 @@ describe('cli-sessions-router', () => {
         role: 'owner',
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Create parent session with organization
       const parentSession = await caller.cliSessions.createV2({
@@ -1138,7 +1240,7 @@ describe('cli-sessions-router', () => {
 
       // Try to create child session as otherUser who doesn't own the parent session
       // Even though the parent has an organization, the user can't access it because they don't own the parent
-      const otherUserCaller = await createCallerForUser(otherUser.id);
+      const otherUserCaller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         otherUserCaller.cliSessions.createV2({
@@ -1160,7 +1262,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when creating session with non-existent parent_session_id', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentId = '550e8400-e29b-41d4-a716-446655440099';
 
       await expect(
@@ -1173,7 +1275,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when creating session with parent_session_id belonging to another user', async () => {
-      const regularUserCaller = await createCallerForUser(regularUser.id);
+      const regularUserCaller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Create parent session as regularUser
       const parentSession = await regularUserCaller.cliSessions.createV2({
@@ -1182,7 +1284,7 @@ describe('cli-sessions-router', () => {
       });
 
       // Try to create child session as otherUser
-      const otherUserCaller = await createCallerForUser(otherUser.id);
+      const otherUserCaller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         otherUserCaller.cliSessions.createV2({
@@ -1196,7 +1298,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should sanitize null bytes from title to prevent PostgreSQL UTF-8 encoding errors', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // This title contains null bytes (0x00) which PostgreSQL rejects with:
       // "invalid byte sequence for encoding UTF8: 0x00"
@@ -1246,7 +1348,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should get session without blob URLs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.get({
         session_id: getSessionId,
@@ -1262,7 +1364,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should get session with signed blob URLs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.get({
         session_id: getSessionId,
@@ -1274,7 +1376,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND for non-existent session', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentId = '550e8400-e29b-41d4-a716-446655440000';
 
       await expect(caller.cliSessions.get({ session_id: nonExistentId })).rejects.toThrow(
@@ -1283,7 +1385,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when accessing other user session', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(caller.cliSessions.get({ session_id: getSessionId })).rejects.toThrow(
         'Session not found'
@@ -1291,7 +1393,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should validate session_id format', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessions.get({ session_id: 'invalid-uuid' })).rejects.toThrow();
     });
@@ -1319,7 +1421,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update session title', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1335,7 +1437,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update session version', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1353,7 +1455,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update title and version together', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1366,7 +1468,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update session git_url', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1382,7 +1484,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update both title and git_url', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1401,7 +1503,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update session last_mode', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1419,7 +1521,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update title and last_mode together', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1432,7 +1534,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update session last_model', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1450,7 +1552,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should update title and last_model together', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1469,7 +1571,7 @@ describe('cli-sessions-router', () => {
         role: 'owner',
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1502,7 +1604,7 @@ describe('cli-sessions-router', () => {
         role: 'owner',
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: updateSessionId,
@@ -1524,7 +1626,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw error when no update fields provided', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessions.update({ session_id: updateSessionId })).rejects.toThrow(
         'At least one updatable field must be provided'
@@ -1532,7 +1634,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when updating other user session', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.update({
@@ -1543,7 +1645,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND for non-existent session', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentId = '550e8400-e29b-41d4-a716-446655440001';
 
       await expect(
@@ -1571,7 +1673,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ session_id: cliSessions.session_id });
 
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: session.session_id,
@@ -1603,7 +1705,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ session_id: cliSessions.session_id });
 
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.update({
@@ -1631,7 +1733,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ session_id: cliSessions.session_id });
 
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       const result = await caller.cliSessions.update({
         session_id: session.session_id,
@@ -1661,7 +1763,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ session_id: cliSessions.session_id });
 
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.update({
@@ -1696,7 +1798,7 @@ describe('cli-sessions-router', () => {
         .returning({ session_id: cliSessions.session_id });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessions.update({
             session_id: linkedSession.session_id,
@@ -1757,7 +1859,7 @@ describe('cli-sessions-router', () => {
           return { kiloSessionId: `ses_${crypto.randomUUID()}` };
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessions.update({
             session_id: linkedSession.session_id,
@@ -1828,7 +1930,7 @@ describe('cli-sessions-router', () => {
           return 'owner' as const;
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessions.update({
             session_id: unlinkedSession.session_id,
@@ -1862,7 +1964,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should sanitize null bytes from title to prevent PostgreSQL UTF-8 encoding errors', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // This title contains null bytes (0x00) which PostgreSQL rejects with:
       // "invalid byte sequence for encoding UTF8: 0x00"
@@ -1931,7 +2033,7 @@ describe('cli-sessions-router', () => {
     }
 
     it('should delete session and its blobs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
 
       const result = await caller.cliSessions.delete({
@@ -1955,7 +2057,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('attributes a legacy session-linked report before deleting the session', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const [report] = await db
         .insert(app_reported_messages)
         .values({
@@ -1991,7 +2093,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ share_id: sharedCliSessions.share_id });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(deleteBlobs).mockClear();
 
@@ -2010,7 +2112,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should delete a historical cloud-agent session locally without contacting its worker', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -2040,7 +2142,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('claims the database row before blob cleanup, so a blob failure cannot resurrect it', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(deleteBlobs).mockRejectedValueOnce(new Error('R2 deletion failed'));
 
@@ -2059,7 +2161,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should delete shares linked to the source session, including shares by another publisher', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(deleteBlobs).mockClear();
 
@@ -2100,7 +2202,7 @@ describe('cli-sessions-router', () => {
           expectedSharedCopyKeys(ownedShareId, otherPublisherShareId).sort()
         );
 
-        const otherCaller = await createCallerForUser(otherUser.id);
+        const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
         await expect(
           otherCaller.cliSessions.fork({
             share_or_session_id: ownedShareId,
@@ -2114,7 +2216,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('retries transient blob cleanup failures after committing the delete', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       const shareId = await insertShare(deleteSessionId, otherUser.id);
       let shareDeletionAttempts = 0;
@@ -2140,7 +2242,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('removes session and share records atomically even when blob cleanup fails', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       const shareId = await insertShare(deleteSessionId, otherUser.id);
       let shareDeletionAttempts = 0;
@@ -2172,7 +2274,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('starts share-copy cleanup and session-folder deletion concurrently', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       await insertShare(deleteSessionId, otherUser.id);
 
@@ -2201,7 +2303,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('holds no owner copy lock while it deletes the link objects', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       await insertShare(deleteSessionId, regularUser.id);
       const locksDuringDelete: number[] = [];
@@ -2220,7 +2322,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('refuses republication before the deleted share’s blobs finish cleanup', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
 
       jest.mocked(copyBlobs).mockResolvedValueOnce({
@@ -2281,7 +2383,7 @@ describe('cli-sessions-router', () => {
 
     it('should keep shares when a non-owner attempts deletion', async () => {
       const shareId = await insertShare(deleteSessionId, otherUser.id);
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).rejects.toThrow(
         'Session not found'
@@ -2295,7 +2397,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when deleting other user session', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).rejects.toThrow(
         'Session not found'
@@ -2310,7 +2412,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND for non-existent session', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentId = '550e8400-e29b-41d4-a716-446655440002';
 
       await expect(caller.cliSessions.delete({ session_id: nonExistentId })).rejects.toThrow(
@@ -2342,7 +2444,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should share a session as public', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
 
       const result = await caller.cliSessions.share({
@@ -2370,7 +2472,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('refreshes a session share with the blobs present when it is published again', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
       jest.mocked(deleteBlobsBatch).mockClear();
@@ -2420,7 +2522,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ share_id: sharedCliSessions.share_id });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
 
@@ -2441,7 +2543,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('does not retain a share row when its first copy fails', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
       jest.mocked(copyBlobs).mockRejectedValueOnce(new Error('copy failed'));
@@ -2470,7 +2572,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('preserves the published share copy when a refresh copy fails', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockResolvedValueOnce({
         ui_messages_blob_url: 'shared-sessions/first-copy/ui_messages.json',
@@ -2510,7 +2612,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('retains a copy folder for cleanup retry after a delete failure', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
       jest.mocked(deleteBlobsBatch).mockClear();
@@ -2571,7 +2673,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('stores a share of a session that has no blobs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockResolvedValueOnce({});
 
@@ -2594,7 +2696,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('keeps one share per shared state for the same session', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockClear();
 
@@ -2622,7 +2724,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('holds no owner copy lock while it copies the session blobs', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       const locksDuringCopy: number[] = [];
       let publishedCopyId = '';
@@ -2656,7 +2758,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('converges two publications of one session on one published copy', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
       const copyIds: string[] = [];
       jest.mocked(copyBlobs).mockClear();
@@ -2705,7 +2807,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('stops publishing when the link is deleted while it copies', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs, deleteBlobsBatch } = await import('@/lib/r2/cli-sessions');
 
       jest
@@ -2787,7 +2889,7 @@ describe('cli-sessions-router', () => {
           }))
         );
 
-        const caller = await createCallerForUser(shareOwner.id);
+        const caller = await createCallerForRouter(testRouter, shareOwner.id);
         const { copyBlobs } = await import('@/lib/r2/cli-sessions');
         const copyOnce = async (_sourceId: string, _sourceFolder: string, copyId: string) => ({
           ui_messages_blob_url: `shared-sessions/${copyId}/ui_messages.json`,
@@ -2826,7 +2928,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('keeps a pending copy folder another request recorded while it copied', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       const copyStarted = Promise.withResolvers<void>();
       const releaseCopy = Promise.withResolvers<void>();
@@ -2903,7 +3005,7 @@ describe('cli-sessions-router', () => {
           }))
         );
 
-        const caller = await createCallerForUser(shareOwner.id);
+        const caller = await createCallerForRouter(testRouter, shareOwner.id);
         const { copyBlobs } = await import('@/lib/r2/cli-sessions');
         jest.mocked(copyBlobs).mockClear();
 
@@ -2930,7 +3032,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when sharing other user session', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.share({
@@ -2941,7 +3043,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should validate shared_state enum', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessions.share({
@@ -2999,7 +3101,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should fork from a public shared session', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
 
       const result = await caller.cliSessions.fork({
@@ -3039,8 +3141,8 @@ describe('cli-sessions-router', () => {
     });
 
     it('copies the current shared snapshot when the link publishes a new one during the fork', async () => {
-      const caller = await createCallerForUser(otherUser.id);
-      const publisher = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
+      const publisher = await createCallerForRouter(testRouter, regularUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
 
       const firstCopyStarted = Promise.withResolvers<void>();
@@ -3102,7 +3204,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('retries a fork copy that fails while the link changes its folder', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       const copyIds: string[] = [];
 
@@ -3134,7 +3236,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('creates a fork of a session that has no blobs', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
       const { copyBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(copyBlobs).mockResolvedValueOnce({});
 
@@ -3167,7 +3269,7 @@ describe('cli-sessions-router', () => {
           }))
         );
 
-        const caller = await createCallerForUser(forkOwner.id);
+        const caller = await createCallerForRouter(testRouter, forkOwner.id);
         const { copyBlobs } = await import('@/lib/r2/cli-sessions');
         jest.mocked(copyBlobs).mockClear();
 
@@ -3192,7 +3294,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should copy version from source session when forking', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.fork({
         share_or_session_id: originalSessionId,
@@ -3226,7 +3328,7 @@ describe('cli-sessions-router', () => {
         .returning({ session_id: cliSessions.session_id });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessions.fork({
           share_or_session_id: orgSession.session_id,
           created_on_platform: 'vscode',
@@ -3260,7 +3362,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should fork from own session', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.fork({
         share_or_session_id: originalSessionId,
@@ -3290,7 +3392,7 @@ describe('cli-sessions-router', () => {
         })
         .returning({ session_id: cliSessions.session_id });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.fork({
         share_or_session_id: noTitleSession.session_id,
@@ -3309,7 +3411,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should throw NOT_FOUND when forking other user private session', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.fork({
@@ -3439,7 +3541,7 @@ describe('cli-sessions-router', () => {
           created_on_platform: 'cli',
         });
 
-        const noSsoCaller = await createCallerForUser(user.id);
+        const noSsoCaller = await createCallerForRouter(testRouter, user.id);
         const listed = await noSsoCaller.cliSessions.list({});
         expect(listed.cliSessions.map(session => session.session_id)).not.toContain(sessionId);
         const searched = await noSsoCaller.cliSessions.search({ search_string: title });
@@ -3504,7 +3606,7 @@ describe('cli-sessions-router', () => {
     }
 
     it('should successfully link a cloud-agent session ID to an existing kilo session owned by the user', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const cloudAgentSessionId = 'cloud-agent-session-12345';
       await insertOwnedCloudAgentSession(cloudAgentSessionId, regularUser.id);
 
@@ -3517,7 +3619,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should reject linking a cloud-agent session owned by another user', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
       await insertOwnedCloudAgentSession(cloudAgentSessionId, otherUser.id);
 
@@ -3530,7 +3632,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should save cloud_agent_session_id in the database after linking', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const cloudAgentSessionId = 'cloud-agent-session-verify-db';
       await insertOwnedCloudAgentSession(cloudAgentSessionId, regularUser.id);
 
@@ -3548,7 +3650,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should return NOT_FOUND when session does not exist', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const nonExistentId = '550e8400-e29b-41d4-a716-446655440099';
 
       await expect(
@@ -3560,7 +3662,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should return NOT_FOUND when session belongs to a different user', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.linkCloudAgent({
@@ -3595,7 +3697,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should successfully return session details when found', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessions.getByCloudAgentSessionId({
         cloud_agent_session_id: testCloudAgentSessionId,
@@ -3613,7 +3715,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should return NOT_FOUND when no session has the given cloud_agent_session_id', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessions.getByCloudAgentSessionId({
@@ -3623,7 +3725,7 @@ describe('cli-sessions-router', () => {
     });
 
     it('should return NOT_FOUND when session with cloud_agent_session_id belongs to a different user', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessions.getByCloudAgentSessionId({

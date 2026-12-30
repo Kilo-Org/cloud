@@ -18,7 +18,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
-import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 
 import {
   demoOrganizationSettings,
@@ -26,10 +26,12 @@ import {
   isSalesDemoSettings,
 } from './sales-demo-settings';
 import { populateSalesDemoUsage } from './sales-demo-usage';
+import { ALREADY_OWNS_DEMO } from './sales-demo-conflict';
+
+export { ALREADY_OWNS_DEMO };
 
 export const SALES_DEMO_MEMBER_COUNT = 25;
 
-export const ALREADY_OWNS_DEMO = 'ALREADY_OWNS_DEMO';
 export const NOT_LIVE_SALES_DEMO = 'NOT_LIVE_SALES_DEMO';
 
 /**
@@ -203,17 +205,33 @@ export async function createSalesDemoOrganization(args: {
     throw new Error('Failed to create sales demo organization');
   }
 
-  await txn.insert(organization_memberships).values({
-    organization_id: organization.id,
-    kilo_user_id: targetUser.id,
-    role: 'owner',
-    invited_by: adminUser.id,
-  });
-
   const demoIds = await ensureSalesDemoUsers(txn);
-  for (const demoId of demoIds) {
-    await addUserToOrganization(organization.id, demoId, 'member', txn);
-  }
+
+  // The organization was just created in this transaction and has no parent or
+  // SSO policy, so all memberships can be inserted in one statement without the
+  // per-member organization locks and SSO eligibility checks. The owner row
+  // comes first so that an id collision keeps it as the owner.
+  await txn
+    .insert(organization_memberships)
+    .values([
+      {
+        organization_id: organization.id,
+        kilo_user_id: targetUser.id,
+        role: 'owner',
+        invited_by: adminUser.id,
+      },
+      ...demoIds.map(demoId => ({
+        organization_id: organization.id,
+        kilo_user_id: demoId,
+        role: 'member' as const,
+        invited_by: adminUser.id,
+      })),
+    ])
+    .onConflictDoNothing();
+
+  // One bump initializes the settings row at revision 1 instead of revising it
+  // once per member.
+  await bumpOrganizationGroupPolicyRevision(txn, organization.id, adminUser.id);
 
   await populateSalesDemoUsage(txn, {
     organization,

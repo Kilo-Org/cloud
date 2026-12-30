@@ -26,7 +26,15 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
-import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
+import {
+  parseBitbucketView,
+  parseReviewAgentPlatform,
+  parseReviewAgentTab,
+  REVIEW_AGENT_TABS,
+  type BitbucketView,
+  type ReviewAgentPlatform,
+  type ReviewAgentTab,
+} from './review-agent-url-state';
 import {
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
@@ -36,36 +44,13 @@ import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 
-type Platform = CodeReviewPlatform;
-type BitbucketView = 'config' | 'jobs';
-type ReviewAgentTab = 'config' | 'jobs' | 'memory' | 'analytics';
-
-const GITHUB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'memory', 'analytics'];
-const GITLAB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'analytics'];
-
-function parsePlatform(value: string | null): Platform {
-  return value === 'gitlab' || value === 'bitbucket' ? value : 'github';
-}
-
-function parseTab(platform: Platform, value: string | null): ReviewAgentTab {
-  const validTabs: readonly ReviewAgentTab[] =
-    platform === 'gitlab' ? GITLAB_TABS : platform === 'bitbucket' ? ['config'] : GITHUB_TABS;
-  return value && validTabs.includes(value as ReviewAgentTab)
-    ? (value as ReviewAgentTab)
-    : 'config';
-}
-
-function parseBitbucketView(value: string | null): BitbucketView {
-  return value === 'jobs' ? 'jobs' : 'config';
-}
-
 type ReviewAgentPageClientProps = {
   organizationId: string;
   organizationName: string;
   canManageGitLab: boolean;
   successMessage?: string;
   errorMessage?: string;
-  initialPlatform?: Platform;
+  initialPlatform?: ReviewAgentPlatform;
   initialTab?: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled?: boolean;
   returnTo?: string;
@@ -85,7 +70,7 @@ export function ReviewAgentPageClient({
   initialBitbucketView = 'config',
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
-  const [selectedPlatform, setSelectedPlatform] = useState<Platform>(initialPlatform);
+  const [selectedPlatform, setSelectedPlatform] = useState<ReviewAgentPlatform>(initialPlatform);
   const [selectedTab, setSelectedTab] = useState<ReviewAgentTab>(initialTab);
   const [bitbucketView, setBitbucketView] = useState<BitbucketView>(initialBitbucketView);
 
@@ -98,9 +83,9 @@ export function ReviewAgentPageClient({
   useEffect(() => {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
-      const platform = parsePlatform(params.get('platform'));
+      const platform = parseReviewAgentPlatform(params.get('platform'));
       setSelectedPlatform(platform);
-      setSelectedTab(parseTab(platform, params.get('tab')));
+      setSelectedTab(parseReviewAgentTab(platform, params.get('tab')));
       setBitbucketView(parseBitbucketView(params.get('view')));
     };
     window.addEventListener('popstate', handlePopState);
@@ -138,7 +123,7 @@ export function ReviewAgentPageClient({
     }
   };
 
-  const handlePlatformChange = (platform: Platform) => {
+  const handlePlatformChange = (platform: ReviewAgentPlatform) => {
     setSelectedPlatform(platform);
     setSelectedTab('config');
     setBitbucketView('config');
@@ -153,12 +138,7 @@ export function ReviewAgentPageClient({
   };
 
   const handleTabChange = (tab: string) => {
-    const validTabs: readonly ReviewAgentTab[] =
-      selectedPlatform === 'gitlab'
-        ? GITLAB_TABS
-        : selectedPlatform === 'bitbucket'
-          ? ['config']
-          : GITHUB_TABS;
+    const validTabs = REVIEW_AGENT_TABS[selectedPlatform];
     if (!validTabs.includes(tab as ReviewAgentTab)) {
       return;
     }
@@ -281,7 +261,7 @@ export function ReviewAgentPageClient({
       {/* Platform Selection Tabs */}
       <Tabs
         value={selectedPlatform}
-        onValueChange={v => handlePlatformChange(v as Platform)}
+        onValueChange={v => handlePlatformChange(v as ReviewAgentPlatform)}
         className="w-full"
       >
         <TabsList className="grid h-auto w-full max-w-3xl grid-cols-1 sm:grid-cols-3">

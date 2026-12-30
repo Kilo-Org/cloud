@@ -108,6 +108,76 @@ export type ManualReviewUrlParseResult =
 
 const URL_AUTHORITY_PATTERN = /^(?:[^@/\s]*@)?(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::(\d+))?$/;
 
+// A repository path segment must not be empty, a dot segment (raw or
+// percent-encoded), or contain whitespace/control characters. The server
+// interpolates these segments into provider API paths, so a `..` segment could
+// otherwise normalize to a different endpoint.
+function hasWhitespaceOrControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f || /\s/.test(value[index] ?? '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidRepositorySegment(segment: string): boolean {
+  if (segment.length === 0 || hasWhitespaceOrControlCharacter(segment)) {
+    return false;
+  }
+  return !/^(?:\.|%2e){1,2}$/i.test(segment);
+}
+
+function splitValidRepositorySegments(repositoryPath: string): string[] | null {
+  const segments = repositoryPath.slice(1).split('/');
+  return segments.every(isValidRepositorySegment) ? segments : null;
+}
+
+function isValidIpv4(part: string): boolean {
+  const octets = part.split('.');
+  if (octets.length !== 4) {
+    return false;
+  }
+  return octets.every(octet => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+}
+
+function isValidIpv6Literal(host: string): boolean {
+  if (!host.startsWith('[') || !host.endsWith(']')) {
+    return false;
+  }
+  const address = host.slice(1, -1);
+  if (address.length === 0 || !address.includes(':')) {
+    return false;
+  }
+  const halves = address.split('::');
+  if (halves.length > 2) {
+    return false;
+  }
+  const groups: string[] = [];
+  for (const [index, half] of halves.entries()) {
+    if (half.length === 0) {
+      continue;
+    }
+    const parts = half.split(':');
+    for (const [partIndex, part] of parts.entries()) {
+      if (part.includes('.')) {
+        const isLastPart = index === halves.length - 1 && partIndex === parts.length - 1;
+        if (!isLastPart || !isValidIpv4(part)) {
+          return false;
+        }
+        groups.push('v4', 'v4');
+        continue;
+      }
+      if (!/^[0-9a-fA-F]{1,4}$/.test(part)) {
+        return false;
+      }
+      groups.push(part);
+    }
+  }
+  return halves.length === 2 ? groups.length <= 7 : groups.length === 8;
+}
+
 /**
  * The single manual-review URL validator shared by the web and mobile forms
  * and the server. Accepts only HTTPS review URLs: GitHub URLs must use
@@ -133,8 +203,16 @@ export function parseManualReviewUrl(
     return { ok: false, reason: 'invalid-url' };
   }
   const hostname = hostnameText.toLowerCase();
+  if (hostname.startsWith('[') && !isValidIpv6Literal(hostname)) {
+    return { ok: false, reason: 'invalid-url' };
+  }
   const port = authorityMatch[2];
-  if (hostname.length === 0 || (port !== undefined && (Number(port) < 1 || Number(port) > 65535))) {
+  const portNumber = port === undefined ? undefined : Number(port);
+  if (
+    hostname.length === 0 ||
+    (portNumber !== undefined &&
+      (portNumber < 1 || portNumber > 65535 || !Number.isInteger(portNumber)))
+  ) {
     return { ok: false, reason: 'invalid-url' };
   }
   if (scheme !== 'https') {
@@ -152,12 +230,19 @@ export function parseManualReviewUrl(
     return { ok: false, reason: 'invalid-review-number' };
   }
   const origin =
-    port !== undefined && port !== '443' ? `https://${hostname}:${port}` : `https://${hostname}`;
+    portNumber !== undefined && portNumber !== 443
+      ? `https://${hostname}:${portNumber}`
+      : `https://${hostname}`;
   if (platform === 'github') {
     const repositoryMatch = /^\/([^/]+)\/([^/]+)$/.exec(shape.repositoryPath);
     const owner = repositoryMatch?.[1];
     const repo = repositoryMatch?.[2];
-    if (!repositoryMatch || !owner || !repo) {
+    if (
+      !repositoryMatch ||
+      !owner ||
+      !repo ||
+      splitValidRepositorySegments(shape.repositoryPath) === null
+    ) {
       return { ok: false, reason: 'invalid-path' };
     }
     return {
@@ -169,6 +254,9 @@ export function parseManualReviewUrl(
       repo,
       reviewNumber,
     };
+  }
+  if (splitValidRepositorySegments(shape.repositoryPath) === null) {
+    return { ok: false, reason: 'invalid-path' };
   }
   return {
     ok: true,

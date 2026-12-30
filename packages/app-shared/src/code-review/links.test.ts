@@ -170,8 +170,39 @@ describe('parseManualReviewUrl', () => {
     ['github', 'https://github.com/owner/repo/pull/9007199254740992', 'invalid-review-number'],
     ['github', 'not a url', 'invalid-url'],
     ['github', 'https://github.com/owner/repo/issues?q=/pull/123', 'invalid-path'],
+    ['github', 'https://github.com/owner/../pull/1', 'invalid-path'],
+    ['github', 'https://github.com/../repo/pull/1', 'invalid-path'],
+    ['github', 'https://github.com/owner/%2e%2e/pull/1', 'invalid-path'],
+    ['gitlab', 'https://gitlab.com/group/../-/merge_requests/1', 'invalid-path'],
+    ['gitlab', 'https://gitlab.com/./project/-/merge_requests/1', 'invalid-path'],
+    ['github', 'https://github.com/owner/re po/pull/1', 'invalid-path'],
+    ['gitlab', 'https://gitlab.com/group/pro ject/-/merge_requests/1', 'invalid-path'],
+    ['gitlab', 'https://[abc]/group/project/-/merge_requests/1', 'invalid-url'],
+    ['gitlab', 'https://[1:2:3]/group/project/-/merge_requests/1', 'invalid-url'],
+    ['gitlab', 'https://[1::2::3]/group/project/-/merge_requests/1', 'invalid-url'],
   ] as const)('rejects %s %j with %s', (platform, url, reason) => {
     expect(parseManualReviewUrl(platform, url)).toEqual({ ok: false, reason });
+  });
+
+  it('normalizes ports in origin and omits the default HTTPS port', () => {
+    expect(
+      parseManualReviewUrl(
+        'gitlab',
+        'https://gitlab.example.com:08443/group/project/-/merge_requests/7'
+      )
+    ).toMatchObject({ ok: true, origin: 'https://gitlab.example.com:8443' });
+    expect(
+      parseManualReviewUrl(
+        'gitlab',
+        'https://gitlab.example.com:0443/group/project/-/merge_requests/7'
+      )
+    ).toMatchObject({ ok: true, origin: 'https://gitlab.example.com' });
+  });
+
+  it('accepts valid bracketed IPv6 hosts', () => {
+    expect(
+      parseManualReviewUrl('gitlab', 'https://[2001:db8::1]/group/project/-/merge_requests/1')
+    ).toMatchObject({ ok: true, origin: 'https://[2001:db8::1]', hostname: '[2001:db8::1]' });
   });
 });
 

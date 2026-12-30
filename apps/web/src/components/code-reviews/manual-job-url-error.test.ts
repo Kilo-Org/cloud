@@ -116,12 +116,8 @@ describe('getManualJobUrlError', () => {
     ['gitlab', '   ', 'Enter a GitLab merge request URL.'],
     ['github', 'not a url', 'Enter a valid URL.'],
     ['gitlab', 'not a url', 'Enter a valid URL.'],
-    ['github', 'ftp://github.com/owner/repo/pull/123', 'URL must use http or https.'],
-    [
-      'gitlab',
-      'ftp://gitlab.com/group/project/-/merge_requests/123',
-      'URL must use http or https.',
-    ],
+    ['github', 'ftp://github.com/owner/repo/pull/123', 'URL must use https.'],
+    ['gitlab', 'ftp://gitlab.com/group/project/-/merge_requests/123', 'URL must use https.'],
   ] as const)('answers %s for %j', (platform, value, message) => {
     expect(getManualJobUrlError(value, platform, false)).toBe(message);
   });

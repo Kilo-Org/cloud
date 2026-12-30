@@ -29,9 +29,8 @@ export function getManualJobUrlError(
       case 'invalid-url':
         return 'Enter a valid URL.';
       case 'insecure-protocol':
-        return 'URL must use https.';
       case 'unsupported-protocol':
-        return 'URL must use http or https.';
+        return 'URL must use https.';
       default:
         return platform === 'gitlab' ? GITLAB_URL_ERROR : GITHUB_URL_ERROR;
     }

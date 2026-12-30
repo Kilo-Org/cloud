@@ -4063,7 +4063,7 @@ describe('organization admin router', () => {
       }
     });
 
-    it('plans the admin list query without a window over subscriptions or agreements', async () => {
+    it('plans every admin list query without a window over subscriptions or agreements', async () => {
       const searchPrefix = `Admin Lateral Explain ${crypto.randomUUID()}`;
       const org = await createTestOrganization(`${searchPrefix} org`, adminUser.id, 0);
 
@@ -4101,6 +4101,8 @@ describe('organization admin router', () => {
         } as unknown as typeof Client.prototype.query);
         try {
           const caller = await createSessionCallerForUser(adminUser.id);
+          // Tier sort exercises the main query's Kilo Pass lateral and the
+          // simple count query.
           await caller.organizations.admin.list({
             page: 1,
             limit: 1,
@@ -4110,25 +4112,175 @@ describe('organization admin router', () => {
             mode: 'all',
             include_deleted: false,
           });
+          // Name sort exercises the main query without the Kilo Pass lateral,
+          // the deferred Kilo Pass lookup for the returned page, and the
+          // subscription-less simple count query.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+          });
+          // Stripe status + multiple-users filter exercises the count query
+          // that joins the subscription lateral and membership joins.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+            stripe_status: 'past_due',
+            has_multiple_users: true,
+          });
+          // Multiple-users filter without a status filter exercises the count
+          // query that joins memberships while skipping the subscription
+          // lateral.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+            has_multiple_users: true,
+          });
+          // Status filter without the multiple-users filter exercises the
+          // count query that joins the subscription lateral without
+          // membership joins.
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'name',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+            stripe_status: 'past_due',
+          });
         } finally {
           spy.mockRestore();
         }
 
-        const mainQuery = captured.find(
+        const mainQueries = captured.filter(
           query =>
+            query.text.includes('"organizations"."seat_count"') &&
             query.text.includes('"latest_subscriptions"') &&
-            query.text.includes('ORDER BY') &&
-            query.text.toUpperCase().includes('LIMIT')
+            /order by/i.test(query.text) &&
+            /\blimit\b/i.test(query.text)
         );
-        expect(mainQuery).toBeDefined();
+        const isCountQuery = (query: CapturedQuery) =>
+          /^select count\(\*\) from "organizations"/i.test(query.text);
+        expect(mainQueries.length).toBeGreaterThanOrEqual(5);
 
-        const explained = await pool.query({
-          text: `EXPLAIN (FORMAT JSON) ${mainQuery!.text}`,
-          values: mainQuery!.values,
-        });
-        const raw = (explained.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
-        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+        const fromClauseOf = (query: CapturedQuery) => {
+          const fromIndex = query.text.search(/from\s+"organizations"/i);
+          expect(fromIndex).toBeGreaterThanOrEqual(0);
+          return query.text.slice(fromIndex);
+        };
+        const expectJoinBefore = (
+          query: CapturedQuery,
+          earlierRelation: string,
+          laterRelation: string
+        ) => {
+          const fromAndAfter = fromClauseOf(query);
+          const earlierIndex = fromAndAfter.indexOf(`"${earlierRelation}"`);
+          const laterIndex = fromAndAfter.indexOf(`"${laterRelation}"`);
+          expect(earlierIndex).toBeGreaterThanOrEqual(0);
+          expect(laterIndex).toBeGreaterThanOrEqual(0);
+          expect(earlierIndex).toBeLessThan(laterIndex);
+        };
+
+        const tierSortedMain = mainQueries.find(query =>
+          query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(tierSortedMain).toBeDefined();
+
+        const tierlessMains = mainQueries.filter(
+          query => !query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(tierlessMains.length).toBeGreaterThanOrEqual(4);
+        for (const mainQuery of mainQueries) {
+          // Lateral probes must precede membership joins so they run once per
+          // organization instead of once per membership row. Inspect the
+          // FROM/JOIN clause rather than the SELECT list, which also
+          // references the lateral alias.
+          expectJoinBefore(mainQuery, 'latest_subscriptions', 'organization_memberships');
+        }
+        expectJoinBefore(
+          tierSortedMain!,
+          'organization_kilo_pass_agreements',
+          'organization_memberships'
+        );
+
+        const deferredKiloPassQuery = captured.find(
+          query =>
+            query.text.includes('"kilo_pass_org_agreements"') &&
+            !query.text.includes('"latest_subscriptions"') &&
+            !/\bcount\(/i.test(query.text) &&
+            /\blateral\b/i.test(query.text)
+        );
+        expect(deferredKiloPassQuery).toBeDefined();
+        expect(deferredKiloPassQuery!.text).toMatch(/"organizations"\."id"\s+in\s*\(/i);
+
+        for (const kiloPassQuery of [tierSortedMain!, deferredKiloPassQuery!]) {
+          // The probe is split into index-aligned non-ended and ended branches
+          // so it does not sort the organization's agreement history.
+          expect(kiloPassQuery.text).toMatch(/\bunion all\b/i);
+          const branchStatePredicates =
+            kiloPassQuery.text.match(/"state"\s*(?:<>|=)\s*\$\d+/gi) ?? [];
+          expect(branchStatePredicates).toHaveLength(2);
+        }
+
+        const subscriptionCountQuery = captured.find(
+          query =>
+            isCountQuery(query) &&
+            query.text.includes('"latest_subscriptions"') &&
+            query.text.includes('"organization_memberships"')
+        );
+        expect(subscriptionCountQuery).toBeDefined();
+        expectJoinBefore(
+          subscriptionCountQuery!,
+          'latest_subscriptions',
+          'organization_memberships'
+        );
+
+        const subscriptionCountWithoutMembershipsQuery = captured.find(
+          query =>
+            isCountQuery(query) &&
+            query.text.includes('"latest_subscriptions"') &&
+            !query.text.includes('"organization_memberships"') &&
+            !query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(subscriptionCountWithoutMembershipsQuery).toBeDefined();
+
+        const membershipCountWithoutSubscriptionQuery = captured.find(
+          query =>
+            isCountQuery(query) &&
+            query.text.includes('"organization_memberships"') &&
+            !query.text.includes('"latest_subscriptions"') &&
+            !query.text.includes('"organization_kilo_pass_agreements"')
+        );
+        expect(membershipCountWithoutSubscriptionQuery).toBeDefined();
+
+        const simpleCountQuery = captured.find(
+          query =>
+            isCountQuery(query) &&
+            !query.text.includes('"latest_subscriptions"') &&
+            !query.text.includes('"organization_kilo_pass_agreements"') &&
+            !query.text.includes('"organization_memberships"')
+        );
+        expect(simpleCountQuery).toBeDefined();
+
+        const queriesProbingLookupTables = captured.filter(query =>
+          /organization_seats_purchases|kilo_pass_org_agreements/.test(query.text)
+        );
+        expect(queriesProbingLookupTables.length).toBeGreaterThanOrEqual(8);
 
         const relationsUnderWindowAgg = new Set<string>();
         const collectRelations = (node: PlanNode, output: Set<string>) => {
@@ -4141,7 +4293,18 @@ describe('organization admin router', () => {
           }
           node.Plans?.forEach(visit);
         };
-        visit(root);
+
+        for (const query of queriesProbingLookupTables) {
+          expect(query.text).not.toMatch(/row_number\s*\(/i);
+          const explained = await pool.query({
+            text: `EXPLAIN (FORMAT JSON) ${query.text}`,
+            values: query.values,
+          });
+          const raw = (explained.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+          const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+          visit(root);
+        }
 
         expect(relationsUnderWindowAgg.has('organization_seats_purchases')).toBe(false);
         expect(relationsUnderWindowAgg.has('kilo_pass_org_agreements')).toBe(false);
@@ -4443,20 +4606,34 @@ describe('organization admin router', () => {
           bonus_mode: KiloPassOrgBonusMode.AfterBase,
         })
         .returning({ id: kilo_pass_org_term_versions.id });
-      const [agreement] = await db
+      const agreements = await db
         .insert(kilo_pass_org_agreements)
-        .values({
-          parent_organization_id: parent.id,
-          term_version_id: term.id,
-          state: 'active',
-          processing_condition: 'ready',
-          purchase_channel: 'self_serve',
-          cadence: KiloPassCadence.Yearly,
-          purchased_pass_capacity: 4,
-          issuance_anchor_at: new Date().toISOString(),
-          provider_subscription_id: 'sub_admin_summary',
-          provider_seat_add_on_item_id: 'si_admin_summary',
-        })
+        .values([
+          {
+            parent_organization_id: parent.id,
+            term_version_id: term.id,
+            state: 'active',
+            processing_condition: 'ready',
+            purchase_channel: 'self_serve',
+            cadence: KiloPassCadence.Yearly,
+            purchased_pass_capacity: 4,
+            issuance_anchor_at: new Date().toISOString(),
+            created_at: '2026-01-01T00:00:00.000Z',
+            provider_subscription_id: 'sub_admin_summary',
+            provider_seat_add_on_item_id: 'si_admin_summary',
+          },
+          {
+            parent_organization_id: parent.id,
+            term_version_id: term.id,
+            state: 'ended',
+            processing_condition: 'ready',
+            purchase_channel: 'self_serve',
+            cadence: KiloPassCadence.Yearly,
+            purchased_pass_capacity: 4,
+            issuance_anchor_at: new Date().toISOString(),
+            created_at: '2026-02-01T00:00:00.000Z',
+          },
+        ])
         .returning({ id: kilo_pass_org_agreements.id });
 
       try {
@@ -4477,9 +4654,12 @@ describe('organization admin router', () => {
           },
         });
       } finally {
-        await db
-          .delete(kilo_pass_org_agreements)
-          .where(eq(kilo_pass_org_agreements.id, agreement.id));
+        await db.delete(kilo_pass_org_agreements).where(
+          inArray(
+            kilo_pass_org_agreements.id,
+            agreements.map(agreement => agreement.id)
+          )
+        );
         await db
           .delete(kilo_pass_org_term_versions)
           .where(eq(kilo_pass_org_term_versions.id, term.id));

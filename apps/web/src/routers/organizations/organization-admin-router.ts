@@ -241,6 +241,15 @@ const UpdateGitHubEgressEnabledInputSchema = OrganizationIdInputSchema.extend({
   github_egress_enabled: z.boolean(),
 });
 
+// Shared preference order for an organization's Kilo Pass agreements: prefer
+// non-ended agreements, then newest created_at. The CASE key is not satisfied
+// by IDX_kilo_pass_org_agreements_parent_created, so the summary lookup sorts
+// only the owning organization's (typically small) agreement history.
+const kiloPassAgreementOrder: SQL[] = [
+  sql`CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END`,
+  desc(kilo_pass_org_agreements.created_at),
+];
+
 const AdminOrganizationDetailsSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -1275,10 +1284,7 @@ export const organizationAdminRouter = createTRPCRouter({
             eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
           )
           .where(eq(kilo_pass_org_agreements.parent_organization_id, ownerOrganizationId))
-          .orderBy(
-            sql`CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END`,
-            desc(kilo_pass_org_agreements.created_at)
-          )
+          .orderBy(...kiloPassAgreementOrder)
           .limit(1)
           .then(rows => rows[0]),
       ]);
@@ -2111,26 +2117,60 @@ export const organizationAdminRouter = createTRPCRouter({
         sql`, `
       );
 
-      // Lateral top-one lookup for the organization's Kilo Pass agreement:
-      // prefer a non-ended agreement over any ended one, then newest created_at.
-      // Correlated per organization so it can stop after one index-ordered row
-      // instead of materializing a global ROW_NUMBER() partition.
-      const organizationKiloPassAgreements = db
+      // Lateral top-one lookup for the organization's Kilo Pass agreement,
+      // split into two index-ordered branches so it never sorts the org's
+      // agreement history:
+      // - UQ_kilo_pass_org_agreements_one_non_ended_parent guarantees at most
+      //   one non-ended agreement per parent, so that branch is a single
+      //   partial-index probe without an ordering step;
+      // - the ended branch takes the newest ended row through
+      //   IDX_kilo_pass_org_agreements_parent_created, scanning past at most
+      //   the single non-ended row allowed by the unique index.
+      // The outer ordering compares only those at most two candidates.
+      const kiloPassAgreementColumns = {
+        organization_id: kilo_pass_org_agreements.parent_organization_id,
+        kilo_pass_tier: kilo_pass_org_term_versions.tier,
+        kilo_pass_state: kilo_pass_org_agreements.state,
+        created_at: kilo_pass_org_agreements.created_at,
+      };
+      const nonEndedKiloPassAgreement = db
         .select({
-          organization_id: kilo_pass_org_agreements.parent_organization_id,
-          kilo_pass_tier: kilo_pass_org_term_versions.tier,
-          kilo_pass_state: kilo_pass_org_agreements.state,
+          ...kiloPassAgreementColumns,
+          kilo_pass_ended_rank: sql<number>`0`.as('kilo_pass_ended_rank'),
         })
         .from(kilo_pass_org_agreements)
         .innerJoin(
           kilo_pass_org_term_versions,
           eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
         )
-        .where(eq(kilo_pass_org_agreements.parent_organization_id, organizations.id))
-        .orderBy(
-          sql`CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END`,
-          desc(kilo_pass_org_agreements.created_at)
+        .where(
+          and(
+            eq(kilo_pass_org_agreements.parent_organization_id, organizations.id),
+            ne(kilo_pass_org_agreements.state, 'ended')
+          )
         )
+        .limit(1);
+      const endedKiloPassAgreement = db
+        .select({
+          ...kiloPassAgreementColumns,
+          kilo_pass_ended_rank: sql<number>`1`.as('kilo_pass_ended_rank'),
+        })
+        .from(kilo_pass_org_agreements)
+        .innerJoin(
+          kilo_pass_org_term_versions,
+          eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
+        )
+        .where(
+          and(
+            eq(kilo_pass_org_agreements.parent_organization_id, organizations.id),
+            eq(kilo_pass_org_agreements.state, 'ended')
+          )
+        )
+        .orderBy(desc(kilo_pass_org_agreements.created_at))
+        .limit(1);
+      const organizationKiloPassAgreements = nonEndedKiloPassAgreement
+        .unionAll(endedKiloPassAgreement)
+        .orderBy(sql`"kilo_pass_ended_rank" ASC`, sql`"created_at" DESC`)
         .limit(1)
         .as('organization_kilo_pass_agreements');
 

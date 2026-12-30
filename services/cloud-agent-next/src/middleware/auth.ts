@@ -245,7 +245,9 @@ function readRouteOf(
     pathname === '/trpc/getWorktreeChanges' ||
     pathname === '/trpc/getWorktreeFile' ||
     pathname === '/trpc/listPreviewServices' ||
-    pathname === '/trpc/getWorkspaceSnapshotRecovery';
+    pathname === '/trpc/getWorkspaceSnapshotRecovery' ||
+    pathname === '/trpc/listWorkspaceArtifacts' ||
+    pathname === '/trpc/getWorkspaceArtifactDownloadUrl';
   if (!isRead) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }

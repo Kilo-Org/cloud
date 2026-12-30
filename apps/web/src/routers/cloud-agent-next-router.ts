@@ -1069,6 +1069,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   listWorkspaceArtifacts: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(workspaceArtifactSessionInputSchema)
     .output(listWorkspaceArtifactsOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1097,6 +1098,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorkspaceArtifactDownloadUrl: artifactProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(workspaceArtifactDownloadInputSchema)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1133,6 +1135,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   deleteWorkspaceArtifact: artifactProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(workspaceArtifactDeleteInputSchema)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {

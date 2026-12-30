@@ -1445,8 +1445,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     try {
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
-        idleTimeoutMs: 350,
-        downloadTimeoutMs: 400,
+        idleTimeoutMs: 300,
+        downloadTimeoutMs: 500,
       });
 
       expect(result).toEqual({
@@ -1456,7 +1456,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         step: 'download',
       });
       expect(errorSpy.mock.calls.map(args => String(args[0]))).toContain(
-        'restore-session: snapshot download timed out timeoutMs=400'
+        'restore-session: snapshot download timed out timeoutMs=500'
       );
       expect(fs.existsSync(capturePath)).toBe(false);
       expect(snapshotDirectories()).toEqual([]);

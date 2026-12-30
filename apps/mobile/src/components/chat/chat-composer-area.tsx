@@ -1,4 +1,4 @@
-import { type Ref, useEffect } from 'react';
+import { memo, type Ref, useEffect } from 'react';
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { View } from 'react-native';
@@ -30,6 +30,8 @@ async function noSessionChange(): Promise<boolean> {
 }
 async function noSessionExit(): Promise<void> {}
 /* eslint-enable require-await, @typescript-eslint/require-await, no-empty-function */
+
+const MemoizedChatComposer = memo(ChatComposer);
 
 type ChatComposerAreaProps = {
   /** The harness chat state the area draws its status from. */
@@ -131,7 +133,7 @@ export function ChatComposerArea({
         />
       ) : null}
 
-      <ChatComposer
+      <MemoizedChatComposer
         barClassName="border-t-0"
         toolbarClassName="pb-1"
         controlRef={composerControlRef}

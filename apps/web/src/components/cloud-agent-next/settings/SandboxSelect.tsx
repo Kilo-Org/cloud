@@ -8,6 +8,7 @@ import {
   type SelectableSandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { useComputePrice } from '@/hooks/useComputePrice';
+import { kiloContainersInstance } from '@/lib/cloud-agent/compute-price';
 import {
   Select,
   SelectContent,
@@ -62,10 +63,18 @@ export function SandboxSelect({
   onChange,
 }: SandboxSelectProps) {
   const noteId = useId();
-  const priceOf = useComputePrice(organizationId);
-  const nonePrice = priceOf(noneDestination);
   const options = withSavedChoice(choices, value, unavailableReason);
   const selected = options.find(choice => choice.allocation === value);
+  const hasKiloDestination =
+    (Boolean(value) || options.length > 0) &&
+    (kiloContainersInstance(noneDestination) !== null ||
+      options.some(
+        choice =>
+          (choice === selected || !choice.unavailableReason) &&
+          kiloContainersInstance(getSandboxAllocationRequest(choice.allocation)) !== null
+      ));
+  const priceOf = useComputePrice(organizationId, hasKiloDestination);
+  const nonePrice = priceOf(noneDestination);
   const warning = selected?.unavailableReason;
   const selectedPrice = selected
     ? priceOf(getSandboxAllocationRequest(selected.allocation))

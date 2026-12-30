@@ -21,13 +21,20 @@ type ComputeRatePresentationResolver = (
 
 /** Resolves the compute rate presentation for a Kilo-hosted container destination. */
 export function useComputeRatePresentation(
-  organizationId?: string
+  organizationId?: string,
+  enabled = true
 ): ComputeRatePresentationResolver {
   const trpc = useTRPC();
-  const rates = useQuery(trpc.computeBilling.rates.queryOptions());
+  const rates = useQuery(
+    trpc.computeBilling.rates.queryOptions(undefined, { enabled, staleTime: 300_000 })
+  );
   // Managed sizes share payer eligibility. Only the SKU price varies by size.
-  const status = useComputePolicy(CLOUDFLARE_CONTAINERS_INSTANCES[0], organizationId);
+  const status = useComputePolicy(
+    enabled ? CLOUDFLARE_CONTAINERS_INSTANCES[0] : null,
+    organizationId
+  );
   return destination => {
+    if (!enabled) return undefined;
     const instance = kiloContainersInstance(destination);
     if (!instance) return undefined;
     // Policy labels do not depend on rates; keep the placeholder only while a price would load.

@@ -43,6 +43,9 @@ const mocks = vi.hoisted(() => ({
     }[]
   >(() => []),
   registerAndroidSessionToken: vi.fn(),
+  registerAndroidSessionTokens: vi.fn(async () => {
+    await Promise.resolve();
+  }),
   releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
     await Promise.resolve();
   }),
@@ -76,6 +79,7 @@ vi.mock('./ensure-notification-channels', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
@@ -163,6 +167,17 @@ describe('followSession', () => {
 });
 
 describe('syncFollowedSessionCards', () => {
+  it('returns after retrying when there are no followed sessions or rows', () => {
+    syncFollowedSessionCards([], NOW);
+    expect(mocks.retryAndroidSessionTokens).toHaveBeenCalledTimes(1);
+
+    followSession(RUNNING, CTX, NOW);
+    mocks.postSessionCard.mockClear();
+    syncFollowedSessionCards([], NOW + 60_000);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(isSessionFollowed('session-1')).toBe(true);
+  });
+
   it('updates the posted notification in place', () => {
     followSession(RUNNING, CTX, NOW);
     mocks.postSessionCard.mockClear();
@@ -210,7 +225,10 @@ describe('syncFollowedSessionCards', () => {
     await applySessionLiveUpdate('update', pushed);
     mocks.postSessionCard.mockClear();
 
-    syncFollowedSessionCards([{ id: 'session-1', status: 'busy' }], NOW + 60_000);
+    syncFollowedSessionCards(
+      [{ id: 'session-1', title: 'Migrate the billing webhooks (updated)', status: 'busy' }],
+      NOW + 60_000
+    );
 
     // The tray row's own facts draw the plan line and the cost so far, from the
     // values the push delivered.
@@ -241,12 +259,47 @@ describe('syncFollowedSessionCards', () => {
     await applySessionLiveUpdate('update', pushed);
     mocks.postSessionCard.mockClear();
 
-    syncFollowedSessionCards([{ id: 'session-1', status: 'permission' }], NOW + 60_000);
+    syncFollowedSessionCards(
+      [{ id: 'session-1', title: 'Migrate the billing webhooks (updated)', status: 'permission' }],
+      NOW + 60_000
+    );
 
     expect(lastCard()).toMatchObject({
       text: expect.stringContaining('pnpm test auth'),
       approveLabel: 'Approve',
     });
+  });
+
+  it('skips reposting and subscriber updates when the tray draws the same facts', () => {
+    followSession(RUNNING, CTX, NOW);
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeSessionFollows(listener);
+    const revision = getSessionFollowsRevision();
+    mocks.postSessionCard.mockClear();
+
+    syncFollowedSessionCards([RUNNING], NOW + 60_000);
+
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+    expect(getSessionFollowsRevision()).toBe(revision);
+    unsubscribe();
+  });
+
+  it('keeps the first row for a duplicated session id', () => {
+    followSession(RUNNING, CTX, NOW);
+    mocks.postSessionCard.mockClear();
+
+    syncFollowedSessionCards(
+      [
+        { ...RUNNING, status: 'question' },
+        { ...RUNNING, status: 'idle' },
+      ],
+      NOW + 60_000
+    );
+
+    expect(mocks.postSessionCard).toHaveBeenCalledTimes(1);
+    expect(lastCard()).toMatchObject({ text: expect.stringContaining('Needs input') });
+    expect(isSessionFollowed('session-1')).toBe(true);
   });
 
   it('replaces a remembered fact the row carries', async () => {
@@ -329,16 +382,33 @@ describe('restoreFollowedSessionCards', () => {
     ]);
     mocks.dismissSessionCard.mockClear();
     mocks.registerAndroidSessionToken.mockClear();
+    mocks.registerAndroidSessionTokens.mockClear();
 
     restoreFollowedSessionCards(CTX);
 
     expect(mocks.dismissSessionCard).toHaveBeenCalledWith('session-7');
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith(['session-1']);
-    expect(mocks.registerAndroidSessionToken).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      userId: 'user-1',
-      organizationId: 'org-1',
-    });
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1' },
+    ]);
+  });
+
+  it('registers every kept session in one batch', () => {
+    mocks.getStoredSessionCards.mockReturnValue([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
+      { sessionId: 'session-2', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
+    ]);
+    mocks.registerAndroidSessionToken.mockClear();
+    mocks.registerAndroidSessionTokens.mockClear();
+
+    restoreFollowedSessionCards(CTX);
+
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1' },
+      { sessionId: 'session-2', userId: 'user-1', organizationId: 'org-1' },
+    ]);
   });
 
   it('cancels a stored card of another account in the same organization', () => {
@@ -386,11 +456,10 @@ describe('restoreFollowedSessionCards', () => {
     await restoreFollowedSessionCardsFromStorage();
 
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith(['session-1']);
-    expect(mocks.registerAndroidSessionToken).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      userId: 'user-1',
-      organizationId: 'org-1',
-    });
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1' },
+    ]);
   });
 
   it('cancels a foreign-scope card before the channel pass, even when it fails', async () => {

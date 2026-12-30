@@ -404,7 +404,10 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
     organizationId?: string;
     integrationId?: string;
   }) => Promise<{ success: boolean }>;
-  getInstallation: (input?: { organizationId?: string }) => Promise<{
+  getInstallation: (input?: {
+    organizationId?: string;
+    includeRepositoriesPreview?: boolean;
+  }) => Promise<{
     installed: boolean;
     installation: {
       repositories: Array<{ id: number; full_name: string }> | null;
@@ -671,13 +674,29 @@ describe('githubAppsRouter.getInstallation repository preview', () => {
     jest.clearAllMocks();
   });
 
-  it('bounds repositories to ten entries and reports the full repository count', async () => {
-    const repositories = Array.from({ length: 55 }, (_, index) => ({
-      id: index + 1,
-      name: `repo-${index + 1}`,
-      full_name: `acme/repo-${index + 1}`,
-      private: false,
-    }));
+  const repositories = Array.from({ length: 55 }, (_, index) => ({
+    id: index + 1,
+    name: `repo-${index + 1}`,
+    full_name: `acme/repo-${index + 1}`,
+    private: false,
+  }));
+
+  it('bounds repositories to ten entries when a preview is requested', async () => {
+    mockGetInstallation.mockResolvedValue({
+      ...organizationIntegration(),
+      repositories,
+    });
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    const result = await caller.getInstallation({ includeRepositoriesPreview: true });
+
+    expect(result.installed).toBe(true);
+    expect(result.installation?.repositories).toHaveLength(10);
+    expect(result.installation?.repositories?.[0]?.full_name).toBe('acme/repo-1');
+    expect(result.installation?.repositoryCount).toBe(55);
+  });
+
+  it('returns the full repository list by default for existing callers', async () => {
     mockGetInstallation.mockResolvedValue({
       ...organizationIntegration(),
       repositories,
@@ -687,8 +706,8 @@ describe('githubAppsRouter.getInstallation repository preview', () => {
     const result = await caller.getInstallation();
 
     expect(result.installed).toBe(true);
-    expect(result.installation?.repositories).toHaveLength(10);
-    expect(result.installation?.repositories?.[0]?.full_name).toBe('acme/repo-1');
+    expect(result.installation?.repositories).toHaveLength(55);
+    expect(result.installation?.repositories?.[54]?.full_name).toBe('acme/repo-55');
     expect(result.installation?.repositoryCount).toBe(55);
   });
 });

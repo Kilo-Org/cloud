@@ -64,6 +64,7 @@ export function buildConnectedWorkspaceAccessTokenStatus(
       status: 'uninitialized',
       repositories: [],
       syncedAt: null,
+      totalCount: 0,
     },
     canManage,
   };

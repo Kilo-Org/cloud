@@ -48,7 +48,7 @@ export async function PrefetchedBitbucketIntegrationDetails({
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       await queryClient.query(
         trpc.organizations.bitbucket.getStatus.queryOptions(
-          { organizationId },
+          { organizationId, includeRepositoriesPreview: true },
           { trpc: { abortOnUnmount: true } }
         )
       );

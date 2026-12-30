@@ -207,16 +207,24 @@ describe('BitbucketRepositoryCacheSection bounded repository list', () => {
         expect(dom.container.querySelectorAll('li')).toHaveLength(25);
         expect(dom.container.textContent).toContain('Repository cache (130)');
         expect(dom.container.textContent).toContain('Showing 25 of 130 cached repositories.');
-        expect(findButton(dom.container, '+25 more')).toBeTruthy();
+        const list = dom.container.querySelector('ul');
+        const moreButton = findButton(dom.container, '+25 more');
+        expect(moreButton).toBeTruthy();
+        expect(moreButton?.getAttribute('aria-expanded')).toBe('false');
+        expect(moreButton?.getAttribute('aria-controls')).toBe(list?.id);
 
-        act(() => findButton(dom.container, '+25 more')?.click());
+        act(() => moreButton?.click());
 
         expect(dom.container.querySelectorAll('li')).toHaveLength(50);
         expect(dom.container.textContent).toContain('Showing 50 of 130 cached repositories.');
         expect(findButton(dom.container, '+')).toBeUndefined();
-        expect(findButton(dom.container, 'Show less')).toBeTruthy();
+        const lessButton = findButton(dom.container, 'Show less');
+        expect(lessButton).toBeTruthy();
+        expect(lessButton).toBe(moreButton);
+        expect(lessButton?.getAttribute('aria-expanded')).toBe('true');
+        expect(lessButton?.getAttribute('aria-controls')).toBe(list?.id);
 
-        act(() => findButton(dom.container, 'Show less')?.click());
+        act(() => lessButton?.click());
 
         expect(dom.container.querySelectorAll('li')).toHaveLength(25);
         expect(dom.container.textContent).toContain('Showing 25 of 130 cached repositories.');

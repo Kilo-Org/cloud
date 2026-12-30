@@ -17,7 +17,10 @@ import {
 } from '@/components/profile/account-query-retry';
 
 const mockGetStatusQueryOptions = jest.fn(
-  (_input: { organizationId: string }, _options?: unknown) => ({})
+  (
+    _input: { organizationId: string; includeRepositoriesPreview?: boolean },
+    _options?: unknown
+  ) => ({})
 );
 const mockUseQuery = jest.fn();
 const mockButtons: Array<{
@@ -114,6 +117,7 @@ describe('Bitbucket integration UI state', () => {
         status: 'uninitialized',
         repositories: [],
         syncedAt: null,
+        totalCount: 0,
       },
       canManage: true,
     });
@@ -192,7 +196,7 @@ describe('Bitbucket integration UI state', () => {
       renderDetails();
 
       expect(mockGetStatusQueryOptions).toHaveBeenCalledWith(
-        { organizationId: 'org-1' },
+        { organizationId: 'org-1', includeRepositoriesPreview: true },
         {
           trpc: { context: { skipBatch: true } },
           retry: retryTransientAccountQuery,

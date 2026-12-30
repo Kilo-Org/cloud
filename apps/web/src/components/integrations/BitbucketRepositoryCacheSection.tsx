@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { AlertCircle, RefreshCw } from 'lucide-react';
@@ -113,6 +113,7 @@ export function BitbucketRepositoryCacheSection({
   const [visibleRepositoryCount, setVisibleRepositoryCount] = useState(
     BITBUCKET_INITIAL_VISIBLE_REPOSITORIES
   );
+  const repositoryListId = useId();
   const previousValidation = useRef(status.lastValidatedAt);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
   const repositoryQueryKey = queryKeys.repositories;
@@ -204,7 +205,10 @@ export function BitbucketRepositoryCacheSection({
           </p>
         ) : (
           <div className="space-y-3">
-            <ul className="border-border max-h-72 divide-y overflow-y-auto border-y">
+            <ul
+              id={repositoryListId}
+              className="border-border max-h-72 divide-y overflow-y-auto border-y"
+            >
               {visibleRepositories.map(repository => (
                 <li
                   key={repository.id}
@@ -219,11 +223,13 @@ export function BitbucketRepositoryCacheSection({
             </ul>
             {(hasLoadedMore || canCollapse) && (
               <div className="flex flex-wrap items-center gap-2">
-                {hasLoadedMore && (
+                {hasLoadedMore ? (
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-expanded="false"
+                    aria-controls={repositoryListId}
                     onClick={() =>
                       setVisibleRepositoryCount(count =>
                         Math.min(count + BITBUCKET_REPOSITORY_PAGE_SIZE, cache.repositories.length)
@@ -232,12 +238,13 @@ export function BitbucketRepositoryCacheSection({
                   >
                     +{cache.repositories.length - visibleRepositories.length} more
                   </Button>
-                )}
-                {canCollapse && (
+                ) : (
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-expanded="true"
+                    aria-controls={repositoryListId}
                     onClick={() =>
                       setVisibleRepositoryCount(BITBUCKET_INITIAL_VISIBLE_REPOSITORIES)
                     }

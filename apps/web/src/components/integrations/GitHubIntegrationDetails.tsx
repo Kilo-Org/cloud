@@ -187,17 +187,19 @@ export function SelectedRepositoryBadges({
 }: SelectedRepositoryBadgesProps) {
   const [visibleCount, setVisibleCount] = useState(SELECTED_REPOSITORY_INITIAL_COUNT);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const availableTotal = Math.max(repositories.length, totalCount ?? repositories.length);
   const canonicalTotal = totalCount ?? repositories.length;
+  const effectiveVisibleCount = Math.min(visibleCount, repositories.length);
+  const availableTotal = Math.max(repositories.length, canonicalTotal);
   const hasUnloaded = canonicalTotal > repositories.length && onLoadMore !== undefined;
-  const hasLoadedMore = visibleCount < repositories.length;
-  const visibleRepositories = repositories.slice(0, visibleCount);
+  const hasLoadedMore = effectiveVisibleCount < repositories.length;
+  const visibleRepositories = repositories.slice(0, effectiveVisibleCount);
   const showLess =
-    visibleCount > SELECTED_REPOSITORY_INITIAL_COUNT && !hasLoadedMore && !hasUnloaded;
+    effectiveVisibleCount > SELECTED_REPOSITORY_INITIAL_COUNT && !hasLoadedMore && !hasUnloaded;
   const remaining = Math.max(
     0,
-    (hasUnloaded ? availableTotal : repositories.length) - visibleCount
+    (hasUnloaded ? availableTotal : repositories.length) - effectiveVisibleCount
   );
+  const showLoadMore = (hasLoadedMore || hasUnloaded) && remaining > 0;
 
   const handleShowMore = async () => {
     if (!hasLoadedMore && hasUnloaded && onLoadMore) {
@@ -205,6 +207,11 @@ export function SelectedRepositoryBadges({
       setIsLoadingMore(true);
       try {
         await onLoadMore();
+      } catch (error) {
+        toast.error('Failed to load repositories', {
+          description: error instanceof Error ? error.message : 'Unknown error',
+        });
+        return;
       } finally {
         setIsLoadingMore(false);
       }
@@ -230,7 +237,7 @@ export function SelectedRepositoryBadges({
           Show less
         </Button>
       ) : (
-        (hasLoadedMore || hasUnloaded) && (
+        showLoadMore && (
           <Button
             type="button"
             variant="outline"
@@ -325,6 +332,10 @@ function GitHubIntegrationDetailsContent({
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const input = organizationId ? { organizationId } : undefined;
+  const installationQueryInput = {
+    ...(organizationId ? { organizationId } : {}),
+    includeRepositoriesPreview: true,
+  };
   const hasAppOutcome = Boolean(success || pendingApproval || error);
   // A shell install returns to the shell page instead of the Cloud sessions page.
   const appBasePath = appReturnBasePath(appReturnPath);
@@ -346,27 +357,39 @@ function GitHubIntegrationDetailsContent({
     data: installationData,
     isLoading,
     refetch,
-  } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
+  } = useQuery(trpc.githubApps.getInstallation.queryOptions(installationQueryInput));
 
   const installation = installationData?.installation;
   const [loadedInstallationRepositories, setLoadedInstallationRepositories] = useState<{
     installationId: string;
     repositories: SelectedRepository[];
   } | null>(null);
+  const repositoriesLoadVersionRef = useRef(0);
+  const currentInstallationIdRef = useRef(installation?.id);
+  currentInstallationIdRef.current = installation?.id;
   const displayedInstallationRepositories =
     installation && loadedInstallationRepositories?.installationId === installation.id
       ? loadedInstallationRepositories.repositories
       : (installation?.repositories ?? []);
   const loadInstallationRepositories = async () => {
     if (!installation) return;
-    const result = await queryClient.fetchQuery(
-      trpc.githubApps.listRepositories.queryOptions({
+    const installationId = installation.id;
+    const version = repositoriesLoadVersionRef.current;
+    const result = await queryClient.fetchQuery({
+      ...trpc.githubApps.listRepositories.queryOptions({
         ...(organizationId ? { organizationId } : {}),
-        integrationId: installation.id,
-      })
-    );
+        integrationId: installationId,
+      }),
+      staleTime: 0,
+    });
+    if (
+      repositoriesLoadVersionRef.current !== version ||
+      currentInstallationIdRef.current !== installationId
+    ) {
+      return;
+    }
     setLoadedInstallationRepositories({
-      installationId: installation.id,
+      installationId,
       repositories: result.repositories,
     });
   };
@@ -426,11 +449,16 @@ function GitHubIntegrationDetailsContent({
     ),
   });
 
+  useEffect(() => {
+    repositoriesLoadVersionRef.current += 1;
+    setLoadedInstallationRepositories(null);
+  }, [installationData]);
+
   const uninstallApp = useMutation(
     trpc.githubApps.uninstallApp.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(input),
@@ -443,7 +471,7 @@ function GitHubIntegrationDetailsContent({
     trpc.githubApps.cancelPendingInstallation.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.checkUserPendingInstallation.queryKey(input),
@@ -455,12 +483,22 @@ function GitHubIntegrationDetailsContent({
   const refreshInstallation = useMutation(
     trpc.githubApps.refreshInstallation.mutationOptions({
       onSuccess: () => {
+        repositoriesLoadVersionRef.current += 1;
+        setLoadedInstallationRepositories(null);
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(input),
         });
+        if (installation) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.githubApps.listRepositories.queryKey({
+              ...(organizationId ? { organizationId } : {}),
+              integrationId: installation.id,
+            }),
+          });
+        }
       },
     })
   );
@@ -469,7 +507,7 @@ function GitHubIntegrationDetailsContent({
     trpc.githubApps.updateModel.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
       },
     })

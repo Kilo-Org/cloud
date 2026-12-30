@@ -949,6 +949,20 @@ ${permissions}
     expect(
       policyFileProblems(PolicySchema.parse({ ...source, dynamic: [checks, checks] }))
     ).toContain('dynamic lists the publisher checks grant twice');
+    const readonly = {
+      ...checks,
+      installation: 'kwf-readonly',
+      permissions: { contents: 'read' },
+      maxPerHour: 30,
+    };
+    for (const dynamic of [
+      [checks, readonly],
+      [readonly, checks],
+    ]) {
+      expect(policyFileProblems(PolicySchema.parse({ ...source, dynamic }))).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository Kilo-Org/cloud appears in more than one grant`
+      );
+    }
   });
 
   it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {

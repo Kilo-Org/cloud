@@ -1653,6 +1653,7 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   }
   const seenAppRepos = new Set<string>();
   let seenChecks = false;
+  let cloudOnOtherInstallation = false;
   for (const entry of appGrants) {
     // Only the separate checks token can share cloud with the default PR grant.
     if (isPublisherChecksGrant(policy, entry)) {
@@ -1662,6 +1663,9 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     }
     const entryRepos = new Set(entry.repositories.map(repository => repository.toLowerCase()));
     for (const lower of entryRepos) {
+      if (lower === 'kilo-org/cloud' && entry.installation !== 'kwf-publisher') {
+        cloudOnOtherInstallation = true;
+      }
       if (seenAppRepos.has(lower)) {
         const repository =
           entry.repositories.find(candidate => candidate.toLowerCase() === lower) ?? lower;
@@ -1671,6 +1675,11 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
       }
       seenAppRepos.add(lower);
     }
+  }
+  if (seenChecks && cloudOnOtherInstallation) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository Kilo-Org/cloud appears in more than one grant`
+    );
   }
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {

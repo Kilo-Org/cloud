@@ -691,7 +691,12 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
   ctx: TRPCContext,
   input: OrganizationSessionMessagesPageInput,
   signal?: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  scopedQuery?: (
+    procedure: 'getSessionMessagesPage',
+    input: object,
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown>
 ) {
   const readStartedAt = performance.now();
   const scopedBrowser = isScopedOrganizationBrowserRead(ctx);
@@ -701,15 +706,29 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
       message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
       read: async budget => {
         if (scopedBrowser) {
+          const organizationId = input.organizationId.toLowerCase();
+          const pageInput = {
+            sessionId: input.sessionId,
+            kiloSessionId: input.kiloSessionId,
+            cursor: input.cursor,
+            limit: input.limit,
+            toolDisplay: input.toolDisplay,
+          };
+          if (scopedQuery !== undefined) {
+            return baseGetSessionMessagesPageNextOutputSchema.parse(
+              await scopedQuery(
+                'getSessionMessagesPage',
+                {
+                  ...pageInput,
+                  organizationId,
+                },
+                { signal: signal === undefined ? budget : AbortSignal.any([signal, budget]) }
+              )
+            );
+          }
           return queryScopedOrganizationSessionMessagesPage(
             ctx,
-            {
-              sessionId: input.sessionId,
-              kiloSessionId: input.kiloSessionId,
-              cursor: input.cursor,
-              limit: input.limit,
-              toolDisplay: input.toolDisplay,
-            },
+            pageInput,
             input.organizationId,
             () =>
               new TRPCError({
@@ -1999,12 +2018,39 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
       if (isScopedOrganizationBrowserRead(ctx)) {
-        await assertOrganizationOwnsSession({
-          organizationId: input.organizationId,
-          userId: ctx.user.id,
-          cloudAgentSessionId: input.sessionId,
-        });
-        return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal);
+        const sessionMessagesUnavailableError = () =>
+          new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          });
+        const [ownership, scopedQuery] = await Promise.allSettled([
+          assertOrganizationOwnsSession({
+            organizationId: input.organizationId,
+            userId: ctx.user.id,
+            cloudAgentSessionId: input.sessionId,
+          }),
+          createScopedOrganizationQuery(
+            ctx,
+            {
+              scope: 'cloud-agent-next:org-session-history.hydrate',
+              org: input.organizationId.toLowerCase(),
+            },
+            sessionMessagesUnavailableError,
+            signal
+          ),
+        ]);
+        if (ownership.status === 'rejected') throw ownership.reason;
+        if (scopedQuery.status === 'rejected') {
+          throwIfCallerAborted(signal, scopedQuery.reason);
+          throw scopedQuery.reason;
+        }
+        return readOrganizationCloudAgentSessionMessagesPage(
+          ctx,
+          input,
+          signal,
+          undefined,
+          scopedQuery.value
+        );
       }
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,

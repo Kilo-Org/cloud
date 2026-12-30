@@ -22,6 +22,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { OrganizationNameSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
+import { seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { motion, AnimatePresence } from 'motion/react';
 import { useCreateOrganization } from '@/app/api/organizations/hooks';
@@ -137,6 +139,7 @@ export function CreateOrganizationPage({ mockSelectedOrgName }: CreateOrganizati
   };
 
   const isFormValid = hasVisibleText(name);
+  const teamsAnnualSeatPrice = seatPrice('teams', 'annual');
 
   return (
     <div className="bg-background mx-auto h-full w-full max-w-[1200px] px-4 py-8 md:px-6 md:py-12">
@@ -144,7 +147,7 @@ export function CreateOrganizationPage({ mockSelectedOrgName }: CreateOrganizati
         <h1 className="mb-2 text-3xl font-bold lg:text-4xl">
           Create an organization and start your
           <br />
-          14-day free trial for Kilo Enterprise
+          {`${TRIAL_DURATION_DAYS}-day free trial for Kilo Enterprise`}
         </h1>
         <Link
           href="/get-started/personal"
@@ -251,14 +254,13 @@ export function CreateOrganizationPage({ mockSelectedOrgName }: CreateOrganizati
                   'Processing...'
                 ) : (
                   <span className="flex items-center gap-2">
-                    Start 14-day free trial for Kilo Enterprise
+                    {`Start ${TRIAL_DURATION_DAYS}-day free trial for Kilo Enterprise`}
                     <ArrowRight className="h-5 w-5" />
                   </span>
                 )}
               </Button>
               <p className="text-muted-foreground italic">
-                (after the trial pricing for Kilo Teams starts at $15 per user/month, billed
-                annually. You can choose your tier at the end of your trial)
+                {`(after the trial pricing for Kilo Teams starts at $${teamsAnnualSeatPrice} per user/month, billed annually. You can choose your tier at the end of your trial)`}
               </p>
             </CardContent>
           </Card>

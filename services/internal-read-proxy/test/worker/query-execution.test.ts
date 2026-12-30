@@ -278,10 +278,12 @@ describe('runAdmittedQuery outcome audit', () => {
     expect(response.status).toBe(408);
     expect(await response.json()).toEqual({ status: 'timeout' });
     expect(harness.executor).not.toHaveBeenCalled();
-    expect(record.mock.calls[0]?.[0]).toMatchObject({
+    const auditEvent = record.mock.calls[0]?.[0];
+    expect(auditEvent).toMatchObject({
       type: 'ai.kilo.internal_read_proxy.query.failed',
-      data: { attributes: { resultStatus: 'timeout' } },
+      data: { attributes: { resultStatus: 'timeout', errorCode: '57014' } },
     });
+    expect(isInternalReadProxyAuditEvent(auditEvent)).toBe(true);
     expect(harness.releaseLease).toHaveBeenCalledTimes(2);
     expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
   });
@@ -626,15 +628,90 @@ describe('shared query and explain request preparation', () => {
     vi.spyOn(Date, 'now').mockReturnValue(now);
     const guard = forbidPgClientConstruction();
     try {
+      const queryCodes: string[] = [];
+      const explainCodes: string[] = [];
       const options = { hardDeadlineMs: now - 1 };
-      const query = await executeReadOnlyQuery(connectionString, { sql: 'SELECT 1' }, options);
-      const explain = await executeReadOnlyExplain(connectionString, { sql: 'SELECT 1' }, options);
+      const query = await executeReadOnlyQuery(
+        connectionString,
+        { sql: 'SELECT 1' },
+        { ...options, onErrorCode: code => queryCodes.push(code) }
+      );
+      const explain = await executeReadOnlyExplain(
+        connectionString,
+        { sql: 'SELECT 1' },
+        { ...options, onErrorCode: code => explainCodes.push(code) }
+      );
       expect(query).toEqual({ status: 'timeout' });
       expect(explain).toEqual({ status: 'timeout' });
+      expect(queryCodes).toEqual(['57014']);
+      expect(explainCodes).toEqual(['57014']);
       expect(guard.constructions()).toBe(0);
     } finally {
       guard.restore();
       vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    {
+      name: 'after connecting',
+      explain: false,
+      dateSequence: [0, 5_000],
+    },
+    {
+      name: 'after the preamble',
+      explain: false,
+      dateSequence: [0, 0, 0, 5_000],
+    },
+    {
+      name: 'before issuing a query',
+      explain: false,
+      dateSequence: [0, 0, 0, 0, 5_000],
+    },
+    {
+      name: 'after an explain query',
+      explain: true,
+      dateSequence: [0, 0, 0, 0, 0, 5_000],
+    },
+  ])('reports 57014 when the budget expires $name', async ({ explain, dateSequence }) => {
+    const now = 1_700_000_000_000;
+    const origClient = pg.Client;
+    class FakeClient {
+      on() {
+        return this;
+      }
+      async connect() {
+        return undefined;
+      }
+      async end() {
+        return undefined;
+      }
+      query() {
+        return Promise.resolve({ rows: [], fields: [] });
+      }
+    }
+    pg.Client = FakeClient as unknown as typeof pg.Client;
+    const dateSpy = vi.spyOn(Date, 'now');
+    let call = 0;
+    dateSpy.mockImplementation(() => {
+      const offset = dateSequence[call] ?? dateSequence[dateSequence.length - 1] ?? 0;
+      call += 1;
+      return now + offset;
+    });
+    const codes: string[] = [];
+    try {
+      const options = {
+        hardDeadlineMs: now + 5_000,
+        onErrorCode: (code: string) => codes.push(code),
+      };
+      const result = explain
+        ? await executeReadOnlyExplain(connectionString, { sql: 'SELECT 1' }, options)
+        : await executeReadOnlyQuery(connectionString, { sql: 'SELECT 1' }, options);
+      expect(result).toEqual({ status: 'timeout' });
+      expect(codes).toEqual(['57014']);
+    } finally {
+      pg.Client = origClient;
+      dateSpy.mockRestore();
     }
   });
 });

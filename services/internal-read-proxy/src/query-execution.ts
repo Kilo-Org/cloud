@@ -122,7 +122,7 @@ async function execute(
 ): Promise<RouteExecutionOutput> {
   const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
   if (hardDeadlineMs - Date.now() <= 1_000) {
-    return encodeRouteOutput({ status: 'timeout' });
+    return encodeRouteOutput({ status: 'timeout' }, undefined, '57014');
   }
   try {
     return await executor({ hardDeadlineMs });

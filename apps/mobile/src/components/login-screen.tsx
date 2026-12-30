@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the login screen keeps its native sign-in form, browser fallback, and language picker together. */
 import { type Href } from 'expo-router';
-import { Globe } from '@/components/ui/icons';
+import { ChevronDown, Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, useWindowDimensions, View } from 'react-native';
@@ -13,7 +13,7 @@ import {
   browserSignInHint,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
-  resolveShortLocaleCode,
+  resolveLanguagePillLabel,
 } from '@/components/login-screen-state';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
@@ -165,7 +165,7 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
-  const localeCode = resolveShortLocaleCode(i18n.resolvedLanguage ?? i18n.language);
+  const languagePillLabel = resolveLanguagePillLabel(i18n.resolvedLanguage ?? i18n.language);
   const headerRowStyle = {
     paddingTop: insets.top + (compactViewport ? 4 : 8),
   } as const;
@@ -187,7 +187,7 @@ export function LoginScreen() {
             disabled={globeDisabled}
             accessibilityRole="button"
             accessibilityLabel={t('common.language')}
-            accessibilityValue={{ text: localeCode }}
+            accessibilityValue={{ text: languagePillLabel }}
             accessibilityState={{ disabled: globeDisabled }}
             className={cn(
               TOUCH_TARGET_CLASS,
@@ -196,8 +196,9 @@ export function LoginScreen() {
           >
             <Globe size={16} color={colors.foreground} />
             <Text variant="mono" className="text-foreground" numberOfLines={1}>
-              {localeCode}
+              {languagePillLabel}
             </Text>
+            <ChevronDown size={14} color={colors.mutedForeground} />
           </Pressable>
         </View>
       </View>

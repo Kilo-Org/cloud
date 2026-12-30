@@ -134,7 +134,29 @@ describe('rtlListItems', () => {
     expect(rtlListItems('- one\n- two')).toBe('- \u200F\u2068one\u2069\n- \u200F\u2068two\u2069');
   });
 
+  it('counts concatenations in the rewriter when measuring work', () => {
+    const key = Symbol.for('kilo.markdownWorkConcat');
+    const previous = Reflect.get(globalThis, key);
+    let copied = 0;
+    Reflect.set(globalThis, key, (units: number) => {
+      copied += units;
+    });
+    try {
+      expect(rtlListItems('- item')).toBe('- \u200F\u2068item\u2069');
+      expect(copied).toBeGreaterThan(0);
+    } finally {
+      if (previous === undefined) {
+        Reflect.deleteProperty(globalThis, key);
+      } else {
+        Reflect.set(globalThis, key, previous);
+      }
+    }
+  });
+
   it('scans a long multi-line list with work linear in the document length', () => {
+    // The test transform counts every string concatenation in the rewriter as
+    // copied work, so a growing `prefix += ...` accumulator shows its
+    // quadratic copies here instead of hiding behind rope-allocating `+`.
     const scan = (lines: number) => {
       const value = Array.from(
         { length: lines },

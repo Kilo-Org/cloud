@@ -66,6 +66,10 @@ const kwfFallbacks = [
 ];
 const kwfCanonicalGuard =
   "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfCanonicalMainEventsGuard =
+  "(github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfMergeGroupGuard =
+  "github.event_name == 'merge_group' && github.repository == 'Kilo-Org/cloud'";
 const kwfPrGuard =
   "github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'";
 const kwfTrustedFastCore =
@@ -80,6 +84,10 @@ const kwfMixedRunner = (tier, fallback) =>
   tier === 'fast'
     ? `\${{ ${kwfCanonicalGuard} && ${kwfTrustedFastCore} || (${kwfPrGuard} && ${kwfPrFastCore}) || (${fallback}) }}`
     : `\${{ ${kwfCanonicalGuard} && ${kwfTrustedWarm} || (${kwfPrGuard} && ${kwfPrWarm}) || (${fallback}) }}`;
+const kwfMainEventsFastRunner = fallback =>
+  `\${{ ${kwfCanonicalMainEventsGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMergeGroupFastRunner = fallback =>
+  `\${{ ${kwfMergeGroupGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
@@ -87,7 +95,12 @@ const x64Fallback = kwfFallbacks[3];
 const canonicalKwfRunner = runner =>
   typeof runner === 'string' &&
   kwfFallbacks.some(fallback => {
-    const allowed = [kwfMixedRunner('fast', fallback), kwfMixedRunner('warm', fallback)];
+    const allowed = [
+      kwfMixedRunner('fast', fallback),
+      kwfMixedRunner('warm', fallback),
+      kwfMainEventsFastRunner(fallback),
+      kwfMergeGroupFastRunner(fallback),
+    ];
     return allowed.includes(runner);
   });
 
@@ -9819,8 +9832,8 @@ test('runtime publication serializes publish-sts without queueing read-only admi
 
 test('runtime publication skips all STS work when no runtime input changed', () => {
   const admit = runtimePublish.jobs.admit;
-  // Both admit and publish-sts must run on x86_64 so Blacksmith's arch-scoped cache shares markers.
-  assert.equal(admit['runs-on'], 'ubuntu-latest');
+  // Both admit (KWF x86_64 fast pool) and publish-sts (GitHub-hosted x86_64) share the x86_64 cache partition.
+  assert.equal(admit['runs-on'], kwfMainEventsFastRunner(defaultFallback));
   assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'ubuntu-latest');
   assert.deepEqual(admit.outputs, {
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',

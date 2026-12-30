@@ -141,4 +141,15 @@ describe('SubscriptionSuccessPage', () => {
     expect(mockRedirect).not.toHaveBeenCalled();
     expect(renderToStaticMarkup(element)).toContain(`${organizationId}:${sessionId}`);
   });
+
+  test('keeps the client retry surface when context creation fails with a non-tRPC error', async () => {
+    mockCreateTRPCContext.mockRejectedValue(new Error('Database connection reset'));
+
+    const element = await renderPage();
+
+    expect(mockRedirect).not.toHaveBeenCalled();
+    expect(mockCreateCaller).not.toHaveBeenCalled();
+    expect(mockGetByStripeSessionId).not.toHaveBeenCalled();
+    expect(renderToStaticMarkup(element)).toContain(`${organizationId}:${sessionId}`);
+  });
 });

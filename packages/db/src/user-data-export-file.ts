@@ -184,12 +184,22 @@
  *
  *      One entry, following the same rule as 5, 8, 10, 11 and 12: 14 has shipped, so the
  *      shape change gets its own version rather than extending a released one.
+ *  16  three new personal-export-only sources for user-authored to-do data. All are
+ *      scoped strictly to the exporting Kilo user and have no organization reading:
+ *        `todo_lists`             to-do list name, emoji, git URL, mode, model, variant,
+ *                                 position and archive timestamp
+ *        `todo_items`             items with their list, title, notes, completion
+ *                                 timestamp and position
+ *        `todo_item_sessions`     links between a to-do item and a Cloud Agent session,
+ *                                 with their origin and link timestamp
+ *
+ *      One entry for the three, because they ship in the same change.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 15;
+export const EXPORT_FILE_SCHEMA_VERSION = 16;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

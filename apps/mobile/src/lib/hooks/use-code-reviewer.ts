@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-query';
 
 import { isPersonalReviewPlatform } from '@kilocode/app-shared/code-review';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -44,6 +45,13 @@ export { isPersonal, PERSONAL_SCOPE, toPersonalPlatform };
 // The scope-to-organization mapping stays published here, so the code-reviewer
 // screens and their suites keep importing it from the module they already read.
 export { reviewerOrganizationId } from '@/lib/hooks/reviewer-refusal';
+
+type ToggleReviewerResult =
+  inferRouterOutputs<MobileRouter>['personalReviewAgent']['toggleReviewAgent'];
+
+export type SkippedGitLabRepository = NonNullable<
+  ToggleReviewerResult['skippedRepositories']
+>[number];
 
 /**
  * Reports a rejected reviewer-config write with the explanation its reader
@@ -343,19 +351,23 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       scope: string;
       platform: ReviewerPlatform;
       epoch: number;
+      queryClient: QueryClient;
     },
     isEnabled: boolean
   ) => {
     assertCurrentReviewerEpoch(target.epoch);
+    const allowPartialEnable = target.platform === 'gitlab' && isEnabled;
     const result = isPersonal(target.scope)
       ? await trpcClient.personalReviewAgent.toggleReviewAgent.mutate({
           platform: toPersonalPlatform(target.platform),
           isEnabled,
+          ...(allowPartialEnable ? { allowPartialEnable: true } : {}),
         })
       : await trpcClient.organizations.reviewAgent.toggleReviewAgent.mutate({
           organizationId: target.scope,
           platform: target.platform,
           isEnabled,
+          ...(allowPartialEnable ? { allowPartialEnable: true } : {}),
         });
     assertCurrentReviewerEpoch(target.epoch);
     // The output type widens `success` to `boolean` (not a `true` literal), so
@@ -364,6 +376,20 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     // onSuccess fire haptics/navigation as if it worked.
     if (!result.success) {
       throw new Error(i18n.t('codeReviewer.updateFailed'));
+    }
+    if (target.platform === 'gitlab') {
+      const skippedRepositories = isEnabled ? (result.skippedRepositories ?? []) : [];
+      target.queryClient.setQueryData<SkippedGitLabRepository[]>(
+        gitLabSkippedRepositoriesQueryKey(target.scope, target.platform),
+        skippedRepositories
+      );
+      if (skippedRepositories.length > 0) {
+        announcingToast.warning(
+          i18n.t('codeReviewer.gitlabPartialEnable.toast', {
+            count: skippedRepositories.length,
+          })
+        );
+      }
     }
     return result;
   };
@@ -466,6 +492,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
               scope: reservation.scope,
               platform: reservation.platform,
               epoch: reservation.epoch,
+              queryClient: reservation.queryClient,
             },
             vars.isEnabled
           )
@@ -479,7 +506,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
         if (pendingSave !== null) {
           await pendingSave;
         }
-        return sendToggleReviewer({ scope, platform, epoch }, vars.isEnabled);
+        return sendToggleReviewer({ scope, platform, epoch, queryClient }, vars.isEnabled);
       });
     },
     onMutate: async (vars): Promise<ToggleMutationContext> => {
@@ -618,6 +645,10 @@ export function gitLabWebhookWarningQueryKey(scope: string, platform: ReviewerPl
   return ['codeReviewerGitLabWebhookWarning', scope, platform] as const;
 }
 
+export function gitLabSkippedRepositoriesQueryKey(scope: string, platform: ReviewerPlatform) {
+  return ['codeReviewerGitLabSkippedRepositories', scope, platform] as const;
+}
+
 /**
  * Durable warning surfaced when a GitLab config save partially fails to
  * sync repository webhooks (`saveReviewConfig` still resolves `success:
@@ -640,6 +671,24 @@ export function useGitLabWebhookWarning(scope: string, platform: ReviewerPlatfor
   });
 
   return { hasWebhookSyncWarning: data };
+}
+
+/**
+ * Repositories the server turned off during a partial GitLab enable so the
+ * rest of the selection could run. Stored in the query cache rather than
+ * component state so the notice survives navigation, and cleared to an empty
+ * list when a later toggle disables the reviewer or skips nothing.
+ */
+export function useGitLabSkippedRepositories(scope: string, platform: ReviewerPlatform) {
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const { data } = useQuery({
+    queryKey,
+    queryFn: () => [] as SkippedGitLabRepository[],
+    initialData: [] as SkippedGitLabRepository[],
+    staleTime: Infinity,
+  });
+
+  return { skippedRepositories: data };
 }
 
 type SaveMutationContext = {

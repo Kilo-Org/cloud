@@ -51,6 +51,14 @@ const permission = vi.hoisted(() => ({
 }));
 
 const webhookWarning = vi.hoisted(() => ({ shown: false }));
+const skippedRepositories = vi.hoisted(() => ({
+  list: [] as {
+    projectId: number;
+    repoFullName: string;
+    reason: string;
+    webhookCleanupFailed?: boolean;
+  }[],
+}));
 const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
 
 const handoffUrl = vi.hoisted(() =>
@@ -259,6 +267,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     };
   },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
+  useGitLabSkippedRepositories: () => ({ skippedRepositories: skippedRepositories.list }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
   useSaveReviewConfig: () => saveMutation,
@@ -398,6 +407,7 @@ beforeEach(() => {
   permission.canEdit = true;
   permission.canManage = true;
   webhookWarning.shown = false;
+  skippedRepositories.list = [];
   saveMutation.isPending = false;
   saveMutation.mutate.mockClear();
   provider.status = 'connected';
@@ -921,6 +931,63 @@ describe('PlatformOverviewScreen GitLab webhook warning', () => {
 
     expect(collectText(renderer.toJSON())).toContain('Webhook setup incomplete');
     expect(retry?.props.disabled).toBe(true);
+  });
+});
+
+describe('PlatformOverviewScreen GitLab skipped repositories', () => {
+  const SKIPPED = [
+    {
+      projectId: 7,
+      repoFullName: 'acme/payments',
+      reason: 'Project access token could not be created.',
+      webhookCleanupFailed: true,
+    },
+    {
+      projectId: 11,
+      repoFullName: 'acme/web',
+      reason: 'Repository is archived.',
+    },
+  ];
+
+  it('lists each skipped repository with its reason and webhook cleanup note', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig();
+
+    const texts = await renderScreen('gitlab');
+
+    expect(texts).toContain(
+      i18n.t('codeReviewer.gitlabPartialEnable.title', { count: SKIPPED.length })
+    );
+    expect(texts).toContain(
+      i18n.t('codeReviewer.gitlabPartialEnable.description', { count: SKIPPED.length })
+    );
+    expect(texts).toContain('acme/payments');
+    expect(texts).toContain('acme/web');
+    expect(texts).toContain('Project access token could not be created.');
+    expect(texts).toContain('Repository is archived.');
+    expect(texts).toContain(i18n.t('codeReviewer.gitlabPartialEnable.webhookCleanupFailed'));
+    expect(texts).toContain(i18n.t('codeReviewer.gitlabPartialEnable.followUp'));
+  });
+
+  it('does not show the banner when no repositories were skipped', async () => {
+    config.data = makeConfig();
+
+    const texts = await renderScreen('gitlab');
+
+    expect(texts).not.toContain(i18n.t('codeReviewer.gitlabPartialEnable.title', { count: 0 }));
+    expect(texts).not.toContain('acme/payments');
+  });
+
+  it('only shows the banner on GitLab', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig();
+
+    const texts = await renderScreen('github');
+
+    expect(texts).not.toContain('acme/payments');
+    expect(texts).not.toContain(
+      i18n.t('codeReviewer.gitlabPartialEnable.title', { count: SKIPPED.length })
+    );
   });
 });
 

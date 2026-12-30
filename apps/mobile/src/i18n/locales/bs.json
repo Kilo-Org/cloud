@@ -1718,6 +1718,19 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledati Bitbucket pull zahtjeve za ovu organizaciju. Možeš se ponovo povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Upravljani webhook nije mogao biti automatski uklonjen; izbriši ga u GitLabu ili ponovo sinhronizuj webhookove.",
+      "followUp": "Popravi pristup ili postavke projekta u GitLabu, zatim ih ponovo odaberi i sačuvaj.",
+      "toast_few": "Recenzent koda je omogućen; isključena su {{count}} repozitorija. Pregledajte detalje ispod.",
+      "toast_other": "Recenzent koda je omogućen; isključeno je {{count}} repozitorija. Pregledajte detalje ispod.",
+      "title_few": "{{count}} repozitorija su isključena prilikom omogućavanja opcije Code Reviewer",
+      "title_other": "{{count}} repozitorija je isključeno prilikom omogućavanja opcije Code Reviewer",
+      "description_one": "Code Reviewer je omogućen za tvoje ostale odabrane repozitorije. Repozitorij ispod nije mogao biti postavljen i uklonjen je iz tvog odabira:",
+      "description_few": "Code Reviewer je omogućen za tvoje ostale odabrane repozitorije. Repozitoriji ispod nisu mogli biti postavljeni i uklonjeni su iz tvog odabira:",
+      "description_other": "Code Reviewer je omogućen za tvoje ostale odabrane repozitorije. Repozitoriji ispod nisu mogli biti postavljeni i uklonjeni su iz tvog odabira:",
+      "toast_one": "Recenzent koda je omogućen; {{count}} repozitorij je isključen. Pregledaj detalje ispod.",
+      "title_one": "{{count}} repozitorij je isključen prilikom omogućavanja recenzenta koda"
     }
   },
   "securityAgent": {

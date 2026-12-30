@@ -1780,6 +1780,25 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Níorbh fhéidir an webhook bainistithe a bhaint go huathoibríoch; scrios in GitLab é nó athshioncronaigh na webhookanna.",
+      "followUp": "Ceartaigh rochtain nó socruithe tionscadail in GitLab, ansin roghnaigh iad arís agus sábháil.",
+      "toast_two": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "toast_few": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "toast_many": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "toast_other": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "title_two": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "title_few": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "title_many": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "title_other": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "description_one": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir an stór thíos a shocrú agus baineadh den roghnú é:",
+      "description_two": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "description_few": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "description_many": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "description_other": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "toast_one": "Tá an tAthbhreithneoir cóid cumasaithe; múchadh {{count}} stór. Féach ar na sonraí thíos.",
+      "title_one": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú"
     }
   },
   "securityAgent": {

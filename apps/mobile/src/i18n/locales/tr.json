@@ -1125,6 +1125,16 @@
       "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
       "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Yönetilen webhook otomatik olarak kaldırılamadı; GitLab'da sil veya webhook'ları yeniden eşitle.",
+      "followUp": "GitLab'da erişim veya proje ayarlarını düzelt, ardından bunları yeniden seç ve kaydet.",
+      "toast_other": "Kod İnceleyici etkinleştirildi; {{count}} depo kapatıldı. Ayrıntıları aşağıda incele.",
+      "title_other": "Code Reviewer etkinleştirilirken {{count}} depo kapatıldı",
+      "description_one": "Code Reviewer, seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depo ayarlanamadı ve seçiminden kaldırıldı:",
+      "description_other": "Code Reviewer, seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depolar ayarlanamadı ve seçiminden kaldırıldı:",
+      "toast_one": "Code Reviewer etkinleştirildi; {{count}} depo kapatıldı. Ayrıntıları aşağıda inceleyin.",
+      "title_one": "Code Reviewer etkinleştirilirken {{count}} depo kapatıldı"
     }
   },
   "securityAgent": {

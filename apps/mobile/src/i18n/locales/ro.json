@@ -1718,6 +1718,19 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook-ul gestionat nu a putut fi eliminat automat; șterge-l în GitLab sau resincronizează webhook-urile.",
+      "followUp": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-le din nou și salvează.",
+      "toast_few": "Recenzor de cod activat; {{count}} depozite au fost dezactivate. Verifică detaliile de mai jos.",
+      "toast_other": "Recenzor de cod activat; {{count}} de depozite au fost dezactivate. Verifică detaliile de mai jos.",
+      "title_few": "{{count}} depozite au fost dezactivate în timpul activării Code Reviewer",
+      "title_other": "{{count}} de depozite au fost dezactivate în timpul activării Code Reviewer",
+      "description_one": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitul de mai jos nu a putut fi configurat și a fost eliminat din selecția ta:",
+      "description_few": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "description_other": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "toast_one": "Code Reviewer activat; {{count}} depozit a fost dezactivat. Verifică detaliile de mai jos.",
+      "title_one": "{{count}} depozit a fost dezactivat la activarea Code Reviewer"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,16 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hindi maalis nang awtomatiko ang pinamamahalaang webhook; tanggalin ito sa GitLab o i-sync muli ang mga webhook.",
+      "followUp": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ang mga ito at i-save.",
+      "toast_other": "Naka-enable ang Tagasuri ng code; {{count}} repository ang na-off. Tingnan ang mga detalye sa ibaba.",
+      "title_other": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code",
+      "description_one": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang repository sa ibaba at inalis ito mula sa iyong seleksyon:",
+      "description_other": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong seleksyon:",
+      "toast_one": "Naka-enable ang Tagasuri ng code; na-off ang {{count}} repository. Suriin ang mga detalye sa ibaba.",
+      "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
     }
   },
   "securityAgent": {

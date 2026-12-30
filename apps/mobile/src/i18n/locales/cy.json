@@ -1811,6 +1811,28 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Ni ellid dileu'r webhook a reolir yn awtomatig; dilëwch ef yn GitLab neu ailgydweddwch webhooks.",
+      "followUp": "Trwsiwch y mynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "toast_zero": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_two": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_few": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_many": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_other": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "title_zero": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_two": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_few": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_many": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_other": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "description_zero": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_one": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfa isod ac fe'i dilëwyd o'ch dewis:",
+      "description_two": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_few": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_many": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_other": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "toast_one": "Mae'r Adolygydd cod wedi'i alluogi; cafodd {{count}} ystorfa ei diffodd. Adolygwch y manylion isod.",
+      "title_one": "Cafodd {{count}} ystorfa ei diffodd wrth alluogi'r Adolygydd cod"
     }
   },
   "securityAgent": {

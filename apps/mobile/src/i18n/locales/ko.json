@@ -1120,6 +1120,13 @@
       "disconnectTitle": "Bitbucket 연결을 해제하시겠습니까?",
       "disconnectMessage": "Kilo가 이 조직의 Bitbucket 풀 리퀘스트 리뷰를 중단합니다. 언제든지 다시 연결할 수 있습니다.",
       "disconnectFailed": "Bitbucket 연결을 해제하지 못했습니다. 다시 시도하세요."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "관리형 웹훅을 자동으로 제거하지 못했습니다. GitLab에서 삭제하거나 웹훅을 다시 동기화하세요.",
+      "followUp": "GitLab에서 액세스 권한 또는 프로젝트 설정을 수정한 후 다시 선택하고 저장하세요.",
+      "toast_other": "코드 리뷰어가 활성화되었습니다. 저장소 {{count}}개가 꺼졌습니다. 아래 세부 정보를 확인하세요.",
+      "title_other": "Code Reviewer를 활성화하는 동안 {{count}}개의 저장소가 꺼졌습니다",
+      "description_other": "선택한 다른 저장소에서는 Code Reviewer가 활성화되어 있습니다. 아래 저장소는 설정할 수 없어 선택 항목에서 제거되었습니다:"
     }
   },
   "securityAgent": {

@@ -450,6 +450,36 @@ test('selections below the packing threshold keep their parallel jobs', () => {
   assert.deepEqual(ids(flat(at.matrix)), ids(ten));
 });
 
+test('same-workspace heavy plus multi-lane light rows allocate enough bins', () => {
+  // cloudflare-internal-read-proxy#shard-1 and #shard-2 each weigh 20s (40s > 30s target),
+  // while an unmeasured suite (#extra) gets UNKNOWN_WEIGHT (45s > 30s heavy).
+  const rows = [
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'extra', DEF),
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-1', DEF),
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-2', DEF),
+    row('@kilocode/encryption', 'packages/encryption', null, DEF),
+    row('cloudflare-models-health-check', 'services/models-health-check', null, DEF),
+    row('cloudflare-scim-sync', 'services/scim-sync', null, DEF),
+  ];
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    minPackedRows: 2,
+  });
+  assert.equal(matrix.length, 3, '1 heavy (45s) + 2 same-workspace lights (20s each) need 3 bins');
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  for (const bin of matrix.filter(r => r.bin)) {
+    const isHeavyBin = bin.members.some(m => m.suite === 'extra');
+    if (!isHeavyBin) {
+      assert.ok(
+        bin.predictedSeconds <= 30,
+        `light bin stays within target (${bin.predictedSeconds}s)`
+      );
+    }
+  }
+});
+
 test('missing duplicate and malformed members fail planning', () => {
   assert.throws(() => packMatrix([{ name: 'x' }], { enabled: true }), /dir|runner/);
   const dup = [

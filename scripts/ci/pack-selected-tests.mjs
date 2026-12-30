@@ -91,18 +91,18 @@ export const WEIGHTS = {};
     'cloudflare-ai-attribution': 5,
     '@kilocode/worker-utils': 12,
     'cloudflare-audit-relay': 31,
-    'kilo-code-review-worker': 26,
+    'kilo-code-review-worker': 12,
     'container-usage-meter': 5,
     'auto-routing': 21,
     'cloudflare-gmail-push': 6,
-    'cloudflare-git-token-service': 18,
+    'cloudflare-git-token-service': 22,
     'cloudflare-internal-read-proxy#shard-1': 20,
     'cloudflare-internal-read-proxy#shard-2': 20,
     'kiloclaw-billing': 11,
     'cloudflare-model-eval-ingest': 6,
     kiloclaw: 24,
     'cloudflare-o11y': 35,
-    notifications: 36,
+    notifications: 48,
     'github-app-relay': 24,
     '@kilocode/sandbox-egress': 10,
     'cloudflare-security-auto-analysis': 18,
@@ -111,7 +111,7 @@ export const WEIGHTS = {};
     'cloudflare-session-ingest': 24,
     'cloudflare-models-health-check': 2,
     'cloudflare-scim-sync': 3,
-    'cloudflare-usage-ingest': 22,
+    'cloudflare-usage-ingest': 25,
     'user-data-export': 6,
     'cloudflare-uts-feed': 16,
     'cloudflare-webhook-agent-ingest': 13,
@@ -352,7 +352,7 @@ export function packMatrix(
     // without that workspace's heavy rows.
     maxSameWorkspaceBins = Math.max(
       maxSameWorkspaceBins,
-      count + (lightByWorkspace.has(name) ? 1 : 0)
+      count + Math.ceil((lightByWorkspace.get(name) ?? 0) / TARGET_LANE_SECONDS)
     );
   }
   const lightTotal = light.reduce((a, m) => a + weightFor(m), 0);
@@ -422,9 +422,10 @@ export function packMatrix(
         ({ bi, lane }) => hardInvariants({ bi, lane }) && bins[bi].laneCounts[lane] === 0
       );
     } else {
-      // Stack light members into an already-started non-heavy lane that
-      // still fits the target before opening a fresh zero-load lane.
-      // Best fit keeps fresh lanes open for heavier members.
+      // Stack light members into an already-open bin's lightest fitting
+      // non-heavy lane before opening a fresh empty bin. Picking the
+      // lightest lane in an open bin balances both parallel lanes and
+      // keeps per-lane worst-case timeouts well under BIN_DEADLINE_MS.
       const started = lanes
         .filter(
           ({ bi, lane }) =>
@@ -433,7 +434,7 @@ export function packMatrix(
             bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS &&
             hardInvariants({ bi, lane })
         )
-        .sort((a, b) => b.load - a.load || a.bi - b.bi || a.lane - b.lane);
+        .sort((a, b) => a.load - b.load || a.bi - b.bi || a.lane - b.lane);
       choice = started[0];
       choice ??= lanes.find(
         ({ bi, lane }) => hardInvariants({ bi, lane }) && !bins[bi].laneHeavy[lane]

@@ -334,75 +334,53 @@ export const agentBriefingRouter = createTRPCRouter({
       // directions: a personal grant never lists organization briefings, and
       // an organization grant never lists personal ones through `all`.
       const scope = input?.scope ?? 'all';
-      if (ctx.utsPersonalScopeOnly === true) {
-        assertSignedOrganizationScope(
-          ctx,
-          scope === 'personal' ? undefined : input?.organizationId
-        );
-        if (scope === 'organization') {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Organization does not match the credential',
-          });
-        }
+      const tenant = briefingTenant(ctx);
+      const personalOnly = tenant?.kind === 'personal';
+      const signedOrganizationId =
+        tenant?.kind === 'organization' ? tenant.organizationId : undefined;
+
+      if (
+        (personalOnly && scope === 'organization') ||
+        (signedOrganizationId !== undefined && scope === 'personal')
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      const validationOrganizationId =
+        scope === 'personal'
+          ? undefined
+          : personalOnly
+            ? input?.organizationId
+            : (input?.organizationId ?? signedOrganizationId);
+      assertSignedOrganizationScope(ctx, validationOrganizationId);
+
+      if (personalOnly || scope === 'personal') {
         return listBriefings(
           ctx.user.id,
-          {
-            ...input,
-            scope: 'personal',
-            organizationId: undefined,
-          },
+          { ...input, scope: 'personal', organizationId: undefined },
           { contexts: [personalBriefingContext] }
         );
       }
-      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
-      if (signedOrganizationId !== undefined) {
-        if (scope === 'personal') {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Organization does not match the credential',
-          });
-        }
-        assertSignedOrganizationScope(ctx, input?.organizationId ?? signedOrganizationId);
-        const access = await loadBriefingOrganizationContext(ctx.user.id, signedOrganizationId);
+
+      const organizationId = signedOrganizationId ?? input?.organizationId;
+      if (organizationId !== undefined) {
+        const access = await loadBriefingOrganizationContext(ctx.user.id, organizationId);
         await ensureOrganizationAccess(
           ctx,
-          signedOrganizationId,
+          organizationId,
           undefined,
           access ? [{ role: access.membershipRole }] : undefined
         );
         return listBriefings(
           ctx.user.id,
-          {
-            ...input,
-            scope: 'organization',
-            organizationId: signedOrganizationId,
-          },
+          { ...input, scope: 'organization', organizationId },
           { contexts: access ? [access.context] : [] }
         );
       }
-      assertSignedOrganizationScope(ctx, scope === 'personal' ? undefined : input?.organizationId);
-      if (scope === 'personal') {
-        return listBriefings(
-          ctx.user.id,
-          {
-            ...input,
-            scope: 'personal',
-            organizationId: undefined,
-          },
-          { contexts: [personalBriefingContext] }
-        );
-      }
-      if (input?.organizationId) {
-        const access = await loadBriefingOrganizationContext(ctx.user.id, input.organizationId);
-        await ensureOrganizationAccess(
-          ctx,
-          input.organizationId,
-          undefined,
-          access ? [{ role: access.membershipRole }] : undefined
-        );
-        return listBriefings(ctx.user.id, input, { contexts: access ? [access.context] : [] });
-      }
+
       const contexts = await filterBriefingContextsBySso(ctx, await briefingContexts(ctx.user.id));
       return listBriefings(ctx.user.id, input, { contexts });
     }),

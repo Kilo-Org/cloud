@@ -349,6 +349,83 @@ describe('user exports router guards and serialization', () => {
     expect(requested.status).toBe('queued');
   });
 
+  it('throttles a recent non-failed personal export', async () => {
+    const now = new Date().toISOString();
+    await db.insert(user_data_exports).values({
+      kilo_user_id: owner.id,
+      snapshot_at: now,
+      status: 'ready',
+      r2_object_key: `exports/${crypto.randomUUID()}/export.jsonl.gz`,
+      size_bytes: 1,
+      requested_at: now,
+      completed_at: now,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const caller = await createCallerForRouter(testRouter, owner.id);
+
+    await expect(caller.userExports.request()).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'You can request one data export every 24 hours',
+    });
+  });
+
+  it('throttles a recent non-failed organization export', async () => {
+    const organization = await createTestOrganization('Export Recent Org Throttle', owner.id, 0);
+    const now = new Date().toISOString();
+    await db.insert(user_data_exports).values({
+      kilo_user_id: owner.id,
+      subject_type: 'organization',
+      organization_id: organization.id,
+      snapshot_at: now,
+      status: 'ready',
+      r2_object_key: `exports/${crypto.randomUUID()}/export.jsonl.gz`,
+      size_bytes: 1,
+      requested_at: now,
+      completed_at: now,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const caller = await createCallerForRouter(testRouter, owner.id);
+
+    await expect(
+      caller.userExports.requestOrganization({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'This organization can have one data export every 24 hours',
+    });
+  });
+
+  it('prefers an active export over a newer recent non-active export', async () => {
+    const now = new Date().toISOString();
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    await db.insert(user_data_exports).values({
+      kilo_user_id: owner.id,
+      snapshot_at: now,
+      status: 'ready',
+      r2_object_key: `exports/${crypto.randomUUID()}/export.jsonl.gz`,
+      size_bytes: 1,
+      requested_at: now,
+      completed_at: now,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const [active] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: owner.id,
+        snapshot_at: old,
+        status: 'queued',
+        requested_at: old,
+        created_at: old,
+      })
+      .returning({ id: user_data_exports.id });
+
+    const caller = await createCallerForRouter(testRouter, owner.id);
+    const requested = await caller.userExports.request();
+
+    expect(requested.id).toBe(active.id);
+    expect(requested.status).toBe('queued');
+  });
+
   it('records the organization as the subject, leaving the requester as who asked', async () => {
     const organization = await createTestOrganization('Export Org Subject', owner.id, 0);
     const caller = await createCallerForRouter(testRouter, owner.id);

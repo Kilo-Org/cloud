@@ -27,7 +27,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import { getModelVariants, thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { useTRPC } from '@/lib/trpc/utils';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
@@ -117,7 +117,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   const readinessQuery = useQuery(
     trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({ organizationId })
   );
-  const { modelOptions, isLoadingModels } = useOrganizationModels(
+  const { modelOptions, isLoadingModels, isCatalogLoaded } = useOrganizationModels(
     organizationId,
     'shared_services'
   );
@@ -237,16 +237,19 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     () => draft.selectedRepositoryIds.filter(repositoryId => listedRepositoryIds.has(repositoryId)),
     [draft.selectedRepositoryIds, listedRepositoryIds]
   );
-  const selectedModel = useMemo(
-    () => modelOptions.find(model => model.id === draft.modelSlug),
+  const selectedModelKnown = useMemo(
+    () => modelOptions.some(model => model.id === draft.modelSlug),
     [draft.modelSlug, modelOptions]
   );
-  const availableThinkingEfforts = useMemo(() => selectedModel?.variants ?? [], [selectedModel]);
+  const availableThinkingEfforts = useMemo(
+    () => getModelVariants(modelOptions, draft.modelSlug),
+    [draft.modelSlug, modelOptions]
+  );
   const unavailableThinkingEffort =
     draft.thinkingEffort !== null &&
-    !isLoadingModels &&
-    selectedModel !== undefined &&
-    !(selectedModel.variants ?? []).includes(draft.thinkingEffort)
+    isCatalogLoaded &&
+    selectedModelKnown &&
+    !availableThinkingEfforts.includes(draft.thinkingEffort)
       ? draft.thinkingEffort
       : null;
 
@@ -874,8 +877,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
                   // normalization rides the user's own edit so Save never posts
                   // a pair the model does not offer.
                   if (modelSlug === current.modelSlug) return current;
-                  const variants =
-                    modelOptions.find(model => model.id === modelSlug)?.variants ?? [];
+                  const variants = getModelVariants(modelOptions, modelSlug);
                   return {
                     ...current,
                     modelSlug,

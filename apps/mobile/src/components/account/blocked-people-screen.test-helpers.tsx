@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the shared mounted harness covers hidden lists and cache reconciliation fixtures. */
 // Test support for blocked-people-screen.mounted.test.tsx: the module-mock
 // harness, the screen state the mocks read, and the mount/query helpers. The
 // vi.mock registrations in this module body run while it is evaluated — which
@@ -12,14 +13,14 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { BlockedPeopleScreen } from './blocked-people-screen';
-import type * as ReactQuery from '@tanstack/react-query';
+import * as ReactQuery from '@tanstack/react-query';
 
 export type HiddenUsers = { blockedLogins: string[]; mutedLogins: string[] };
 type DelayedRead = { snapshot: HiddenUsers; canceled: boolean };
 type RevealInput = { githubLogin: string };
 type QueryCacheEvent = {
   type: 'updated' | 'removed';
-  query: { queryKey: readonly unknown[] };
+  query: { queryKey: readonly unknown[]; queryHash: string };
   action?: { type: string };
 };
 type MutationOptions = {
@@ -76,6 +77,14 @@ type ScreenState = {
 
 const state = vi.hoisted((): ScreenState => {
   const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
+  const queryCache = {
+    subscribe: (listener: (event: QueryCacheEvent) => void) => {
+      queryCacheListeners.add(listener);
+      return () => {
+        queryCacheListeners.delete(listener);
+      };
+    },
+  };
   return {
     blockedLogins: [],
     mutedLogins: [],
@@ -102,14 +111,7 @@ const state = vi.hoisted((): ScreenState => {
       setQueryData: vi.fn(),
       getQueryData: vi.fn(),
       getQueryState: vi.fn(),
-      getQueryCache: vi.fn(() => ({
-        subscribe: (listener: (event: QueryCacheEvent) => void) => {
-          queryCacheListeners.add(listener);
-          return () => {
-            queryCacheListeners.delete(listener);
-          };
-        },
-      })),
+      getQueryCache: vi.fn(() => queryCache),
     },
     lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
   };
@@ -264,6 +266,15 @@ export function resetState() {
   state.queryCacheListeners.clear();
   // A fresh client isolates per-client reconciliation state between tests.
   state.client = { ...state.client };
+  const queryCache = {
+    subscribe: (listener: (event: QueryCacheEvent) => void) => {
+      state.queryCacheListeners.add(listener);
+      return () => {
+        state.queryCacheListeners.delete(listener);
+      };
+    },
+  };
+  state.client.getQueryCache = vi.fn(() => queryCache);
   state.client.invalidateQueries.mockReset();
   state.client.invalidateQueries.mockResolvedValue(undefined);
   state.client.cancelQueries.mockReset();
@@ -324,10 +335,12 @@ export function unmountBlockedPeople() {
 
 /** Emits a query-cache action for the list query to the reconciliation listeners. */
 export function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  const queryKey: readonly unknown[] = [];
+  const queryHash = ReactQuery.hashKey(queryKey);
   for (const listener of state.queryCacheListeners) {
     listener({
       type: 'updated',
-      query: { queryKey: [] },
+      query: { queryKey, queryHash },
       action: { type: actionType },
     });
   }

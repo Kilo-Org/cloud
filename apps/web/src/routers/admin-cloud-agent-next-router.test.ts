@@ -89,12 +89,16 @@ function recordingSelect(
 
 async function captureSelectQueries<T>(
   run: () => Promise<T>
-): Promise<{ result: T; queries: CompiledQuery[] }> {
+): Promise<{ result: T; queries: CompiledQuery[]; executeQueries: CompiledQuery[] }> {
   const queries: CompiledQuery[] = [];
+  const executeQueries: CompiledQuery[] = [];
   const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => SelectBuilder;
   const actualSelectDistinctOn = db.selectDistinctOn.bind(db) as unknown as (
     ...args: unknown[]
   ) => SelectBuilder;
+  const actualExecute = db.execute.bind(db) as unknown as (...args: unknown[]) => Promise<unknown>;
+  const dialect = (db as unknown as { dialect: { sqlToQuery: (query: unknown) => CompiledQuery } })
+    .dialect;
   const select = jest
     .spyOn(db, 'select')
     .mockImplementation(recordingSelect(actualSelect, queries) as unknown as typeof db.select);
@@ -103,12 +107,25 @@ async function captureSelectQueries<T>(
     .mockImplementation(
       recordingSelect(actualSelectDistinctOn, queries) as unknown as typeof db.selectDistinctOn
     );
+  const execute = jest.spyOn(db, 'execute').mockImplementation(((...args: unknown[]) => {
+    const [query] = args;
+    if (
+      query &&
+      typeof query === 'object' &&
+      'getSQL' in query &&
+      typeof (query as { getSQL?: unknown }).getSQL === 'function'
+    ) {
+      executeQueries.push(dialect.sqlToQuery((query as { getSQL: () => unknown }).getSQL()));
+    }
+    return actualExecute(...args);
+  }) as typeof db.execute);
   try {
     const result = await run();
-    return { result, queries };
+    return { result, queries, executeQueries };
   } finally {
     select.mockRestore();
     selectDistinctOn.mockRestore();
+    execute.mockRestore();
   }
 }
 
@@ -899,7 +916,11 @@ describe('adminCloudAgentNextRouter', () => {
         },
       ]);
       const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
-      const { result: sessions, queries } = await captureSelectQueries(() =>
+      const {
+        result: sessions,
+        queries,
+        executeQueries,
+      } = await captureSelectQueries(() =>
         caller.admin.cloudAgentNext.listHealthErrorSessions({
           ...interval(),
           ...matchingError,
@@ -916,16 +937,13 @@ describe('adminCloudAgentNextRouter', () => {
         lastSeen: at(9),
         matchingEvents: 2,
       });
-      expect(queries).toHaveLength(3);
-      const hydrationQuery = queries.find(query => /distinct on/i.test(query.sql));
-      expect(hydrationQuery).toBeDefined();
-      expect(hydrationQuery!.sql).toMatch(/\bin \(/i);
-      const hydratedSessionIds = hydrationQuery!.params.filter(
-        param => typeof param === 'string' && param.startsWith('agent_admin_outcomes_limit_')
-      );
-      expect(hydratedSessionIds).toHaveLength(100);
-      expect(hydratedSessionIds).toContain(sessionIds[100]);
-      expect(hydratedSessionIds).not.toContain(sessionIds[0]);
+      expect(queries).toHaveLength(0);
+      expect(executeQueries).toHaveLength(1);
+      expect(executeQueries[0].sql).toMatch(/ROW_NUMBER\(\)/i);
+      expect(executeQueries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
+      expect(executeQueries[0].sql).toMatch(/\bLIMIT\b/i);
+      expect(executeQueries[0].params).toContain(100);
+      expect(executeQueries[0].sql).not.toMatch(/DISTINCT ON/i);
     } finally {
       await db
         .delete(cloud_agent_sessions)
@@ -1402,22 +1420,29 @@ describe('adminCloudAgentNextRouter', () => {
     }
 
     const drilldownSelect = jest.spyOn(db, 'select');
+    const drilldownExecute = jest.spyOn(db, 'execute');
     try {
       const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
         ...matchingError,
       });
       expect(sessions.totalSessions).toBe(1);
-      // Bounded page query, distinct-session count subquery, and separate count query.
-      expect(drilldownSelect).toHaveBeenCalledTimes(3);
+      // One windowed query returns the page, counts, and hydrated latest rows.
+      expect(drilldownSelect).toHaveBeenCalledTimes(0);
+      expect(drilldownExecute).toHaveBeenCalledTimes(1);
     } finally {
       drilldownSelect.mockRestore();
+      drilldownExecute.mockRestore();
     }
   });
 
-  it('aggregates only narrow page keys and skips hydration when no sessions match', async () => {
+  it('bounds latest-run hydration to the page and returns empty results when no sessions match', async () => {
     const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
-    const { result: sessions, queries } = await captureSelectQueries(() =>
+    const {
+      result: sessions,
+      queries,
+      executeQueries,
+    } = await captureSelectQueries(() =>
       caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
         ...matchingError,
@@ -1425,23 +1450,32 @@ describe('adminCloudAgentNextRouter', () => {
     );
 
     expect(sessions.totalSessions).toBe(1);
-    expect(queries).toHaveLength(3);
-    expect(queries.map(query => query.sql).join('\n')).not.toMatch(/COUNT\(\*\) OVER/i);
+    expect(queries).toHaveLength(0);
+    expect(executeQueries).toHaveLength(1);
+    const sql = executeQueries[0].sql;
+    expect(sql).toMatch(/ROW_NUMBER\(\)/i);
+    expect(sql).toMatch(/COUNT\(\*\) OVER \(\)/i);
+    expect(sql).toMatch(/\bLIMIT\b/i);
+    expect(executeQueries[0].params).toContain(matchingError.code);
 
-    const pageQuery = queries.find(
-      query => /group by/i.test(query.sql) && /\blimit\b/i.test(query.sql)
-    );
-    expect(pageQuery).toBeDefined();
-    expect(pageQuery!.sql).not.toContain('error_message_redacted');
-    expect(pageQuery!.sql).not.toContain('kilo_session_id');
-    expect(pageQuery!.sql).not.toContain('sandbox_id');
-    expect(pageQuery!.sql).not.toContain('message_id');
-    expect(pageQuery!.sql).not.toContain('wrapper_run_id');
-
-    const hydrationQuery = queries.find(query => /distinct on/i.test(query.sql));
-    expect(hydrationQuery).toBeDefined();
-    expect(hydrationQuery!.sql).toMatch(/\bin \(/i);
-    expect(hydrationQuery!.params).toContain(ids.mapped);
+    const matchingStart = sql.search(/matching_sessions as \(/i);
+    const pageStart = sql.search(/\bpage as \(/i);
+    const latestStart = sql.search(/\blatest as \(/i);
+    expect(matchingStart).toBeGreaterThanOrEqual(0);
+    expect(pageStart).toBeGreaterThan(matchingStart);
+    expect(latestStart).toBeGreaterThan(pageStart);
+    const matchingQuery = sql.slice(matchingStart, pageStart);
+    const pageQuery = sql.slice(pageStart, latestStart);
+    const latestQuery = sql.slice(latestStart);
+    for (const query of [matchingQuery, pageQuery]) {
+      expect(query).not.toContain('error_message_redacted');
+      expect(query).not.toContain('kilo_session_id');
+      expect(query).not.toContain('sandbox_id');
+      expect(query).not.toContain('message_id');
+      expect(query).not.toContain('wrapper_run_id');
+    }
+    expect(latestQuery).toMatch(/JOIN\s+page\b/i);
+    expect(latestQuery).toMatch(/page\.cloud_agent_session_id/i);
 
     const empty = await captureSelectQueries(() =>
       caller.admin.cloudAgentNext.listHealthErrorSessions({
@@ -1452,7 +1486,56 @@ describe('adminCloudAgentNextRouter', () => {
     );
 
     expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
-    expect(empty.queries).toHaveLength(2);
-    expect(empty.queries.some(query => /distinct on/i.test(query.sql))).toBe(false);
+    expect(empty.queries).toHaveLength(0);
+    expect(empty.executeQueries).toHaveLength(1);
+    expect(empty.executeQueries[0].sql).toMatch(/JOIN\s+page\b/i);
+  });
+
+  it('counts setup sessions in the same single query as the page without buffering diagnostics', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const { result: sessions, queries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(sessions.totalSessions).toBe(1);
+    expect(sessions.rows).toEqual([
+      expect.objectContaining({
+        cloudAgentSessionId: ids.setupFailed,
+        diagnostic: 'Initial admission failed',
+        matchingEvents: 1,
+      }),
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
+    const subqueryStart = queries[0].sql.indexOf('from (select');
+    const subqueryEnd = queries[0].sql.indexOf(') as', subqueryStart);
+    expect(subqueryStart).toBeGreaterThanOrEqual(0);
+    const setupPageQuery = queries[0].sql.slice(subqueryStart, subqueryEnd);
+    expect(setupPageQuery).toMatch(/COUNT\(\*\) OVER/i);
+    expect(setupPageQuery).not.toContain('error_message_redacted');
+    expect(setupPageQuery).not.toContain('kilo_session_id');
+
+    const empty = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        startDate: '2035-01-12T00:00:00.000Z',
+        endDate: '2035-01-13T00:00:00.000Z',
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
+    expect(empty.queries).toHaveLength(1);
+    expect(empty.queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
   });
 });

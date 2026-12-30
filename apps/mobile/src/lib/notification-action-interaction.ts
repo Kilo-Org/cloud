@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the headless approve/reply flow keeps its auth fences, wait, settle and gate together */
 /**
  * Headless entry point for the notification Approve and Reply actions.
  *
@@ -19,9 +20,9 @@
  * carries no identity and keeps the earlier path, including the initial session
  * read that supplies its organization scope and ack identity. With a raise id
  * that initial read is skipped: the manager resolves its own organization
- * scope, and the raise is checked just before answering, or after one poll
- * interval without a request, so a stale notification opens the session before
- * it is reported unavailable and nothing is sent.
+ * scope, and the raise is checked just before answering, or after a deferred
+ * probe delay without a request, so a stale notification opens the session
+ * before it is reported unavailable and nothing is sent.
  *
  * Outcomes:
  * - `ok` — the matching raise was answered and acked; or an approve found the
@@ -84,6 +85,7 @@ import {
   presentedRaiseStaleChecker,
   readPendingRequestId,
   readPresentedRaiseState,
+  type SessionRaiseRow,
   unavailableWhenRaiseStale,
   waitForPendingRequestId,
 } from '@/lib/notification-raise';
@@ -148,20 +150,24 @@ type ManagerFactoryOptions = {
  * The session row this module needs: existence, the manager's org scope, and
  * the status that decides a proven-absent raise's outcome.
  */
-type SessionRow = {
+type SessionRow = SessionRaiseRow & {
   organization_id?: string | null;
-  status?: string | null;
-  /** When the stored row's status last changed, the raise's own identity. */
-  status_updated_at?: string | null;
 };
 
 export type NeedsInputInteractionDeps = {
   /**
-   * Session lookup that also yields the manager's organization scope.
-   * Defaults to `cliSessionsV2.get`; `NOT_FOUND` means the notification is
-   * stale rather than retryable.
+   * Full session lookup used only by the legacy no-raiseId payload path that
+   * supplies the manager's organization scope and ack identity. Defaults to
+   * `cliSessionsV2.get`; `NOT_FOUND` means the notification is stale rather
+   * than retryable.
    */
   getSession?: (kiloSessionId: string) => Promise<SessionRow>;
+  /**
+   * Narrow status lookup used by every raise-state check: only the status and
+   * status time are read. Defaults to `cliSessionsV2.getPreviewStatus`; when
+   * absent, an injected `getSession` serves the same checks for compatibility.
+   */
+  getSessionStatus?: (kiloSessionId: string) => Promise<SessionRaiseRow>;
   /**
    * Manager factory. Defaults to the app's mobile manager over a native
    * user-web connection, matching `session-provider.tsx` without React.
@@ -180,7 +186,7 @@ export type NeedsInputInteractionDeps = {
   ack?: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
   /** Clock the wait for the raise is bounded by. */
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   waitBudgetMs?: number;
   pollIntervalMs?: number;
   /** Re-poll window for a raise that trails the live snapshot (see the constant). */
@@ -260,6 +266,7 @@ export async function runNeedsInputInteraction({
   const store = deps?.store ?? createStore();
   const ack = deps?.ack ?? ackSessionAttention;
   const getSession = deps?.getSession ?? defaultGetSession;
+  const getSessionStatus = deps?.getSessionStatus ?? deps?.getSession ?? defaultGetSessionStatus;
   const getUserId = deps?.getUserId ?? defaultGetUserId;
   const createManager = deps?.createManager ?? defaultCreateManager;
   const waitBudgetMs = deps?.waitBudgetMs ?? DEFAULT_WAIT_BUDGET_MS;
@@ -339,13 +346,19 @@ export async function runNeedsInputInteraction({
         waitBudgetMs,
         pollIntervalMs,
         isCurrent: isFenceCurrent,
-        checkStale: presentedRaiseStaleChecker({
-          getSession,
-          kiloSessionId,
-          action,
-          raiseId,
-          ack: fencedAck,
-        }),
+        // Legacy payloads carry no raise identity to probe.
+        ...(raiseId === undefined
+          ? {}
+          : {
+              checkStale: presentedRaiseStaleChecker({
+                getSession: getSessionStatus,
+                kiloSessionId,
+                action,
+                raiseId,
+                ack: fencedAck,
+              }),
+            }),
+        subscribeAbort: subscribeAuthAbort,
       });
       if (wait.kind === 'aborted') {
         return 'retryable';
@@ -368,7 +381,8 @@ export async function runNeedsInputInteraction({
           sleep,
           pollIntervalMs,
           missingRaiseSettleMs,
-          getSession,
+          getSession: getSessionStatus,
+          staleProbe: wait.kind === 'timeout' ? wait.staleProbe : undefined,
           isCurrent: isFenceCurrent,
           // A raise that cannot be answered ends the raise for the user: it
           // was answered elsewhere, or no agent ever asked it (a status-only
@@ -386,9 +400,13 @@ export async function runNeedsInputInteraction({
           requestId = resolution.requestId;
         } else if (resolution.kind === 'ended') {
           return resolution.outcome;
+        } else if (resolution.kind === 'retryable' && resolution.sessionInspected) {
+          // The settle path already read the presented raise's status, so a
+          // retryable result needs no second sequential lookup.
+          return 'retryable';
         } else {
           return await unavailableWhenRaiseStale({
-            getSession,
+            getSession: getSessionStatus,
             kiloSessionId,
             action,
             raiseId,
@@ -398,7 +416,7 @@ export async function runNeedsInputInteraction({
         }
       }
       const gate = await presentedRaiseGate({
-        getSession,
+        getSession: getSessionStatus,
         kiloSessionId,
         action,
         raiseId,
@@ -499,6 +517,8 @@ async function resolveMissingRequestId(args: {
   missingRaiseSettleMs: number;
   /** Fresh session read that yields the raise's current server-side status. */
   getSession: (kiloSessionId: string) => Promise<SessionRow>;
+  /** Result of the wait's deferred stale probe, once it has settled. */
+  staleProbe?: () => boolean | undefined;
   /** Whether the captured auth epoch and owner are still current. */
   isCurrent: () => boolean;
   /** Clears the raise's attention once it is proven gone. */
@@ -509,7 +529,11 @@ async function resolveMissingRequestId(args: {
       requestId: string;
     }
   | { kind: 'ended'; outcome: 'ok' | 'unavailable' }
-  | { kind: 'retryable' }
+  | {
+      kind: 'retryable';
+      /** Whether the raise status was already read before this outcome. */
+      sessionInspected: boolean;
+    }
   | { kind: 'aborted' }
 > {
   const {
@@ -544,7 +568,7 @@ async function resolveMissingRequestId(args: {
       return { kind: 'answered', requestId };
     }
     if (!liveSnapshotLanded(store, manager) || anyRaisePending()) {
-      return { kind: 'retryable' };
+      return { kind: 'retryable', sessionInspected: false };
     }
   }
 
@@ -552,14 +576,36 @@ async function resolveMissingRequestId(args: {
     return { kind: 'aborted' };
   }
   if (!liveSnapshotLanded(store, manager) || anyRaisePending()) {
-    return { kind: 'retryable' };
+    return { kind: 'retryable', sessionInspected: false };
   }
-  const raiseState = await readPresentedRaiseState({ getSession, kiloSessionId, raiseId });
+  // The deferred probe already read the raise status; consume its stale result
+  // instead of issuing a second lookup on the settle path.
+  if (args.staleProbe?.() === true) {
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
+    if (raiseId !== undefined) {
+      ackGone();
+      return { kind: 'ended', outcome: 'unavailable' };
+    }
+  }
+  const raiseState = await readPresentedRaiseState({
+    getSession,
+    kiloSessionId,
+    raiseId,
+  });
   if (!isCurrent()) {
     return { kind: 'aborted' };
   }
+  if (raiseState === 'not_found') {
+    if (raiseId !== undefined) {
+      ackGone();
+      return { kind: 'ended', outcome: 'unavailable' };
+    }
+    return { kind: 'retryable', sessionInspected: true };
+  }
   if (raiseState === 'unknown') {
-    return { kind: 'retryable' };
+    return { kind: 'retryable', sessionInspected: true };
   }
   if (raiseState === 'raised') {
     if (action === 'approve') {
@@ -572,7 +618,7 @@ async function resolveMissingRequestId(args: {
     // A reply must never end a raise it did not answer: with the status still
     // raised and no question in the atoms, the raise may be a permission the
     // Approve control can still answer, so the actions stay.
-    return { kind: 'retryable' };
+    return { kind: 'retryable', sessionInspected: true };
   }
   if (!isCurrent()) {
     return { kind: 'aborted' };
@@ -584,6 +630,10 @@ async function resolveMissingRequestId(args: {
 /* eslint-disable require-await -- thin trpc / stored-value / timer passthroughs */
 async function defaultGetSession(kiloSessionId: string): Promise<SessionRow> {
   return trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
+}
+
+async function defaultGetSessionStatus(kiloSessionId: string): Promise<SessionRaiseRow> {
+  return trpcClient.cliSessionsV2.getPreviewStatus.query({ session_id: kiloSessionId });
 }
 
 /**
@@ -598,10 +648,45 @@ async function defaultGetUserId(): Promise<string | null> {
   return readStoredValue(ACTIVE_USER_ID_KEY);
 }
 
-async function defaultSleep(ms: number): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, ms);
+async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timeout);
+      const error = new Error('Sleep aborted');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/**
+ * Abort a raise wait synchronously when the authenticated owner or sign-out
+ * state changes, without waiting for a timer tick.
+ */
+function subscribeAuthAbort(listener: () => void): () => void {
+  const owner = subscribeAuthenticatedOwner(listener);
+  try {
+    const signOut = subscribeSignOutActive(listener);
+    return () => {
+      try {
+        owner();
+      } finally {
+        signOut();
+      }
+    };
+  } catch (error) {
+    owner();
+    throw error;
+  }
 }
 /* eslint-enable require-await */
 

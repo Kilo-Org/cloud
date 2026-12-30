@@ -47,6 +47,7 @@ import { Platform, View, type ViewInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { AnimatedSplashOverlay } from '@/components/animated-splash-overlay';
+import { AppLifecycleEffects } from '@/components/app-lifecycle-effects';
 import { AppRootProviders } from '@/components/app-root-providers';
 import { BlockedAccountSurface } from '@/components/blocked-account-surface';
 import { BootstrapErrorScreen } from '@/components/bootstrap-error-screen';
@@ -92,7 +93,6 @@ import {
   isConsentRoutePath,
   isForceUpdateRoute,
 } from '@/lib/gate-routes';
-import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
 import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
@@ -147,7 +147,6 @@ import {
 } from '@/lib/pending-share-navigation';
 import {
   consumeLastRouteForRepair,
-  flushLastRouteMirror,
   getLastRouteHydrationVersion,
   isLastRouteHydrated,
   noteRestoredRouteOpen,
@@ -162,8 +161,6 @@ import { setSentryContext } from '@/lib/sentry-context';
 import { initSentry } from '@/lib/sentry-init';
 import { installErrorReporting } from '@/lib/telemetry/install-error-reporting';
 import { useSentryConsentSync } from '@/lib/hooks/use-sentry-consent-sync';
-import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
-import { flushTempFileRegistry, reapTempFiles } from '@/lib/temp-file-registry';
 
 // No-op unless E2E_LATENCY_WS_MS is set at bundle time (see lib/e2e-ws-latency).
 installE2EWebSocketLatency();
@@ -1224,38 +1221,6 @@ function RootLayout() {
   // native listener instead of leaving it alive past the tree that uses it.
   useSystemSearchOpenListener();
 
-  // Reap expired temp files at cold start, deferred past the current
-  // interaction frame so a navigation never waits on it. AppState is already
-  // `active` at launch, so the foreground edge alone never reaps in a
-  // launch/use/kill cycle.
-  useEffect(() => {
-    scheduleCacheMaintenance(() => {
-      reapTempFiles();
-    });
-  }, []);
-
-  // The foreground half of the same reap. The app's shared `useAppLifecycle()`
-  // store is the single foreground subscription for this work, so the edge
-  // fires only on background -> active and never on an active -> active echo.
-  // The reap is idempotent, so dropping the layout's own `AppState` listener
-  // for this loses nothing.
-  const { isActive } = useAppLifecycle();
-  const wasActiveRef = useRef(isActive);
-  useEffect(() => {
-    if (!wasActiveRef.current && isActive) {
-      scheduleCacheMaintenance(() => {
-        reapTempFiles();
-      });
-    } else if (wasActiveRef.current && !isActive) {
-      // Persist a recently navigated route and any pending temp-file registry
-      // writes before the OS may suspend or kill the process, without waiting
-      // for the trailing coalesce window.
-      flushLastRouteMirror();
-      flushTempFileRegistry();
-    }
-    wasActiveRef.current = isActive;
-  }, [isActive]);
-
   return (
     <MotionProvider>
       <ShareIntentProvider options={SHARE_INTENT_OPTIONS}>
@@ -1274,6 +1239,7 @@ function RootLayout() {
               </AppContentReveal>
               <AnimatedSplashOverlay />
               <SettingsConfirmHost />
+              <AppLifecycleEffects />
             </AppRootProviders>
           </OfflineBannerSpaceGate>
         </ThemeProvider>

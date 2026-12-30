@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   useSecurityAgentCapability,
+  useSecurityAgentRepositories,
   useSecurityAgentRepositoryCount,
   useSecurityAnalysisCapacity,
 } from './use-security-agent';
@@ -53,6 +54,12 @@ vi.mock('@/lib/trpc', () => ({
       list: { queryOptions: () => ({}) },
       securityAgent: {
         listFindings: { queryOptions: () => ({}) },
+        getRepositories: {
+          queryOptions: (input: { organizationId: string; includeDependabotAlerts?: boolean }) => ({
+            procedure: 'orgRepositories',
+            input,
+          }),
+        },
         getRepositoryCount: {
           queryOptions: (input: { organizationId: string }) => ({ procedure: 'orgCount', input }),
         },
@@ -60,6 +67,12 @@ vi.mock('@/lib/trpc', () => ({
     },
     securityAgent: {
       listFindings: { queryOptions: () => ({}) },
+      getRepositories: {
+        queryOptions: (input: { includeDependabotAlerts?: boolean }) => ({
+          procedure: 'personalRepositories',
+          input,
+        }),
+      },
       getRepositoryCount: { queryOptions: () => ({ procedure: 'personalCount' }) },
     },
   }),
@@ -93,6 +106,44 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe('useSecurityAgentRepositories', () => {
+  it('skips Dependabot availability probes in personal and organization scopes', () => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const personalResult = useSecurityAgentRepositories('personal');
+    expect(queryState.options).toEqual([
+      {
+        procedure: 'personalRepositories',
+        input: { includeDependabotAlerts: false },
+        enabled: true,
+      },
+      {
+        procedure: 'orgRepositories',
+        input: { organizationId: 'personal', includeDependabotAlerts: false },
+        enabled: false,
+      },
+    ]);
+    expect(personalResult).toEqual(queryState.options[0]);
+
+    queryState.options.length = 0;
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const orgResult = useSecurityAgentRepositories(organizationId);
+    expect(queryState.options).toEqual([
+      {
+        procedure: 'personalRepositories',
+        input: { includeDependabotAlerts: false },
+        enabled: false,
+      },
+      {
+        procedure: 'orgRepositories',
+        input: { organizationId, includeDependabotAlerts: false },
+        enabled: true,
+      },
+    ]);
+    expect(orgResult).toEqual(queryState.options[1]);
+  });
 });
 
 describe('useSecurityAgentRepositoryCount', () => {

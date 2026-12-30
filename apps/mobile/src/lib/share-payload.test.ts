@@ -161,6 +161,16 @@ function armDraftStorage(): void {
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const key of keys) {
+      const entry = kvStore.get(storageKey(scope, key));
+      if (entry) {
+        found.set(key, entry.v);
+      }
+    }
+    return found;
+  });
   kvMock.setItem.mockImplementation(async (scope, k, v) => {
     kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
     nextUpdatedAt += 1;
@@ -782,6 +792,83 @@ describe('share payload durable persistence', () => {
     await barrier;
     const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
     expect(draft?.entries[consumed]).toBeUndefined();
+  });
+
+  it('preserves a newer snapshot queued while a failing pass awaits storage', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+
+    const baseSetItem = kvMock.setItem.getMockImplementation();
+    let releaseFailure: () => void = () => undefined;
+    const failureGate = new Promise<void>(resolve => {
+      releaseFailure = resolve;
+    });
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        await failureGate;
+        throw new Error('kv down');
+      }
+      await baseSetItem?.(scope, k, v);
+    });
+
+    const first = putSharePayload({ text: 'first', files: [], failedFiles: [] });
+    await vi.waitFor(() => {
+      expect(writes).toBe(1);
+    });
+
+    const newer = putSharePayload({ text: 'newer', files: [], failedFiles: [] });
+    const barrier = persistSharePayloadsNow();
+    releaseFailure();
+    await barrier;
+
+    const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.entries[first]?.text).toBe('first');
+    expect(draft?.entries[newer]?.text).toBe('newer');
+    expect(draft?.entries[consumed]).toBeUndefined();
+  });
+
+  it('stops retrying and settles waiters when a removal stays unreconcilable', async () => {
+    vi.useFakeTimers();
+    try {
+      armDraftStorage();
+      setSharePersistUserId('userA');
+      const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+      await persistSharePayloadsNow();
+      expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+
+      const scope = draftScope('userA');
+      kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), {
+        scope,
+        k: SHARE_PAYLOADS_DRAFT_KEY,
+        v: '{"unexpected":true}',
+        updatedAt: 99,
+      });
+
+      putSharePayload({ text: 'x'.repeat(70_000), files: [], failedFiles: [] });
+      let settled = false;
+      const barrier = (async () => {
+        await persistSharePayloadsNow();
+        settled = true;
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+
+      // Five bounded retries at 500, 1000, 2000, 4000, and 8000 ms.
+      await vi.advanceTimersByTimeAsync(16_000);
+      await barrier;
+      expect(settled).toBe(true);
+
+      const callsAfterSettle = kvMock.getItem.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(kvMock.getItem.mock.calls.length).toBe(callsAfterSettle);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('settles a barrier when a re-queued account succeeds after a failed write', async () => {

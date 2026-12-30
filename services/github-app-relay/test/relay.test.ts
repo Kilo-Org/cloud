@@ -1,7 +1,12 @@
 import {
+  GITHUB_APP_PERMISSION_NAMES,
+  GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   STS_GITHUB_APP_RELAY_STS_MINT,
@@ -1309,6 +1314,109 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(await response.json()).toEqual({
       message: 'The Kilo-Org organization has an IP allow list enabled.',
     });
+  });
+
+  it('forwards the largest valid contract mint payload instead of refusing it as too large', async () => {
+    const repositories = Array.from({ length: GITHUB_APP_TOKEN_MAX_REPOSITORIES }, (_, index) =>
+      `${index}`.padStart(GITHUB_REPOSITORY_NAME_MAX_LENGTH, 'a')
+    );
+    const permissions = Object.fromEntries(
+      [...GITHUB_APP_PERMISSION_NAMES]
+        .sort((left, right) => right.length - left.length)
+        .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS)
+        .map(name => [name, 'write'])
+    );
+    const body = { repositories, permissions };
+    expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBe(
+      GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES
+    );
+    expect(MAX_STS_MINT_BODY_BYTES).toBe(GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES);
+    const { relay, upstream } = setup(
+      async () =>
+        Response.json(
+          {
+            token: INSTALLATION_TOKEN,
+            expires_at: STS_EXPIRY,
+            permissions,
+            repositories: repositories.map(name => ({ full_name: `Kilo-Org/${name}` })),
+            repository_selection: 'selected',
+          },
+          { status: 201 }
+        ),
+      { now: () => STS_NOW }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        { method: 'POST', ...jsonBody(body) }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(upstream.length).toBe(1);
+  });
+
+  it.each([
+    [
+      'too many repositories',
+      Array.from({ length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 }, (_, index) => `repo-${index}`),
+    ],
+    ['repository name too long', ['a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH + 1)]],
+  ])('refuses a mint request with %s', async (_label, repositories) => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories, permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    expect(response.status).toBe(400);
+    expect(upstream).toEqual([]);
+  });
+
+  it('refuses a mint body one byte over the derived limit with 413', async () => {
+    const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
+      now: () => STS_NOW,
+    });
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        repositories: ['kilocode'],
+        permissions: { contents: 'read' },
+        padding: 'x'.repeat(MAX_STS_MINT_BODY_BYTES),
+      })
+    );
+    expect(body.byteLength).toBeGreaterThan(MAX_STS_MINT_BODY_BYTES);
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          hasBody: true,
+          readBody: async maxBytes => {
+            if (body.byteLength > maxBytes) throw new BodyTooLargeError();
+            return body;
+          },
+        }
+      )
+    );
+    expect(response.status).toBe(413);
+    expect(upstream).toEqual([]);
   });
 
   it('refuses oversized Content-Length before reading the body', async () => {

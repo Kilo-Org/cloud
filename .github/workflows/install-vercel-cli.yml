@@ -27,7 +27,7 @@ jobs:
   install:
     # Guard: only the canonical repo may run this workflow.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions: {}
     env:
@@ -48,30 +48,23 @@ jobs:
       # extracted ELF binary's SHA-256 before executing anything: no npm
       # install, no transitive dependencies, and no lifecycle scripts ever run.
       #
-      # The handoff is the native executable itself. vercel@68's `bin/vercel` is
-      # a launcher that downloads a native binary at runtime when the optional
-      # platform package is absent (dist/vc.js), and a credential-bearing stage,
-      # promote or decide job must never download and run an unverified binary
-      # next to its Vercel token. This job has no credentials: it verifies the
-      # platform package's ELF executable against committed digests, keeps only
-      # that file as `bin/vercel`, and packs it. The readers unpack the same
-      # bytes and verify the digest this job publishes.
+      # The handoff packs both verified native Linux executables (x64 and arm64)
+      # plus a tiny POSIX arch dispatcher at `bin/vercel`. vercel@68's own
+      # `bin/vercel` is a launcher that downloads a native binary at runtime
+      # when the optional platform package is absent (dist/vc.js), and a
+      # credential-bearing stage, promote or decide job must never download and
+      # run an unverified binary next to its Vercel token. Packing both verified
+      # architectures lets install, stage (x86_64 KWF spot), and promote
+      # (aarch64 Blacksmith) run on different runner architectures without
+      # Exec format errors.
       - name: Install Vercel CLI
         env:
           VERCEL_CLI_PREFIX: ${{ runner.temp }}/vercel-cli
         run: |
           set -euo pipefail
           case "$(uname -m)" in
-            x86_64)
-              arch=x64
-              expected_integrity="$VERCEL_TARBALL_INTEGRITY_X64"
-              expected_binary_sha256="$VERCEL_BINARY_SHA256_X64"
-              ;;
-            aarch64|arm64)
-              arch=arm64
-              expected_integrity="$VERCEL_TARBALL_INTEGRITY_ARM64"
-              expected_binary_sha256="$VERCEL_BINARY_SHA256_ARM64"
-              ;;
+            x86_64) host_arch=x64 ;;
+            aarch64|arm64) host_arch=arm64 ;;
             *)
               echo "::error::Unsupported Linux architecture for vercel@$VERCEL_VERSION: $(uname -m)"
               exit 1
@@ -79,56 +72,89 @@ jobs:
           esac
           stage=$(mktemp -d "$RUNNER_TEMP/vercel-cli-stage.XXXXXX")
           trap 'rm -rf "$stage"' EXIT
-          tarball="$stage/vc-native-linux-${arch}-${VERCEL_VERSION}.tgz"
-          url="https://registry.npmjs.org/@vercel/vc-native-linux-${arch}/-/vc-native-linux-${arch}-${VERCEL_VERSION}.tgz"
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 --max-time 120 -o "$tarball" "$url"
+          rm -rf "$VERCEL_CLI_PREFIX"
+          mkdir -p "$VERCEL_CLI_PREFIX/bin"
 
-          actual_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 | tr -d '\n')"
-          if [ "$actual_integrity" != "$expected_integrity" ]; then
-            echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} tarball integrity mismatch: got '$actual_integrity', expected '$expected_integrity'"
-            exit 1
-          fi
+          for arch in x64 arm64; do
+            case "$arch" in
+              x64)
+                expected_integrity="$VERCEL_TARBALL_INTEGRITY_X64"
+                expected_binary_sha256="$VERCEL_BINARY_SHA256_X64"
+                ;;
+              arm64)
+                expected_integrity="$VERCEL_TARBALL_INTEGRITY_ARM64"
+                expected_binary_sha256="$VERCEL_BINARY_SHA256_ARM64"
+                ;;
+            esac
 
-          tar -xzf "$tarball" -C "$stage" --no-same-owner --no-same-permissions package/package.json package/bin/vercel
-          manifest="$stage/package/package.json"
-          native="$stage/package/bin/vercel"
-          if [ -L "$manifest" ] || [ ! -f "$manifest" ]; then
-            echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} package.json is missing or not a regular file"
-            exit 1
-          fi
-          installed=$(MANIFEST="$manifest" node -p "JSON.parse(require('node:fs').readFileSync(process.env.MANIFEST, 'utf8')).version")
-          if [ "$installed" != "$VERCEL_VERSION" ]; then
-            echo "::error::Resolved @vercel/vc-native-linux-${arch}@$installed but the pinned version is $VERCEL_VERSION"
-            exit 1
-          fi
-          if [ -L "$native" ] || [ ! -f "$native" ]; then
-            echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} native binary is missing or not a regular file"
-            exit 1
-          fi
-          if [ "$(head -c 4 "$native" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
-            echo "::error::vercel@$VERCEL_VERSION installed no native Linux $arch executable"
-            exit 1
-          fi
-          printf '%s  %s\n' "$expected_binary_sha256" "$native" | sha256sum --check --strict --quiet || {
-            echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} native binary SHA-256 mismatch"
-            exit 1
-          }
-          chmod 0755 "$native"
-          version_output=$("$native" --version 2>&1)
-          reported=${version_output%%$'\n'*}
-          case "$reported" in
-            *"$VERCEL_VERSION"*) echo "$reported" ;;
+            tarball="$stage/vc-native-linux-${arch}-${VERCEL_VERSION}.tgz"
+            url="https://registry.npmjs.org/@vercel/vc-native-linux-${arch}/-/vc-native-linux-${arch}-${VERCEL_VERSION}.tgz"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 --max-time 120 -o "$tarball" "$url"
+
+            actual_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 | tr -d '\n')"
+            if [ "$actual_integrity" != "$expected_integrity" ]; then
+              echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} tarball integrity mismatch: got '$actual_integrity', expected '$expected_integrity'"
+              exit 1
+            fi
+
+            arch_stage="$stage/${arch}"
+            mkdir -p "$arch_stage"
+            tar -xzf "$tarball" -C "$arch_stage" --no-same-owner --no-same-permissions package/package.json package/bin/vercel
+            manifest="$arch_stage/package/package.json"
+            native="$arch_stage/package/bin/vercel"
+            if [ -L "$manifest" ] || [ ! -f "$manifest" ]; then
+              echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} package.json is missing or not a regular file"
+              exit 1
+            fi
+            installed=$(MANIFEST="$manifest" node -p "JSON.parse(require('node:fs').readFileSync(process.env.MANIFEST, 'utf8')).version")
+            if [ "$installed" != "$VERCEL_VERSION" ]; then
+              echo "::error::Resolved @vercel/vc-native-linux-${arch}@$installed but the pinned version is $VERCEL_VERSION"
+              exit 1
+            fi
+            if [ -L "$native" ] || [ ! -f "$native" ]; then
+              echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} native binary is missing or not a regular file"
+              exit 1
+            fi
+            if [ "$(head -c 4 "$native" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+              echo "::error::vercel@$VERCEL_VERSION installed no native Linux $arch executable"
+              exit 1
+            fi
+            printf '%s  %s\n' "$expected_binary_sha256" "$native" | sha256sum --check --strict --quiet || {
+              echo "::error::@vercel/vc-native-linux-${arch}@${VERCEL_VERSION} native binary SHA-256 mismatch"
+              exit 1
+            }
+            chmod 0755 "$native"
+            if [ "$arch" = "$host_arch" ]; then
+              version_output=$("$native" --version 2>&1)
+              reported=${version_output%%$'\n'*}
+              case "$reported" in
+                *"$VERCEL_VERSION"*) echo "$reported" ;;
+                *)
+                  echo "::error::The native executable reports '$reported', not vercel@$VERCEL_VERSION"
+                  exit 1
+                  ;;
+              esac
+            fi
+            cp "$native" "$VERCEL_CLI_PREFIX/bin/vercel-${arch}"
+            chmod 0755 "$VERCEL_CLI_PREFIX/bin/vercel-${arch}"
+            printf '%s  %s\n' "$expected_binary_sha256" "$VERCEL_CLI_PREFIX/bin/vercel-${arch}" | sha256sum --check --strict --quiet
+            [ "$(head -c 4 "$VERCEL_CLI_PREFIX/bin/vercel-${arch}" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
+          done
+
+          cat <<'EOF' > "$VERCEL_CLI_PREFIX/bin/vercel"
+          #!/bin/sh
+          set -eu
+          dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          case "$(uname -m)" in
+            x86_64) exec "$dir/vercel-x64" "$@" ;;
+            aarch64|arm64) exec "$dir/vercel-arm64" "$@" ;;
             *)
-              echo "::error::The native executable reports '$reported', not vercel@$VERCEL_VERSION"
+              echo "Unsupported Linux architecture for vercel: $(uname -m)" >&2
               exit 1
               ;;
           esac
-          rm -rf "$VERCEL_CLI_PREFIX"
-          mkdir -p "$VERCEL_CLI_PREFIX/bin"
-          cp "$native" "$VERCEL_CLI_PREFIX/bin/vercel"
+          EOF
           chmod 0755 "$VERCEL_CLI_PREFIX/bin/vercel"
-          printf '%s  %s\n' "$expected_binary_sha256" "$VERCEL_CLI_PREFIX/bin/vercel" | sha256sum --check --strict --quiet
-          [ "$(head -c 4 "$VERCEL_CLI_PREFIX/bin/vercel" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
 
       # Symlinks and file modes survive only inside an archive. Its digest goes
       # to the readers as a job output, so an artifact another job of the run

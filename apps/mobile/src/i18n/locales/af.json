@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer is vir Bitbucket afgeskakel, so is hierdie hersiening gekanselleer. Skakel dit weer aan, en voer die hersiening weer uit.",
       "cancelReasonBitbucketPullRequestChanged": "Die Bitbucket-pull request het verander, so is hierdie hersiening vervang.",
       "cancelReasonCancelled": "Hierdie hersiening is gekanselleer.",
-      "cancelReasonInterrupted": "Hierdie hersiening is onderbreek."
+      "cancelReasonInterrupted": "Hierdie hersiening is onderbreek.",
+      "gitlabCredentialRejected": "GitLab het die gekoppelde kredensiaal verwerp terwyl hierdie hersiening voorberei word."
     },
     "reviewMemory": {
       "title": "Hersieningsgeheue",
@@ -1699,7 +1700,7 @@
       "title_one": "{{count}} bewaarplek is afgeskakel terwyl Kodehersiener geaktiveer is"
     },
     "compute": {
-      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo-verstek gebruik die toegewyde hersieningsrekenaar.",
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. $t(organization.auditLog.detail.dataCollection.followSetting) gebruik die toegewyde hersieningsrekenkrag.",
       "kiloDefaultDescription": "Toegewyde hersieningsrekenaar",
       "rowTitle": "Berekeningtoewysing",
       "rowLabel": "Berekeningskrag: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Snellers en webhake",
       "subtitle": "Automatiseer Cloud Agent-lopies vanaf ’n webhaakoproep of ’n skedule.",
+      "capped": "Die mees onlangse snellers word gewys.",
       "new": "Nuwe sneller",
       "create": "Skep sneller",
       "emptyTitle": "Nog geen snellers nie",

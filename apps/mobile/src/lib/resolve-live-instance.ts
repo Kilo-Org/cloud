@@ -8,6 +8,19 @@ import { type InstancePickerInstance } from '@/lib/picker-bridge';
 export const REMOTE_INSTANCE_LIST_STALE_TIME_MS = 5000;
 
 /**
+ * Whether an instance-list timestamp is within the shared freshness window.
+ * Unknown (`undefined`/`0`) or expired timestamps are stale, so callers
+ * refetch.
+ */
+export function isFreshInstanceList(dataUpdatedAt: number | undefined, now = Date.now()): boolean {
+  return (
+    dataUpdatedAt !== undefined &&
+    dataUpdatedAt > 0 &&
+    now - dataUpdatedAt < REMOTE_INSTANCE_LIST_STALE_TIME_MS
+  );
+}
+
+/**
  * Resolve the selected live row from a cached instance list only when that
  * list's timestamp is within the stale window. Unknown (`undefined`/`0`) or
  * expired timestamps return `null`, so the caller refetches.
@@ -17,11 +30,7 @@ export function resolveFreshLiveInstance(
   selected: InstancePickerInstance,
   instances: InstancePickerInstance[]
 ): InstancePickerInstance | null {
-  if (
-    dataUpdatedAt === undefined ||
-    dataUpdatedAt <= 0 ||
-    Date.now() - dataUpdatedAt >= REMOTE_INSTANCE_LIST_STALE_TIME_MS
-  ) {
+  if (!isFreshInstanceList(dataUpdatedAt)) {
     return null;
   }
   return resolveLiveInstance(selected, instances);

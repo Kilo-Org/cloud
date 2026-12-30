@@ -19,6 +19,15 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async () => undefined,
 }));
 
+// Recents live in the encrypted KV store; an empty stateless double keeps
+// reads and writes succeeding without the native SQLCipher chain and without
+// carrying recents across cases.
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  getItem: async () => null,
+  setItem: async () => undefined,
+  clearScope: async () => undefined,
+}));
+
 // The stored-history list is the one entity these tests need: a single cached
 // page, so one sync has exactly one document to plan from.
 const SESSION_LIST_KEY = [
@@ -1018,6 +1027,58 @@ describe('the App Intents session catalog a run publishes', () => {
 
     expect(bridge.replaceSessions).not.toHaveBeenCalled();
     detach();
+  });
+
+  it('skips an unchanged foreground resume and runs after a change or failure', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync, report } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    // A never-synced owner is not treated as current at version zero.
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    bridge.applyUpdate.mockClear();
+    bridge.indexedFingerprints.mockClear();
+    bridge.replaceSessions.mockClear();
+
+    // Nothing changed since the successful run.
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+
+    // A relevant cache write advances the version and makes the resume run.
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+    bridge.applyUpdate.mockClear();
+    bridge.replaceSessions.mockClear();
+    bridge.indexedFingerprints.mockClear();
+
+    // A failed run does not advance the synced version, so the next resume
+    // retries the catalog publish it did not complete.
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Renamed bug'));
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    await expect(sync.syncOnResume()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    bridge.replaceSessions.mockClear();
+    bridge.applyUpdate.mockClear();
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.replaceSessions).toHaveBeenCalledOnce();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+
+    // Detaching resets the synced version along with the catalog cache, so a
+    // re-attached owner still runs to republish.
+    detach();
+    bridge.replaceSessions.mockClear();
+    bridge.applyUpdate.mockClear();
+    bridge.indexedFingerprints.mockClear();
+    const reattach = sync.attach();
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+    expect(bridge.replaceSessions).toHaveBeenCalledOnce();
+    reattach();
   });
 
   it('still writes the index when the catalog write fails, and reports once', async () => {

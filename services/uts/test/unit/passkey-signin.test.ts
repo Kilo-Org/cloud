@@ -3,7 +3,7 @@ import { encode } from 'cbor2';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type * as UtsContracts from '@kilocode/uts-contracts';
-import { type UtsSignInResolveResponse } from '@kilocode/uts-contracts';
+import { PASSKEY_RP_NAME, type UtsSignInResolveResponse } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
 import type { PasskeyDescriptor, RegistrationInput } from '../../src/signin/store';
@@ -262,6 +262,7 @@ describe('passkey sign-in', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       options: {
+        rp: { name: PASSKEY_RP_NAME },
         pubKeyCredParams: [
           { type: 'public-key', alg: -35 },
           { type: 'public-key', alg: -7 },

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Naka-off ang Code Reviewer para sa Bitbucket, kaya kinansela ang pagsusuring ito. I-enable ito muli, pagkatapos ay patakbuhin muli ang pagsusuri.",
       "cancelReasonBitbucketPullRequestChanged": "Nagbago ang pull request sa Bitbucket, kaya napalitan ang pagsusuring ito.",
       "cancelReasonCancelled": "Kinansela ang pagsusuring ito.",
-      "cancelReasonInterrupted": "Naputol ang pagsusuring ito."
+      "cancelReasonInterrupted": "Naputol ang pagsusuring ito.",
+      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito."
     },
     "reviewMemory": {
       "title": "Memorya ng pagsusuri",
@@ -1699,7 +1700,7 @@
       "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
     },
     "compute": {
-      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang dedikadong compute para sa pagsusuri.",
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng $t(organization.auditLog.detail.dataCollection.followSetting) ang dedikadong compute para sa pagsusuri.",
       "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
       "rowTitle": "Alokasyon",
       "rowLabel": "Compute: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Mga pampapagana at webhook",
       "subtitle": "Gawing awtomatiko ang mga pagtakbo ng Cloud Agent mula sa tawag na webhook o iskedyul.",
+      "capped": "Ipinapakita ang mga pinakabagong pampapagana.",
       "new": "Bagong pampapagana",
       "create": "Gumawa ng pampapagana",
       "emptyTitle": "Wala pang pampapagana",

@@ -63,8 +63,27 @@ type Hydration =
        * one failure into a stream of events.
        */
       readonly nextAttempt: 'budget' | 'single';
+      /**
+       * When the next reader may try again. While the clock is before this
+       * deadline every reader returns without touching SecureStore, so a broken
+       * keychain costs one attempt per cooldown window instead of one per
+       * render or subscription. Expiry is checked lazily on the next reader;
+       * no timer is scheduled.
+       */
+      readonly retryAfter: number;
+      /** Consecutive failures, driving the bounded exponential backoff. */
+      readonly failures: number;
     };
 let hydration: Hydration = { status: 'idle' };
+// The first retry after a refusal waits 5s; each consecutive failure doubles
+// the window up to one minute, so a persistently broken keychain still gets
+// retried occasionally without one native read per render.
+const HYDRATION_RETRY_BASE_MS = 5_000;
+const HYDRATION_RETRY_MAX_MS = 60_000;
+
+function retryCooldownMs(failures: number): number {
+  return Math.min(HYDRATION_RETRY_MAX_MS, HYDRATION_RETRY_BASE_MS * 2 ** Math.max(0, failures - 1));
+}
 /**
  * The re-read armed at the next unlock after a locked refusal. One per module:
  * a read that finds the keychain locked again must not stack a second
@@ -170,7 +189,7 @@ function disarmUnlockRetry(): void {
  * budget reports once. A write that lands during the read owns the state and
  * skips the stale persisted record.
  */
-async function restore(nextAttempt: 'budget' | 'single'): Promise<void> {
+async function restore(nextAttempt: 'budget' | 'single', previousFailures: number): Promise<void> {
   const startEpoch = epoch;
   try {
     // A single attempt is the later read after a real refusal: it stays silent
@@ -221,19 +240,22 @@ async function restore(nextAttempt: 'budget' | 'single'): Promise<void> {
     // after a real refusal, which was already reported. A reader that never
     // reached the store threw the guard's own error; one whose call the device
     // refused reports the lock in the protected-data state.
+    const failures = previousFailures + 1;
+    const retryAfter = Date.now() + retryCooldownMs(failures);
     if (!isProtectedDataAvailable() || error instanceof ProtectedDataUnavailableError) {
-      hydration = { status: 'failed', nextAttempt: 'budget' };
+      hydration = { status: 'failed', nextAttempt: 'budget', retryAfter, failures };
       armUnlockRetry();
       return;
     }
-    hydration = { status: 'failed', nextAttempt: 'single' };
+    hydration = { status: 'failed', nextAttempt: 'single', retryAfter, failures };
   }
 }
 
 async function hydrate(): Promise<void> {
   const current = hydration;
   // An `answered` read is the run's answer, and an attempt already in flight is
-  // shared by every reader that arrives meanwhile.
+  // shared by every reader that arrives meanwhile. A failed attempt waits out
+  // its cooldown: readers inside the window return without touching SecureStore.
   if (current.status === 'answered') {
     return;
   }
@@ -241,7 +263,13 @@ async function hydrate(): Promise<void> {
     await current.promise;
     return;
   }
-  const promise = restore(current.status === 'failed' ? current.nextAttempt : 'budget');
+  if (current.status === 'failed' && Date.now() < current.retryAfter) {
+    return;
+  }
+  const promise =
+    current.status === 'failed'
+      ? restore(current.nextAttempt, current.failures)
+      : restore('budget', 0);
   hydration = { status: 'pending', promise };
   await promise;
 }

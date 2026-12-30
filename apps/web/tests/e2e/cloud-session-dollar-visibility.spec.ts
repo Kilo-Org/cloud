@@ -181,7 +181,7 @@ async function mountSessionPage(
 ) {
   const { sessions, legacyMessages = [] } = options;
   let policyDelay: Promise<void> | null = options.policyDelay ?? null;
-  let policyMaxAgeSeconds: number | undefined = options.policyMaxAgeSeconds;
+  const policyMaxAgeSeconds: number | undefined = options.policyMaxAgeSeconds;
   let policyFails = false;
   let policyRequestCount = 0;
   await page.routeWebSocket('**', async socket => {

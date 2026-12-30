@@ -58,6 +58,7 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
       expect(fetchMock).toHaveBeenCalledExactlyOnceWith(expectedUrl.toString(), {
         method: 'GET',
         headers,
+        signal: expect.any(AbortSignal),
         redirect: 'manual',
       });
     }
@@ -137,6 +138,76 @@ describe('CloudAgentNextFetchClient transport', () => {
       `${BASE_URL}/trpc/prepareSession`,
       expect.objectContaining({ redirect: 'manual' })
     );
+  });
+});
+
+function stalledFetch() {
+  return vi.fn(
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal;
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })
+  );
+}
+
+const PREPARE_INPUT: CloudAgentPrepareSessionInput = {
+  prompt: 'hello',
+  mode: 'code',
+  model: 'test-model',
+};
+
+describe('CloudAgentNextFetchClient request deadlines and cancellation', () => {
+  it('aborts a stalled request with TimeoutError once the bounded deadline elapses', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = stalledFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      const client = createCloudAgentNextFetchClient(BASE_URL, undefined, { timeoutMs: 500 });
+
+      const pending = client.prepareSession({}, PREPARE_INPUT);
+      const assertion = expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+      await vi.advanceTimersByTimeAsync(500);
+      await assertion;
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${BASE_URL}/trpc/prepareSession`,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels an in-flight request when the caller signal aborts', async () => {
+    vi.stubGlobal('fetch', stalledFetch());
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled');
+    const client = createCloudAgentNextFetchClient(BASE_URL);
+
+    const pending = client.prepareSession({}, PREPARE_INPUT, {
+      signal: controller.signal,
+      timeoutMs: 60_000,
+    });
+    controller.abort(reason);
+
+    await expect(pending).rejects.toBe(reason);
+  });
+
+  it('rejects immediately without hanging when the caller signal is already aborted', async () => {
+    vi.stubGlobal('fetch', stalledFetch());
+    const controller = new AbortController();
+    const reason = new Error('already aborted');
+    controller.abort(reason);
+    const client = createCloudAgentNextFetchClient(BASE_URL);
+
+    await expect(
+      client.prepareSession({}, PREPARE_INPUT, { signal: controller.signal })
+    ).rejects.toBe(reason);
   });
 });
 

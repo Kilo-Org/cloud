@@ -10,7 +10,12 @@ let mockGithubAppType: 'standard' | 'lite' = 'standard';
 let mockEgressEnabled: boolean | undefined;
 let mockSearchParams = new URLSearchParams();
 let mockListReviewAssignmentsQueries = 0;
-let mockModelSelectorListEnabled: boolean | undefined;
+let mockInstallationsLoading = false;
+let mockInstallationsError = false;
+const mockModelSelectorListCalls: Array<{
+  organizationId: string | undefined;
+  enabled: boolean;
+}> = [];
 type MockInstallation = {
   id: string;
   githubInstallationId: string;
@@ -47,8 +52,8 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: (_organizationId: string, enabled = true) => {
-    mockModelSelectorListEnabled = enabled;
+  useModelSelectorList: (organizationId: string | undefined, enabled = true) => {
+    mockModelSelectorListCalls.push({ organizationId, enabled });
     return { data: { data: [] }, isLoading: false };
   },
 }));
@@ -113,7 +118,8 @@ jest.mock('@tanstack/react-query', () => ({
       mockListReviewAssignmentsQueries += 1;
     }
     return {
-      isLoading: false,
+      isLoading: fixture === 'listOrganizationInstallations' ? mockInstallationsLoading : false,
+      isError: fixture === 'listOrganizationInstallations' ? mockInstallationsError : false,
       data:
         fixture === 'listOrganizationInstallations'
           ? {
@@ -171,8 +177,65 @@ beforeEach(() => {
   mockRole = 'workflow';
   mockStatus = 'connected';
   mockListReviewAssignmentsQueries = 0;
-  mockModelSelectorListEnabled = undefined;
   mockInstallations = null;
+  mockInstallationsLoading = false;
+  mockInstallationsError = false;
+  mockModelSelectorListCalls.length = 0;
+});
+
+test('enables the model catalog query only when a connected workflow installation is rendered', () => {
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: true }]);
+});
+
+test.each([
+  ['agent-only connected', 'agent_only', 'connected', false],
+  ['agent-only disconnected', 'agent_only', 'disconnected', false],
+  ['workflow disconnected', 'workflow', 'disconnected', false],
+  ['workflow pending', 'workflow', 'pending', false],
+  ['workflow suspended', 'workflow', 'suspended', false],
+  ['workflow needs attention', 'workflow', 'needs_attention', false],
+  ['unassigned role', null, 'connected', false],
+] as const)(
+  'disables the model catalog query for %s installations',
+  (_label, role, status, expectedEnabled) => {
+    mockRole = role;
+    mockStatus = status;
+    renderToStaticMarkup(
+      React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+    );
+    expect(mockModelSelectorListCalls).toEqual([
+      { organizationId: 'org-1', enabled: expectedEnabled },
+    ]);
+  }
+);
+
+test('disables the model catalog query when installations are loading', () => {
+  mockInstallationsLoading = true;
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
+});
+
+test('disables the model catalog query when installations fail to load', () => {
+  mockInstallationsError = true;
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
+});
+
+test('disables the model catalog query when there are no installations', () => {
+  mockInstallations = [];
+  renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
 });
 
 test.each([true, false, undefined])(
@@ -216,32 +279,7 @@ test('workflow model help remains scoped to GitHub bot usage', () => {
   expect(html).toContain('GitHub bot mentions');
   expect(html).toContain('data-model-disabled="false"');
   expect(html).not.toContain('Access unavailable');
-  expect(mockModelSelectorListEnabled).toBe(true);
-});
-
-test.each([
-  ['agent_only', 'connected'],
-  ['workflow', 'disconnected'],
-  ['agent_only', 'disconnected'],
-  ['workflow', 'pending'],
-  [undefined, 'connected'],
-])('disables model catalog loading for %s installation with status %s', (role, status) => {
-  mockRole = role as 'workflow' | 'agent_only' | undefined;
-  mockStatus = status;
-  const html = renderToStaticMarkup(
-    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
-  );
-  expect(html).not.toContain('github-model-selector');
-  expect(mockModelSelectorListEnabled).toBe(false);
-});
-
-test('disables model catalog loading when there are no installations', () => {
-  mockInstallations = [];
-  const html = renderToStaticMarkup(
-    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
-  );
-  expect(html).not.toContain('github-model-selector');
-  expect(mockModelSelectorListEnabled).toBe(false);
+  expect(mockModelSelectorListCalls).toEqual([{ organizationId: 'org-1', enabled: true }]);
 });
 
 test('agent-only model help points to actual Slack and Cloud Agent model selection', () => {

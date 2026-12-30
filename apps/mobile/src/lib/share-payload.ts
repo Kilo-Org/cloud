@@ -199,8 +199,10 @@ const persistDirtyAccounts = new Map<string, PersistAccountRequest>();
 const persistPendingRemovals = new Map<string, Set<ShareId>>();
 const SHARE_PENDING_REMOVAL_RETRY_MS = 500;
 const SHARE_PENDING_REMOVAL_RETRY_MAX_MS = 10_000;
+const SHARE_PENDING_REMOVAL_MAX_ATTEMPTS = 5;
 const pendingRemovalRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingRemovalRetryDelays = new Map<string, number>();
+const pendingRemovalRetryAttempts = new Map<string, number>();
 // Serializes every read-modify-write of an account's share draft (snapshot
 // writes and boundary/removal reconciliations) so an older read can never
 // overwrite a newer deletion or file reconciliation.
@@ -242,12 +244,18 @@ function clearPendingRemovalRetry(userId: string): void {
     pendingRemovalRetryTimers.delete(userId);
   }
   pendingRemovalRetryDelays.delete(userId);
+  pendingRemovalRetryAttempts.delete(userId);
 }
 
-function schedulePendingRemovalRetry(userId: string): void {
+function schedulePendingRemovalRetry(userId: string): boolean {
   if (pendingRemovalRetryTimers.has(userId)) {
-    return;
+    return true;
   }
+  const attempts = pendingRemovalRetryAttempts.get(userId) ?? 0;
+  if (attempts >= SHARE_PENDING_REMOVAL_MAX_ATTEMPTS) {
+    return false;
+  }
+  pendingRemovalRetryAttempts.set(userId, attempts + 1);
   const delay = pendingRemovalRetryDelays.get(userId) ?? SHARE_PENDING_REMOVAL_RETRY_MS;
   pendingRemovalRetryDelays.set(userId, Math.min(delay * 2, SHARE_PENDING_REMOVAL_RETRY_MAX_MS));
   const generation = persistGeneration;
@@ -257,11 +265,15 @@ function schedulePendingRemovalRetry(userId: string): void {
       pendingRemovalRetryDelays.delete(userId);
       return;
     }
-    persistDirtyAccounts.set(userId, { reconcileOnly: true });
+    const queued = persistDirtyAccounts.get(userId);
+    if (queued === undefined || 'reconcileOnly' in queued) {
+      persistDirtyAccounts.set(userId, { reconcileOnly: true });
+    }
     persistRequested += 1;
     ensurePersistLoop();
   }, delay);
   pendingRemovalRetryTimers.set(userId, timer);
+  return true;
 }
 
 function rememberPersistRemoval(userId: string | null, id: ShareId): void {
@@ -527,6 +539,37 @@ async function writeCurrentAccountSnapshot(
   return settled;
 }
 
+function queuePendingRemovalRetry(userId: string, generation: number): boolean {
+  const queued = persistDirtyAccounts.get(userId);
+  if (queued !== undefined && !('reconcileOnly' in queued)) {
+    // A newer snapshot request is waiting; let the next loop turn write it
+    // instead of downgrading it to a reconcile-only retry.
+    queueMicrotask(() => {
+      if (generation === persistGeneration) {
+        ensurePersistLoop();
+      }
+    });
+    return true;
+  }
+  if (!schedulePendingRemovalRetry(userId)) {
+    // Retries are exhausted; keep the removal pending for a later explicit
+    // persist but release this pass's barrier.
+    clearPendingRemovalRetry(userId);
+    return false;
+  }
+  persistDirtyAccounts.set(userId, { reconcileOnly: true });
+  return true;
+}
+
+function retainPendingRemovalRetries(retryAccounts: Set<string>, generation: number): boolean {
+  for (const userId of retryAccounts) {
+    if (!queuePendingRemovalRetry(userId, generation)) {
+      retryAccounts.delete(userId);
+    }
+  }
+  return retryAccounts.size > 0;
+}
+
 function ensurePersistLoop(): void {
   if (persistLoop) {
     return;
@@ -582,11 +625,7 @@ function ensurePersistLoop(): void {
         if (!isCurrentGeneration()) {
           return;
         }
-        if (retryAccounts.size > 0) {
-          for (const userId of retryAccounts) {
-            persistDirtyAccounts.set(userId, { reconcileOnly: true });
-            schedulePendingRemovalRetry(userId);
-          }
+        if (retryAccounts.size > 0 && retainPendingRemovalRetries(retryAccounts, generation)) {
           // A pending removal is still unconfirmed: keep this pass's barrier
           // and the retry owed until a later pass persists it.
           return;
@@ -1200,6 +1239,7 @@ export function __resetSharePayloadStoreForTests(): void {
   }
   pendingRemovalRetryTimers.clear();
   pendingRemovalRetryDelays.clear();
+  pendingRemovalRetryAttempts.clear();
   draftWriteQueues.clear();
   boundaryRewriteTail = Promise.resolve();
   invalidateAllPendingClears();

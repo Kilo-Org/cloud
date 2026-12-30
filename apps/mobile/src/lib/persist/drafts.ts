@@ -375,6 +375,79 @@ async function decodeStoredDraft<T>(
   return outcome.status === 'loaded' ? outcome.value : null;
 }
 
+type PendingDraftLoad = {
+  entityKey: string;
+  isValid: DraftShapeValidator<unknown>;
+  resolve: (outcome: DraftLoadOutcome<unknown>) => void;
+};
+
+const pendingDraftLoads = new Map<string, PendingDraftLoad[]>();
+
+function enqueueDraftLoad(userId: string, request: PendingDraftLoad): void {
+  const queued = pendingDraftLoads.get(userId);
+  if (queued) {
+    queued.push(request);
+    return;
+  }
+  pendingDraftLoads.set(userId, [request]);
+  // Drain on the next microtask so every caller in this turn joins the batch;
+  // the queue entry is deleted before any store read, leaving no state behind.
+  queueMicrotask(() => {
+    void flushDraftLoads(userId);
+  });
+}
+
+async function resolveDraftLoad(
+  userId: string,
+  request: PendingDraftLoad,
+  raw: string | null
+): Promise<void> {
+  if (raw === null) {
+    request.resolve({ status: 'missing' });
+    return;
+  }
+  const outcome = await decodeStoredDraftOutcome(userId, request.entityKey, raw, request.isValid);
+  request.resolve(outcome);
+}
+
+async function flushDraftLoads(userId: string): Promise<void> {
+  const requests = pendingDraftLoads.get(userId);
+  if (!requests) {
+    return;
+  }
+  pendingDraftLoads.delete(userId);
+  const scope = draftScope(userId);
+  if (requests.length === 1) {
+    const request = requests[0] as PendingDraftLoad;
+    let raw: string | null = null;
+    try {
+      raw = await encryptedKv.getItem(scope, request.entityKey);
+    } catch (error) {
+      reportDraftFailure(error, 'read');
+      request.resolve({ status: 'unreadable' });
+      return;
+    }
+    await resolveDraftLoad(userId, request, raw);
+    return;
+  }
+  const entityKeys = [...new Set(requests.map(request => request.entityKey))];
+  let values: Map<string, string> = new Map<string, string>();
+  try {
+    values = await encryptedKv.getItems(scope, entityKeys);
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    for (const request of requests) {
+      request.resolve({ status: 'unreadable' });
+    }
+    return;
+  }
+  await Promise.all(
+    requests.map(request =>
+      resolveDraftLoad(userId, request, values.get(request.entityKey) ?? null)
+    )
+  );
+}
+
 /**
  * Loads one draft. Returns the parsed JSON value, or null when the key is
  * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
@@ -384,6 +457,10 @@ async function decodeStoredDraft<T>(
  * and reports at most once per process per key. The value shape is the
  * caller's contract: composer text stores a JSON string, and pending-review
  * stores a JSON `PendingReviewItem[]`.
+ *
+ * Calls that arrive in the same turn for one user scope are coalesced into a
+ * single batched store read so mounting many reply inputs reads every draft
+ * with one IN query; a lone call keeps the single-key read path.
  */
 export async function loadDraft<T>(
   userId: string,
@@ -400,25 +477,23 @@ export async function loadDraft<T>(
  * this so a transient read failure or an unrecognized shape never looks like
  * an absent draft and drops pending work meant to clean up the stored value.
  */
-export async function loadDraftOutcome<T>(
+export function loadDraftOutcome<T>(
   userId: string,
   entityKey: string,
   isValid: DraftShapeValidator<T>
 ): Promise<DraftLoadOutcome<T>> {
   if (!userId) {
-    return { status: 'missing' };
+    return Promise.resolve({ status: 'missing' });
   }
-  let raw: string | null = null;
-  try {
-    raw = await encryptedKv.getItem(draftScope(userId), entityKey);
-  } catch (error) {
-    reportDraftFailure(error, 'read');
-    return { status: 'unreadable' };
-  }
-  if (raw === null) {
-    return { status: 'missing' };
-  }
-  return decodeStoredDraftOutcome(userId, entityKey, raw, isValid);
+  return new Promise<DraftLoadOutcome<T>>(resolve => {
+    enqueueDraftLoad(userId, {
+      entityKey,
+      isValid,
+      resolve: outcome => {
+        resolve(outcome as DraftLoadOutcome<T>);
+      },
+    });
+  });
 }
 
 /**
@@ -476,18 +551,21 @@ export async function loadDrafts<T>(
     return decoded;
   }
   const requests = keysOrRequests as readonly DraftLoadRequest<unknown>[];
-  if (!userId) {
+  if (!userId || requests.length === 0) {
     return requests.map(() => null);
   }
-  const rawValues = await encryptedKv
-    .getItems(
+  let rawValues: Map<string, string> | null = null;
+  try {
+    rawValues = await encryptedKv.getItems(
       draftScope(userId),
       requests.map(request => request.entityKey)
-    )
-    .catch(() => null);
+    );
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+  }
   if (rawValues === null) {
     return Promise.all(
-      requests.map(request => loadDraft(userId, request.entityKey, request.isValid))
+      requests.map(request => readDraftIndependently(userId, request.entityKey, request.isValid))
     );
   }
   const values: (unknown | null)[] = [];
@@ -501,6 +579,29 @@ export async function loadDrafts<T>(
     }
   }
   return values;
+}
+
+/**
+ * Reads one draft directly from its single-key item. Used as the fallback when
+ * a batched read fails so the fallback keeps independent per-key reads instead
+ * of re-coalescing through {@link loadDraft} into another batch attempt.
+ */
+async function readDraftIndependently<T>(
+  userId: string,
+  entityKey: string,
+  isValid: DraftShapeValidator<T>
+): Promise<T | null> {
+  let raw: string | null = null;
+  try {
+    raw = await encryptedKv.getItem(draftScope(userId), entityKey);
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    return null;
+  }
+  if (raw === null) {
+    return null;
+  }
+  return decodeStoredDraft(userId, entityKey, raw, isValid);
 }
 
 function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<boolean> {

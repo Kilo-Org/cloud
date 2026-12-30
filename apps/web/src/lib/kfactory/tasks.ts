@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   assertKFactoryContentReadyBatch,
@@ -1597,6 +1597,42 @@ export async function loadTaskCurrentState(
   return { task, snapshot };
 }
 
+export type KFactoryLockedTaskState = {
+  task: {
+    id: string;
+    version: number;
+    currentRevisionId: string;
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  snapshot: KFactoryTaskSnapshot;
+  workflow: KFactoryWorkflowDefinition;
+};
+
+export async function lockKFactoryTaskCurrentState(
+  tx: KFactoryTransaction,
+  ownerId: string,
+  taskId: string
+): Promise<KFactoryLockedTaskState | null> {
+  const [task] = await tx
+    .select(taskRowSelection)
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1)
+    .for('update');
+  if (!task) return null;
+  const snapshot = await loadRevisionSnapshot(tx, ownerId, taskId, task.currentRevisionId);
+  if (!snapshot) throw new Error('KFactory task revision is unavailable');
+  const workflow = await resolveConfigurationPinWorkflow(
+    tx,
+    ownerId,
+    snapshot.configurationId,
+    snapshot.configurationRevisionId
+  );
+  if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
+  return { task, snapshot, workflow };
+}
+
 export function resolveKFactoryTaskMachineState(
   taskState: string,
   workflow: KFactoryWorkflowDefinition
@@ -1786,20 +1822,84 @@ function normalizeUpdateRequest(taskId: string, input: UpdateKFactoryTaskInput) 
   };
 }
 
+export const DEFAULT_KFACTORY_TASK_LIST_LIMIT = 20;
+export const MAX_KFACTORY_TASK_LIST_LIMIT = 100;
+
+export class KFactoryTaskCursorError extends Error {
+  constructor() {
+    super('KFactory task cursor is invalid');
+  }
+}
+
+export const listKFactoryTasksInputSchema = z.object({
+  limit: z.number().int().min(1).max(MAX_KFACTORY_TASK_LIST_LIMIT).optional(),
+  cursor: z.string().nullish(),
+});
+export type ListKFactoryTasksInput = z.infer<typeof listKFactoryTasksInputSchema>;
+
+export type ListKFactoryTasksResult = {
+  tasks: KFactoryTaskSummary[];
+  nextCursor: string | null;
+};
+
+const taskListCursorSchema = z.uuid();
+
 export async function listKFactoryTasks(
   db: KFactoryDatabase,
-  ownerId: string
-): Promise<KFactoryTaskSummary[]> {
-  const rows = await db
+  ownerId: string,
+  input: ListKFactoryTasksInput = {}
+): Promise<ListKFactoryTasksResult> {
+  const parsedInput = listKFactoryTasksInputSchema.safeParse(input);
+  if (!parsedInput.success) throw new Error('KFactory task list input is invalid');
+  const hasCursor = parsedInput.data.cursor !== undefined && parsedInput.data.cursor !== null;
+  // Callers that omit both pagination parameters keep the legacy complete-list behavior.
+  const paginate = parsedInput.data.limit !== undefined || hasCursor;
+  const limit = parsedInput.data.limit ?? DEFAULT_KFACTORY_TASK_LIST_LIMIT;
+
+  let cursor: string | undefined;
+  if (hasCursor) {
+    const parsedCursor = taskListCursorSchema.safeParse(parsedInput.data.cursor);
+    if (!parsedCursor.success) throw new KFactoryTaskCursorError();
+    const [anchor] = await db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.id, parsedCursor.data), eq(tasks.ownerId, ownerId)))
+      .limit(1);
+    if (!anchor) throw new KFactoryTaskCursorError();
+    cursor = parsedCursor.data;
+  }
+
+  const query = db
     .select(taskSummarySelection)
     .from(tasks)
     .innerJoin(
       taskRevisions,
       and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
     )
-    .where(eq(tasks.ownerId, ownerId))
+    .where(
+      and(
+        eq(tasks.ownerId, ownerId),
+        cursor !== undefined
+          ? sql`(${tasks.createdAt}, ${tasks.id}) > (
+              select anchor.created_at, anchor.id
+              from ${tasks} anchor
+              where anchor.id = ${cursor} and anchor.owner_id = ${ownerId}
+            )`
+          : undefined
+      )
+    )
     .orderBy(asc(tasks.createdAt), asc(tasks.id));
-  return rows.map(toSummaryRow);
+  if (!paginate) {
+    const rows = await query;
+    return { tasks: rows.map(toSummaryRow), nextCursor: null };
+  }
+  const rows = await query.limit(limit + 1);
+  const page = rows.slice(0, limit);
+  const lastTask = page.at(-1);
+  return {
+    tasks: page.map(toSummaryRow),
+    nextCursor: rows.length > limit && lastTask ? lastTask.id : null,
+  };
 }
 
 export type KFactoryTaskTreeItem = KFactoryTaskSummary & { milestoneIds: string[] };

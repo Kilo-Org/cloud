@@ -26,6 +26,9 @@ export type SessionListRow =
       sectionTitle: string;
       /** The zone that heading was grouped in, so the row names the same day. */
       timeZone: string;
+      /** The shared local calendar day of the grouping clock the heading was
+       * grouped with, so the row reuses it instead of recomputing it. */
+      todayIndex: number | undefined;
     };
 
 /** Reserved loading rows shown while the first history page loads. */
@@ -87,6 +90,7 @@ export function flattenSessionSections(
         session,
         sectionTitle: section.title,
         timeZone: section.timeZone,
+        todayIndex: section.todayIndex,
       });
     }
   }

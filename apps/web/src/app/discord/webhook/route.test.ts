@@ -12,8 +12,10 @@ import type { ForwardedGatewayEvent } from '@/lib/discord-bot/forwarded-gateway-
 import { POST } from './route';
 
 const mockRedisSet = jest.fn<Promise<'OK' | null>, [string, string, { nx: boolean; ex: number }]>();
-const mockGetInstallationByGuildId = jest.fn(
-  async (_guildId: string): Promise<PlatformIntegration | null> => null
+const mockGetInstallationStatusByGuildId = jest.fn(
+  async (
+    _guildId: string
+  ): Promise<Pick<PlatformIntegration, 'integration_status' | 'suspended_at'> | null> => null
 );
 
 jest.mock('next/server', () => ({
@@ -32,7 +34,7 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 });
 jest.mock('@/lib/discord-bot', () => ({ processDiscordBotMessage: jest.fn() }));
 jest.mock('@/lib/integrations/discord-service', () => ({
-  getInstallationByGuildId: (guildId: string) => mockGetInstallationByGuildId(guildId),
+  getInstallationStatusByGuildId: (guildId: string) => mockGetInstallationStatusByGuildId(guildId),
   addDiscordReaction: jest.fn(),
   postDiscordMessage: jest.fn(),
   removeDiscordReaction: jest.fn(),
@@ -157,8 +159,8 @@ describe('Discord forwarded message admission', () => {
       acceptedUntil.set(key, nowMs + options.ex * 1000);
       return 'OK';
     });
-    mockGetInstallationByGuildId.mockReset();
-    mockGetInstallationByGuildId.mockResolvedValue(discordInstallation());
+    mockGetInstallationStatusByGuildId.mockReset();
+    mockGetInstallationStatusByGuildId.mockResolvedValue(discordInstallation());
     jest.mocked(processDiscordBotMessage).mockReset();
     jest.mocked(processDiscordBotMessage).mockResolvedValue({
       response: 'Test reply',
@@ -231,12 +233,12 @@ describe('Discord forwarded message admission', () => {
       state: { integration_status: 'active', suspended_at: new Date().toISOString() },
     },
   ])('leaves $label without a reaction, reply, or session', async ({ state }) => {
-    mockGetInstallationByGuildId.mockResolvedValue(discordInstallation(state));
+    mockGetInstallationStatusByGuildId.mockResolvedValue(discordInstallation(state));
 
     expect((await deliver(makeEvent())).status).toBe(200);
     await finishBackgroundWork();
 
-    expect(mockGetInstallationByGuildId).toHaveBeenCalledWith(GUILD_ID);
+    expect(mockGetInstallationStatusByGuildId).toHaveBeenCalledWith(GUILD_ID);
     expectNoEffects();
     expect(console.log).toHaveBeenCalledWith(
       '[DiscordBot:Webhook] Refused gateway message for inactive installation',
@@ -245,7 +247,7 @@ describe('Discord forwarded message admission', () => {
   });
 
   it('leaves a message for an unknown installation without effects', async () => {
-    mockGetInstallationByGuildId.mockResolvedValue(null);
+    mockGetInstallationStatusByGuildId.mockResolvedValue(null);
 
     expect((await deliver(makeEvent())).status).toBe(200);
     await finishBackgroundWork();

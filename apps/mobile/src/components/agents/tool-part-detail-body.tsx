@@ -24,6 +24,7 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
+import { type ReadFileDisplay } from './read-tool-markdown';
 import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
 import { buildToolPatchModel, type ToolPatchModel } from './tool-patch-model';
 import { ToolPatchPreview } from './tool-patch-preview';
@@ -31,13 +32,22 @@ import { resolveToolPresentationKind } from './tool-presentation';
 
 function renderToolBody(
   part: ToolPart,
-  resultModel?: ResultRowsModel,
-  todoModel?: TodoListModel | null
+  {
+    resultModel,
+    readDisplay,
+    todoModel,
+    resultHeader,
+  }: {
+    resultModel?: ResultRowsModel;
+    readDisplay?: ReadFileDisplay | null;
+    todoModel?: TodoListModel | null;
+    resultHeader?: ReactNode;
+  }
 ): ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
   switch (kind) {
     case 'read': {
-      return <ReadToolCardBody part={part} />;
+      return <ReadToolCardBody part={part} readDisplay={readDisplay} />;
     }
     case 'edit': {
       return <EditToolCardBody part={part} />;
@@ -49,16 +59,16 @@ function renderToolBody(
       return <BashToolCardBody part={part} />;
     }
     case 'glob': {
-      return <GlobToolCardBody part={part} resultModel={resultModel} />;
+      return <GlobToolCardBody part={part} resultModel={resultModel} header={resultHeader} />;
     }
     case 'grep': {
-      return <GrepToolCardBody part={part} resultModel={resultModel} />;
+      return <GrepToolCardBody part={part} resultModel={resultModel} header={resultHeader} />;
     }
     case 'websearch': {
       return <WebSearchToolCardBody part={part} />;
     }
     case 'list': {
-      return <ListToolCardBody part={part} resultModel={resultModel} />;
+      return <ListToolCardBody part={part} resultModel={resultModel} header={resultHeader} />;
     }
     case 'patch': {
       return <PatchToolCardBody part={part} />;
@@ -86,6 +96,7 @@ function renderToolBody(
 export function ToolPartDetailBody({
   part,
   resultModel,
+  readDisplay,
   todoModel,
   imageFailed,
   onImageError,
@@ -94,6 +105,7 @@ export function ToolPartDetailBody({
 }: Readonly<{
   part: ToolPart;
   resultModel?: ResultRowsModel;
+  readDisplay?: ReadFileDisplay | null;
   todoModel?: TodoListModel | null;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
@@ -108,8 +120,13 @@ export function ToolPartDetailBody({
     () => (patchModel === undefined ? buildToolPatchModel(part) : patchModel),
     [part, patchModel]
   );
+  const resultRowsOwnViewport =
+    !resolvedPatchModel &&
+    resultModel !== undefined &&
+    resultModel.rows.length > 0 &&
+    (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list');
   const header = useMemo(() => {
-    if (!resolvedPatchModel) {
+    if (!resolvedPatchModel && !resultRowsOwnViewport) {
       return undefined;
     }
     const hasStatus = status === 'pending' || status === 'running';
@@ -137,7 +154,16 @@ export function ToolPartDetailBody({
         {hasFiles ? <ToolCardFileAttachments part={part} /> : null}
       </View>
     );
-  }, [resolvedPatchModel, previewNotice, status, part, imageFailed, onImageError, t]);
+  }, [
+    resolvedPatchModel,
+    resultRowsOwnViewport,
+    previewNotice,
+    status,
+    part,
+    imageFailed,
+    onImageError,
+    t,
+  ]);
   const previewError =
     resolvedPatchModel && part.state.status === 'error' ? part.state.error : undefined;
   const footer = useMemo(
@@ -161,6 +187,19 @@ export function ToolPartDetailBody({
     );
   }
 
+  if (resultRowsOwnViewport) {
+    return (
+      <View className="flex-1">
+        {renderToolBody(part, {
+          resultModel,
+          readDisplay,
+          todoModel,
+          resultHeader: header,
+        })}
+      </View>
+    );
+  }
+
   return (
     <View className="gap-2">
       {status === 'pending' ? (
@@ -177,7 +216,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part, resultModel, todoModel)}
+      {renderToolBody(part, { resultModel, readDisplay, todoModel })}
     </View>
   );
 }

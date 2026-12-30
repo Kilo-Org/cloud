@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer buvo išjungtas „Bitbucket“ platformai, todėl ši peržiūra buvo atšaukta. Įjunk jį dar kartą ir paleisk peržiūrą iš naujo.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request pasikeitė, todėl ši peržiūra buvo pakeista.",
       "cancelReasonCancelled": "Ši peržiūra buvo atšaukta.",
-      "cancelReasonInterrupted": "Ši peržiūra buvo nutraukta."
+      "cancelReasonInterrupted": "Ši peržiūra buvo nutraukta.",
+      "gitlabCredentialRejected": "GitLab atmetė prijungtus prisijungimo duomenis ruošdamas šią peržiūrą."
     },
     "reviewMemory": {
       "title": "Peržiūrų atmintis",
@@ -1767,7 +1768,7 @@
       "title_one": "Įjungiant Code Reviewer, {{count}} saugykla buvo išjungta"
     },
     "compute": {
-      "description": "Pasirink mašiną, kurioje vykdoma kiekviena kodo peržiūra. „Kilo“ numatytasis naudoja skirtuosius peržiūros skaičiavimo išteklius.",
+      "description": "Pasirink įrenginį, kuriame vyks kiekviena kodo peržiūra. $t(organization.auditLog.detail.dataCollection.followSetting) naudoja specialiai peržiūrai skirtą skaičiavimo aplinką.",
       "kiloDefaultDescription": "Skirtieji peržiūros skaičiavimo ištekliai",
       "rowTitle": "Paskirstymas",
       "rowLabel": "Skaičiavimas: {{value}}",
@@ -5487,6 +5488,7 @@
     "triggers": {
       "title": "Trigeriai ir žiniatinklio kabliukai",
       "subtitle": "Automatizuokite Cloud Agent paleidimus pagal žiniatinklio kabliuko iškvietimą arba grafiką.",
+      "capped": "Rodomi naujausi trigeriai.",
       "new": "Naujas trigeris",
       "create": "Sukurti trigerį",
       "emptyTitle": "Trigerių dar nėra",

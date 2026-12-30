@@ -64,6 +64,8 @@ const EXPECTED_SUITES = [
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/pack-selected-tests.test.mjs',
   'scripts/ci/selected-obligations.test.mjs',
+  'scripts/ci/kwf-plan.test.mjs',
+  'scripts/ci/kwf-task.test.mjs',
   'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',

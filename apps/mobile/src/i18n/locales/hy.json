@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer-ը անջատվել է Bitbucket-ի համար, ուստի այս ստուգումը չեղարկվել է։ Կրկին միացրու այն, ապա կրկին գործարկիր ստուգումը։",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ի pull request-ը փոխվել է, ուստի այս ստուգումը փոխարինվել է։",
       "cancelReasonCancelled": "Այս ստուգումը չեղարկվել է։",
-      "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։"
+      "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։",
+      "gitlabCredentialRejected": "GitLab-ը մերժեց կապված հավատարմագիրը՝ այս ստուգումը նախապատրաստելիս։"
     },
     "reviewMemory": {
       "title": "Ստուգումների հիշողություն",
@@ -1699,7 +1700,7 @@
       "title_one": "Կոդի ստուգիչը միացնելիս {{count}} պահոց անջատվեց"
     },
     "compute": {
-      "description": "Ընտրիր մեքենան, որի վրա կաշխատի յուրաքանչյուր կոդի ստուգում։ Kilo-ի լռելյայն տարբերակը օգտագործում է ստուգման համար նախատեսված հաշվողական ռեսուրսը։",
+      "description": "Ընտրիր մեքենան, որի վրա գործարկվում է կոդի յուրաքանչյուր ստուգում։ $t(organization.auditLog.detail.dataCollection.followSetting) օգտագործում է ստուգման համար նախատեսված հատուկ հաշվողական ռեսուրսը։",
       "kiloDefaultDescription": "Ստուգման համար նախատեսված հաշվողական ռեսուրս",
       "rowTitle": "Հատկացում",
       "rowLabel": "Հաշվողական ռեսուրս՝ {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Գործարկիչներ և վեբհուկներ",
       "subtitle": "Ավտոմատացրեք Cloud Agent-ի գործարկումները վեբհուկի կանչից կամ ժամանակացույցից։",
+      "capped": "Ցուցադրվում են ամենավերջին գործարկիչները։",
       "new": "Նոր գործարկիչ",
       "create": "Ստեղծեք գործարկիչ",
       "emptyTitle": "Դեռ գործարկիչներ չկան",

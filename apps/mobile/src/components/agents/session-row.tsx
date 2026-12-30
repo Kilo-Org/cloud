@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -33,6 +33,7 @@ import {
 import { composeSessionProvenanceSubtitle } from './session-provenance-subtitle';
 import { sectionAwareTimeMeta } from './session-row-time-meta';
 import { sessionTranscriptQueryOptions } from './session-transcript-page';
+import { createPreviewPrefetchIntent } from './session-preview-prefetch-intent';
 import { selectRowPlatformPresentation, SessionPlatformIcon } from './session-platform-icon';
 import { openSessionPreviewStore } from './session-preview-state';
 import { formatSpokenCost, sessionRowAccessibilityLabel } from './session-row-accessibility-label';
@@ -102,6 +103,9 @@ type StoredSessionRowProps = {
   /** The zone the section heading above this row was grouped in. Omitting it
    * reads the device zone, which is right only for a row with no heading. */
   timeZone?: string;
+  /** The shared local calendar day of the grouping clock the section heading
+   * was grouped with, so the row does not recompute it. */
+  todayIndex?: number;
 };
 
 export function StoredSessionRow({
@@ -116,6 +120,7 @@ export function StoredSessionRow({
   metaWhileLive = false,
   sectionTitle = null,
   timeZone,
+  todayIndex,
 }: Readonly<StoredSessionRowProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -195,8 +200,24 @@ export function StoredSessionRow({
 
   const statusKind = session.status === null ? null : glanceableStatusKind(session.status);
 
-  const handleLongPress = () => {
+  const [prefetchIntent] = useState(createPreviewPrefetchIntent);
+  const prefetchTranscript = () => {
+    if (!canManage) {
+      return;
+    }
     void prefetchSessionTranscript(queryClient, sessionTranscriptQueryOptions(session.session_id));
+  };
+  // Cancel pending hold intent whenever the row loses its interactive actions,
+  // switches session, or unmounts, so an abandoned gesture cannot fetch later.
+  useEffect(() => {
+    function resetPreviewPrefetchIntent() {
+      prefetchIntent.reset();
+    }
+    return resetPreviewPrefetchIntent;
+  }, [canManage, prefetchIntent, session.session_id]);
+
+  const handleLongPress = () => {
+    prefetchIntent.fireNow(prefetchTranscript);
     openSessionPreviewStore({
       sessionId: session.session_id,
       title,
@@ -229,8 +250,14 @@ export function StoredSessionRow({
 
   const handleAccessibilityAction = (event: AccessibilityActionEvent) => {
     if (event.nativeEvent.actionName === 'manage') {
+      prefetchIntent.reset();
       handleLongPress();
     }
+  };
+
+  const handlePress = () => {
+    prefetchIntent.reset();
+    onPress();
   };
 
   // Visible and spoken meta mirror `formatMeta(timestamp)`. When `needsInput`
@@ -246,6 +273,7 @@ export function StoredSessionRow({
   const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, {
     nowMs: now,
     timeZone: sectionTimeZone ?? timeZone,
+    todayIndex,
   });
   const visibleMeta = composeStoredSessionVisibleMeta(
     formatSessionTotalCost(session.total_cost_microdollars),
@@ -297,10 +325,28 @@ export function StoredSessionRow({
       </View>
     ) : undefined;
 
+  const handlePressIn = canManage
+    ? () => {
+        // A fresh press starts a new gesture even if the previous one ended
+        // through the rotor manage action without an onPressOut.
+        prefetchIntent.reset();
+        prefetchIntent.start(prefetchTranscript);
+      }
+    : undefined;
+  const handlePressOut = canManage
+    ? () => {
+        // Ending the press completes this gesture, so the next press starts
+        // with a fresh one-shot prefetch budget.
+        prefetchIntent.reset();
+      }
+    : undefined;
+
   return (
     <Pressable
       ref={rowRef}
-      onPress={onPress}
+      onPress={handlePress}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
       onLongPress={canManage ? handleLongPress : undefined}
       accessibilityRole="button"
       accessibilityLabel={sessionRowAccessibilityLabel({

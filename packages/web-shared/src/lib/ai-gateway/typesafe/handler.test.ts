@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { z } from 'zod';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type * as Sentry from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { TypeSafeClient, choice, noul, score } from '@typesafe-ai/sdk';
@@ -105,6 +105,7 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
   captureException: jest.fn(),
+  captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
@@ -1563,6 +1564,100 @@ describe('handleSystemOneRequest', () => {
     }
   );
 
+  it('hides a platform 403 key-limit refusal behind 503 and releases the upstream body', async () => {
+    const upstreamResponse = Response.json(
+      {
+        error: {
+          message:
+            'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used. Limit: Per-API key limit.',
+          code: 403,
+        },
+      },
+      { status: 403 }
+    );
+    mockedFetch.mockResolvedValue(upstreamResponse);
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(503);
+    expect(upstreamResponse.bodyUsed).toBe(true);
+    const body = await response.json();
+    expect(body).toEqual({
+      message: 'Service temporarily unavailable',
+      error_type: 'upstream_error',
+    });
+    expect(JSON.stringify(body)).not.toContain('openrouter.ai');
+    expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
+    expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One key limit exhausted');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'OpenRouter System One key limit exhausted',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: expect.objectContaining({
+          status: 403,
+          provider: 'openrouter',
+          model: TYPESAFE_MODEL,
+        }),
+      })
+    );
+    expect(JSON.stringify(jest.mocked(captureMessage).mock.calls)).not.toContain(
+      'synthetic-key-hash'
+    );
+    expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: null,
+        hasError: true,
+        cancelled: false,
+        status_code: 403,
+        cost_mUsd: 0,
+        market_cost: 0,
+      }),
+      expect.objectContaining({ api_kind: 'systemone', status_code: 403 })
+    );
+  });
+
+  it('still alerts Sentry, records usage, and returns 503 when cancelling a 402 body rejects', async () => {
+    const cancel = jest.fn(() => Promise.reject(new Error('upstream socket reset')));
+    mockedFetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 402 }));
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(503);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(await response.json()).toEqual({
+      message: 'Service temporarily unavailable',
+      error_type: 'upstream_error',
+    });
+    expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One balance exhausted');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'OpenRouter System One balance exhausted',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: expect.objectContaining({
+          status: 402,
+          provider: 'openrouter',
+          model: TYPESAFE_MODEL,
+        }),
+      })
+    );
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: null,
+        hasError: true,
+        cancelled: false,
+        status_code: 402,
+        cost_mUsd: 0,
+        market_cost: 0,
+      }),
+      expect.objectContaining({ api_kind: 'systemone', status_code: 402 })
+    );
+  });
+
   it('cancels the upstream body on credit exhaustion and records the attempt row', async () => {
     const cancel = jest.fn();
     mockedFetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 402 }));
@@ -1576,6 +1671,18 @@ describe('handleSystemOneRequest', () => {
       error_type: 'upstream_error',
     });
     expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One balance exhausted');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'OpenRouter System One balance exhausted',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: expect.objectContaining({
+          status: 402,
+          provider: 'openrouter',
+          model: TYPESAFE_MODEL,
+        }),
+      })
+    );
     expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
     await runAfter();
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(

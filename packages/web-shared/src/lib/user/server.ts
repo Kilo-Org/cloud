@@ -818,6 +818,11 @@ export type RequiredPermissions = {
    * is returned for a credential exchange that would otherwise repeat the verification.
    */
   verifyBearerForPolicy?: true;
+  /**
+   * Runs after stateless bearer verification and before the first primary account read, so a
+   * route can parse its request body before that read observes account revocation state.
+   */
+  beforeVerifiedBearerPolicyRead?: () => Promise<void>;
 };
 
 /**
@@ -830,6 +835,7 @@ type VerifiedCloudAgentBearerContext = {
     readonly exp: number;
     readonly env?: string;
     readonly apiTokenPepper?: string | null;
+    readonly deviceSessionId?: string;
     readonly cloudAgentAuthority?: CloudAgentAuthority;
   };
 };
@@ -844,6 +850,7 @@ export type VerifiedCloudAgentBearerAuth = {
   readonly verifiedBearer: VerifiedCloudAgentBearerContext;
   readonly user: User;
   readonly directOrganizationId: string | null;
+  readonly verifiedDeviceSessionId: string | null;
   readonly bearerDigest: string;
 };
 
@@ -864,6 +871,7 @@ function mintVerifiedCloudAgentBearerAuth(proof: {
   verifiedBearer: VerifiedKiloBearerContext;
   user: User;
   directOrganizationId: string | null;
+  verifiedDeviceSessionId: string | null;
   bearerDigest: string;
 }): VerifiedCloudAgentBearerAuth {
   const auth = Object.freeze({ ...proof });
@@ -2421,6 +2429,7 @@ async function resolveUserFromVerifiedBearerPolicy(
 
   const kiloUserId = verified.userId;
   const deviceSessionId = claims.deviceSessionId;
+  await opts.beforeVerifiedBearerPolicyRead?.();
   return withLegacyAccountCheck(async () => {
     const user = await findUserById(kiloUserId, db);
     if (!user) {
@@ -2481,19 +2490,19 @@ async function resolveUserFromVerifiedBearerPolicy(
         : undefined;
     let verifiedCloudAgentAuth: VerifiedCloudAgentBearerAuth | undefined;
     if (
-      scope !== undefined &&
       (opts.expectedAudience ?? KILO_API_AUDIENCE) === KILO_API_AUDIENCE &&
       !opts.allowRefusedAccountSelfCleanup &&
       !opts.DANGEROUS_allowBlockedUsers &&
       verified.userId === result.user.id &&
       claims.env === process.env.NODE_ENV &&
       claims.apiTokenPepper === result.user.api_token_pepper &&
-      (organizationId ?? null) === scope.organizationId
+      (scope === undefined || (organizationId ?? null) === scope.organizationId)
     ) {
       verifiedCloudAgentAuth = mintVerifiedCloudAgentBearerAuth({
         verifiedBearer: verified,
         user: result.user,
-        directOrganizationId: scope.organizationId,
+        directOrganizationId: scope?.organizationId ?? null,
+        verifiedDeviceSessionId: claims.deviceSessionId ?? null,
         bearerDigest: createHash('sha256').update(credential).digest('hex'),
       });
     }

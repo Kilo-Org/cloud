@@ -23,6 +23,7 @@ import {
   createUserWebConnection,
   type DeliveredFailedPrompt,
   type FetchedSessionData,
+  getTaskToolSessionId,
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
@@ -43,7 +44,6 @@ import { cloudAgentId, kiloId, stubTextPart } from '@kilocode/cloud-agent-sdk/te
 import { ChildSessionSection } from '@/components/agents/child-session-section';
 import { ChildSessionModelLabel } from '@/components/agents/child-session-model-label';
 import { ChildSessionSheet } from '@/components/agents/child-session-sheet';
-import { getTaskToolSessionId } from '@/components/agents/child-session-card-state';
 import { SessionManagerContext } from '@/components/agents/session-manager-context';
 import { MessageBubble } from '@/components/agents/message-bubble';
 import { organizationBillingUrl } from '@/lib/credits/add-credits-destination';
@@ -829,13 +829,13 @@ vi.mock('@/lib/trpc', () => ({
     // resolve: these tests assert the header and the sheet's other rows, so the
     // read reports no live link and nothing presses the share mutations.
     cliSessionsV2: {
-      get: {
+      getShareIdentity: {
         queryOptions: () => ({
-          queryKey: ['cliSessionsV2', 'get'],
+          queryKey: ['cliSessionsV2', 'getShareIdentity'],
           queryFn: () => Promise.resolve({ public_id: null }),
           initialData: { public_id: null },
         }),
-        queryKey: () => ['cliSessionsV2', 'get'],
+        queryKey: () => ['cliSessionsV2', 'getShareIdentity'],
       },
       share: { mutationOptions: () => ({}) },
       unshare: { mutationOptions: () => ({}) },

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket дээр Code Reviewer-ийг унтраасан тул энэ шалгалтыг цуцаллаа. Дахин идэвхжүүлээд шалгалтыг дахин гүйцэтгэнэ үү.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ийн pull request өөрчлөгдсөн тул энэ шалгалтыг орлууллаа.",
       "cancelReasonCancelled": "Энэ шалгалтыг цуцаллаа.",
-      "cancelReasonInterrupted": "Энэ шалгалт тасалдав."
+      "cancelReasonInterrupted": "Энэ шалгалт тасалдав.",
+      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан."
     },
     "reviewMemory": {
       "title": "Шалгалтын санах ой",
@@ -1699,7 +1700,7 @@
       "title_one": "Код шалгагчийг идэвхжүүлэх үед {{count}} репозитори унтарсан"
     },
     "compute": {
-      "description": "Кодын шалгалт бүр ажиллах машиныг сонгоно уу. Kilo-ийн өгөгдмөл нь шалгалтын зориулалттай тооцооллын нөөцийг ашиглана.",
+      "description": "Кодын шалгалт бүр ажиллах машиныг сонгоно уу. $t(organization.auditLog.detail.dataCollection.followSetting) нь шалгалтын тусгайлан зориулсан тооцооллын нөөцийг ашиглана.",
       "kiloDefaultDescription": "Шалгалтын зориулалттай тооцооллын нөөц",
       "rowTitle": "Хуваарилалт",
       "rowLabel": "Тооцооллын нөөц: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Триггер ба вебхукууд",
       "subtitle": "Вебхук дуудлага эсвэл хуваарийн дагуу Cloud Agent-ийн ажиллуулалтыг автоматжуулна.",
+      "capped": "Хамгийн сүүлийн триггерүүдийг харуулж байна.",
       "new": "Шинэ триггер",
       "create": "Триггер үүсгэх",
       "emptyTitle": "Одоогоор триггер байхгүй",

@@ -15,6 +15,7 @@ import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { trpcClient } from '@/lib/trpc';
 import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from '@/lib/url-authority';
+import { parseTimestamp } from '@/lib/utils';
 
 /**
  * Reads the signed-in user's cloud-agent sessions and turns them into mirror
@@ -46,6 +47,17 @@ export const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 300_000;
 
 /** Redirect hops a download follows before the artifact fails. */
 const MAX_ARTIFACT_REDIRECTS = 5;
+
+/**
+ * Presign requests issued synchronously per batch. A page can hold hundreds of
+ * attachments, and tRPC's batch link serializes every call in one synchronous
+ * run into a single HTTP request whose URL grows with each call; keeping the
+ * chunk bounded preserves coalescing without overflowing the URL limit.
+ */
+export const MAX_PRESIGN_BATCH_SIZE = 50;
+
+/** Refresh a cached signed URL this long before its server-reported expiry. */
+const PRESIGN_EXPIRY_MARGIN_MS = 60_000;
 
 /** One artifact discovered in a session's stored messages. */
 export type CrawledArtifact = {
@@ -197,7 +209,7 @@ export type ArtifactCrawlDeps = {
   presignAttachmentDownload: (input: {
     filename: string;
     messageUuid: string;
-  }) => Promise<{ signedUrl: string }>;
+  }) => Promise<{ expiresAt?: string; signedUrl: string }>;
 };
 
 /* eslint-disable @typescript-eslint/promise-function-async -- production passthroughs hand the tRPC/File promise back untouched */
@@ -316,6 +328,13 @@ function releaseQuietly(release: Promise<unknown>): void {
   })();
 }
 
+const ARTIFACT_TIMEOUT_MESSAGE = 'Artifact download timed out';
+
+/** Read the signal through a call so the type checker does not assume it stays false across awaits. */
+function isAbortRequested(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
+
 /**
  * Move one response body into one write stream, releasing both ends on any
  * failure. The two ends are owned here — a reader and a writer acquired
@@ -341,26 +360,47 @@ async function pumpArtifactBody(
 ): Promise<void> {
   const reader = body.getReader();
   const writer = destination.getWriter();
-  let received = 0;
   try {
-    for (;;) {
-      // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
-      const { done, value } = await raceAgainstAbort(
-        reader.read(),
-        signal,
-        'Artifact download timed out'
-      );
-      if (done) {
-        break;
-      }
-      received += value.byteLength;
-      if (received > MAX_ARTIFACT_BYTES) {
-        throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
-      }
-      // eslint-disable-next-line no-await-in-loop -- a chunk is written only after it fits the cap, so an oversized body never reaches disk
-      await raceAgainstAbort(writer.write(value), signal, 'Artifact download timed out');
-    }
-    await raceAgainstAbort(writer.close(), signal, 'Artifact download timed out');
+    // The whole transfer shares one deadline: race the sequential pump against
+    // the signal once instead of allocating a race and abort listener per chunk.
+    // Each awaited step still checks the signal so a late settlement cannot
+    // continue writing or closing after the deadline abandoned the transfer.
+    await raceAgainstAbort(
+      (async () => {
+        let received = 0;
+        for (;;) {
+          if (isAbortRequested(signal)) {
+            throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+          }
+          // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
+          const { done, value } = await reader.read();
+          if (isAbortRequested(signal)) {
+            throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+          }
+          if (done) {
+            break;
+          }
+          received += value.byteLength;
+          if (received > MAX_ARTIFACT_BYTES) {
+            throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
+          }
+          // eslint-disable-next-line no-await-in-loop -- a chunk is written only after it fits the cap, so an oversized body never reaches disk
+          await writer.write(value);
+          if (isAbortRequested(signal)) {
+            throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+          }
+        }
+        if (isAbortRequested(signal)) {
+          throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+        }
+        await writer.close();
+        if (isAbortRequested(signal)) {
+          throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+        }
+      })(),
+      signal,
+      ARTIFACT_TIMEOUT_MESSAGE
+    );
   } catch (error) {
     // A transfer the deadline raced out has nothing observing its other side, so
     // both ends are released here. Neither release is awaited: the file handle
@@ -635,6 +675,183 @@ export function buildSessionArtifacts(
 
 function resolveDeps(deps?: Partial<ArtifactCrawlDeps>): ArtifactCrawlDeps {
   return { ...DEFAULT_DEPS, ...deps };
+}
+
+type PresignAttachmentInput = Parameters<ArtifactCrawlDeps['presignAttachmentDownload']>[0];
+type PresignResult = { expiresAt?: string; signedUrl: string };
+type PresignOutcome = { ok: true; value: PresignResult } | { ok: false; reason: unknown };
+
+export type PresignArtifactDownloadsOptions = {
+  /**
+   * Maximum unique presigns issued in one synchronous chunk. Called before each
+   * chunk so a caller can narrow the batch to what the run can still attempt.
+   * Clamped to [1, {@link MAX_PRESIGN_BATCH_SIZE}].
+   */
+  chunkSize?: () => number;
+  /** Stop starting new presign chunks when the run's auth/sign-out fence trips. */
+  shouldContinue?: () => boolean;
+};
+
+function presignKey(input: { filename: string; messageUuid: string }): string {
+  return `${input.messageUuid}\0${input.filename}`;
+}
+
+/** True when a cached presigned URL has lapsed or is about to lapse. */
+function isPresignExpired(result: PresignResult, now: number): boolean {
+  if (result.expiresAt === undefined) {
+    return false;
+  }
+  const expiresAt = parseTimestamp(result.expiresAt).getTime();
+  return !Number.isFinite(expiresAt) || expiresAt - now <= PRESIGN_EXPIRY_MARGIN_MS;
+}
+
+/**
+ * Start one presign call and keep both its fulfilment and rejection as data, so
+ * each artifact settles independently and a rejected sibling never breaks the
+ * batch. Synchronous throws are captured the same way as asynchronous ones.
+ */
+async function settlePresign(call: () => Promise<PresignResult>): Promise<PresignOutcome> {
+  try {
+    const value = await call();
+    return { ok: true, value };
+  } catch (error) {
+    return { ok: false, reason: error };
+  }
+}
+
+/**
+ * Resolve sandbox attachment downloads for a page ahead of the download workers.
+ *
+ * tRPC's httpBatchLink coalesces calls issued in the same synchronous turn, so
+ * issuing a chunk of unique sandbox presigns at once turns per-artifact
+ * presigns into one HTTP batch request per chunk instead of one round trip per
+ * download slot. Chunks are fetched lazily as workers reach them, so when the
+ * run's byte budget defers most of a page the deferred candidates are never
+ * presigned. Repeated references to the same `(messageUuid, filename)` pair
+ * share one call. The returned deps reuse each settled result, rethrow the
+ * original rejection reason so `resolveDownloadUrl` keeps classifying
+ * `NOT_FOUND` as terminal and other failures as temporary, and refresh a
+ * cached URL whose server-reported `expiresAt` is due. When nothing needs
+ * presigning the input deps are returned unchanged.
+ */
+export async function presignArtifactDownloads<T extends Partial<ArtifactCrawlDeps>>(
+  artifacts: readonly CrawledArtifact[],
+  deps: T,
+  options: PresignArtifactDownloadsOptions = {}
+): Promise<T> {
+  const requests: { key: string; input: PresignAttachmentInput }[] = [];
+  const seen = new Set<string>();
+  for (const artifact of artifacts) {
+    const ref = artifact.url.startsWith('data:')
+      ? null
+      : parseCloudAgentAttachmentUrl(artifact.url);
+    if (ref) {
+      const key = presignKey(ref);
+      if (!seen.has(key)) {
+        seen.add(key);
+        requests.push({
+          input: { filename: ref.filename, messageUuid: ref.messageUuid },
+          key,
+        });
+      }
+    }
+  }
+  if (requests.length === 0) {
+    return deps;
+  }
+
+  const presign = resolveDeps(deps).presignAttachmentDownload;
+  const outcomes = new Map<string, Promise<PresignOutcome>>();
+  let nextStart = 0;
+
+  function abortIfFenced(): void {
+    if (options.shouldContinue && !options.shouldContinue()) {
+      throw new Error('Artifact presign aborted');
+    }
+  }
+
+  function startNextChunk(): Promise<PresignOutcome>[] | null {
+    if (options.shouldContinue && !options.shouldContinue()) {
+      return null;
+    }
+    const requested = options.chunkSize?.() ?? MAX_PRESIGN_BATCH_SIZE;
+    const size =
+      Number.isFinite(requested) && requested >= 1
+        ? Math.min(MAX_PRESIGN_BATCH_SIZE, Math.floor(requested))
+        : 1;
+    const chunk = requests.slice(nextStart, nextStart + size);
+    nextStart += chunk.length;
+    const pending: Promise<PresignOutcome>[] = [];
+    for (const request of chunk) {
+      const outcome = settlePresign(() => presign(request.input));
+      outcomes.set(request.key, outcome);
+      pending.push(outcome);
+    }
+    return pending;
+  }
+
+  // Issue the first chunk up front so a page within one batch pays one round
+  // trip before downloads start; later chunks are requested lazily so deferred
+  // candidates do not spend presign mutations.
+  const firstChunk = startNextChunk();
+  if (firstChunk === null) {
+    return deps;
+  }
+  await Promise.all(firstChunk);
+
+  async function outcomeFor(
+    key: string,
+    input: PresignAttachmentInput
+  ): Promise<{ cached: Promise<PresignOutcome> | null; outcome: PresignOutcome }> {
+    let cached = outcomes.get(key);
+    if (cached === undefined) {
+      if (!seen.has(key)) {
+        abortIfFenced();
+        return { cached: null, outcome: await settlePresign(() => presign(input)) };
+      }
+      while (cached === undefined && nextStart < requests.length) {
+        const pending = startNextChunk();
+        if (pending === null) {
+          throw new Error('Artifact presign aborted');
+        }
+        // eslint-disable-next-line no-await-in-loop -- each chunk is one batch request and must settle before the next starts
+        await Promise.all(pending);
+        cached = outcomes.get(key);
+      }
+    }
+    if (cached === undefined) {
+      abortIfFenced();
+      return { cached: null, outcome: await settlePresign(() => presign(input)) };
+    }
+    return { cached, outcome: await cached };
+  }
+
+  const presignAttachmentDownload: ArtifactCrawlDeps['presignAttachmentDownload'] = async input => {
+    const key = presignKey(input);
+    let refreshed = false;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop -- an expired cached URL refreshes once before returning
+      const { cached, outcome } = await outcomeFor(key, input);
+      // The fence can trip while a cached, chunked, or fallback presign is
+      // pending; never hand a URL to the caller after that point.
+      abortIfFenced();
+      if (!outcome.ok) {
+        throw outcome.reason;
+      }
+      if (!isPresignExpired(outcome.value, Date.now()) || refreshed) {
+        return outcome.value;
+      }
+      refreshed = true;
+      abortIfFenced();
+      if (cached !== null && outcomes.get(key) === cached) {
+        outcomes.set(
+          key,
+          settlePresign(() => presign(input))
+        );
+      }
+    }
+  };
+  return { ...deps, presignAttachmentDownload };
 }
 
 /**

@@ -391,7 +391,7 @@ describe('KFactory workspace resolution', () => {
       await expect(
         resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
       ).resolves.toEqual({ status: 'denied' });
-      expect(mockSelect).not.toHaveBeenCalled();
+      expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
 
       mockGetCurrentKFactoryAccessState.mockResolvedValue({
         status: 'allowed',
@@ -435,6 +435,90 @@ describe('KFactory workspace resolution', () => {
       await expect(
         resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
       ).resolves.toEqual({ status: 'unavailable' });
+    });
+
+    it('starts user, membership and SSO organization checks concurrently', async () => {
+      const state =
+        Promise.withResolvers<Awaited<ReturnType<typeof getCurrentKFactoryAccessState>>>();
+      const membership = Promise.withResolvers<Array<{ id: string }>>();
+      const sso = Promise.withResolvers<void>();
+      mockGetCurrentKFactoryAccessState.mockReturnValueOnce(state.promise);
+      mockLimit.mockReturnValueOnce(membership.promise);
+      mockAssertOrganizationSso.mockReturnValueOnce(sso.promise);
+
+      const resolution = resolveKFactoryWorkspaceAccess(auth(), {
+        kind: 'organization',
+        organizationId,
+      });
+
+      expect(mockGetCurrentKFactoryAccessState).toHaveBeenCalledTimes(1);
+      expect(mockSelect).toHaveBeenCalledTimes(1);
+      expect(mockLimit).toHaveBeenCalledTimes(1);
+      expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
+      expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+
+      sso.resolve();
+      membership.resolve([{ id: 'membership-1' }]);
+      state.resolve({ status: 'allowed', personalAccountDisabled: false });
+
+      await expect(resolution).resolves.toEqual(expect.objectContaining({ status: 'allowed' }));
+      expect(mockGetKFactoryStorageStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves user, membership and SSO failure precedence with concurrent checks', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const stateDown =
+          Promise.withResolvers<Awaited<ReturnType<typeof getCurrentKFactoryAccessState>>>();
+        mockGetCurrentKFactoryAccessState.mockReturnValueOnce(stateDown.promise);
+        mockLimit.mockRejectedValueOnce(new Error('membership down'));
+        mockAssertOrganizationSso.mockRejectedValueOnce(
+          new TRPCError({ code: 'FORBIDDEN', message: 'sso denied' })
+        );
+        const first = resolveKFactoryWorkspaceAccess(auth(), {
+          kind: 'organization',
+          organizationId,
+        });
+        expect(mockSelect).toHaveBeenCalledTimes(1);
+        expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
+        stateDown.reject(new Error('primary down'));
+        await expect(first).resolves.toEqual({ status: 'unavailable' });
+        expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+
+        mockGetCurrentKFactoryAccessState.mockResolvedValueOnce({ status: 'denied' });
+        mockLimit.mockRejectedValueOnce(new Error('membership down'));
+        mockAssertOrganizationSso.mockRejectedValueOnce(new Error('policy down'));
+        await expect(
+          resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
+        ).resolves.toEqual({ status: 'denied' });
+        expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+
+        mockGetCurrentKFactoryAccessState.mockResolvedValueOnce({
+          status: 'allowed',
+          personalAccountDisabled: false,
+        });
+        mockLimit.mockResolvedValueOnce([]);
+        mockAssertOrganizationSso.mockRejectedValueOnce(new Error('policy down'));
+        await expect(
+          resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
+        ).resolves.toEqual({ status: 'denied' });
+        expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+
+        mockGetCurrentKFactoryAccessState.mockResolvedValueOnce({
+          status: 'allowed',
+          personalAccountDisabled: false,
+        });
+        mockLimit.mockRejectedValueOnce(new Error('membership down'));
+        mockAssertOrganizationSso.mockRejectedValueOnce(
+          new TRPCError({ code: 'FORBIDDEN', message: 'sso denied' })
+        );
+        await expect(
+          resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
+        ).resolves.toEqual({ status: 'unavailable' });
+        expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 });

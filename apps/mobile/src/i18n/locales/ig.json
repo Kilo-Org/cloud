@@ -1362,7 +1362,8 @@
       "cancelReasonBitbucketReviewerDisabled": "A gbanyụrụ Code Reviewer maka Bitbucket, ya mere e kagbuola nyocha a. Gbanye ya ọzọ, wee na-eme nyocha ahụ ọzọ.",
       "cancelReasonBitbucketPullRequestChanged": "Arịrịọ ijikọ koodu nke Bitbucket gbanwere, ya mere a gbanwere nyocha a.",
       "cancelReasonCancelled": "E kagbuola nyocha a.",
-      "cancelReasonInterrupted": "A kwụsịrị nyocha a n'etiti."
+      "cancelReasonInterrupted": "A kwụsịrị nyocha a n'etiti.",
+      "gitlabCredentialRejected": "GitLab jụrụ njirimara ejikọrọ ahụ mgbe ọ na-akwadebe nyocha a."
     },
     "reviewMemory": {
       "title": "Ncheta nyocha",
@@ -1670,7 +1671,7 @@
       "description_other": "Agbanyere Onye nyocha koodu maka ebe nchekwa ndị ọzọ ị họọrọ. Enweghị ike ịtọlite ebe nchekwa ndị dị n'okpuru, ewepụrụ ha na nhọrọ gị:"
     },
     "compute": {
-      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ihe ndabara nke Kilo na-eji kọmputa nyocha a raara nye.",
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. $t(organization.auditLog.detail.dataCollection.followSetting) na-eji igwe nyocha a raara nye.",
       "kiloDefaultDescription": "Kọmputa nyocha a raara nye",
       "rowTitle": "Oke",
       "rowLabel": "Kọmputa: {{value}}",
@@ -5202,6 +5203,7 @@
     "triggers": {
       "title": "Ihe mkpalite na webhook",
       "subtitle": "Mee ka ọsọ Cloud Agent na-akpaghị aka site na oku webhook ma ọ bụ nhazi oge.",
+      "capped": "Na-egosi ihe mkpalite kachasị ọhụrụ.",
       "new": "Ihe mkpalite ọhụrụ",
       "create": "Mepụta ihe mkpalite",
       "emptyTitle": "Enwebeghị ihe mkpalite",

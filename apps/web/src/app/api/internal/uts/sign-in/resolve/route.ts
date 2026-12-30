@@ -33,7 +33,7 @@ import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
-import { settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
+import { settleMirror } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
   organization_membership_removals,
@@ -274,7 +274,9 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
     .limit(2);
   if (candidates.length === 0) return missing;
   const [owner] = candidates;
-  if (await ssoRequiredForEmail(owner.google_user_email)) return ssoRequired;
+  const ownerDomain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
+  const ownerSsoAuthority = ownerDomain ? await resolveSsoAuthorityForDomain(ownerDomain) : null;
+  if (ownerSsoAuthority?.status === 'required') return ssoRequired;
   if (!stepUp) {
     if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
       return emailInUse;
@@ -325,9 +327,8 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
   if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
     return enrollmentRefused('mailbox_quarantined');
   if (enrollState?.pending_authority) return retry;
-  const domain = getLowerDomainFromEmail(email);
   if (enrollState?.correction_pending) return enrollmentRefused('mailbox_quarantined');
-  if (!domain || (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required')
+  if (!ownerDomain || ownerSsoAuthority?.status !== 'not_required')
     return enrollmentRefused('sso_required');
   const existing = enrollState?.existing_method ?? undefined;
   if (existing)

@@ -15,8 +15,6 @@ const RUNNING_ROW = {
   last_activity_at: '2026-07-01T00:00:00.000Z',
   updated_at: '2026-07-01T00:00:00.000Z',
   total_cost_microdollars: 1000,
-  latest_run_status: 'running',
-  latest_run_terminal_at: null,
 };
 
 describe('session preview polling', () => {
@@ -54,6 +52,18 @@ describe('session preview polling', () => {
     expect(liveRowPollInterval({ live: true, visible: true, row: undefined })).toBe(
       LIVE_PREVIEW_POLL_INTERVAL_MS
     );
+  });
+
+  it('stops polling when the live row query has an error', () => {
+    expect(
+      liveRowPollInterval({ live: true, visible: true, row: RUNNING_ROW, hasError: true })
+    ).toBe(false);
+    expect(liveRowPollInterval({ live: true, visible: true, row: undefined, hasError: true })).toBe(
+      false
+    );
+    expect(
+      liveRowPollInterval({ live: true, visible: true, row: RUNNING_ROW, hasError: false })
+    ).toBe(LIVE_PREVIEW_POLL_INTERVAL_MS);
   });
 
   it('keeps the activity key stable across equivalent row objects', () => {
@@ -94,8 +104,6 @@ describe('session preview polling', () => {
       ['status_updated_at', '2026-07-01T00:00:03.000Z'],
       ['last_activity_at', '2026-07-01T00:00:03.000Z'],
       ['updated_at', '2026-07-01T00:00:03.000Z'],
-      ['latest_run_status', 'completed'],
-      ['latest_run_terminal_at', '2026-07-01T00:00:03.000Z'],
     ] as const) {
       const nextKey = liveRowActivityKey({ ...RUNNING_ROW, [field]: value });
       expect(nextKey).not.toBe(baseKey);

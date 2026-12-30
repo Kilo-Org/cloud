@@ -256,7 +256,9 @@ async function authenticate(
     const onOwner = (kiloUserId: string) => {
       attempt.userId = kiloUserId;
     };
-    return NextResponse.json(await verifyAuthentication(challengeId, response, onOwner));
+    return NextResponse.json(await verifyAuthentication(challengeId, response, onOwner), {
+      headers: { 'Cache-Control': 'no-store' },
+    });
   } catch (error) {
     if (error instanceof PasskeyVerificationError) {
       // A refusal stored under the credential's owner hashes the owner's

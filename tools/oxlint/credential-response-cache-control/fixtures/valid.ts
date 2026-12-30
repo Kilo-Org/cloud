@@ -86,3 +86,22 @@ export function computedConstantKeys() {
   );
   return Response.json({ ['ticket']: tokenValue }, { headers: { ['Cache-Control']: 'no-store' } });
 }
+
+export function conditionalDirectivesAndOptions() {
+  return NextResponse.json(
+    { token: tokenValue },
+    {
+      headers: flag ? { 'Cache-Control': 'no-store, private' } : { 'Cache-Control': 'no-store' },
+    }
+  );
+  const noHeadersOptions = flag ? { status: 200 } : { status: 201 };
+  return NextResponse.json(
+    { token: tokenValue },
+    { headers: { 'Cache-Control': 'no-store' }, ...noHeadersOptions }
+  );
+}
+
+export function destructuredNonCredentialBinding() {
+  const { label } = { token: tokenValue, label: 'ok' };
+  return NextResponse.json({ label });
+}

@@ -13,6 +13,7 @@ const CREDENTIAL_KEYS = new Set([
   'ticket',
   'streamTicket',
   'widgetToken',
+  'signed_url',
 ]);
 
 const CREDENTIAL_HELPER_NAME =
@@ -24,6 +25,9 @@ const CREDENTIAL_HELPER_NAMES = new Set([
   'generateApiToken',
   'mintFromRequestSession',
   'issueImpactAdvocateVerifiedAccessToken',
+  'verifyAuthentication',
+  'generateAccessCode',
+  'generateSignedUploadUrl',
 ]);
 
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
@@ -64,14 +68,12 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
     : null;
 }
 
-function propertyKeyName(
-  sourceCode: SourceCode,
-  property: ESTree.Property,
-  seen: Set<object>
-): string | null {
+function propertyKeyName(sourceCode: SourceCode, property: ESTree.Property): string | null {
   const key = property.key as ESTree.Node;
   if (property.computed) {
-    return isExpressionNode(key) ? staticStringValue(sourceCode, key, seen) : null;
+    // Resolve keys independently: variables already visited while traversing a
+    // property value must not suppress a computed credential key.
+    return isExpressionNode(key) ? staticStringValue(sourceCode, key, new Set()) : null;
   }
   if (key.type === 'Identifier') return key.name;
   if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
@@ -91,18 +93,65 @@ function resolveVariable(
   return null;
 }
 
-function variableInitializers(variable: Variable): ESTree.Expression[] {
+function patternBindsIdentifier(pattern: ESTree.Node, name: string): boolean {
+  if (pattern.type === 'Identifier') return pattern.name === name;
+  if (pattern.type === 'AssignmentPattern') {
+    return pattern.left.type === 'Identifier' && pattern.left.name === name;
+  }
+  return false;
+}
+
+function findObjectPropertyValue(
+  sourceCode: SourceCode,
+  object: ESTree.ObjectExpression,
+  key: string
+): ESTree.Expression | null {
+  for (let index = object.properties.length - 1; index >= 0; index -= 1) {
+    const property = object.properties[index];
+    if (property === undefined) continue;
+    if (property.type === 'SpreadElement') return null;
+    const name = propertyKeyName(sourceCode, property);
+    if (name === null) return null;
+    if (name === key) return property.value as ESTree.Expression;
+  }
+  return null;
+}
+
+function variableInitializers(sourceCode: SourceCode, variable: Variable): ESTree.Expression[] {
   if (variable.references.some(reference => reference.isWrite() && !reference.init)) {
     return [];
   }
   const initializers: ESTree.Expression[] = [];
   for (const definition of variable.defs) {
     if (
-      definition.type === 'Variable' &&
-      definition.node.type === 'VariableDeclarator' &&
-      definition.node.init !== null
+      definition.type !== 'Variable' ||
+      definition.node.type !== 'VariableDeclarator' ||
+      definition.node.init === null
     ) {
-      initializers.push(definition.node.init);
+      continue;
+    }
+    const init = definition.node.init;
+    const id = definition.node.id;
+    if (id.type === 'Identifier') {
+      initializers.push(init);
+      continue;
+    }
+    if (id.type !== 'ObjectPattern') continue;
+    const property = id.properties.find(
+      candidate =>
+        candidate.type === 'Property' &&
+        patternBindsIdentifier(candidate.value as ESTree.Node, variable.name)
+    );
+    if (property === undefined || property.type !== 'Property') continue;
+    const key = propertyKeyName(sourceCode, property);
+    if (key === null) continue;
+    if (init.type === 'ObjectExpression') {
+      const value = findObjectPropertyValue(sourceCode, init, key);
+      if (value !== null) initializers.push(value);
+    } else {
+      // A helper call initializer is kept whole so helper-name recognition can
+      // see the producer of a destructured property.
+      initializers.push(init);
     }
   }
   return initializers;
@@ -132,7 +181,7 @@ function staticStringValue(
       if (variable === null || seen.has(variable)) return null;
       seen.add(variable);
       try {
-        const initializers = variableInitializers(variable);
+        const initializers = variableInitializers(sourceCode, variable);
         if (initializers.length === 0) return null;
         let value: string | null = null;
         for (const initializer of initializers) {
@@ -162,6 +211,50 @@ function hasNoStoreDirective(value: string): boolean {
     .some(directive => directive === 'no-store');
 }
 
+function pickCacheControl(headers: Map<string, string | null>): Map<string, string | null> {
+  return headers.has('cache-control')
+    ? new Map<string, string | null>([['cache-control', headers.get('cache-control') ?? null]])
+    : new Map<string, string | null>();
+}
+
+/**
+ * Merges two possible Cache-Control entries. Both branches carrying the
+ * no-store directive satisfy the rule even when their extra directives differ.
+ */
+function mergeCacheControlEntries(
+  left: Map<string, string | null>,
+  right: Map<string, string | null>
+): Map<string, string | null> {
+  const leftHasKey = left.has('cache-control');
+  const rightHasKey = right.has('cache-control');
+  if (!leftHasKey && !rightHasKey) return new Map<string, string | null>();
+  if (!leftHasKey || !rightHasKey) return new Map<string, string | null>([['cache-control', null]]);
+  const leftValue = left.get('cache-control') ?? null;
+  const rightValue = right.get('cache-control') ?? null;
+  if (
+    typeof leftValue === 'string' &&
+    typeof rightValue === 'string' &&
+    hasNoStoreDirective(leftValue) &&
+    hasNoStoreDirective(rightValue)
+  ) {
+    return new Map<string, string | null>([['cache-control', 'no-store']]);
+  }
+  if (leftValue === rightValue) {
+    return new Map<string, string | null>([['cache-control', leftValue]]);
+  }
+  return new Map<string, string | null>([['cache-control', null]]);
+}
+
+/**
+ * Records that an unrecognized header key or spread may override
+ * Cache-Control. Keeping the null entry (rather than clearing the map) lets an
+ * outer object spread observe that the override may have happened.
+ */
+function markUnknownCacheControl(headers: Map<string, string | null>): void {
+  headers.clear();
+  headers.set('cache-control', null);
+}
+
 /**
  * Returns a map of lowercased header names to static string values (or null
  * when the value cannot be resolved statically). An unrecognized spread clears
@@ -183,15 +276,15 @@ function analyzeHeaderEntries(
         if (property.type === 'SpreadElement') {
           const spread = analyzeHeaderEntries(sourceCode, property.argument, seen);
           if (spread === null) {
-            headers.clear();
+            markUnknownCacheControl(headers);
           } else {
             for (const [name, value] of spread) headers.set(name, value);
           }
           continue;
         }
-        const name = propertyKeyName(sourceCode, property, seen);
+        const name = propertyKeyName(sourceCode, property);
         if (name === null) {
-          headers.clear();
+          markUnknownCacheControl(headers);
           continue;
         }
         headers.set(
@@ -217,7 +310,7 @@ function analyzeHeaderEntries(
         if (element.type === 'SpreadElement') {
           const spread = analyzeHeaderEntries(sourceCode, element.argument, seen);
           if (spread === null) {
-            headers.clear();
+            markUnknownCacheControl(headers);
           } else {
             for (const [name, value] of spread) headers.set(name, value);
           }
@@ -225,7 +318,7 @@ function analyzeHeaderEntries(
         }
         const entry = unwrap(element);
         if (entry.type !== 'ArrayExpression' || entry.elements.length < 2) {
-          headers.clear();
+          markUnknownCacheControl(headers);
           continue;
         }
         const nameNode = entry.elements[0];
@@ -238,12 +331,12 @@ function analyzeHeaderEntries(
           valueNode === undefined ||
           valueNode.type === 'SpreadElement'
         ) {
-          headers.clear();
+          markUnknownCacheControl(headers);
           continue;
         }
         const name = staticStringValue(sourceCode, nameNode, seen);
         if (name === null) {
-          headers.clear();
+          markUnknownCacheControl(headers);
           continue;
         }
         headers.set(name.toLowerCase(), staticStringValue(sourceCode, valueNode, seen));
@@ -255,27 +348,19 @@ function analyzeHeaderEntries(
       if (variable === null || seen.has(variable)) return null;
       seen.add(variable);
       try {
-        const initializers = variableInitializers(variable);
+        const initializers = variableInitializers(sourceCode, variable);
         if (initializers.length === 0) return null;
         if (initializers.length === 1) {
           return analyzeHeaderEntries(sourceCode, initializers[0], seen);
         }
-        let hasKey: boolean | null = null;
-        let value: string | null = null;
+        let merged: Map<string, string | null> | null = null;
         for (const initializer of initializers) {
           const headers = analyzeHeaderEntries(sourceCode, initializer, seen);
           if (headers === null) return null;
-          const currentHasKey = headers.has('cache-control');
-          const currentValue = currentHasKey ? (headers.get('cache-control') ?? null) : null;
-          if (hasKey === null) {
-            hasKey = currentHasKey;
-            value = currentValue;
-          } else if (hasKey !== currentHasKey || value !== currentValue) {
-            return new Map<string, string | null>([['cache-control', null]]);
-          }
+          const current = pickCacheControl(headers);
+          merged = merged === null ? current : mergeCacheControlEntries(merged, current);
         }
-        if (hasKey === true) return new Map<string, string | null>([['cache-control', value]]);
-        return new Map<string, string | null>();
+        return merged ?? new Map<string, string | null>();
       } finally {
         seen.delete(variable);
       }
@@ -291,16 +376,7 @@ function analyzeHeaderEntries(
           ? analyzeHeaderEntries(sourceCode, target.alternate, seen)
           : analyzeHeaderEntries(sourceCode, target.right, seen);
       if (left === null || right === null) return null;
-      const leftHasKey = left.has('cache-control');
-      const rightHasKey = right.has('cache-control');
-      const leftValue = leftHasKey ? (left.get('cache-control') ?? null) : null;
-      const rightValue = rightHasKey ? (right.get('cache-control') ?? null) : null;
-      if (leftHasKey === rightHasKey && leftValue === rightValue) {
-        return leftHasKey
-          ? new Map<string, string | null>([['cache-control', leftValue]])
-          : new Map<string, string | null>();
-      }
-      return new Map<string, string | null>([['cache-control', null]]);
+      return mergeCacheControlEntries(left, right);
     }
     default:
       return null;
@@ -318,41 +394,77 @@ function headersHasNoStore(
   return typeof value === 'string' && hasNoStoreDirective(value);
 }
 
+type OptionsHeadersState = 'absent' | 'no-store' | 'non-no-store' | 'no-store-or-absent';
+type OptionsHeaders = Map<'headers', OptionsHeadersState>;
+
+function combineOptionsHeadersStates(
+  left: OptionsHeadersState,
+  right: OptionsHeadersState
+): OptionsHeadersState {
+  if (left === right) return left;
+  if (left === 'non-no-store' || right === 'non-no-store') return 'non-no-store';
+  return 'no-store-or-absent';
+}
+
+function spreadOptionsHeaders(options: OptionsHeaders, spread: OptionsHeaders): void {
+  const state = spread.get('headers') ?? 'absent';
+  if (state === 'absent') return;
+  if (state === 'no-store') {
+    options.set('headers', 'no-store');
+    return;
+  }
+  if (state === 'non-no-store') {
+    options.set('headers', 'non-no-store');
+    return;
+  }
+  const outer = options.get('headers') ?? 'absent';
+  if (outer === 'no-store') {
+    options.set('headers', 'no-store');
+  } else if (outer === 'non-no-store') {
+    options.set('headers', 'non-no-store');
+  } else {
+    options.set('headers', 'no-store-or-absent');
+  }
+}
+
 /**
- * Returns a map containing only the `headers` key for a ResponseInit-like
- * object: true when headers guarantee no-store, false when they do not or are
- * unknown. An unrecognized spread clears prior state because it may override
- * headers; later properties still establish their own values.
+ * Returns the `headers` state for a ResponseInit-like object. Absence of a
+ * `headers` property is distinct from a present non-no-store `headers` value:
+ * spreading an object that never sets `headers` leaves an outer header intact,
+ * while a present value may override it. An unrecognized spread or key records
+ * a possible non-no-store override so nested spreads cannot hide it.
  */
 function analyzeOptionsHeaders(
   sourceCode: SourceCode,
   expression: ESTree.Expression | ESTree.Pattern,
   seen: Set<object>
-): Map<'headers', boolean> | null {
+): OptionsHeaders | null {
   if (!isExpressionNode(expression)) return null;
   const target = unwrap(expression);
   switch (target.type) {
     case 'ObjectExpression': {
-      const options = new Map<'headers', boolean>();
+      const options: OptionsHeaders = new Map([['headers', 'absent']]);
       for (const property of target.properties) {
         if (property.type === 'SpreadElement') {
           const spread = analyzeOptionsHeaders(sourceCode, property.argument, seen);
           if (spread === null) {
-            options.clear();
+            options.set('headers', 'non-no-store');
           } else {
-            for (const [name, value] of spread) options.set(name, value);
+            spreadOptionsHeaders(options, spread);
           }
           continue;
         }
-        const name = propertyKeyName(sourceCode, property, seen);
+        const name = propertyKeyName(sourceCode, property);
         if (name === null) {
-          options.clear();
+          options.set('headers', 'non-no-store');
           continue;
         }
         if (name === 'headers') {
           options.set(
             'headers',
             headersHasNoStore(sourceCode, property.value as ESTree.Expression, new Set())
+              ? 'no-store'
+              : 'non-no-store'
           );
         }
       }
@@ -363,22 +475,19 @@ function analyzeOptionsHeaders(
       if (variable === null || seen.has(variable)) return null;
       seen.add(variable);
       try {
-        const initializers = variableInitializers(variable);
+        const initializers = variableInitializers(sourceCode, variable);
         if (initializers.length === 0) return null;
         if (initializers.length === 1) {
           return analyzeOptionsHeaders(sourceCode, initializers[0], seen);
         }
-        let value: boolean | null = null;
+        let state: OptionsHeadersState | null = null;
         for (const initializer of initializers) {
           const options = analyzeOptionsHeaders(sourceCode, initializer, seen);
           if (options === null) return null;
-          const current = options.get('headers');
-          if (value === null) value = current ?? false;
-          else if (value !== (current ?? false)) {
-            return new Map<'headers', boolean>([['headers', false]]);
-          }
+          const current = options.get('headers') ?? 'absent';
+          state = state === null ? current : combineOptionsHeadersStates(state, current);
         }
-        return new Map<'headers', boolean>([['headers', value ?? false]]);
+        return new Map([['headers', state ?? 'absent']]);
       } finally {
         seen.delete(variable);
       }
@@ -394,12 +503,11 @@ function analyzeOptionsHeaders(
           ? analyzeOptionsHeaders(sourceCode, target.alternate, seen)
           : analyzeOptionsHeaders(sourceCode, target.right, seen);
       if (left === null || right === null) return null;
-      const leftValue = left.get('headers') ?? false;
-      const rightValue = right.get('headers') ?? false;
-      if (leftValue === rightValue) {
-        return new Map<'headers', boolean>([['headers', leftValue]]);
-      }
-      return new Map<'headers', boolean>([['headers', false]]);
+      const state = combineOptionsHeadersStates(
+        left.get('headers') ?? 'absent',
+        right.get('headers') ?? 'absent'
+      );
+      return new Map([['headers', state]]);
     }
     default:
       return null;
@@ -411,7 +519,7 @@ function optionsHasNoStore(
   expression: ESTree.Expression | ESTree.Pattern
 ): boolean {
   const options = analyzeOptionsHeaders(sourceCode, expression, new Set());
-  return options?.get('headers') === true;
+  return options?.get('headers') === 'no-store';
 }
 
 function isCredentialHelperName(name: string): boolean {
@@ -441,7 +549,7 @@ function expressionHasCredentialPayload(
           if (expressionHasCredentialPayload(sourceCode, property.argument, seen)) return true;
           continue;
         }
-        const name = propertyKeyName(sourceCode, property, seen);
+        const name = propertyKeyName(sourceCode, property);
         if (name !== null && CREDENTIAL_KEYS.has(name)) return true;
         if (expressionHasCredentialPayload(sourceCode, property.value as ESTree.Expression, seen)) {
           return true;
@@ -462,7 +570,7 @@ function expressionHasCredentialPayload(
       const variable = resolveVariable(sourceCode, target);
       if (variable !== null && !seen.has(variable)) {
         seen.add(variable);
-        const initializers = variableInitializers(variable);
+        const initializers = variableInitializers(sourceCode, variable);
         if (
           initializers.length > 0 &&
           initializers.some(initializer =>

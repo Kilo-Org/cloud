@@ -4,10 +4,17 @@ declare const NextResponse: {
 declare const Response: { json(body: unknown, init?: { headers?: unknown }): Response };
 declare const signStreamTicket: (input: unknown) => Promise<unknown>;
 declare const mintUtsEntryTicket: (input: unknown) => Promise<unknown>;
+declare const verifyAuthentication: (input: unknown) => Promise<{ ticket: string }>;
+declare const generateAccessCode: (input: unknown) => Promise<{ code: string; expiresAt: Date }>;
+declare const generateSignedUploadUrl: (
+  input: unknown
+) => Promise<{ signedUrl: string; key: string }>;
 declare const unknownHeaders: Record<string, string>;
+declare const unknownOptions: Record<string, unknown>;
 declare const tokenValue: string;
 declare const dynamicKey: string;
 declare const keyHolder: { k: string };
+declare const flag: boolean;
 
 export async function missingCacheControl() {
   const v = tokenValue;
@@ -71,4 +78,45 @@ export function computedKeysAndReassignedBindings() {
   return NextResponse.json({ token: v }, options); // reported
   return NextResponse.json(tokenKeyPayload, { headers: publicHeader }); // reported
   return NextResponse.json({ token: v }, { headers: malformedHeader }); // reported
+}
+
+export async function reviewedCredentialRecognition() {
+  const v = tokenValue;
+  const { code, expiresAt } = await generateAccessCode('user');
+  const { signedUrl } = await generateSignedUploadUrl({});
+  const expiresIn = Math.floor((expiresAt.getTime() - Date.now()) / 1000);
+  return NextResponse.json(await verifyAuthentication({})); // reported
+  return NextResponse.json({ code, expiresIn }); // reported
+  return NextResponse.json({ signed_url: signedUrl }); // reported
+}
+
+export function nestedUnknownAndComputedOverrides() {
+  const v = tokenValue;
+  const noStore = { 'Cache-Control': 'no-store' };
+  const innerHeaders = { ...unknownHeaders };
+  const innerComputedHeaders = { [dynamicKey]: 'public' };
+  const innerOptions = { ...unknownOptions };
+  const innerComputedOptions = { [dynamicKey]: 'public' };
+  const headersA = { ...noStore, ...innerHeaders };
+  const headersB = { ...noStore, ...innerComputedHeaders };
+  const optionsA = { headers: noStore, ...innerOptions };
+  const optionsB = { headers: noStore, ...innerComputedOptions };
+  return NextResponse.json({ token: v }, { headers: headersA }); // reported
+  return NextResponse.json({ token: v }, { headers: headersB }); // reported
+  return NextResponse.json({ token: v }, optionsA); // reported
+  return NextResponse.json({ token: v }, optionsB); // reported
+}
+
+export function computedCredentialKeyAfterValue() {
+  const tokenKey = 'token';
+  return NextResponse.json({ label: tokenKey, [tokenKey]: 'secret' }); // reported
+}
+
+export function destructuredHeaderBinding() {
+  const v = tokenValue;
+  const { foo: headers } = {
+    'Cache-Control': 'no-store',
+    foo: { 'Cache-Control': 'public' },
+  };
+  return NextResponse.json({ token: v }, { headers }); // reported
 }

@@ -22,6 +22,7 @@ import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.se
 
 import {
   createDeletionInProgressBlockedReason,
+  createRetiredInternalBotBlockedReason,
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -490,6 +491,54 @@ describe('admin action audit logging', () => {
         target_id: null,
         message: 'Unblocked users via bulk unblock: no users affected',
         metadata: expect.objectContaining({ previousBlockedReason: 'no such wave' }),
+      }),
+    ]);
+  });
+
+  test.each([
+    ['soft-deleted', createSoftDeletedBlockedReason(new Date('2026-01-15T12:00:00.000Z'))],
+    [
+      'deletion-in-progress',
+      createDeletionInProgressBlockedReason(new Date('2026-01-15T12:00:00.000Z')),
+    ],
+    [
+      'retired internal bot',
+      createRetiredInternalBotBlockedReason('legacy', new Date('2026-01-15T12:00:00.000Z')),
+    ],
+    ['service-account-deleted', 'service-account-deleted'],
+  ])('bulk unblock refuses %s block reasons with a failure audit row', async (_label, reason) => {
+    const admin = await insertTestUser({ is_admin: true });
+    const blockedAt = '2026-01-15T12:00:00.000Z';
+    const user = await insertTestUser({
+      blocked_reason: reason,
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.bulkBlock.unblockRecentBlock({
+        blocked_reason: reason,
+        date: '2026-01-15',
+        blocked_by_kilo_user_id: admin.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await getBlockState(user.id)).toMatchObject({
+      blocked_reason: reason,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(await getAdminActionAudits(admin.id)).toEqual([
+      expect.objectContaining({
+        action: 'user.unblock',
+        outcome: 'failure',
+        metadata: expect.objectContaining({
+          bulk: true,
+          previousBlockedReason: reason,
+          previousBlockedDate: '2026-01-15',
+          previousBlockedByKiloUserId: admin.id,
+          errorCode: 'FORBIDDEN',
+        }),
       }),
     ]);
   });

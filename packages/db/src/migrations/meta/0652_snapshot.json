@@ -22238,6 +22238,62 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_impact_referral_rewards_kilo_pass_expirable": {
+          "name": "IDX_impact_referral_rewards_kilo_pass_expirable",
+          "columns": [
+            {
+              "expression": "product",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "reward_kind",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"impact_referral_rewards\".\"status\" IN ('pending', 'earned') AND \"impact_referral_rewards\".\"applied_at\" IS NULL AND \"impact_referral_rewards\".\"consumed_kilo_pass_issuance_id\" IS NULL AND \"impact_referral_rewards\".\"expires_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_impact_referral_rewards_kilo_pass_redeemable_order": {
+          "name": "IDX_impact_referral_rewards_kilo_pass_redeemable_order",
+          "columns": [
+            {
+              "expression": "earned_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"impact_referral_rewards\".\"product\" = 'kilo_pass' AND \"impact_referral_rewards\".\"reward_kind\" = 'kilo_pass_bonus' AND \"impact_referral_rewards\".\"status\" IN ('pending', 'earned', 'applied') AND \"impact_referral_rewards\".\"reward_amount_usd\" > 0",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -26046,22 +26102,6 @@
           ],
           "isUnique": true,
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_kilo_pass_subscriptions_stripe_yearly_due": {
-          "name": "IDX_kilo_pass_subscriptions_stripe_yearly_due",
-          "columns": [
-            {
-              "expression": "next_yearly_issue_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"kilo_pass_subscriptions\".\"cadence\" = 'yearly' AND \"kilo_pass_subscriptions\".\"status\" IN ('active', 'paused') AND \"kilo_pass_subscriptions\".\"payment_provider\" = 'stripe' AND \"kilo_pass_subscriptions\".\"stripe_subscription_id\" IS NOT NULL AND \"kilo_pass_subscriptions\".\"next_yearly_issue_at\" IS NOT NULL",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         }

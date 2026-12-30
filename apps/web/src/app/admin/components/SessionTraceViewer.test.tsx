@@ -71,6 +71,7 @@ let mockContainerTelemetryData:
     }
   | undefined;
 let mockTelemetryModuleInvoked = false;
+let mockTelemetryRenderProps: Array<{ metricsQuery: unknown }> = [];
 type MockDynamicOptions = { ssr?: boolean; loading?: () => React.ReactNode };
 type MockTelemetryLoader = () => Promise<unknown>;
 const mockDynamicCalls: Array<{
@@ -299,8 +300,16 @@ jest.mock('@/lib/cloud-agent/session-type', () => ({
 jest.mock('./SessionContainerTelemetry', () => {
   mockTelemetryModuleInvoked = true;
   return {
-    SessionContainerTelemetryContent: ({ info }: { info: { intervals: unknown[] } }) =>
-      createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) }),
+    SessionContainerTelemetryContent: ({
+      info,
+      metricsQuery,
+    }: {
+      info: { intervals: unknown[] };
+      metricsQuery: unknown;
+    }) => {
+      mockTelemetryRenderProps.push({ metricsQuery });
+      return createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) });
+    },
   };
 });
 
@@ -361,6 +370,7 @@ describe('SessionTraceViewer', () => {
     mockResolveDataByAgent = {};
     mockContainerTelemetryData = undefined;
     mockTelemetryModuleInvoked = false;
+    mockTelemetryRenderProps = [];
     mockMessagesBySession = {};
     mockIsV2Sessions = new Set();
     mockDynamicModuleKeys = [];
@@ -538,13 +548,21 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).toContain('Immediate Trace');
     expect(dom.container.textContent).toContain('Resolved from cloud agent session');
     expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
-    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
     expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
     expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: false });
 
     await flushDynamicImports();
     expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
     expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+  });
+
+  it('starts container telemetry while session metadata is still loading', async () => {
+    await renderAt(`?sessionId=${UUID_ONE}`);
+
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
   });
 
   it('does not leak a resolved session from a different cloud agent search', async () => {
@@ -643,6 +661,49 @@ describe('SessionTraceViewer', () => {
     const loader = telemetryCall.loader;
     const Content = await loader();
     expect(typeof Content).toBe('function');
+  });
+
+  it('stabilizes the telemetry metricsQuery across unrelated rerenders and updates with new metrics', async () => {
+    mockTracesById[UUID_ONE] = traceData('Telemetry Trace');
+    const metrics = { available: false as const, reason: 'no_container_intervals' as const };
+    mockContainerTelemetryData = {
+      info: {
+        cloudAgentSessionId: 'agent_1',
+        sandboxId: 'ses-1',
+        scope: 'isolated',
+        windowStartAt: '2026-01-01T00:00:00.000Z',
+        windowEndAt: '2026-01-01T00:10:00.000Z',
+        runs: [],
+        intervals: [
+          {
+            id: 'interval-1',
+            cloudflareInstanceId: 'durable-object-id',
+            sku: { id: 'sku-1', name: 'Small' },
+          },
+        ],
+      },
+      metrics,
+    };
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    await flushDynamicImports();
+    const initialProps = mockTelemetryRenderProps.at(-1);
+    if (!initialProps) throw new Error('Telemetry render props missing');
+
+    await rerender();
+    expect(mockTelemetryRenderProps.length).toBeGreaterThan(1);
+    expect(
+      mockTelemetryRenderProps
+        .slice(1)
+        .every(props => props.metricsQuery === initialProps.metricsQuery)
+    ).toBe(true);
+
+    const nextMetrics = { ...metrics };
+    mockContainerTelemetryData = { ...mockContainerTelemetryData, metrics: nextMetrics };
+    await rerender();
+    const updatedProps = mockTelemetryRenderProps.at(-1);
+    expect(updatedProps?.metricsQuery).not.toBe(initialProps.metricsQuery);
+    expect((updatedProps?.metricsQuery as { data?: unknown } | undefined)?.data).toBe(nextMetrics);
   });
 
   it('does not load transcript stacks until a session with messages is rendered', async () => {

@@ -1711,6 +1711,23 @@
         "disabled": "Изборот на сметачки ресурси не е овозможен за оваа организација.",
         "notOffered": "Ова доделување на сметачки ресурси веќе не се нуди."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Избраните сметачки ресурси се недостапни",
+      "fallbackDefaultReason": "Избраната распределба на сметачки ресурси е недостапна.",
+      "fallbackRunsOnDefault": "Прегледите на код се извршуваат на стандардните сметачки ресурси на Kilo.",
+      "byocTitle": "Прегледите на код ги користат твоите облачни сметачки ресурси",
+      "byocDescription": "Секој преглед на код се извршува на {{compute}}. Твојот облачен давател ти го наплатува тој сметачки ресурс на твојата сметка; кредитите на Kilo покриваат само користење на моделот.",
+      "errorTitle": "Цените за Cloud Agent се недостапни",
+      "errorDescription": "Прегледите на код користат Cloud агенти. Не можевме да го потврдиме наплатувањето на сметачките ресурси за оваа сметка.",
+      "policyTitle": "Сметачки ресурси за преглед на код",
+      "policyIncluded": "Вклучено",
+      "policyRollout": "Без наплата (воведување)",
+      "policyUnavailable": "Недостапно за прегледи на код",
+      "paidTitle": "Прегледите на код користат платени Cloud агенти",
+      "paidDescription": "Секој преглед на код користи сметачки ресурси на Cloud Agent, што е платен ресурс.",
+      "paidUsage": "Користење сметачки ресурси: {{rate}}. Трошоците за сметачки ресурси се наплатуваат од твоите кредити на Kilo, одделно од користењето на моделот.",
+      "priceUnavailable": "Цената не е достапна"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "грешка на провајдерот",
     "metadataFailureTool": "грешка на алатката",
     "metadataStopped": "Последниот обид беше запрен",
-    "metadataFailureOther": "неодредена грешка"
+    "metadataFailureOther": "неодредена грешка",
+    "capped": "Се прикажуваат најновите извештаи."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не успеа отворањето на овој резултат од пребарувањето"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Активатори и вебхуци",
       "subtitle": "Автоматизирајте извршувања на Cloud Agent од повик на вебхук или распоред.",
+      "capped": "Се прикажуваат најновите активатори.",
       "new": "Нов активатор",
       "create": "Создај активатор",
       "emptyTitle": "Сè уште нема активатори",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Вклучи нови модели по стандард",
     "enableNewModelsNote": "Членовите можат да користат нови модели веднаш штом некој вклучен добавувач ќе ги понуди.",
     "disableNewModelsNote": "Новите модели остануваат исклучени додека администратор не ги вклучи на табот Модели. Секој нов модел се наведува во дневникот за ревизија.",
-    "newModelsAutoTierRefusal": "Заменете го секое ниво Organization Auto што се користи како рута или резервна опција пред да ги исклучите новите модели по стандард."
+    "newModelsAutoTierRefusal": "Заменете го секое ниво Organization Auto што се користи како рута или резервна опција пред да ги исклучите новите модели по стандард.",
+    "providersFilteredEmpty": "Нема добавувачи што одговараат на овие филтри.",
+    "providerFiltersTitle": "Филтри за добавувачи",
+    "providerFiltersOpen": "Филтри",
+    "providerFilterNoTraining": "Без обука",
+    "providerFilterZdr": "Нула задржување на податоци (ZDR)",
+    "providerFilterReported": "Пријавено",
+    "providerFilterNotGuaranteed": "Не е гарантирано",
+    "providerFilterLocation": "Седиште",
+    "providerFilterLocationEmpty": "Нема достапни информации за седиштето.",
+    "providerFilterChipNoTraining": "Без обука: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Локација: {{value}}",
+    "providerFilterRemove": "Отстрани {{filter}}",
+    "providerMetadataError": "Деталите за добавувачот не можеа да се вчитаат.",
+    "providerMetadataErrorDescription": "Обидете се повторно за да ги видите значките за политики и филтрите за седиште.",
+    "providerBadgeSafetyOnly": "Само за безбедност",
+    "providerBadgeByokRequired": "Потребен е BYOK"
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",

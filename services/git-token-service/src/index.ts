@@ -163,10 +163,13 @@ import {
   GitLabSessionCapabilityCodec,
   GitLabSessionCapabilityError,
   validateGitLabSessionCapabilityPath,
-  type GitLabAuthType,
   type GitLabCapabilityCredentialSource,
   type GitLabSessionIdentity,
 } from './gitlab-session-capability.js';
+import {
+  GitLabAuthTypeSchema,
+  type GitLabAuthType,
+} from '@kilocode/worker-utils/gitlab-credential';
 import {
   normalizeGitLabInstanceUrl,
   parseGitLabBaseUrl,
@@ -2274,9 +2277,8 @@ export class GitTokenRPCEntrypoint
   }
 
   #getGitLabAuthType(integration: GitLabLookupSuccess): GitLabAuthType | null {
-    if (integration.integrationType === 'oauth' || integration.integrationType === 'pat') {
-      return integration.integrationType;
-    }
+    const parsed = GitLabAuthTypeSchema.safeParse(integration.integrationType);
+    if (parsed.success) return parsed.data;
     return integration.metadata.auth_type ?? null;
   }
 

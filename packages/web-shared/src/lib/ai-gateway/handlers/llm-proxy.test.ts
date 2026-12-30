@@ -6545,6 +6545,71 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
   });
 
+  it('forwards validated trace context to the built-in auto-routing decide call', async () => {
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'frontier-v1',
+        sticky: false,
+      },
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+    const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+      '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/frontier'), { traceparent, tracestate })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ requestedModel: 'kilo-auto/frontier' }),
+      {
+        traceContext: {
+          traceparent,
+          tracestate,
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        },
+      }
+    );
+  });
+
+  it('omits the trace context options when the request has no valid trace context', async () => {
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'frontier-v1',
+        sticky: false,
+      },
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+    const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+      '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/frontier'), {
+        traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedFetchEfficientAutoDecision.mock.calls[0]).toHaveLength(1);
+  });
+
   it('refuses a Frontier pick that no provider may serve as an auto-routing failure', async () => {
     mockedFetchEfficientAutoDecision.mockResolvedValue({
       decision: {
@@ -8552,6 +8617,31 @@ describe('custom routers and signed auto decisions', () => {
         auto_model: 'kilo-auto/custom/mine',
         requested_model: haiku,
       });
+    });
+
+    it('forwards validated trace context to the custom-router decide call', async () => {
+      const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+      const tracestate = 'congo=t61rcWkgMzE';
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('kilo-auto/custom/mine'), { traceparent, tracestate })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedFetchCustomRouterDecision).toHaveBeenCalledWith(expect.anything(), {
+        traceContext: {
+          traceparent,
+          tracestate,
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        },
+      });
+    });
+
+    it('omits the trace context options on the custom-router decide call when untraced', async () => {
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/mine')));
+
+      expect(response.status).toBe(200);
+      expect(mockedFetchCustomRouterDecision.mock.calls[0]).toHaveLength(1);
     });
 
     it('lets a custom router’s pick fall back to Kilo credits, but not a direct request for it', async () => {
@@ -11873,6 +11963,7 @@ describe('Enkrypt input guardrail', () => {
       unavailable_reason: null,
       added_latency_ms: expect.any(Number),
       deadline_ms: 60_000,
+      max_scan_characters: 100_000,
       scans: [
         expect.objectContaining({
           scan: 'blocking',

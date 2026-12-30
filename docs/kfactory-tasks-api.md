@@ -314,8 +314,13 @@ Minimal one-unit task with zero documents and groups:
 
 ### `GET /api/kfactory/tasks`
 
-Returns `{ "tasks": [TaskSummary, ...] }` for the authenticated owner, ordered by `createdAt` then
-`id`. Summaries are metadata-only; use the item route for current text and graph.
+Owner-scoped task list ordered by `createdAt` then `id`. Summaries are metadata-only; use the item
+route for current text and graph. Query parameters: `limit` (integer `1..100`) and `cursor` (opaque
+`nextCursor` from the previous page). Supplying `limit` or `cursor` returns one page as
+`{ "tasks": [TaskSummary, ...], "nextCursor": "<task id>" | null }`; when only `cursor` is supplied
+the page size defaults to `20`. Omitting both parameters preserves the complete-list behavior and
+returns `nextCursor: null` with every task. An invalid limit returns `400 invalid_request`; an
+invalid, foreign or cross-owner cursor returns `400 invalid_cursor`.
 
 ### `GET /api/kfactory/tasks/{taskId}`
 
@@ -521,6 +526,7 @@ each unit is stored once and returned once.
 | Conditions per unit | 0 to `100` |
 | Provided task text per request | at most `1,000,000` characters |
 | Journal page | `limit` 1 to 100, default 20 |
+| Task list page | `limit` 1 to 100, default 20 when paginating; omitted without `cursor` returns all tasks |
 
 Text limits count JavaScript string characters (UTF-16 code units). Arrays are replaced in full
 when provided, so the request budget covers the provided prompt and replaced milestone/unit/

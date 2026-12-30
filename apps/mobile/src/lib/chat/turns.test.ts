@@ -24,6 +24,25 @@ const turn = (id: string, role: Turn['role'], parts: Turn['parts']): Turn => ({
 
 const text = (id: string, body: string) => ({ id, kind: 'text' as const, body });
 
+const trackedParts = (parts: Turn['parts']) => {
+  let reads = 0;
+  const tracked = new Proxy(parts, {
+    get(target, property, receiver) {
+      if (property === Symbol.iterator) {
+        reads += 1;
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  return {
+    parts: tracked,
+    reads: () => reads,
+    reset: () => {
+      reads = 0;
+    },
+  };
+};
+
 const drawn = (input: Parameters<typeof asMessages>[0]) =>
   asMessages(input).map(message => ({
     role: message.info.role,
@@ -620,6 +639,107 @@ describe('asMessages', () => {
       ['file'],
     ]);
     expect(messages[0]?.parts[0]).toMatchObject({ url: 'data:image/jpeg;base64,BBBB' });
+  });
+
+  it('reuses the settled transcript prefix across streamed chunks without re-walking kept questions', () => {
+    const kept = {
+      id: 'k1',
+      text: 'the kept question',
+      images: [],
+      model: 'kilo/one',
+      effort: null,
+      afterTurns: 0,
+      outcome: 'failed' as const,
+      answer: 'kept words',
+    };
+    let reads = 0;
+    const displaced = new Proxy([kept], {
+      get(target, property, receiver) {
+        if (
+          property === Symbol.iterator ||
+          (typeof property === 'string' && /^\d+$/.test(property))
+        ) {
+          reads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const turns = [turn('t1', 'user', [text('p1', 'first')])];
+    const base = {
+      sessionId: 's1',
+      turns,
+      asked: 'the pending question',
+      askedImages: [],
+      displaced,
+      waiting: [],
+    };
+    const first = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'a' },
+        now: 0,
+      }),
+    });
+    expect(reads).toBeGreaterThan(0);
+
+    reads = 0;
+    const second = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+    expect(reads).toBe(0);
+    expect(second.slice(0, -1)).toEqual(first.slice(0, -1));
+    for (let index = 0; index < first.length - 1; index += 1) {
+      expect(second[index]).toBe(first[index]);
+    }
+  });
+
+  it('scans only appended turn parts and rebuilds only the tool turn a new result resolves', () => {
+    const callParts = trackedParts([
+      { id: 'p1', kind: 'toolCall', callId: 'c1', name: 'time', body: '{}' },
+    ]);
+    const settledParts = trackedParts([text('p2', 'settled answer')]);
+    const call = turn('t1', 'assistant', callParts.parts);
+    const settled = turn('t2', 'assistant', settledParts.parts);
+    const base = { sessionId: 's1', answering: [], asked: null, askedImages: [], waiting: [] };
+
+    const initial = asMessages({ ...base, turns: [call, settled] });
+    callParts.reset();
+    settledParts.reset();
+
+    const appendedParts = trackedParts([text('p3', 'later answer')]);
+    const appended = turn('t3', 'assistant', appendedParts.parts);
+    const grown = asMessages({ ...base, turns: [call, settled, appended] });
+    expect(callParts.reads()).toBe(0);
+    expect(settledParts.reads()).toBe(0);
+    expect(grown[0]).toBe(initial[0]);
+    expect(grown[1]).toBe(initial[1]);
+    expect(grown[2]?.info.id).toBe('t3');
+
+    callParts.reset();
+    settledParts.reset();
+    appendedParts.reset();
+    const resultParts = trackedParts([
+      { id: 'p4', kind: 'toolResult', callId: 'c1', body: 'done', failed: false },
+    ]);
+    const result = turn('t4', 'user', resultParts.parts);
+    const resolved = asMessages({ ...base, turns: [call, settled, appended, result] });
+    expect(settledParts.reads()).toBe(0);
+    expect(appendedParts.reads()).toBe(0);
+    expect(callParts.reads()).toBeGreaterThan(0);
+    expect(resolved[0]).not.toBe(initial[0]);
+    expect(resolved[0]?.parts[0]).toMatchObject({
+      state: { status: 'completed', output: 'done' },
+    });
+    expect(resolved[1]).toBe(initial[1]);
+    expect(resolved[2]).toBe(grown[2]);
   });
 });
 

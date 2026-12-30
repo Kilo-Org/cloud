@@ -1556,6 +1556,27 @@ describe('glob coverage edge cases', () => {
     expect(popCalls).toBeLessThan(5_000);
   });
 
+  it('bounds overlap DFS work and keeps the session refusal when the cap is exceeded', () => {
+    const refusal = `${'?*'.repeat(60)}ba`;
+    const other = `${'?*'.repeat(60)}ca`;
+    const session: PermissionMap = { [other]: 'deny' };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { [refusal]: 'allow' });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    expect(narrowed).toBeUndefined();
+    expect(popCalls).toBeLessThan(10_010);
+
+    expect(narrowProfilePermission({ 'bar*': 'deny' }, { 'foo*': 'allow' })).toEqual({
+      'foo*': 'allow',
+    });
+  });
+
   it('fails closed on patterns whose trimmed NFA exceeds the token cap', () => {
     const tail = '?'.repeat(300);
     const refusal = `?*a${tail}`;

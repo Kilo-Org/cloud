@@ -143,6 +143,12 @@ describe('parseGitUrl', () => {
     expect(parseGitUrl('https://example.com/team/repo.git')).toBeNull();
   });
 
+  it('rejects empty and extra GitHub path segments instead of dropping them', () => {
+    expect(parseGitUrl('https://github.com/owner//repo.git')).toBeNull();
+    expect(parseGitUrl('https://github.com/owner/repo.git/extra')).toBeNull();
+    expect(parseGitUrl('https://gitlab.com/group//project.git')).toBeNull();
+  });
+
   it('handles GitLab subgroups in HTTPS URLs', () => {
     expect(parseGitUrl('https://gitlab.com/group/subgroup/project.git')).toEqual({
       platform: 'gitlab',
@@ -313,6 +319,22 @@ describe('canonicalGitLabCloneUrl', () => {
   it('rejects an unparseable URL', () => {
     expect(canonicalGitLabCloneUrl('not-a-url')).toBeNull();
   });
+
+  it('percent-encodes non-ASCII path segments like the URL parser', () => {
+    expect(canonicalGitLabCloneUrl('https://git.example/group/café')).toBe(
+      'https://git.example/group/caf%C3%A9.git'
+    );
+  });
+
+  it('preserves a doubled leading slash in the path', () => {
+    expect(canonicalGitLabCloneUrl('https://git.example//group/project')).toBe(
+      'https://git.example//group/project.git'
+    );
+  });
+
+  it('rejects malformed percent escapes', () => {
+    expect(canonicalGitLabCloneUrl('https://git.example/group/%ZZ-project')).toBeNull();
+  });
 });
 
 describe('parseGitHubOwnerRepo', () => {
@@ -335,6 +357,10 @@ describe('parseGitHubOwnerRepo', () => {
     'https://gitlab.com/Kilo/repo',
     'git@gitlab.com:Kilo/repo.git',
     'https://github.com/Kilo',
+    'https://github.com/Kilo//repo.git',
+    'https://github.com/Kilo/repo.git/extra',
+    'https://github.com/Kilo/re%2fpo',
+    'https://github.com/Kilo/ repo',
     'https://github.com/Kilo/repo/tree/main',
     'https://github.com/Kilo/repo/.git',
     'https://github.com/Kilo/..',

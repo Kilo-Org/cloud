@@ -35,7 +35,14 @@ export function useOrganizationWithMembers(id: string, options?: { enabled?: boo
   );
 }
 
-export function useOrganizationSummary(id: string, options?: { enabled?: boolean }) {
+export function useOrganizationSummary(
+  id: string,
+  options?: {
+    enabled?: boolean;
+    initialData?: Pick<Organization, 'id' | 'name' | 'plan' | 'settings'>;
+    initialDataUpdatedAt?: number;
+  }
+) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.getSummary.queryOptions(
@@ -186,6 +193,8 @@ const useInvalidateOrganizationAndMembers = () => {
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
     });
+    void queryClient.invalidateQueries({ queryKey: trpc.organizations.list.queryKey() });
+    void queryClient.invalidateQueries({ queryKey: trpc.organizations.listSidebar.queryKey() });
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
     });

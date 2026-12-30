@@ -43,6 +43,9 @@ vi.mock('@/lib/temp-file-registry', () => ({
   reapTempFiles: () => {
     maintenance.reap();
   },
+  flushTempFileRegistry: () => {
+    maintenance.flush();
+  },
 }));
 vi.mock('@/lib/last-route', () => ({
   flushLastRouteMirror: () => {
@@ -93,7 +96,7 @@ describe('AppLifecycleEffects mounted', () => {
     act(() => {
       appState.emit('background');
     });
-    expect(maintenance.flush).toHaveBeenCalledTimes(1);
+    expect(maintenance.flush).toHaveBeenCalledTimes(2);
     expect(maintenance.reap).toHaveBeenCalledTimes(1);
     expect(renders).toEqual({ parent: 1, probe: 1 });
 
@@ -101,7 +104,7 @@ describe('AppLifecycleEffects mounted', () => {
       appState.emit('active');
     });
     expect(maintenance.reap).toHaveBeenCalledTimes(2);
-    expect(maintenance.flush).toHaveBeenCalledTimes(1);
+    expect(maintenance.flush).toHaveBeenCalledTimes(2);
     expect(renders).toEqual({ parent: 1, probe: 1 });
   });
 

@@ -1,5 +1,17 @@
-import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
+import {
+  formatSandboxCapacity,
+  formatSandboxProviderName,
+  getSandboxAllocation,
+  getSandboxAllocationProvider,
+  getSandboxAllocationRequest,
+  isSelectableSandboxAllocation,
+  type SandboxAllocation,
+  sandboxDescriptorForDestination,
+  type SelectableSandboxAllocation,
+} from '@kilocode/app-shared/cloud-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
+type ReviewComputeAllocation = Extract<SelectableSandboxAllocation, `aws-ec2-${string}`>;
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -17,64 +29,6 @@ type ReviewComputeOptionReasonInput = Readonly<{
   repositoryUnavailableReason?: string;
 }>;
 
-const REVIEW_COMPUTE_ALLOCATIONS = [
-  'aws-ec2-4g',
-  'aws-ec2-8g',
-  'aws-ec2-8g-4vcpu',
-  'aws-ec2-16g',
-] as const satisfies readonly SandboxAllocation[];
-
-type ReviewComputeAllocation = (typeof REVIEW_COMPUTE_ALLOCATIONS)[number];
-
-const ALLOCATION_BY_REQUEST_KEY = {
-  'aws-ec2:byoc:c7i.large': 'aws-ec2-4g',
-  'aws-ec2:byoc:m7i.large': 'aws-ec2-8g',
-  'aws-ec2:byoc:c7i.xlarge': 'aws-ec2-8g-4vcpu',
-  'aws-ec2:byoc:m7i.xlarge': 'aws-ec2-16g',
-  'cloudflare-containers:kilo:standard-3': 'cloudflare-containers-standard-3',
-  'cloudflare-containers:kilo:standard-4': 'cloudflare-containers-standard-4',
-  'cloudflare:kilo:shared': 'cloudflare-shared',
-  'cloudflare:kilo:single': 'cloudflare-single',
-  'cloudflare:kilo:isolated-standard': 'isolated-standard',
-  'vercel:byoc:small': 'vercel-small',
-  'vercel:byoc:large': 'vercel-large',
-} as const satisfies Record<string, SandboxAllocation>;
-
-const PROVIDER_LABELS = {
-  'aws-ec2': 'AWS EC2',
-  'cloudflare-containers': 'Cloudflare Containers',
-  cloudflare: 'Cloudflare',
-  vercel: 'Vercel',
-} as const satisfies Record<string, string>;
-
-const CAPACITY_LABELS = {
-  'aws-ec2-4g': '2 vCPU · 4 GiB',
-  'aws-ec2-8g': '2 vCPU · 8 GiB',
-  'aws-ec2-8g-4vcpu': '4 vCPU · 8 GiB',
-  'aws-ec2-16g': '4 vCPU · 16 GiB',
-  'cloudflare-containers-standard-3': '2 vCPU / 8 GiB',
-  'cloudflare-containers-standard-4': '4 vCPU / 12 GiB',
-  'cloudflare-single': 'Small',
-  'cloudflare-shared': 'Large · Shared',
-  'isolated-standard': 'Large',
-  'vercel-small': 'Small',
-  'vercel-large': 'Medium',
-} as const satisfies Record<SandboxAllocation, string>;
-
-const ALLOCATION_PROVIDER_KEYS = {
-  'aws-ec2-4g': 'aws-ec2',
-  'aws-ec2-8g': 'aws-ec2',
-  'aws-ec2-8g-4vcpu': 'aws-ec2',
-  'aws-ec2-16g': 'aws-ec2',
-  'cloudflare-containers-standard-3': 'cloudflare-containers',
-  'cloudflare-containers-standard-4': 'cloudflare-containers',
-  'cloudflare-single': 'cloudflare',
-  'cloudflare-shared': 'cloudflare',
-  'isolated-standard': 'cloudflare',
-  'vercel-small': 'vercel',
-  'vercel-large': 'vercel',
-} as const satisfies Record<SandboxAllocation, keyof typeof PROVIDER_LABELS>;
-
 export type ReviewComputeUnavailableReason =
   | { readonly kind: 'offer'; readonly message: string }
   | { readonly kind: 'kilo-hosted' }
@@ -89,20 +43,6 @@ type ReviewComputeChoice = Readonly<{
   unavailableReason?: ReviewComputeUnavailableReason;
 }>;
 
-function optionAllocationKey(option: ReviewComputeOptionReasonInput): string {
-  const { provider, instanceType } = option.allocation;
-  return `${provider.id}:${provider.account}:${instanceType}`;
-}
-
-function allocationForOption(
-  option: ReviewComputeOptionReasonInput
-): SandboxAllocation | undefined {
-  const key = optionAllocationKey(option);
-  return Object.hasOwn(ALLOCATION_BY_REQUEST_KEY, key)
-    ? ALLOCATION_BY_REQUEST_KEY[key as keyof typeof ALLOCATION_BY_REQUEST_KEY]
-    : undefined;
-}
-
 /**
  * The one owner of review compute eligibility on mobile: only selectable BYOC
  * AWS EC2 allocations can run code reviews. Kilo-hosted containers cannot
@@ -114,33 +54,39 @@ export function isReviewComputeAllocation(
 ): allocation is ReviewComputeAllocation {
   return (
     allocation !== undefined &&
-    (REVIEW_COMPUTE_ALLOCATIONS as readonly string[]).includes(allocation)
+    isSelectableSandboxAllocation(allocation) &&
+    getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
+    getSandboxAllocationRequest(allocation).provider.account === 'byoc'
   );
 }
 
 /** The provider and capacity label for a known allocation, without an offer. */
 function reviewComputeAllocationLabel(allocation: SandboxAllocation): string {
-  return `${PROVIDER_LABELS[ALLOCATION_PROVIDER_KEYS[allocation]]} · ${CAPACITY_LABELS[allocation]}`;
+  const request = getSandboxAllocationRequest(allocation);
+  const provider = formatSandboxProviderName(request.provider);
+  const descriptor = sandboxDescriptorForDestination(request);
+  const capacity = isSelectableSandboxAllocation(allocation)
+    ? formatSandboxCapacity(request)
+    : (descriptor?.label ?? formatSandboxCapacity(request));
+  return `${provider} · ${capacity}`;
 }
 
 /** The provider and capacity label shared by the picker and the saved choice. */
 export function reviewComputeOptionLabel(option: ReviewComputeOption): string {
-  const allocation = allocationForOption(option);
+  const allocation = getSandboxAllocation(option.allocation);
   if (allocation !== undefined) {
     return reviewComputeAllocationLabel(allocation);
   }
-  const providerId = option.allocation.provider.id;
-  const provider = Object.hasOwn(PROVIDER_LABELS, providerId)
-    ? PROVIDER_LABELS[providerId as keyof typeof PROVIDER_LABELS]
-    : providerId;
-  return `${provider} · ${option.allocation.instanceType}`;
+  return `${formatSandboxProviderName(option.allocation.provider)} · ${option.allocation.instanceType}`;
 }
 
 function findReviewComputeOption(
   capabilities: ReviewComputeCapabilities,
   allocation: SandboxAllocation
 ): ReviewComputeOption | undefined {
-  return capabilities.options.find(candidate => allocationForOption(candidate) === allocation);
+  return capabilities.options.find(
+    candidate => getSandboxAllocation(candidate.allocation) === allocation
+  );
 }
 
 /**
@@ -152,7 +98,7 @@ function findReviewComputeOption(
 export function reviewComputeOptionReason(
   option: ReviewComputeOptionReasonInput
 ): ReviewComputeUnavailableReason | undefined {
-  const allocation = allocationForOption(option);
+  const allocation = getSandboxAllocation(option.allocation);
   if (!isReviewComputeAllocation(allocation)) {
     if (option.allocation.provider.id === 'cloudflare-containers') {
       return { kind: 'kilo-hosted' };
@@ -178,7 +124,7 @@ export function reviewComputeChoices(
     return [];
   }
   return capabilities.options.flatMap(option => {
-    const allocation = allocationForOption(option);
+    const allocation = getSandboxAllocation(option.allocation);
     if (!isReviewComputeAllocation(allocation)) {
       return [];
     }

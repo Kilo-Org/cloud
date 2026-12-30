@@ -522,6 +522,68 @@ describe('organizations.list refresh on permission loss', () => {
     unsubList();
   });
 
+  it('does not treat the guardrails feature-gating FORBIDDEN as permission loss', async () => {
+    const queryClient = createKiloAppQueryClient();
+    queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+    const guardrailsKey: readonly unknown[] = [
+      ['organizations', 'guardrails', 'get'],
+      { type: 'query', input: { organizationId: 'org-1' } },
+    ];
+    const error = Object.assign(
+      new Error('AI Guardrails is not available for this organization.'),
+      {
+        data: {
+          code: 'FORBIDDEN',
+          httpStatus: 403,
+          path: 'organizations.guardrails.get',
+        },
+      }
+    );
+
+    await expect(
+      queryClient.query({
+        queryKey: guardrailsKey,
+        staleTime: 0,
+        queryFn: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+    expect(
+      queryClient.getQueryCache().find({ queryKey: guardrailsKey, exact: true })
+    ).toBeDefined();
+  });
+
+  it('still refreshes the list for another FORBIDDEN on the guardrails procedure', async () => {
+    const queryClient = createKiloAppQueryClient();
+    queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+    const guardrailsKey: readonly unknown[] = [
+      ['organizations', 'guardrails', 'get'],
+      { type: 'query', input: { organizationId: 'org-1' } },
+    ];
+    const error = Object.assign(new Error('denied'), {
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        path: 'organizations.guardrails.get',
+      },
+    });
+
+    await expect(
+      queryClient.query({
+        queryKey: guardrailsKey,
+        staleTime: 0,
+        queryFn: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
+  });
+
   it('does not refresh the list for a non-org FORBIDDEN', async () => {
     const queryClient = createKiloAppQueryClient();
     queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
@@ -740,6 +802,35 @@ describe('accepted active-session outcomes', () => {
     expect(published).toEqual([1, 2]);
     expect(otherPublished).toEqual([]);
     expect(getActiveSessionsQueryMetadata(otherQuery).acceptedRevision).toBe(0);
+  });
+
+  it('does not inspect the query key for cache events that cannot change provenance', () => {
+    const client = makeClient();
+    const path = ['activeSessions', 'list'];
+    const key = [path, { type: 'query' }];
+    const query = client.getQueryCache().build(client, { queryKey: key });
+    let reads = 0;
+    const countingPath = new Proxy(path, {
+      get(target, property, receiver) {
+        reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const countingKey = new Proxy([countingPath, { type: 'query' }], {
+      get(target, property, receiver) {
+        // The available-models catalog observer reads only the path segment
+        // (`queryKey[0]`) of every event; count accesses beyond that shape.
+        if (property !== '0') {
+          reads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    Object.defineProperty(query, 'queryKey', { value: countingKey, configurable: true });
+    reads = 0;
+    client.setQueryData(key, emptyResult);
+    query.setState({});
+    expect(reads).toBe(0);
   });
 });
 

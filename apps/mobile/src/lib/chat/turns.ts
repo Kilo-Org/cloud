@@ -172,40 +172,180 @@ function cachedTurnMessage(turn: Turn, results: ReadonlyMap<string, ToolResultPa
 }
 
 type TurnsCache = {
+  readonly turns: readonly Turn[];
   readonly messages: readonly (StoredMessage | null)[];
+  /** Unmatched tool calls at the end of the scan, by call id. */
+  readonly calls: ReadonlyMap<string, string>;
+  /** The result each matched tool call part found. */
+  readonly results: ReadonlyMap<string, ToolResultPart>;
+  /** The turn each tool call part lives in. */
+  readonly owners: ReadonlyMap<string, number>;
 };
 
 const scanCache = new WeakMap<readonly Turn[], TurnsCache>();
+/**
+ * Recent scans that started with the same first turn. Appending to a
+ * conversation keeps the first turn object, so a later turns array can reuse
+ * the shared prefix instead of rescanning every settled part. Bounded so a
+ * transcript with many forks cannot accumulate old arrays.
+ */
+const scansByFirstTurn = new WeakMap<Turn, TurnsCache[]>();
+const MAX_PREFIX_CANDIDATES = 4;
+
+const messageOrNull = (message: StoredMessage): StoredMessage | null =>
+  message.parts.some(part => part.type !== 'reasoning') ? message : null;
+
+type ScanState = {
+  readonly calls: Map<string, string>;
+  readonly results: Map<string, ToolResultPart>;
+  readonly owners: Map<string, number>;
+  readonly changed?: Set<string>;
+};
+
+function scanParts(turn: Turn, index: number, state: ScanState): void {
+  for (const part of turn.parts) {
+    if (part.kind === 'toolCall') {
+      state.calls.set(part.callId, part.id);
+      state.owners.set(part.id, index);
+    }
+    if (part.kind === 'toolResult') {
+      const id = state.calls.get(part.callId);
+      if (id !== undefined) {
+        state.results.set(id, part);
+        state.calls.delete(part.callId);
+        state.changed?.add(id);
+      }
+    }
+  }
+}
+
+function rememberTurns(turns: readonly Turn[], built: TurnsCache): TurnsCache {
+  scanCache.set(turns, built);
+  if (turns.length === 0) {
+    return built;
+  }
+  const first = turns[0];
+  if (first === undefined) {
+    return built;
+  }
+  const candidates = scansByFirstTurn.get(first);
+  if (candidates === undefined) {
+    scansByFirstTurn.set(first, [built]);
+    return built;
+  }
+  const existing = candidates.findIndex(candidate => candidate.turns === turns);
+  if (existing !== -1) {
+    candidates[existing] = built;
+  } else {
+    candidates.push(built);
+    if (candidates.length > MAX_PREFIX_CANDIDATES) {
+      candidates.shift();
+    }
+  }
+  return built;
+}
+
+function fullScanTurns(turns: readonly Turn[]): TurnsCache {
+  const state: ScanState = {
+    calls: new Map<string, string>(),
+    results: new Map<string, ToolResultPart>(),
+    owners: new Map<string, number>(),
+  };
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index];
+    if (turn !== undefined) {
+      scanParts(turn, index, state);
+    }
+  }
+  const messages = turns.map(turn => messageOrNull(cachedTurnMessage(turn, state.results).message));
+  return rememberTurns(turns, {
+    turns,
+    messages,
+    calls: state.calls,
+    results: state.results,
+    owners: state.owners,
+  });
+}
+
+function matchingPrefix(turns: readonly Turn[]): TurnsCache | undefined {
+  const first = turns[0];
+  if (first === undefined) {
+    return undefined;
+  }
+  const candidates = scansByFirstTurn.get(first);
+  if (candidates === undefined) {
+    return undefined;
+  }
+  let best: TurnsCache | undefined = undefined;
+  for (const candidate of candidates) {
+    const isLonger = best === undefined || candidate.turns.length > best.turns.length;
+    if (isLonger && candidate.turns.length <= turns.length) {
+      let matches = true;
+      for (let index = 0; index < candidate.turns.length; index += 1) {
+        if (turns[index] !== candidate.turns[index]) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
+function appendScanTurns(turns: readonly Turn[], base: TurnsCache): TurnsCache {
+  const changed = new Set<string>();
+  const state: ScanState = {
+    calls: new Map(base.calls),
+    results: new Map(base.results),
+    owners: new Map(base.owners),
+    changed,
+  };
+  const results = state.results;
+  const owners = state.owners;
+  const prefixLength = base.turns.length;
+  for (let index = prefixLength; index < turns.length; index += 1) {
+    const turn = turns[index];
+    if (turn !== undefined) {
+      scanParts(turn, index, state);
+    }
+  }
+  const messages = base.messages.slice(0, prefixLength);
+  const rebuilt = new Set<number>();
+  for (const id of changed) {
+    const owner = owners.get(id);
+    if (owner !== undefined && owner < prefixLength && !rebuilt.has(owner)) {
+      rebuilt.add(owner);
+      const turn = turns[owner];
+      if (turn !== undefined) {
+        messages[owner] = messageOrNull(cachedTurnMessage(turn, results).message);
+      }
+    }
+  }
+  for (let index = prefixLength; index < turns.length; index += 1) {
+    const turn = turns[index];
+    if (turn !== undefined) {
+      messages.push(messageOrNull(cachedTurnMessage(turn, results).message));
+    }
+  }
+  return rememberTurns(turns, {
+    turns,
+    messages,
+    calls: state.calls,
+    results,
+    owners,
+  });
+}
 
 function cachedTurns(turns: readonly Turn[]): TurnsCache {
   const cached = scanCache.get(turns);
   if (cached !== undefined) {
     return cached;
   }
-  const calls = new Map<string, string>();
-  const results = new Map<string, ToolResultPart>();
-  for (const turn of turns) {
-    for (const part of turn.parts) {
-      if (part.kind === 'toolCall') {
-        calls.set(part.callId, part.id);
-      }
-      if (part.kind === 'toolResult') {
-        const id = calls.get(part.callId);
-        if (id !== undefined) {
-          results.set(id, part);
-          calls.delete(part.callId);
-        }
-      }
-    }
-  }
-  const messages: (StoredMessage | null)[] = [];
-  for (const turn of turns) {
-    const { message } = cachedTurnMessage(turn, results);
-    messages.push(message.parts.some(part => part.type !== 'reasoning') ? message : null);
-  }
-  const built = { messages };
-  scanCache.set(turns, built);
-  return built;
+  const prefix = matchingPrefix(turns);
+  return prefix === undefined ? fullScanTurns(turns) : appendScanTurns(turns, prefix);
 }
 
 type QuestionCacheEntry = {
@@ -362,6 +502,115 @@ export function liveAnswerMessage(
 }
 
 /**
+ * The settled transcript cached for one turns array and its pending-question
+ * inputs, so appending turns or streaming answer parts reuses the settled rows
+ * instead of rebuilding every bubble.
+ */
+type SettledPrefix = {
+  readonly sessionId: string;
+  readonly asked: string | null;
+  readonly askedImages: readonly LocalImage[];
+  readonly askedFrom: string | null;
+  readonly askedAnswer: string | null;
+  readonly displaced: readonly Displaced[];
+  readonly prefix: readonly StoredMessage[];
+  readonly heldKept: ReadonlySet<string>;
+};
+
+const NO_DISPLACED: readonly Displaced[] = [];
+const settledPrefixes = new WeakMap<readonly Turn[], SettledPrefix>();
+
+function sameInputList<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  return a.length === 0 && b.length === 0;
+}
+
+function settledPrefixFor(input: ChatTranscriptInput): SettledPrefix {
+  const displaced = input.displaced ?? NO_DISPLACED;
+  const askedFrom = input.askedFrom ?? null;
+  const askedAnswer = input.askedAnswer ?? null;
+  const cached = settledPrefixes.get(input.turns);
+  if (
+    cached !== undefined &&
+    cached.sessionId === input.sessionId &&
+    cached.asked === input.asked &&
+    sameInputList(cached.askedImages, input.askedImages) &&
+    cached.askedFrom === askedFrom &&
+    cached.askedAnswer === askedAnswer &&
+    sameInputList(cached.displaced, displaced)
+  ) {
+    return cached;
+  }
+  const keptAfter = new Map<number, Displaced[]>();
+  for (const question of displaced) {
+    const at = Math.min(question.afterTurns, input.turns.length);
+    const held = keptAfter.get(at);
+    if (held === undefined) {
+      keptAfter.set(at, [question]);
+    } else {
+      held.push(question);
+    }
+  }
+  const prefix: StoredMessage[] = [];
+  const heldKept = new Set<string>();
+  const drawKept = (after: number) => {
+    for (const question of keptAfter.get(after) ?? []) {
+      heldKept.add(question.id);
+      const id = displacedMessageId(input.sessionId, question.id);
+      prefix.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
+      /* The slot asking it again is its latest attempt, so that attempt's words
+         stand under it rather than the ones an earlier Stop left. */
+      const answer =
+        question.id === input.askedFrom ? (input.askedAnswer ?? null) : (question.answer ?? null);
+      if (answer !== null) {
+        prefix.push(cachedPartialAnswer(question, { id, sessionId: input.sessionId }, answer));
+      }
+    }
+  };
+  const turns = cachedTurns(input.turns);
+  for (const [index, message] of turns.messages.entries()) {
+    drawKept(index);
+    if (message !== null) {
+      prefix.push(message);
+    }
+  }
+  drawKept(turns.messages.length);
+  /* The slot's question is drawn on its own only when the transcript does not
+     already hold it. A retry of a kept question names it, and that bubble — at
+     the place it was said — is the attempt on screen. */
+  if (input.asked !== null && !(input.askedFrom != null && heldKept.has(input.askedFrom))) {
+    const id = askedMessageId(input.sessionId);
+    const asked = { text: input.asked, images: input.askedImages };
+    prefix.push(
+      cachedQuestionMessage(input.askedImages, { id, sessionId: input.sessionId }, asked)
+    );
+    if (input.askedAnswer != null) {
+      prefix.push(
+        cachedPartialAnswer(
+          input.askedImages,
+          { id, sessionId: input.sessionId },
+          input.askedAnswer
+        )
+      );
+    }
+  }
+  const settled: SettledPrefix = {
+    sessionId: input.sessionId,
+    asked: input.asked,
+    askedImages: input.askedImages,
+    askedFrom,
+    askedAnswer,
+    displaced,
+    prefix,
+    heldKept,
+  };
+  settledPrefixes.set(input.turns, settled);
+  return settled;
+}
+
+/**
  * The settled transcript in the pieces a screen needs to insert the live
  * answer without rebuilding the settled rows: everything before the live
  * answer, the live answer itself, and the questions queued after it.
@@ -373,69 +622,19 @@ export type ChatTranscript = {
 };
 
 export function asTranscript(input: ChatTranscriptInput): ChatTranscript {
-  const keptAfter = new Map<number, Displaced[]>();
-  for (const question of input.displaced ?? []) {
-    const at = Math.min(question.afterTurns, input.turns.length);
-    const held = keptAfter.get(at);
-    if (held === undefined) {
-      keptAfter.set(at, [question]);
-    } else {
-      held.push(question);
-    }
-  }
-  const drawn: StoredMessage[] = [];
-  const heldKept = new Set<string>();
-  const drawKept = (after: number) => {
-    for (const question of keptAfter.get(after) ?? []) {
-      heldKept.add(question.id);
-      const id = displacedMessageId(input.sessionId, question.id);
-      drawn.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
-      /* The slot asking it again is its latest attempt, so that attempt's words
-         stand under it rather than the ones an earlier Stop left. */
-      const answer =
-        question.id === input.askedFrom ? (input.askedAnswer ?? null) : (question.answer ?? null);
-      if (answer !== null) {
-        drawn.push(cachedPartialAnswer(question, { id, sessionId: input.sessionId }, answer));
-      }
-    }
-  };
-  const turns = cachedTurns(input.turns);
-  for (const [index, message] of turns.messages.entries()) {
-    drawKept(index);
-    if (message !== null) {
-      drawn.push(message);
-    }
-  }
-  drawKept(turns.messages.length);
-  /* The slot's question is drawn on its own only when the transcript does not
-     already hold it. A retry of a kept question names it, and that bubble — at
-     the place it was said — is the attempt on screen. */
-  if (input.asked !== null && !(input.askedFrom != null && heldKept.has(input.askedFrom))) {
-    const id = askedMessageId(input.sessionId);
-    const asked = { text: input.asked, images: input.askedImages };
-    drawn.push(cachedQuestionMessage(input.askedImages, { id, sessionId: input.sessionId }, asked));
-    if (input.askedAnswer != null) {
-      drawn.push(
-        cachedPartialAnswer(
-          input.askedImages,
-          { id, sessionId: input.sessionId },
-          input.askedAnswer
-        )
-      );
-    }
-  }
+  const settled = settledPrefixFor(input);
   const waiting: StoredMessage[] = [];
   for (const [index, question] of input.waiting.entries()) {
     /* A question waiting to be asked again is already in the transcript: a
        second bubble under it would say the same thing twice. */
-    const alreadyDrawn = question.from != null && heldKept.has(question.from);
+    const alreadyDrawn = question.from != null && settled.heldKept.has(question.from);
     if (!alreadyDrawn) {
       const id = `${input.sessionId}:waiting:${index}`;
       waiting.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
     }
   }
   return {
-    base: drawn,
+    base: [...settled.prefix],
     answering: liveAnswerMessage(input.sessionId, input.answering),
     waiting,
   };

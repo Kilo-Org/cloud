@@ -14,13 +14,8 @@ import { TabBarLabel } from '@/components/ui/tab-bar-label';
 import { TabSwitchInputSettle } from '@/components/tab-screen-input-gate';
 import { BlurBar } from '@/components/ui/blur-bar';
 import { usePendingAppAction } from '@/lib/app-actions/use-pending-app-action';
-import {
-  isActiveSessionNeedsInput,
-  useActiveSessionAttention,
-} from '@/lib/hooks/use-active-session-attention';
-import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { useOrganization } from '@/lib/organization-context';
+import { useLiveSessionAttention } from '@/lib/live-session-attention-context';
 import { publishRenderedTabBarHeight, TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import { isFormSheetRoute, segmentsBeneathFormSheet } from '@/lib/form-sheet-routes';
 import { profileTabPressListeners, tabPressListeners } from '@/lib/tab-press-listeners';
@@ -148,17 +143,12 @@ export default function TabsLayout() {
     ),
     [sheetOverTabs]
   );
-  const { organizationId, isLoaded: orgLoaded } = useOrganization();
-  const { activeSessions, isLoading, isError } = useLiveAgentSessions({
-    organizationId,
-    enabled: orgLoaded,
-  });
-  const { attentionHydration, rows } = useActiveSessionAttention({ activeSessions, orgLoaded });
+  const { orgLoaded, isLoading, isError, attentionHydration, rows, needsInputCount } =
+    useLiveSessionAttention();
   // A `hold` row is not counted: while the ack store is still loading it
   // answers "not acked" for every raise, so the badge would appear and then
   // disappear as a restored ack lands. The shared filter is false for a held
   // row, which leaves the badge undefined until the phase settles.
-  const needsInputCount = rows.filter(row => isActiveSessionNeedsInput(row)).length;
   const needsInputBadge =
     orgLoaded && !isLoading && !isError && needsInputCount > 0 ? needsInputCount : undefined;
 

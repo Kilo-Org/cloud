@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { flushLastRouteMirror } from '@/lib/last-route';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
-import { reapTempFiles } from '@/lib/temp-file-registry';
+import { flushTempFileRegistry, reapTempFiles } from '@/lib/temp-file-registry';
 
 /**
  * Side-effect-only lifecycle observer for the root layout. Keeping the
@@ -35,9 +35,11 @@ export function AppLifecycleEffects(): null {
         reapTempFiles();
       });
     } else if (wasActiveRef.current && !isActive) {
-      // Persist a recently navigated route before the OS may suspend or kill
-      // the process, without waiting for the trailing coalesce window.
+      // Persist a recently navigated route and any pending temp-file registry
+      // writes before the OS may suspend or kill the process, without waiting
+      // for the trailing coalesce window.
       flushLastRouteMirror();
+      flushTempFileRegistry();
     }
     wasActiveRef.current = isActive;
   }, [isActive]);

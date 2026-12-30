@@ -144,7 +144,10 @@ const DEDICATED_STEPS = {
   'mobile-ssh-rust-integration': ['Run the integration suites'],
   'sts-db-lease-postgres': ['Run STS database-lease PostgreSQL tests'],
   'webhook-execution-callbacks': ['Test webhook callback settlement'],
-  'build-ai-gateway-secure-proxy': ['Build ai-gateway-secure-proxy'],
+  'build-ai-gateway-secure-proxy': [
+    'Check ai-gateway-secure-proxy Next config',
+    'Build ai-gateway-secure-proxy',
+  ],
   build: ['Build application'],
   'dependency-cycle-check': ['Dependency cycle check'],
   'build-ai-gateway': ['Check ai-gateway Vercel config', 'Build ai-gateway'],

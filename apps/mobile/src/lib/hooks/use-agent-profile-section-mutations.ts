@@ -94,7 +94,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     },
   };
   // Creating or deleting a row changes collection counts in the profile
-  // overview and lists; an update only changes the section and summary.
+  // overview and lists; an update only changes the section and profile detail.
   const createOrDeleteCallbacks = (section: AgentProfileSection) => ({
     ...callbacks,
     onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
@@ -106,8 +106,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
   const updateCallbacks = (section: AgentProfileSection) => ({
     ...callbacks,
     onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
-      invalidateSection(section, profileId);
-      invalidateSummary(profileId);
+      invalidateToggle(section, profileId);
     },
   });
 

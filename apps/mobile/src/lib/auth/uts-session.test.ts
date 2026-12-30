@@ -24,6 +24,7 @@ import {
 import {
   clearActiveMobileGrant,
   ensureMobileGrantRestored,
+  hasStoredMobileGrant,
   mobileAccessToken,
   type MobileUtsSession,
   mobileUtsTicket,
@@ -32,12 +33,14 @@ import {
   restoreMobileGrant,
   retireMobileGrant,
   setMobileGrantRefusedHandler,
+  warmMobileGrantTokens,
 } from './uts-session';
 
 const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   writeStoredValue: vi.fn<(key: string, value: string) => Promise<void>>(),
   deleteStoredValue: vi.fn<(key: string) => Promise<void>>(),
+  readStoredValue: vi.fn<(key: string) => Promise<string | null>>(),
   readStoredValueWithRetry: vi.fn<(key: string) => Promise<string | null>>(),
   requestUtsTokens: vi.fn(),
   requestUtsTicket: vi.fn(),
@@ -49,10 +52,19 @@ vi.mock('./uts-widget-key', () => widgetKeyMock);
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
 vi.mock('expo-crypto', () => ({}));
-vi.mock('./secure-store-value', () => ({
-  writeStoredValue: deps.writeStoredValue,
-  deleteStoredValue: deps.deleteStoredValue,
-}));
+vi.mock('./secure-store-value', async () => {
+  const { assertProtectedDataAvailable } = await import('@/lib/protected-data');
+  deps.readStoredValue.mockImplementation(async (key: string) => {
+    assertProtectedDataAvailable();
+    await Promise.resolve();
+    return deps.store.get(key) ?? null;
+  });
+  return {
+    writeStoredValue: deps.writeStoredValue,
+    deleteStoredValue: deps.deleteStoredValue,
+    readStoredValue: deps.readStoredValue,
+  };
+});
 vi.mock('./secure-store-read', async () => {
   const { assertProtectedDataAvailable } = await import('@/lib/protected-data');
   deps.readStoredValueWithRetry.mockImplementation(async (key: string) => {
@@ -206,6 +218,7 @@ beforeEach(() => {
     await Promise.resolve();
     deps.store.delete(storageKey);
   });
+  deps.readStoredValue.mockClear();
   deps.readStoredValueWithRetry.mockClear();
   deps.requestUtsTokens.mockReset();
   deps.requestUtsTicket.mockReset();
@@ -1427,6 +1440,432 @@ describe('mobile UTS grant ownership', () => {
 
     expect(restored?.key).toBe(p384Key);
     expect(deps.requestUtsTokens).toHaveBeenCalledWith(p384Key, expect.any(URLSearchParams));
+  });
+
+  it('serves repeated grant-presence checks and identity-hint restore from one cached record read', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    deps.readStoredValue.mockClear();
+    deps.readStoredValueWithRetry.mockClear();
+
+    expect(await hasStoredMobileGrant()).toBe(true);
+    expect(await hasStoredMobileGrant()).toBe(true);
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true, {
+      allowCachedIdentityHint: true,
+    });
+
+    expect(restored?.subject).toEqual({ userId: subject.userId, grantId: subject.grantId });
+    expect(restored?.tokens.size).toBe(0);
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+    const recordReads = [
+      ...deps.readStoredValue.mock.calls,
+      ...deps.readStoredValueWithRetry.mock.calls,
+    ].filter(([storageKey]) => storageKey === grantKey);
+    expect(recordReads).toHaveLength(1);
+  });
+
+  it('never caches a malformed or unreadable stored record', async () => {
+    deps.store.set(grantKey, '{not-json');
+    await expect(hasStoredMobileGrant()).resolves.toBeUndefined();
+    deps.store.delete(grantKey);
+    deps.readStoredValue.mockRejectedValueOnce(new Error('keychain locked'));
+    await expect(hasStoredMobileGrant()).resolves.toBeUndefined();
+
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set(grantKey, '{not-json');
+    deps.readStoredValue.mockClear();
+    deps.readStoredValueWithRetry.mockClear();
+
+    await expect(hasStoredMobileGrant()).resolves.toBeUndefined();
+    await expect(hasStoredMobileGrant()).resolves.toBeUndefined();
+    expect(
+      deps.readStoredValue.mock.calls.filter(([storageKey]) => storageKey === grantKey)
+    ).toHaveLength(2);
+  });
+
+  it('invalidates the stored-record cache on writes, deletes, and protected-data lock', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    expect(await hasStoredMobileGrant()).toBe(true);
+
+    const replacement = {
+      ...newSession(),
+      refreshToken: `kilo_rt_${'B'.repeat(21)}A${'B'.repeat(42)}A`,
+    };
+    await persistMobileGrant(replacement, new AbortController().signal);
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true, {
+      allowCachedIdentityHint: true,
+    });
+    expect(restored?.refreshToken).toBe(replacement.refreshToken);
+
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    deps.store.delete(grantKey);
+    expect(await hasStoredMobileGrant()).toBe(false);
+
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    expect(await hasStoredMobileGrant()).toBe(true);
+    await retireMobileGrant();
+    expect(await hasStoredMobileGrant()).toBe(false);
+  });
+
+  it('does not let an in-flight read repopulate the cache after a write invalidates it', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const staleRaw = deps.store.get(grantKey) ?? '';
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    deps.readStoredValue.mockImplementationOnce(async storageKey => {
+      if (storageKey !== grantKey) {
+        return deps.store.get(storageKey) ?? null;
+      }
+      started.resolve(undefined);
+      await release.promise;
+      return staleRaw;
+    });
+    const staleRead = hasStoredMobileGrant();
+    await started.promise;
+
+    const replacement = {
+      ...newSession(),
+      refreshToken: `kilo_rt_${'B'.repeat(21)}A${'B'.repeat(42)}A`,
+    };
+    await persistMobileGrant(replacement, new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    release.resolve(undefined);
+    await expect(staleRead).resolves.toBe(true);
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true, {
+      allowCachedIdentityHint: true,
+    });
+    expect(restored?.refreshToken).toBe(replacement.refreshToken);
+  });
+
+  it('invalidates the stored-record cache again after an in-flight write settles', async () => {
+    const sessionWithoutGrantId = { ...newSession(), subject: { ...subject, grantId: '' } };
+    await persistMobileGrant(sessionWithoutGrantId, new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+    const writeStarted = Promise.withResolvers<undefined>();
+    const releaseWrite = Promise.withResolvers<undefined>();
+    deps.writeStoredValue.mockImplementationOnce(async (storageKey, value) => {
+      writeStarted.resolve(undefined);
+      await releaseWrite.promise;
+      deps.store.set(storageKey, value);
+    });
+
+    const restoring = restoreMobileGrant(currentAuthEpoch(), () => true);
+    await writeStarted.promise;
+    // A read started during the write captures the old record before it lands.
+    const duringWrite = await restoreMobileGrant(currentAuthEpoch(), () => true, {
+      allowCachedIdentityHint: true,
+    });
+    expect(duringWrite?.subject.grantId).toBe('');
+    releaseWrite.resolve(undefined);
+    await restoring;
+
+    const afterWrite = await restoreMobileGrant(currentAuthEpoch(), () => true, {
+      allowCachedIdentityHint: true,
+    });
+    expect(afterWrite?.subject.grantId).toBe(subject.grantId);
+  });
+
+  it('invalidates the stored-record cache again after an in-flight delete settles', async () => {
+    deps.store.set(grantKey, JSON.stringify({ kind: 'revoking', refreshToken }));
+    const deleteStarted = Promise.withResolvers<undefined>();
+    const releaseDelete = Promise.withResolvers<undefined>();
+    deps.deleteStoredValue.mockImplementationOnce(async storageKey => {
+      deleteStarted.resolve(undefined);
+      await releaseDelete.promise;
+      deps.store.delete(storageKey);
+    });
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    await deleteStarted.promise;
+    // A read started during the delete caches the not-yet-removed record.
+    expect(await hasStoredMobileGrant()).toBe(false);
+    const readsBefore = deps.readStoredValue.mock.calls.filter(
+      ([storageKey]) => storageKey === grantKey
+    ).length;
+    releaseDelete.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+    await Promise.resolve();
+
+    expect(await hasStoredMobileGrant()).toBe(false);
+    const readsAfter = deps.readStoredValue.mock.calls.filter(
+      ([storageKey]) => storageKey === grantKey
+    ).length;
+    expect(readsAfter).toBe(readsBefore + 1);
+  });
+
+  it('falls back to a synchronous token exchange when no cached identity hint exists', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true, {
+      allowCachedIdentityHint: true,
+    });
+
+    expect(restored?.tokens.size).toBe(MOBILE_STARTUP_SCOPES.length);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('never returns a cached identity hint for a revoking or absent record', async () => {
+    deps.store.set('active-user-id', subject.userId);
+    await expect(
+      restoreMobileGrant(currentAuthEpoch(), () => true, { allowCachedIdentityHint: true })
+    ).resolves.toBeNull();
+
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    deps.store.set(grantKey, JSON.stringify({ kind: 'revoking', refreshToken }));
+    await expect(
+      restoreMobileGrant(currentAuthEpoch(), () => true, { allowCachedIdentityHint: true })
+    ).resolves.toBeNull();
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
+  it('batches known-supported stale startup scopes after a multi-scope refusal', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    mockGrantRefusingLatency();
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    await expect(mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    session.tokens.delete(PROFILE_SCOPE);
+    session.tokens.delete(ORGANIZATIONS_SCOPE);
+    const callsBefore = deps.requestUtsTokens.mock.calls.length;
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(callsBefore + 1);
+    const batchedForm = deps.requestUtsTokens.mock.calls[callsBefore]?.[1] as URLSearchParams;
+    const batchedScopes = (batchedForm.get('scope') ?? '').split(' ').sort();
+    expect(batchedScopes).toEqual([ORGANIZATIONS_SCOPE, PROFILE_SCOPE].sort());
+  });
+
+  it('carries learned startup scope support from restore into the published owner', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    mockGrantRefusingLatency();
+    const epoch = currentAuthEpoch();
+
+    const restored = await restoreMobileGrant(epoch, () => true);
+    if (restored === null) {
+      throw new Error('restore returned no session');
+    }
+    publishMobileGrant(restored, epoch);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    restored.tokens.delete(PROFILE_SCOPE);
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(3);
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(3, key, singleScopeForm(PROFILE_SCOPE));
+  });
+
+  it('warms tokens through one shared exchange and lets concurrent reads join it', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValue(response.promise);
+
+    const warming = warmMobileGrantTokens(epoch);
+    const read = mobileAccessToken(PROFILE_SCOPE, origin, epoch);
+    response.resolve(issued(MOBILE_STARTUP_SCOPES));
+
+    await warming;
+    await expect(read).resolves.toEqual(expect.any(String));
+    expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, startupRenewalForm());
+  });
+
+  it('retires and notifies when background warming is refused invalid_grant', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValue(new MobileUtsError('invalid_grant'));
+
+    await warmMobileGrantTokens(epoch);
+
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    remove();
+  });
+
+  it('retires and notifies when background warming cannot mint the profile scope', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValue(new MobileUtsError('invalid_scope'));
+
+    await warmMobileGrantTokens(epoch);
+
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    remove();
+  });
+
+  it('resolves background warming when the refusal handler rejects', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const refused = vi.fn(() => Promise.reject(new Error('sign-out failed')));
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValue(new MobileUtsError('invalid_scope'));
+
+    await expect(warmMobileGrantTokens(epoch)).resolves.toBeUndefined();
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    remove();
+  });
+
+  it('keeps a learned-unsupported startup scope out of later startup batches', async () => {
+    const epoch = currentAuthEpoch();
+    const session = startupSession([LATENCY_INGEST_SCOPE]);
+    publishMobileGrant(session, epoch);
+    mockGrantRefusingLatency();
+
+    await expect(
+      mobileAccessToken(LATENCY_INGEST_SCOPE, scopeOrigin(LATENCY_INGEST_SCOPE), epoch)
+    ).rejects.toMatchObject({ code: 'invalid_scope' });
+    expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
+      key,
+      singleScopeForm(LATENCY_INGEST_SCOPE)
+    );
+
+    session.tokens.delete(PROFILE_SCOPE);
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(2, key, singleScopeForm(PROFILE_SCOPE));
+  });
+
+  it('keeps a learned-unsupported startup scope out of a later restore request', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(startupSession([LATENCY_INGEST_SCOPE]), epoch);
+    mockGrantRefusingLatency();
+
+    await expect(
+      mobileAccessToken(LATENCY_INGEST_SCOPE, scopeOrigin(LATENCY_INGEST_SCOPE), epoch)
+    ).rejects.toMatchObject({ code: 'invalid_scope' });
+    deps.requestUtsTokens.mockClear();
+
+    const restored = await restoreMobileGrant(epoch, () => true);
+    expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toEqual(expect.any(String));
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    const restoredForm = deps.requestUtsTokens.mock.calls[0]?.[1] as URLSearchParams;
+    const restoredScopes = restoredForm.get('scope')?.split(' ');
+    expect(restoredScopes).not.toContain(LATENCY_INGEST_SCOPE);
+    expect(restoredScopes).toContain(PROFILE_SCOPE);
+  });
+
+  it('does not remember a refused startup batch when the owner was dropped mid-flight', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(startupSession([PROFILE_SCOPE]), epoch);
+    const pending = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValueOnce(pending.promise);
+    const request = mobileAccessToken(PROFILE_SCOPE, origin, epoch);
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    });
+
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    pending.reject(new MobileUtsError('invalid_scope'));
+    await expect(request).rejects.toBeInstanceOf(ProtectedDataUnavailableError);
+
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(2, key, startupRenewalForm());
+  });
+
+  it('does not remember an unsupported single scope when its owner was dropped mid-flight', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(startupSession([LATENCY_INGEST_SCOPE]), epoch);
+    const pending = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValueOnce(pending.promise);
+    const request = mobileAccessToken(
+      LATENCY_INGEST_SCOPE,
+      scopeOrigin(LATENCY_INGEST_SCOPE),
+      epoch
+    );
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    });
+
+    clearActiveMobileGrant();
+    pending.reject(new MobileUtsError('invalid_scope'));
+    await expect(request).rejects.toMatchObject({ code: 'invalid_scope' });
+
+    const session = startupSession([ORGANIZATIONS_SCOPE, LATENCY_INGEST_SCOPE]);
+    publishMobileGrant(session, epoch);
+    deps.requestUtsTokens.mockReset();
+    mockGrantRefusingLatency();
+    await expect(mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    const firstForm = deps.requestUtsTokens.mock.calls[0]?.[1] as URLSearchParams;
+    const firstScopes = firstForm.get('scope')?.split(' ');
+    expect(firstScopes).toEqual(
+      expect.arrayContaining([ORGANIZATIONS_SCOPE, LATENCY_INGEST_SCOPE])
+    );
+  });
+
+  it('drops replaced grant capabilities when a new grant is persisted', async () => {
+    const epoch = currentAuthEpoch();
+    const oldSession = startupSession([LATENCY_INGEST_SCOPE]);
+    await persistMobileGrant(oldSession, new AbortController().signal);
+    publishMobileGrant(oldSession, epoch);
+    mockGrantRefusingLatency();
+    await expect(
+      mobileAccessToken(LATENCY_INGEST_SCOPE, scopeOrigin(LATENCY_INGEST_SCOPE), epoch)
+    ).rejects.toMatchObject({ code: 'invalid_scope' });
+
+    const newerToken = `kilo_rt_${'B'.repeat(21)}A${'B'.repeat(42)}A`;
+    bumpAuthEpoch();
+    await persistMobileGrant(
+      { ...newSession(), refreshToken: newerToken },
+      new AbortController().signal
+    );
+    const newerEpoch = currentAuthEpoch();
+    oldSession.tokens.delete(ORGANIZATIONS_SCOPE);
+    publishMobileGrant(oldSession, newerEpoch);
+    deps.requestUtsTokens.mockReset();
+    mockGrantRefusingLatency();
+
+    await expect(mobileAccessToken(ORGANIZATIONS_SCOPE, origin, newerEpoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    const firstForm = deps.requestUtsTokens.mock.calls[0]?.[1] as URLSearchParams;
+    const firstScopes = firstForm.get('scope')?.split(' ');
+    expect(firstScopes).toEqual(
+      expect.arrayContaining([ORGANIZATIONS_SCOPE, LATENCY_INGEST_SCOPE])
+    );
   });
 });
 

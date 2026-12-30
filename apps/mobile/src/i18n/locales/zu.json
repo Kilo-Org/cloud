@@ -1711,6 +1711,23 @@
         "disabled": "Ukukhetha ikhompiyutha akunikwe amandla kule nhlangano.",
         "notOffered": "Lesi sabelo sekhompiyutha asisanikezwa."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ikhompyutha ekhethiwe ayitholakali",
+      "fallbackDefaultReason": "Isabelo sekhompyutha esikhethiwe asitholakali.",
+      "fallbackRunsOnDefault": "Ukuhlolwa kwekhodi kusebenza kukhompyutha okuzenzakalelayo kwe-Kilo.",
+      "byocTitle": "Ukuhlolwa kwekhodi kusebenzisa ikhompyutha yakho yefu",
+      "byocDescription": "Ukuhlolwa kwekhodi ngakunye kusebenza ku-{{compute}}. Umhlinzeki wakho wefu ukhokhisa leyo khompyutha kwi-akhawunti yakho; amakhredithi e-Kilo amboza ukusetshenziswa kwemodeli kuphela.",
+      "errorTitle": "Intengo ye-Cloud Agent ayitholakali",
+      "errorDescription": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent. Asikwazanga ukuqinisekisa ukukhokhiswa kwekhompyutha kule akhawunti.",
+      "policyTitle": "Ikhompyutha yokuhlolwa kwekhodi",
+      "policyIncluded": "Kufakiwe",
+      "policyRollout": "Akukho mali ekhokhwayo (ukusatshalaliswa)",
+      "policyUnavailable": "Akutholakali ekuhlolweni kwekhodi",
+      "paidTitle": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent akhokhwayo",
+      "paidDescription": "Ukuhlolwa kwekhodi ngakunye kusebenzisa ikhompyutha ye-Cloud Agent, insiza ekhokhwayo.",
+      "paidUsage": "Ukusetshenziswa kwekhompyutha: {{rate}}. Izindleko zekhompyutha zikhokhiswa kumakhredithi akho e-Kilo, ngokuhlukene nokusetshenziswa kwemodeli.",
+      "priceUnavailable": "Intengo ayitholakali"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "iphutha lomhlinzeki",
     "metadataFailureTool": "iphutha lethuluzi",
     "metadataStopped": "Umjikelezo wokugcina umisiwe",
-    "metadataFailureOther": "iphutha elingacacisiwe"
+    "metadataFailureOther": "iphutha elingacacisiwe",
+    "capped": "Kuboniswa imibiko yakamuva."
   },
   "systemSearch": {
     "couldNotOpenResult": "Asikwazanga ukuvula leli phumela lokusesha"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Izibangeli nama-webhook",
       "subtitle": "Yenza kuzenzekele ukusebenza kwe-Cloud Agent kusuka ocingweni lwe-webhook noma ohlelweni lwesikhathi.",
+      "capped": "Kuboniswa izibangeli zakamuva.",
       "new": "Isibangeli esisha",
       "create": "Dala isibangeli",
       "emptyTitle": "Azikho izibangeli okwamanje",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Vula amamodeli amasha ngokuzenzakalela",
     "enableNewModelsNote": "Amalungu angasebenzisa amamodeli amasha ngokushesha lapho umhlinzeki ovunyelwe ewatholakalisa khona.",
     "disableNewModelsNote": "Amamodeli amasha ahlala ecishiwe aze umlawuli awavule kuthebhu yamaModeli. Imodeli ngayinye entsha ibhalwe kulogu yokuhlola.",
-    "newModelsAutoTierRefusal": "Shintsha noma yiluphi izinga le-Organization Auto elisetshenziswa njenge-routa noma i-fallback ngaphambi kokucisha amamodeli amasha ngokuzenzakalela."
+    "newModelsAutoTierRefusal": "Shintsha noma yiluphi izinga le-Organization Auto elisetshenziswa njenge-routa noma i-fallback ngaphambi kokucisha amamodeli amasha ngokuzenzakalela.",
+    "providersFilteredEmpty": "Abekho abahlinzeki abahambisana nalezi zihlungi.",
+    "providerFiltersTitle": "Izihlungi zabahlinzeki",
+    "providerFiltersOpen": "Izihlungi",
+    "providerFilterNoTraining": "Akukho ukuqeqeshwa",
+    "providerFilterZdr": "Ukugcinwa kwedatha okuyiziro (ZDR)",
+    "providerFilterReported": "Kubikiwe",
+    "providerFilterNotGuaranteed": "Akuqinisekisiwe",
+    "providerFilterLocation": "Ikomkhulu",
+    "providerFilterLocationEmpty": "Akukho lwazi lwekomkhulu olutholakalayo.",
+    "providerFilterChipNoTraining": "Akukho ukuqeqeshwa: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Indawo: {{value}}",
+    "providerFilterRemove": "Susa {{filter}}",
+    "providerMetadataError": "Imininingwane yomhlinzeki ayikwazanga ukulayishwa.",
+    "providerMetadataErrorDescription": "Zama futhi ukuze ubone amabheji enqubomgomo nezihlungi zekomkhulu.",
+    "providerBadgeSafetyOnly": "Ukuphepha kuphela",
+    "providerBadgeByokRequired": "Kudingeka i-BYOK"
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

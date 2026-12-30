@@ -2,19 +2,16 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 
 type NamedRepository = { fullName: string; foldedFullName?: string };
 
-/** A repository with the search text the filter compares against, built once. */
-export type PreparedRepository<T extends NamedRepository> = T & {
-  readonly foldedFullName: string;
-};
-
 /**
- * Builds each row's folded search text once, so a query only compares it
- * instead of normalizing the whole repository name again. Callers that keep a
- * catalog across queries prepare it once per catalog rather than per query.
+ * Prepare a repository snapshot for repeated searches: fold each row's full
+ * name once, reuse a `foldedFullName` the caller already computed, and copy
+ * each row instead of mutating the input snapshot. The caller can keep the
+ * result while only the query changes, so search updates normalize the query
+ * alone instead of every repository name.
  */
-export function prepareRepoPickerOptions<T extends NamedRepository>(
+export function prefoldRepoPickerOptions<T extends NamedRepository>(
   repositories: readonly T[]
-): PreparedRepository<T>[] {
+): (T & { foldedFullName: string })[] {
   return repositories.map(repo => ({
     ...repo,
     foldedFullName: repo.foldedFullName ?? foldForSearch(repo.fullName),

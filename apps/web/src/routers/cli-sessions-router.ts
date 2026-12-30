@@ -831,10 +831,11 @@ export const cliSessionsRouter = createTRPCRouter({
       });
     }
 
-    await deleteShareBlobsWithRetry(shareCopyIds).catch(() => {
+    const shareCopyCleanup = deleteShareBlobsWithRetry(shareCopyIds).catch(() => {
       errorExceptInTest('Failed to clean up deleted session share copies', { shareCopyIds });
     });
-    await deleteBlobs(session_id, sessionBlobRefs('sessions'));
+    const sessionBlobCleanup = deleteBlobs(session_id, sessionBlobRefs('sessions'));
+    await Promise.all([shareCopyCleanup, sessionBlobCleanup]);
 
     return { success: true, session_id };
   }),

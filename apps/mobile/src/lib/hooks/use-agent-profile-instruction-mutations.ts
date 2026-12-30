@@ -6,6 +6,7 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   invalidateAgentProfileLists,
   invalidateAgentProfileSection,
+  invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
   withOrganization,
   withRowEnabled,
@@ -77,6 +78,13 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
       organizationId,
     });
   };
+  const invalidateToggle = (profileId: string) => {
+    invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+      section: 'instructions',
+      profileId,
+      organizationId,
+    });
+  };
   const invalidateInstruction = (profileId: string, instructionId: string) => {
     void queryClient.invalidateQueries({
       queryKey: trpc.agentProfiles.instruction.queryKey({
@@ -132,9 +140,8 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
       _data: unknown,
       { profileId, instructionId }: { profileId: string; instructionId: string }
     ) => {
-      invalidateSection(profileId);
       invalidateInstruction(profileId, instructionId);
-      invalidateSummary(profileId);
+      invalidateToggle(profileId);
     },
   };
   const deleteCallbacks = {

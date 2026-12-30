@@ -6,12 +6,16 @@ import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createCallerForUser } from '@/routers/test-utils';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { gitlabRouter } from './gitlab-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE } from '@/lib/integrations/platforms/gitlab/project-scope';
 import { GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT } from '@/lib/integrations/gitlab-service';
+
+const testRouter = createTRPCRouter({ gitlab: gitlabRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 type CapturedQuery = { text: string; params: unknown[] };
 
@@ -476,7 +480,7 @@ describe('gitlabRouter.connectWithPAT credential-organization binding', () => {
 
   /** A bearer whose own credential signs `signedOrganizationId`. */
   function signedCaller(user: User, signedOrganizationId: string) {
-    return createCallerFactory(rootRouter)({
+    return createCallerFactory(testRouter)({
       user,
       authViaToken: true,
       credential: 'human_bearer',
@@ -624,7 +628,7 @@ describe('gitlabRouter.regenerateWebhookSecret credential-organization binding',
   }
 
   it('refuses the personal rotation for a signed credential and leaves the secret untouched', async () => {
-    const caller = createCallerFactory(rootRouter)({
+    const caller = createCallerFactory(testRouter)({
       user: signedUser,
       authViaToken: true,
       credential: 'human_bearer',

@@ -37,13 +37,17 @@ const queryClient = {} as never;
 // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- test stubs are passed through without touching trpc internals
 const trpc = {} as never;
 
-function input(title: string | undefined = 'Buy milk') {
+function input(
+  title: string | undefined = 'Buy milk',
+  overrides: { refreshSessions?: boolean } = {}
+) {
   return {
     queryClient,
     trpc,
     todoId: 'todo-1',
     sessionId: 'session-1',
     title,
+    ...overrides,
   };
 }
 
@@ -92,5 +96,32 @@ describe('linkStartedTodoSession', () => {
     });
     expect(mocks.rename).not.toHaveBeenCalled();
     expect(mocks.rememberUserSessionTitle).not.toHaveBeenCalled();
+  });
+
+  it('leaves the session refresh to a caller that coordinates it', async () => {
+    await linkStartedTodoSession(input('Buy milk', { refreshSessions: false }));
+
+    expect(mocks.rename).toHaveBeenCalledWith({
+      session_id: 'session-1',
+      title: 'Buy milk',
+    });
+    expect(mocks.rememberUserSessionTitle).toHaveBeenCalledWith('session-1', 'Buy milk');
+    expect(mocks.invalidateAgentSessionQueries).not.toHaveBeenCalled();
+    expect(mocks.invalidateTodoQueries).toHaveBeenCalledWith(queryClient, trpc, {
+      kind: 'items.linkSession',
+      listId: 'list-1',
+      itemId: 'todo-1',
+      sessionId: 'session-1',
+    });
+  });
+
+  it('reports a failed rename and still refreshes todo data before returning', async () => {
+    mocks.rename.mockRejectedValue(new Error('rename refused'));
+
+    await linkStartedTodoSession(input());
+
+    expect(mocks.toastError).toHaveBeenCalledWith('rename refused');
+    expect(mocks.invalidateAgentSessionQueries).not.toHaveBeenCalled();
+    expect(mocks.invalidateTodoQueries).toHaveBeenCalledOnce();
   });
 });

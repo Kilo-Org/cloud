@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cached formatter surface for every Intl API the app uses */
 import { shouldPolyfill as shouldPolyfillDurationFormat } from '@formatjs/intl-durationformat/should-polyfill.js';
 import { shouldPolyfill as shouldPolyfillListFormat } from '@formatjs/intl-listformat/should-polyfill.js';
 import { shouldPolyfill as shouldPolyfillLocale } from '@formatjs/intl-locale/should-polyfill.js';
@@ -30,6 +31,7 @@ const listFormats = new Map<string, Intl.ListFormat>();
 const durationFormats = new Map<string, Intl.DurationFormat>();
 const collators = new Map<string, Intl.Collator>();
 const segmenters = new Map<string, Intl.Segmenter>();
+const regionNames = new Map<string, Intl.DisplayNames | null>();
 let usesNumberFormatPolyfill = false;
 let usesPluralRulesPolyfill = false;
 let usesListFormatPolyfill = false;
@@ -426,6 +428,26 @@ export function segmenter(locale: string, options: Intl.SegmenterOptions): Intl.
     segmenters.set(key, format);
   }
   return format;
+}
+
+/**
+ * A region's localized display name, or `undefined` when the runtime cannot
+ * provide one. Hermes ships without `Intl.DisplayNames`, so construction is
+ * probed lazily and a missing constructor leaves callers on their own static
+ * fallback instead of throwing on every row.
+ */
+export function regionDisplayName(locale: string, code: string): string | undefined {
+  const activeLocale = localeOrEnglish(locale);
+  let names = regionNames.get(activeLocale);
+  if (names === undefined) {
+    try {
+      names = new Intl.DisplayNames(activeLocale, { type: 'region', fallback: 'code' });
+    } catch {
+      names = null;
+    }
+    regionNames.set(activeLocale, names);
+  }
+  return names?.of(code);
 }
 
 export function prewarmIntl(locale: string): void {

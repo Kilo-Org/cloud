@@ -216,12 +216,11 @@ only through `/enkrypt-usage`, in every region; see
 `/exa-usage`, and only as a fallback after a failed direct write; see
 [Exa usage rollout](#exa-usage-rollout).
 
-The ingress keeps the strict `{kind, v, record}` envelope and does not add `trace_context` to
-tagged messages yet: a consumer deployed before trace propagation leaves tagged envelopes
-untouched, so the extra key would fail its strict schema and dead-letter billing records during
-rollout overlap or rollback. The current consumer strips an optional `trace_context` from tagged
-messages before strict parsing, so a later producer rollout can attach it while remaining
-rollback-safe for this release.
+The ingress keeps the strict `{kind, v, record}` fields and attaches a validated `trace_context`
+to tagged messages when the caller sends a valid W3C `traceparent` (keeping a valid
+`tracestate`), matching the LLM path. Untraced requests and malformed `traceparent` requests send
+the original envelope unchanged. Consumers strip `trace_context` before strict parsing and
+forward the trace to the writers; any other extra key still fails the strict schema.
 
 The consumer reads the tag before anything else:
 

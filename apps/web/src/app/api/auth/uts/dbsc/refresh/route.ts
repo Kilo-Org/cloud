@@ -41,17 +41,57 @@ function sanitizedErrorName(error: unknown): string {
   return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
 }
 
+function extractStackFrames(error: Error): string[] {
+  const originalStack = error.stack;
+  if (typeof originalStack !== 'string') return [];
+
+  // V8 stack strings start with `Name: message` (or just `Name` when the
+  // message is empty). The message may contain newlines and even lines shaped
+  // like stack frames, so strip the known header verbatim before parsing
+  // frames instead of matching frame-like lines anywhere in the stack.
+  const headers: string[] = [];
+  if (error.name) {
+    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
+    if (!error.message) headers.push(`${error.name}: `);
+  }
+  if (error.message) headers.push(error.message);
+
+  const header = headers.find(candidate => originalStack.startsWith(candidate));
+  if (!header) return [];
+
+  const remainder = originalStack.slice(header.length);
+  if (!remainder.startsWith('\n')) return [];
+
+  return remainder
+    .split('\n')
+    .slice(1)
+    .filter(line => /^\s+at\s/.test(line));
+}
+
+function buildSanitizedRefreshError(error: unknown, errorName: string): Error {
+  const sanitizedError = new Error('DBSC refresh failed');
+  sanitizedError.name = errorName;
+  const header = `${errorName}: ${sanitizedError.message}`;
+  const frameLines =
+    error instanceof Error && typeof error.stack === 'string' ? extractStackFrames(error) : [];
+  sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
+  return sanitizedError;
+}
+
 /** One structured line per unexpected refresh exception: bounded operation and error name only. */
 function reportRefreshError(operation: RefreshOperation, error: unknown): void {
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'uts.dbsc.refresh.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  captureException(buildSanitizedRefreshError(error, errorName), {
+    tags: { route: ROUTE, operation },
+  });
 }
 
 /**

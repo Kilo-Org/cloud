@@ -6,7 +6,15 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FilePartCacheModule from './file-part-cache';
 
-const getAttachmentDownloadUrlMutate = vi.hoisted(() => vi.fn());
+const getAttachmentDownloadUrlMutate = vi.hoisted(() =>
+  vi.fn<
+    (input: { messageUuid: string; filename: string }) => Promise<{
+      signedUrl: string;
+      key: string;
+      expiresAt: string;
+    }>
+  >()
+);
 const listCacheEntriesCalls = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('./file-part-cache', async importOriginal => {
@@ -942,4 +950,309 @@ describe('refreshFilePartUrl across an authentication epoch change', () => {
       expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/fresh`);
     }
   );
+});
+
+describe('presign concurrency limit', () => {
+  const parts = Array.from({ length: 6 }, (_, index) => ({
+    id: `part-${index + 1}`,
+    uuid: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    filename: `file-${index + 1}.png`,
+  }));
+
+  it('caps simultaneous mutations and drains queued attachments in order', async () => {
+    const requestsByUuid = new Map<string, PromiseWithResolvers<PresignResult>>();
+    getAttachmentDownloadUrlMutate.mockImplementation(
+      (input: { messageUuid: string; filename: string }) => {
+        const request = Promise.withResolvers<PresignResult>();
+        requestsByUuid.set(input.messageUuid, request);
+        return request.promise;
+      }
+    );
+    for (const { id, uuid, filename } of parts) {
+      cacheRenewableEntry(
+        id,
+        { uuid, filename },
+        { url: `${R2_URL}/${id}-old`, urlExpiresAt: Date.now() + 130_000 }
+      );
+    }
+    for (const { id, uuid, filename } of parts) {
+      // eslint-disable-next-line no-await-in-loop -- each mount must commit sequentially under act
+      await mountProbe(makeFilePart(id, uuid, filename));
+    }
+
+    advance(30_000);
+
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+    const initialUuids = getAttachmentDownloadUrlMutate.mock.calls.map(call => call[0].messageUuid);
+    expect(new Set(initialUuids).size).toBe(4);
+
+    // A duplicate request for a queued part does not issue another mutation.
+    await expect(refreshFilePartUrl('part-6')).resolves.toBe(false);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+
+    const firstRequest = requestsByUuid.get(initialUuids[0] ?? '');
+    expect(firstRequest).toBeDefined();
+    if (!firstRequest) {
+      throw new Error('missing first presign request');
+    }
+    settlePresign(firstRequest, 'success', `${R2_URL}/fresh-0`);
+    await flushMicrotasks();
+
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(5);
+    const fifthUuid = getAttachmentDownloadUrlMutate.mock.calls[4]?.[0]?.messageUuid;
+    expect(initialUuids).not.toContain(fifthUuid);
+
+    const settled = new Set<string>();
+    while (settled.size < parts.length) {
+      for (const [uuid, request] of requestsByUuid) {
+        if (!settled.has(uuid)) {
+          settled.add(uuid);
+          settlePresign(request, 'success', `${R2_URL}/fresh-${settled.size}`);
+        }
+      }
+      // eslint-disable-next-line no-await-in-loop -- each settlement drains the next queued slot
+      await flushMicrotasks();
+    }
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(6);
+  });
+
+  it('caps initial resolutions and drains them before a cache entry exists', async () => {
+    const requestsByUuid = new Map<string, PromiseWithResolvers<PresignResult>>();
+    getAttachmentDownloadUrlMutate.mockImplementation(
+      (input: { messageUuid: string; filename: string }) => {
+        const request = Promise.withResolvers<PresignResult>();
+        requestsByUuid.set(input.messageUuid, request);
+        return request.promise;
+      }
+    );
+    for (const { id, uuid, filename } of parts) {
+      // eslint-disable-next-line no-await-in-loop -- each mount must commit sequentially under act
+      await mountProbe(makeFilePart(id, uuid, filename));
+    }
+
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+    const issued = getAttachmentDownloadUrlMutate.mock.calls.map(call => call[0].messageUuid);
+    expect(new Set(issued).size).toBe(4);
+
+    let settled = 0;
+    while (settled < parts.length) {
+      const nextUuid = getAttachmentDownloadUrlMutate.mock.calls[settled]?.[0]?.messageUuid ?? '';
+      const request = requestsByUuid.get(nextUuid);
+      if (!request) {
+        throw new Error('missing presign request');
+      }
+      settled += 1;
+      settlePresign(request, 'success', `${R2_URL}/initial-${settled}`);
+      // eslint-disable-next-line no-await-in-loop -- each settlement drains the next queued slot
+      await flushMicrotasks();
+      expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(
+        Math.min(4 + settled, parts.length)
+      );
+    }
+    for (const [index, { id }] of parts.entries()) {
+      const entry = getFilePartCacheEntry(id);
+      expect(entry?.url).toBe(`${R2_URL}/initial-${index + 1}`);
+    }
+  });
+
+  it('shares the concurrency limit with explicit refresh requests', async () => {
+    const requestsByUuid = new Map<string, PromiseWithResolvers<PresignResult>>();
+    getAttachmentDownloadUrlMutate.mockImplementation(
+      (input: { messageUuid: string; filename: string }) => {
+        const request = Promise.withResolvers<PresignResult>();
+        requestsByUuid.set(input.messageUuid, request);
+        return request.promise;
+      }
+    );
+    for (const { id, uuid, filename } of parts.slice(0, 4)) {
+      cacheRenewableEntry(
+        id,
+        { uuid, filename },
+        { url: `${R2_URL}/${id}-old`, urlExpiresAt: Date.now() + 130_000 }
+      );
+    }
+    for (const { id, uuid, filename } of parts.slice(0, 4)) {
+      // eslint-disable-next-line no-await-in-loop -- each mount must commit sequentially under act
+      await mountProbe(makeFilePart(id, uuid, filename));
+    }
+    const extraUuid = '00000000-0000-4000-8000-000000000099';
+    cacheRenewableEntry(
+      'part-extra',
+      { uuid: extraUuid, filename: 'extra.png' },
+      { url: `${R2_URL}/extra-old`, urlExpiresAt: Date.now() + 900_000 }
+    );
+
+    advance(30_000);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+
+    const extra = refreshFilePartUrl('part-extra');
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+
+    const firstUuid = getAttachmentDownloadUrlMutate.mock.calls[0]?.[0]?.messageUuid ?? '';
+    const firstRequest = requestsByUuid.get(firstUuid);
+    expect(firstRequest).toBeDefined();
+    if (!firstRequest) {
+      throw new Error('missing first presign request');
+    }
+    settlePresign(firstRequest, 'success', `${R2_URL}/fresh-1`);
+    await flushMicrotasks();
+
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(5);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenLastCalledWith({
+      messageUuid: extraUuid,
+      filename: 'extra.png',
+    });
+    const extraRequest = requestsByUuid.get(extraUuid);
+    expect(extraRequest).toBeDefined();
+    if (!extraRequest) {
+      throw new Error('missing extra presign request');
+    }
+    settlePresign(extraRequest, 'success', `${R2_URL}/fresh-extra`);
+    await flushMicrotasks();
+    await expect(extra).resolves.toBe(true);
+    for (const [uuid, request] of requestsByUuid) {
+      if (uuid !== extraUuid && uuid !== firstUuid) {
+        settlePresign(request, 'success', `${R2_URL}/fresh`);
+      }
+    }
+    await flushMicrotasks();
+  });
+});
+
+describe('automatic renewal backoff', () => {
+  it('backs off failed renewals across sweeps and remounts, then clears on success', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheRenewableEntry(
+      'part-1',
+      { uuid, filename: 'a.png' },
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() + 130_000 }
+    );
+    getAttachmentDownloadUrlMutate.mockRejectedValueOnce(new Error('presign failed'));
+
+    const renderer = await mountProbe(part);
+    advance(30_000);
+    await flushMicrotasks();
+
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/old`);
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
+    expect(getFilePartCacheEntry('part-1')?.renewFailureCount).toBe(1);
+    expect(getFilePartCacheEntry('part-1')?.renewRetryAt).toBe(Date.now() + 30_000);
+
+    act(() => {
+      renderer.unmount();
+    });
+    const remounted = await mountProbe(part);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+
+    advance(29_999);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+
+    advance(1);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/signed`);
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewFailureCount');
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewRetryAt');
+    expect(textOf(remounted)).toBe(`ready|${R2_URL}/signed|false`);
+  });
+
+  it('doubles the backoff for consecutive failures including invalid signed URLs', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheRenewableEntry(
+      'part-1',
+      { uuid, filename: 'a.png' },
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() + 130_000 }
+    );
+    getAttachmentDownloadUrlMutate
+      .mockRejectedValueOnce(new Error('presign failed'))
+      .mockResolvedValueOnce({
+        signedUrl: 'https://evil.example/signed',
+        key: 'k',
+        expiresAt: '2099-01-01T00:00:00Z',
+      });
+
+    await mountProbe(part);
+    advance(30_000);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+    expect(getFilePartCacheEntry('part-1')?.renewFailureCount).toBe(1);
+
+    advance(30_000);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/old`);
+    expect(getFilePartCacheEntry('part-1')?.renewFailureCount).toBe(2);
+    expect(getFilePartCacheEntry('part-1')?.renewRetryAt).toBe(Date.now() + 60_000);
+
+    advance(59_999);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
+
+    advance(1);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(3);
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/signed`);
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewFailureCount');
+  });
+
+  it('caps consecutive renewal backoff at five minutes', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheRenewableEntry(
+      'part-1',
+      { uuid, filename: 'a.png' },
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() + 130_000 }
+    );
+    getAttachmentDownloadUrlMutate.mockRejectedValue(new Error('presign failed'));
+
+    await mountProbe(part);
+    const delays = [30_000, 60_000, 120_000, 240_000, 300_000];
+    for (let index = 0; index < delays.length; index += 1) {
+      const delay = delays[index] ?? 0;
+      advance(delay);
+      // eslint-disable-next-line no-await-in-loop -- each failure arms the next backoff window
+      await flushMicrotasks();
+      expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(index + 1);
+      expect(getFilePartCacheEntry('part-1')?.renewFailureCount).toBe(index + 1);
+      expect(getFilePartCacheEntry('part-1')?.renewRetryAt).toBe(Date.now() + delay);
+    }
+
+    advance(299_999);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(delays.length);
+    advance(1);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(delays.length + 1);
+  });
+
+  it('lets explicit refresh bypass the backoff delay', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheRenewableEntry(
+      'part-1',
+      { uuid, filename: 'a.png' },
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() + 130_000 }
+    );
+    getAttachmentDownloadUrlMutate.mockRejectedValueOnce(new Error('presign failed'));
+
+    await mountProbe(part);
+    advance(30_000);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+    expect(getFilePartCacheEntry('part-1')?.renewRetryAt).toBe(Date.now() + 30_000);
+
+    getAttachmentDownloadUrlMutate.mockResolvedValueOnce({
+      signedUrl: `${R2_URL}/explicit`,
+      key: 'k',
+      expiresAt: '2099-01-01T00:00:00Z',
+    });
+    await expect(refreshFilePartUrl('part-1')).resolves.toBe(true);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/explicit`);
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewRetryAt');
+  });
 });

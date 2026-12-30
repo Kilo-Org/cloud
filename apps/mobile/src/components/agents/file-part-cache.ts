@@ -27,6 +27,10 @@ const MAX_FILE_PART_CACHE_ENTRIES = 300;
 const MAX_FILE_PART_CACHE_BYTES = 200 * 1024 * 1024;
 /** Inactivity window after which a cache entry is evicted. */
 const FILE_PART_CACHE_TTL_MS = 30 * 60 * 1000;
+/** Renewal window before a presigned URL's expiry. The renewal deadline index
+ *  stores expiry timestamps, so a retry deadline is shifted by this window to
+ *  make the entry eligible exactly when its backoff expires. */
+export const FILE_PART_RENEW_THRESHOLD_MS = 120_000;
 
 /** A captured FilePart URL. `data:` URLs are written to disk and stored as a
  *  small `file://` URI; `http(s)` URLs are stored as-is. No bytes are
@@ -47,6 +51,11 @@ export type FilePartCacheEntry = {
   resolveFailed?: boolean;
   // a `data:` body is being written; `url` lands when the write resolves
   writePending?: boolean;
+  // consecutive failed automatic renewals; cleared on a successful renewal
+  renewFailureCount?: number;
+  // absolute time (ms since epoch) before which automatic renewal stays backed
+  // off; cleared on a successful renewal and with the cache entry
+  renewRetryAt?: number;
 };
 
 /** Private wrapper carrying eviction metadata and the persisted cache file
@@ -452,9 +461,25 @@ export function overwriteFilePartCacheEntry(
 
 function renewableDeadline(entry: FilePartCacheEntry): number {
   const expiresAt = entry.urlExpiresAt;
-  return expiresAt !== undefined && Number.isFinite(expiresAt)
-    ? expiresAt
-    : Number.NEGATIVE_INFINITY;
+  const expiryDeadline =
+    expiresAt !== undefined && Number.isFinite(expiresAt) ? expiresAt : Number.NEGATIVE_INFINITY;
+  const retryAt = entry.renewRetryAt;
+  if (retryAt === undefined || !Number.isFinite(retryAt)) {
+    return expiryDeadline;
+  }
+  return Math.max(expiryDeadline, retryAt + FILE_PART_RENEW_THRESHOLD_MS);
+}
+
+function syncRenewableDeadline(partId: string, entry: FilePartCacheEntry): void {
+  if (
+    entry.attachmentRef !== undefined &&
+    entry.url !== undefined &&
+    hasActiveSubscribers(partId)
+  ) {
+    renewableDeadlines.set(partId, renewableDeadline(entry));
+  } else {
+    renewableDeadlines.delete(partId);
+  }
 }
 
 function applyOverwrite(
@@ -471,11 +496,7 @@ function applyOverwrite(
     attachmentRef,
   };
   storeRecord(partId, entry, { diskFile: resolved?.diskFile, bytes: resolved?.bytes ?? 0 });
-  if (attachmentRef !== undefined && hasActiveSubscribers(partId)) {
-    renewableDeadlines.set(partId, renewableDeadline(entry));
-  } else {
-    renewableDeadlines.delete(partId);
-  }
+  syncRenewableDeadline(partId, entry);
   emitChange(partId);
 }
 
@@ -527,6 +548,38 @@ export function clearFilePartRenewing(partId: string): void {
   delete next.renewing;
   updateRecordEntry(partId, record, next);
   emitChange(partId);
+}
+
+/**
+ * Record a failed renewal for an existing entry: clear the in-flight mark,
+ * preserve the last-good URL and actual expiry, and move the indexed renewal
+ * deadline out to the retry backoff. The retry metadata lives on the bounded,
+ * TTL-evicted cache entry so eviction and cache resets drop it with the entry.
+ */
+export function markFilePartRenewFailed(
+  partId: string,
+  failureCount: number,
+  retryAt: number
+): void {
+  pruneExpired();
+  const record = entriesByPartId.get(partId);
+  if (!record) {
+    return;
+  }
+  const next: FilePartCacheEntry = {
+    ...record.entry,
+    renewFailureCount: failureCount,
+    renewRetryAt: retryAt,
+  };
+  delete next.renewing;
+  updateRecordEntry(partId, record, next);
+  syncRenewableDeadline(partId, next);
+  emitChange(partId);
+}
+
+/** True while this part has at least one mounted cache subscriber. */
+export function hasActiveFilePartSubscribers(partId: string): boolean {
+  return hasActiveSubscribers(partId);
 }
 
 /** Synchronous lookup used by tests. */
@@ -598,9 +651,7 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
       const record = entriesByPartId.get(partId);
       if (record) {
         touchRecord(partId, record);
-        if (record.entry.attachmentRef !== undefined && record.entry.url !== undefined) {
-          renewableDeadlines.set(partId, renewableDeadline(record.entry));
-        }
+        syncRenewableDeadline(partId, record.entry);
       }
       const unsubscribe = subscriptions.subscribe(partId, listener);
       let subscribed = true;

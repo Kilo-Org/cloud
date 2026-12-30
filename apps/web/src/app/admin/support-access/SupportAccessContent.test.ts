@@ -419,8 +419,10 @@ describe('SupportAccessContent', () => {
     mockMaxDurations.support_write = 9;
     render();
 
-    const readDescription = Array.from(container.querySelectorAll('div')).find(div =>
-      div.textContent?.includes('Read access activates immediately')
+    const readDescription = Array.from(container.querySelectorAll('div')).find(
+      div =>
+        div.textContent?.trim() ===
+        'Read access activates immediately for up to 42 minutes. Write access needs a second approver and lasts at most 9 minutes.'
     );
     expect(readDescription?.textContent).toContain('up to 42 minutes');
     expect(readDescription?.textContent).toContain('at most 9 minutes');
@@ -438,8 +440,10 @@ describe('SupportAccessContent', () => {
     expect(container.querySelector('#support-duration-help')?.textContent).toContain(
       'at most 42 minutes'
     );
-    const emergencyDescription = Array.from(container.querySelectorAll('div')).find(div =>
-      div.textContent?.includes('write grant immediately')
+    const emergencyDescription = Array.from(container.querySelectorAll('div')).find(
+      div =>
+        div.textContent?.trim() ===
+        'Issues a 9-minute write grant immediately. Every emergency grant requires a later review by a different superadmin.'
     );
     expect(emergencyDescription?.textContent).toContain('9-minute write grant');
 

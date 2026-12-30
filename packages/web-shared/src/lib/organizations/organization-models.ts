@@ -48,8 +48,16 @@ import type { OrganizationModelAudience } from '@kilocode/app-shared/organizatio
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { Organization } from '@kilocode/db/schema';
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
+import {
+  compileByokOnlyRules,
+  hasNonVirtualProvider,
+  isBlockedByByokOnlyRules,
+  isExhaustedByByokOnlyRules,
+} from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+import { isDirectByokModelId } from '@kilocode/app-shared/organizations/model-access-providers';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { getVercelLanguageModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
@@ -138,6 +146,362 @@ function chatGptByokOwner(
   return null;
 }
 
+/**
+ * Candidate-scoped composition: evaluates only the requested model ids while
+ * preserving membership parity with the full catalog. BYOK keys, direct BYOK
+ * models and connection eligibility are loaded lazily only when a candidate
+ * needs them for a policy denial, data-collection rescue, BYOK-only rule, or
+ * gateway-settings eligibility check.
+ */
+async function getCandidateScopedAvailableModels({
+  organizationId,
+  context,
+  organization,
+  policy,
+  subject,
+  audience,
+  organizationBot,
+  fromDb,
+  countryCode,
+  includeEnkrypt,
+  preloadedCatalog,
+  preloadedDirectByok,
+  scopeProvidersToMember,
+  candidateModelIds,
+  sharedReads,
+}: {
+  organizationId: string;
+  context: OrganizationGroupPolicyContext;
+  organization: Organization;
+  policy: EffectiveOrganizationModelPolicy;
+  subject: OrganizationPolicySubject;
+  audience: OrganizationModelAudience;
+  organizationBot: boolean;
+  fromDb: typeof db;
+  countryCode: string | null;
+  includeEnkrypt: boolean;
+  preloadedCatalog?: OpenRouterModelsResponse;
+  preloadedDirectByok?: DirectByokOwnerSnapshot;
+  scopeProvidersToMember: boolean;
+  candidateModelIds: ReadonlySet<string>;
+  sharedReads?: OrganizationCatalogSharedReads;
+}): Promise<OpenRouterModelsResponse> {
+  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
+  let enterprise: Promise<boolean> | undefined;
+  const isNonTrialEnterprise = () =>
+    (enterprise ??=
+      organization.plan === 'enterprise'
+        ? isNonTrialEnterpriseOrganization(organization.id, readDb)
+        : Promise.resolve(false));
+
+  let byokKeysPromise: Promise<DirectByokOwnerSnapshot['enabledKeys']> | undefined;
+  const getByokKeys = () => {
+    byokKeysPromise ??= preloadedDirectByok
+      ? Promise.resolve(preloadedDirectByok.enabledKeys)
+      : sharedReads?.loadEnabledByokProviders
+        ? sharedReads.loadEnabledByokProviders({ type: 'organization', id: organizationId })
+        : getEnabledByokProviders(readDb, { type: 'organization', id: organizationId });
+    return byokKeysPromise;
+  };
+  let directByokCatalogServingPromise: Promise<DirectByokCatalogServing> | undefined;
+  const getDirectByokCatalogServing = () => {
+    directByokCatalogServingPromise ??= getByokKeys().then(byokKeys =>
+      sharedReads?.loadDirectByokCatalogServing
+        ? sharedReads.loadDirectByokCatalogServing(byokKeys, policy)
+        : getAllowedDirectByokCatalogServing(organizationId, policy, byokKeys)
+    );
+    return directByokCatalogServingPromise;
+  };
+  let directByokModelsPromise: Promise<DirectByokOwnerSnapshot['models']> | undefined;
+  const getBespokeDirectModels = () => {
+    directByokModelsPromise ??= preloadedDirectByok
+      ? Promise.resolve(preloadedDirectByok.models)
+      : getByokKeys().then(byokKeys => getDirectByokModels(byokKeys));
+    return directByokModelsPromise;
+  };
+  type ChatGptEligibility = Awaited<ReturnType<typeof prepareOpenAiChatGptByokEligibility>> | null;
+  let chatGptEligibilityPromise: Promise<ChatGptEligibility> | undefined;
+  const getChatGptEligibility = () => {
+    chatGptEligibilityPromise ??= chatGptOwner
+      ? sharedReads?.loadOpenAiChatGptStoredConnection
+        ? prepareOpenAiChatGptByokEligibility(
+            chatGptOwner,
+            sharedReads.loadOpenAiChatGptStoredConnection.bind(sharedReads)
+          )
+        : prepareOpenAiChatGptByokEligibility(chatGptOwner)
+      : Promise.resolve(null);
+    return chatGptEligibilityPromise;
+  };
+  type ClaudeEligibility = Awaited<ReturnType<typeof prepareClaudeBillingByokEligibility>>;
+  let claudeEligibilityPromise: Promise<ClaudeEligibility> | undefined;
+  const getClaudeEligibility = () => {
+    claudeEligibilityPromise ??= sharedReads?.loadGrantedClaudeBillingConnection
+      ? prepareClaudeBillingByokEligibility(
+          { kind: 'organization', organizationId },
+          sharedReads.loadGrantedClaudeBillingConnection.bind(sharedReads)
+        )
+      : prepareClaudeBillingByokEligibility({
+          kind: 'organization',
+          organizationId,
+        });
+    return claudeEligibilityPromise;
+  };
+
+  const [responseData, customLlms] = await Promise.all([
+    preloadedCatalog ?? getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
+    listAvailableCustomLlms(
+      organizationId,
+      context.groups.map(group => group.id),
+      countryCode,
+      candidateModelIds
+    ),
+  ]);
+  const candidateCatalogModels = responseData.data.filter(model => candidateModelIds.has(model.id));
+  const candidateCustomLlms = customLlms.filter(model => candidateModelIds.has(model.id));
+
+  const filteredModels: OpenRouterCatalogModel[] = [];
+  const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
+  if (policy.memberGrant.mode === 'unrestricted') {
+    if (scopeProvidersToMember) {
+      const directByokCatalogServing = await getDirectByokCatalogServing();
+      if (directByokCatalogServing.size > 0) {
+        for (const model of candidateCatalogModels) {
+          filteredModels.push(
+            withMemberProviders(model, { allowed: true }, directByokCatalogServing)
+          );
+        }
+      } else {
+        filteredModels.push(...candidateCatalogModels);
+      }
+    } else {
+      filteredModels.push(...candidateCatalogModels);
+    }
+  } else {
+    const inferenceCheck = { checked: 0, withoutProviders: 0 };
+    for (const model of candidateCatalogModels) {
+      const decision = await getEffectiveModelDecision(policy, model.id);
+      if (!decision.allowed && !(await getDirectByokCatalogServing()).has(model.id)) {
+        if (!allowsInferenceProviderUserByok(decision)) continue;
+        inferenceCheck.checked += 1;
+        const byokProviderIds = (await getByokKeys()).map(key => key.providerId);
+        const hasInferenceProviderByok = await hasInferenceProviderUserByokForModel(
+          model.id,
+          byokProviderIds
+        );
+        if (!hasInferenceProviderByok) {
+          inferenceCheck.withoutProviders += 1;
+          continue;
+        }
+      }
+      if (scopeProvidersToMember) {
+        filteredModels.push(
+          withMemberProviders(model, decision, await getDirectByokCatalogServing())
+        );
+      } else {
+        filteredModels.push(model);
+      }
+      if (decision.eligibleProviderRoutes) {
+        allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
+      }
+    }
+    if (inferenceCheck.withoutProviders > 0) {
+      console.debug(
+        `[applyModelPolicyToCatalog] no user byok providers for ${inferenceCheck.withoutProviders} of ${inferenceCheck.checked} models`
+      );
+    }
+  }
+
+  let currentModels = filteredModels;
+  if (
+    organization.settings.data_collection === 'deny' &&
+    currentModels.some(model => model.mayTrainOnYourPrompts === true)
+  ) {
+    const [byokKeys, directByokCatalogServing] = await Promise.all([
+      getByokKeys(),
+      getDirectByokCatalogServing(),
+    ]);
+    currentModels = await withoutModelsDataCollectionDenyRefuses(
+      currentModels,
+      byokKeys.map(key => key.providerId),
+      directByokCatalogServing,
+      allowedProvidersByModel
+    );
+  }
+
+  if (isOrganizationAutoEnabled(organization) && candidateModelIds.has(ORG_AUTO_MODEL.id)) {
+    currentModels.push(buildAutoModelCatalogEntry(ORG_AUTO_MODEL));
+  }
+
+  const customLlmIds = new Set(candidateCustomLlms.map(model => model.id));
+  const presentIds = new Set([
+    ...currentModels.map(model => model.id),
+    ...candidateCustomLlms.map(model => model.id),
+  ]);
+  if ([...candidateModelIds].some(id => !presentIds.has(id) && isDirectByokModelId(id))) {
+    const bespokeDirectModels = (await getBespokeDirectModels()).filter(model =>
+      candidateModelIds.has(model.id)
+    );
+    currentModels.push(...bespokeDirectModels);
+  }
+  currentModels.push(...candidateCustomLlms);
+
+  const providersFor = (model: OpenRouterCatalogModel) =>
+    allowedProvidersByModel.get(model.id) ?? model.inference_provider_ids;
+
+  const tagAvailabilityAt = async (
+    models: OpenRouterCatalogModel[],
+    indices: number[]
+  ): Promise<OpenRouterCatalogModel[]> => {
+    if (indices.length === 0) return models;
+    const subset = indices.map(index => models[index]);
+    const tagged = subset.slice();
+    const basePositions: number[] = [];
+    for (let j = 0; j < subset.length; j++) {
+      if (!customLlmIds.has(subset[j].id)) basePositions.push(j);
+    }
+    if (basePositions.length > 0) {
+      const [byokKeys, directByokCatalogServing] = await Promise.all([
+        getByokKeys(),
+        getDirectByokCatalogServing(),
+      ]);
+      const byokProviderIds = byokKeys.map(key => key.providerId);
+      const baseModels = basePositions.map(j => tagged[j]);
+      let available = await addUserByokAvailability(baseModels, byokProviderIds, id =>
+        allowedProvidersByModel.get(id)
+      );
+      available = addDirectByokCatalogAvailability(available, directByokCatalogServing);
+      basePositions.forEach((j, k) => {
+        const previous = tagged[j];
+        tagged[j] = previous.hasUserByokAvailable === true ? previous : available[k];
+      });
+    }
+    const [chatGptEligibility, claudeEligibility] = await Promise.all([
+      getChatGptEligibility(),
+      getClaudeEligibility(),
+    ]);
+    const [withChatGpt, withClaude] = await Promise.all([
+      chatGptEligibility?.kind === 'active'
+        ? chatGptEligibility.tagModels(tagged)
+        : Promise.resolve(tagged),
+      claudeEligibility.kind === 'active'
+        ? claudeEligibility.tagModels(tagged)
+        : Promise.resolve(tagged),
+    ]);
+    const merged = mergeConnectionTaggedModels(tagged, withChatGpt, withClaude);
+    const next = models.slice();
+    indices.forEach((modelIndex, j) => {
+      const previous = subset[j];
+      next[modelIndex] =
+        previous.hasUserByokAvailable === true && merged[j].hasUserByokAvailable !== true
+          ? previous
+          : merged[j];
+    });
+    return next;
+  };
+
+  const byokOnlyBlockedIndices = new Set<number>();
+  if (
+    currentModels.some(
+      model => model.hasUserByokAvailable !== true && hasNonVirtualProvider(providersFor(model))
+    )
+  ) {
+    const config = await getByokOnlyProvidersConfig();
+    if (config.rules.length > 0) {
+      const rules = compileByokOnlyRules(config);
+      const enterpriseDependentIndices: number[] = [];
+      for (let i = 0; i < currentModels.length; i++) {
+        const model = currentModels[i];
+        if (model.hasUserByokAvailable === true) continue;
+        const routes = providersFor(model);
+        if (!hasNonVirtualProvider(routes)) continue;
+        if (
+          !customLlmIds.has(model.id) &&
+          model.isCustomLlm !== true &&
+          isExhaustedByByokOnlyRules(rules.all, model.id, routes) &&
+          !isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, model.id, routes)
+        ) {
+          enterpriseDependentIndices.push(i);
+        }
+      }
+      const availabilityTaggedIndices = new Set<number>();
+      if (enterpriseDependentIndices.length > 0) {
+        currentModels = await tagAvailabilityAt(currentModels, enterpriseDependentIndices);
+        for (const index of enterpriseDependentIndices) availabilityTaggedIndices.add(index);
+      }
+      for (let i = 0; i < currentModels.length; i++) {
+        const model = currentModels[i];
+        if (model.hasUserByokAvailable === true) continue;
+        const routes = providersFor(model);
+        if (!hasNonVirtualProvider(routes)) continue;
+        if (await isBlockedByByokOnlyRules(rules, model.id, routes, isNonTrialEnterprise)) {
+          byokOnlyBlockedIndices.add(i);
+        }
+      }
+      if (byokOnlyBlockedIndices.size > 0) {
+        const untaggedBlockedIndices = [...byokOnlyBlockedIndices].filter(
+          index => !availabilityTaggedIndices.has(index)
+        );
+        currentModels = await tagAvailabilityAt(currentModels, untaggedBlockedIndices);
+        currentModels = currentModels.filter(
+          (model, index) =>
+            !byokOnlyBlockedIndices.has(index) || model.hasUserByokAvailable === true
+        );
+      }
+    }
+  }
+
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
+  if (openRouterDisabled) {
+    const vercelLanguageModelIds = await getVercelLanguageModelIdsFromDatabase();
+    if (vercelLanguageModelIds.size > 0) {
+      const candidateIndices: number[] = [];
+      for (let i = 0; i < currentModels.length; i++) {
+        if (currentModels[i].hasUserByokAvailable !== true) candidateIndices.push(i);
+      }
+      if (candidateIndices.length > 0) {
+        const ineligible = new Set(
+          await kiloRouteIneligibleCandidates(
+            {
+              region: dataRegion,
+              apiKind: null,
+              policy,
+              settings: organization.settings,
+              requestProvider: undefined,
+              effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
+              isNonTrialEnterprise,
+            },
+            candidateIndices.map(index => currentModels[index].id)
+          )
+        );
+        const ineligibleIndices = candidateIndices.filter(index =>
+          ineligible.has(currentModels[index].id)
+        );
+        if (ineligibleIndices.length > 0) {
+          currentModels = await tagAvailabilityAt(currentModels, ineligibleIndices);
+          const droppedIds = new Set(
+            ineligibleIndices
+              .filter(index => currentModels[index].hasUserByokAvailable !== true)
+              .map(index => currentModels[index].id)
+          );
+          currentModels = currentModels.filter(model => !droppedIds.has(model.id));
+        }
+      }
+    }
+  }
+
+  const data = appendLocalFakeDeterministicCatalogModels(currentModels).filter(model =>
+    candidateModelIds.has(model.id)
+  );
+  if (!includeEnkrypt) {
+    return { ...responseData, data };
+  }
+  const snapshot = await getEnkryptBenchmarks({ fromDb });
+  return {
+    ...responseData,
+    data: publishEnkryptModels(data, snapshot),
+  };
+}
+
 export async function getAvailableModelsForOrganization(
   organizationId: string,
   subject: OrganizationPolicySubject,
@@ -150,6 +514,7 @@ export async function getAvailableModelsForOrganization(
     includeEnkrypt = true,
     preloadedCatalog,
     preloadedDirectByok,
+    candidateModelIds,
     sharedReads,
   }: {
     fromDb?: typeof db;
@@ -169,6 +534,10 @@ export async function getAvailableModelsForOrganization(
     /** The requester's Vercel IP country; custom LLMs denied there are left out.
      * Null lists every custom LLM, for callers that do not serve a request. */
     countryCode: string | null;
+    /** When provided, only these model ids are evaluated and composed. Callers
+     * validating saved preferences use this to avoid composing the full catalog.
+     * Omitting it keeps the full catalog behavior. */
+    candidateModelIds?: ReadonlySet<string>;
   }
 ): Promise<OpenRouterModelsResponse> {
   const context = sharedReads?.loadPolicyContext
@@ -176,6 +545,25 @@ export async function getAvailableModelsForOrganization(
     : await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
+  if (candidateModelIds) {
+    return getCandidateScopedAvailableModels({
+      organizationId,
+      context,
+      organization,
+      policy,
+      subject,
+      audience,
+      organizationBot,
+      fromDb,
+      countryCode,
+      includeEnkrypt,
+      preloadedCatalog,
+      preloadedDirectByok,
+      scopeProvidersToMember,
+      candidateModelIds,
+      sharedReads,
+    });
+  }
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
   let enterprise: Promise<boolean> | undefined;
   const isNonTrialEnterprise = () =>

@@ -193,6 +193,7 @@ async function executeLink(
           device: null,
         },
         ssoAuthority,
+        existingUser: user,
       }
     );
   } catch (error) {

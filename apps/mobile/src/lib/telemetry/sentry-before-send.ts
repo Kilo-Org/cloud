@@ -32,6 +32,10 @@ import {
   projectAppAttestFailureEvent,
 } from '@/lib/telemetry/app-attest-events';
 import { isE2eInjectedFault } from '@/lib/telemetry/e2e-fault';
+import {
+  isPlayIntegrityFailureEvent,
+  projectPlayIntegrityFailureEvent,
+} from '@/lib/telemetry/play-integrity-events';
 import { scrubBreadcrumb, scrubEvent } from '@/lib/telemetry/sentry-scrub';
 
 // Native request breadcrumbs keep the query and the fragment in their own data
@@ -95,6 +99,9 @@ export function beforeSendScrubbedEvent<T>(event: T, hint?: BeforeSendHint): T |
   try {
     if (isAppAttestFailureEvent(event)) {
       return projectAppAttestFailureEvent(event);
+    }
+    if (isPlayIntegrityFailureEvent(event)) {
+      return projectPlayIntegrityFailureEvent(event);
     }
     if (isActiveSessionsStormEvent(event)) {
       return projectActiveSessionsStormEvent(event);

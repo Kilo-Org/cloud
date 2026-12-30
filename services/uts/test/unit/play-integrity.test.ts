@@ -115,6 +115,32 @@ describe('checkPlayVerdict', () => {
       reason: 'package_mismatch',
     });
   });
+
+  it('refuses an UNEVALUATED verdict with omitted appIntegrity.packageName as app_not_recognized', () => {
+    const unevaluated = verdict({ appRecognitionVerdict: 'UNEVALUATED' });
+    delete unevaluated.appIntegrity.packageName;
+    delete unevaluated.appIntegrity.certificateSha256Digest;
+    expect(checkPlayVerdict(unevaluated, expected, NOW)).toEqual({
+      status: 'refused',
+      reason: 'app_not_recognized',
+    });
+  });
+
+  it('refuses a PLAY_RECOGNIZED verdict whose appIntegrity.packageName is missing or differs', () => {
+    const mismatchedApp = verdict();
+    mismatchedApp.appIntegrity.packageName = 'com.example.repackaged';
+    expect(checkPlayVerdict(mismatchedApp, expected, NOW)).toEqual({
+      status: 'refused',
+      reason: 'package_mismatch',
+    });
+
+    const omittedApp = verdict();
+    delete omittedApp.appIntegrity.packageName;
+    expect(checkPlayVerdict(omittedApp, expected, NOW)).toEqual({
+      status: 'refused',
+      reason: 'package_mismatch',
+    });
+  });
 });
 
 describe('parseCertificateDigest', () => {

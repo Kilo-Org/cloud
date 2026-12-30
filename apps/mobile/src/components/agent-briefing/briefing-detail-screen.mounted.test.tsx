@@ -48,6 +48,7 @@ const state = vi.hoisted(() => ({
         queryFn?: (context: { signal: AbortSignal }) => Promise<BriefingReport>;
         refetchInterval: (query: { state: { data?: BriefingReport } }) => number | false;
         networkMode?: string;
+        staleTime?: number;
       },
   timestamp: vi.fn(() => ({ text: 'formatted source time', timeZone: 'Europe/Berlin' })),
 }));
@@ -327,6 +328,7 @@ it('loads and marks an unread report through one open mutation under the read qu
     { input: { reportId: 'report-1' }, type: 'query' },
   ]);
   expect(state.options?.networkMode).toBeUndefined();
+  expect(state.options?.staleTime).toBe(0);
   const signal = new AbortController().signal;
   const result = await state.options?.queryFn?.({ signal });
   expect(openReport.mutate).toHaveBeenCalledTimes(1);
@@ -350,18 +352,39 @@ it('announces one localized failure when the open reports a failed read mark', a
 
 it('does not announce a failed read mark after the request aborts or the screen unmounts', async () => {
   state.report = unreadReport;
-  openReport.mutate.mockResolvedValue({ report: unreadReport, readMarkFailed: true });
+
+  let resolveAborted: (value: { report: BriefingReport; readMarkFailed: boolean }) => void = () =>
+    undefined;
+  openReport.mutate.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveAborted = resolve;
+      })
+  );
   const mounted = mount();
   const aborted = new AbortController();
+  const abortedPromise = state.options?.queryFn?.({ signal: aborted.signal });
   aborted.abort();
-  await state.options?.queryFn?.({ signal: aborted.signal });
+  resolveAborted({ report: unreadReport, readMarkFailed: true });
+  await abortedPromise;
   expect(announce.error).not.toHaveBeenCalled();
+
+  let resolveUnmounted: (value: { report: BriefingReport; readMarkFailed: boolean }) => void = () =>
+    undefined;
+  openReport.mutate.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveUnmounted = resolve;
+      })
+  );
   const options = state.options;
+  const unmountedPromise = options?.queryFn?.({ signal: new AbortController().signal });
   act(() => {
     mounted.unmount();
   });
   renderer = undefined;
-  await options?.queryFn?.({ signal: new AbortController().signal });
+  resolveUnmounted({ report: unreadReport, readMarkFailed: true });
+  await unmountedPromise;
   expect(announce.error).not.toHaveBeenCalled();
 });
 

@@ -30,6 +30,7 @@ import {
   useBriefingDismissals,
   useBriefingInvalidation,
 } from '@/lib/agent-briefing';
+import { rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
 import {
   briefingAccessDenied,
   briefingReportMissing,
@@ -108,12 +109,14 @@ export function BriefingDetailScreen() {
         mounted.current &&
         !announcedFailureFor.current.has(reportId)
       ) {
-        announcedFailureFor.current.add(reportId);
+        rememberAnnouncedDismissal(announcedFailureFor.current, reportId);
         announcingToast.error(t('agentBriefing.readMarkFailed'));
       }
       return result.report;
     },
     enabled: access.enabled && Boolean(reportId) && !gone,
+    // A cached unread report must still attempt its read mark on reopen.
+    staleTime: 0,
     refetchInterval: state =>
       state.state.data?.summary.status === 'pending' ||
       state.state.data?.summary.status === 'running'

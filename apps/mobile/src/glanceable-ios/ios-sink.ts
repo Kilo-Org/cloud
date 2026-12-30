@@ -380,6 +380,11 @@ function startCard(
       return false;
     }
     if (liveCard !== null) {
+      // A newer frame already reached the adopted card; never rewind it to this
+      // deferred start's older snapshot.
+      if (snapshot.revision < liveCard.revision) {
+        return true;
+      }
       liveCard.revision = snapshot.revision;
       getGlanceableDelivery().registerTokens(
         snapshot,
@@ -1004,21 +1009,31 @@ function reconcileLiveActivityFrame(
     void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, { reachEnded: true });
     return true;
   }
-  if (
-    pendingStart !== null &&
-    rawSnapshot.revision >= pendingStartAt &&
-    !isStartableGlanceableWork(card)
-  ) {
+  // The switch and the denied latch decide before any native call: with Live
+  // Activities unavailable there is no ActivityKit work to do, so a missing
+  // read must not fail the frame and retire the pending start.
+  if (!getLiveActivityEnabled() || isActivityKitDenied()) {
     cancelPendingStart();
+    return true;
+  }
+  // A deferred start must refresh its input before the live-card branch or a
+  // failed discovery can drop this frame, or it would open with a stale
+  // snapshot once its dismissal settles.
+  if (pendingStart !== null && rawSnapshot.revision >= pendingStartAt) {
+    if (isStartableGlanceableWork(card)) {
+      pendingStartInput = { contentState, snapshot: card, ctx };
+      pendingStartAt = rawSnapshot.revision;
+    } else {
+      cancelPendingStart();
+    }
   }
   let instances = refreshActivity();
   if (instances === null) {
-    // Preserve the old publish -> start fallback: retry a transient native read
-    // once before reporting the write as failed so the publisher retries it.
-    const couldStart =
-      getLiveActivityEnabled() && !isActivityKitDenied() && isStartableGlanceableWork(card);
-    if (!couldStart) {
-      return false;
+    // With no live card and no startable work there is no ActivityKit write to
+    // protect, so an unreadable discovery leaves the frame intact. Otherwise
+    // retry once (an existing card may be idle-only) before reporting failure.
+    if (liveCard === null && !isStartableGlanceableWork(card)) {
+      return true;
     }
     instances = refreshActivity();
     if (instances === null) {
@@ -1026,37 +1041,17 @@ function reconcileLiveActivityFrame(
     }
   }
   if (liveCard !== null) {
-    const enabled = getLiveActivityEnabled() && !isActivityKitDenied();
-    if (enabled) {
-      getGlanceableDelivery().registerTokens(
-        card,
-        ctx.organizationId,
-        ctx.userId,
-        liveCard.instance
-      );
-    } else {
-      cancelPendingStart();
-    }
-    if (rawSnapshot.revision <= liveCard.revision) {
+    getGlanceableDelivery().registerTokens(card, ctx.organizationId, ctx.userId, liveCard.instance);
+    // Equal revisions are valid: a follow change republishes the same snapshot
+    // with a reduced card, and the card must reflect it.
+    if (rawSnapshot.revision < liveCard.revision) {
       return true;
     }
     liveCard.revision = rawSnapshot.revision;
     submitLiveCardUpdate(liveCard, contentState, card);
     return true;
   }
-  if (!getLiveActivityEnabled() || isActivityKitDenied()) {
-    cancelPendingStart();
-    return true;
-  }
   if (pendingStart !== null) {
-    if (rawSnapshot.revision >= pendingStartAt) {
-      if (isStartableGlanceableWork(card)) {
-        pendingStartInput = { contentState, snapshot: card, ctx };
-        pendingStartAt = rawSnapshot.revision;
-      } else {
-        cancelPendingStart();
-      }
-    }
     return true;
   }
   if (!isStartableGlanceableWork(card)) {

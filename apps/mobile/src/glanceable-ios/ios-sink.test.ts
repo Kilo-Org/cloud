@@ -829,6 +829,85 @@ describe('iosSink coordinated frame delivery', () => {
     expect(mockState.started).toHaveLength(0);
     expect(mockState.getInstancesCalls).toBe(2);
   });
+
+  it('does not fail the frame when Live Activities are switched off or denied', () => {
+    setLiveActivityEnabledValue(false);
+    mockState.instancesFailures = 2;
+
+    expect(writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX)).toBe(true);
+    expect(mockState.getInstancesCalls).toBe(0);
+    expect(mockState.started).toHaveLength(0);
+
+    setLiveActivityEnabledValue(true);
+    mockState.systemAllows = false;
+    mockState.instancesFailures = 2;
+
+    expect(writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 1), CTX)).toBe(true);
+    expect(mockState.getInstancesCalls).toBe(0);
+    expect(mockState.started).toHaveLength(0);
+  });
+
+  it('does not fail an idle-only frame with no known card when discovery fails', () => {
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+
+    const ok = writeGlanceableFrame([iosSink], snapshotFor([{ status: 'idle' }], 0), CTX);
+
+    expect(ok).toBe(true);
+    expect(mockState.getInstancesCalls).toBe(1);
+    expect(mockState.started).toHaveLength(0);
+  });
+
+  it('retries discovery for an existing card with idle-only work and reports failure', () => {
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }], 0), CTX);
+    mockState.getInstancesCalls = 0;
+    mockState.instancesFailures = 2;
+
+    const ok = writeGlanceableFrame([iosSink], snapshotFor([{ status: 'idle' }], 1), CTX);
+
+    expect(ok).toBe(false);
+    expect(mockState.getInstancesCalls).toBe(2);
+  });
+
+  it('refreshes a deferred start before discovery fails', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    mockState.instancesFailures = 2;
+
+    const newer = snapshotFor([{ status: 'question' }, { status: 'question' }], 3);
+    expect(writeGlanceableFrame([iosSink], newer, CTX)).toBe(false);
+
+    await iosSink.waitForNativeTerminal?.();
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
+  });
+
+  it('does not rewind an adopted card when a deferred start settles after a newer frame', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    // A push-to-start card appears while the replacement waits out the dismissal.
+    const adopted = {
+      getInfo: () => ({ id: 'adopted-push', state: 'active' }),
+      getPushToken: vi.fn().mockResolvedValue(null),
+      update: vi.fn().mockResolvedValue(undefined),
+      end: vi.fn(),
+    };
+    mockState.instances.push(adopted);
+
+    const newer = snapshotFor([{ status: 'question' }, { status: 'question' }], 3);
+    expect(writeGlanceableFrame([iosSink], newer, CTX)).toBe(true);
+
+    await iosSink.waitForNativeTerminal?.();
+    expect(adopted.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ needsInput: 2, running: 0 }),
+      expect.any(Number),
+      expect.any(Number)
+    );
+  });
 });
 
 describe('iosSink end', () => {
@@ -1831,6 +1910,37 @@ describe('iosSink followed sessions', () => {
     expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
     expect(counts).toHaveBeenCalledTimes(1);
     expect(ids).toHaveBeenCalledTimes(1);
+  });
+
+  it('republishes the reduced card for a same-revision follow change', () => {
+    const rows = [
+      { id: 'followed', status: 'busy' },
+      { id: 'other', status: 'busy' },
+    ];
+    setFollowedSessionsSource({
+      ids: () => [],
+      counts: () => ({ running: 0, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    writeGlanceableFrame([iosSink], snapshot, CTX);
+    expect(mockState.started[0]?.props).toMatchObject({ running: 2 });
+    mockState.updated.length = 0;
+
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+    republishAggregateCard();
+
+    expect(mockState.updated.length).toBeGreaterThan(0);
+    expect(mockState.updated.at(-1)).toMatchObject({ running: 1 });
   });
 
   it('does not reuse cached rows when a same-count snapshot carries a different wait time', () => {

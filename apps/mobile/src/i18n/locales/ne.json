@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "प्रदायक त्रुटि",
     "metadataFailureTool": "उपकरण त्रुटि",
     "metadataStopped": "पछिल्लो टर्न रोकियो",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटि"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटि",
+    "capped": "सबैभन्दा पछिल्ला ब्रिफिङहरू देखाइँदै छ।"
   },
   "systemSearch": {
     "couldNotOpenResult": "यो खोज परिणाम खोल्न सकिएन"

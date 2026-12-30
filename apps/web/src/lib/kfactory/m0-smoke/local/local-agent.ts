@@ -16,10 +16,9 @@ import type {
   MessageSummary,
   PublicationSummary,
   TaskRead,
-  TaskSummary,
   TaskTransitionsRead,
 } from '../api-types';
-import { assertNoDispatchFields } from '../flow-helpers';
+import { assertNoDispatchFields, listAllTasks } from '../flow-helpers';
 import type { SmokeClient } from '../client';
 import { personalScope, type LocalFlowContext } from './local-context';
 import { localKey, orgScope, recordCaseCheckpoint, smokeClientFor } from './local-helpers';
@@ -129,13 +128,13 @@ export async function prepareAgentConfigs(ctx: LocalFlowContext): Promise<LocalA
     const quickConfig = await createAgentConfiguration(ctx, scope, quickFixWorkflow, 'quick');
     const featureConfig = await createAgentConfiguration(ctx, scope, prdDrivenWorkflow, 'feature');
     const client = clientFor(ctx, scope, 'initial');
-    const tasks = await client.request<{ tasks: TaskSummary[] }>('/api/kfactory/tasks');
+    const tasks = await listAllTasks(client);
     scopes[scope] = {
       scope,
       orgId: orgIdFor(ctx, scope),
       quickConfig,
       featureConfig,
-      taskIdsBefore: tasks.body.tasks.map(item => item.id),
+      taskIdsBefore: tasks.map(item => item.id),
       sessionIds: [],
     };
   }
@@ -144,8 +143,8 @@ export async function prepareAgentConfigs(ctx: LocalFlowContext): Promise<LocalA
 
 async function listTaskIds(ctx: LocalFlowContext, scope: AgentScope): Promise<string[]> {
   const client = clientFor(ctx, scope, 'task-list');
-  const tasks = await client.request<{ tasks: TaskSummary[] }>('/api/kfactory/tasks');
-  return tasks.body.tasks.map(item => item.id);
+  const tasks = await listAllTasks(client);
+  return tasks.map(item => item.id);
 }
 
 async function listConfigurationIds(ctx: LocalFlowContext, scope: AgentScope): Promise<string[]> {

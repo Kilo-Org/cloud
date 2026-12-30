@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "gabim i ofruesit",
     "metadataFailureTool": "gabim i mjetit",
     "metadataStopped": "Raundi i fundit u ndal",
-    "metadataFailureOther": "gabim i paspecifikuar"
+    "metadataFailureOther": "gabim i paspecifikuar",
+    "capped": "Po shfaqen raportet më të fundit."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nuk u hap dot ky rezultat kërkimi"

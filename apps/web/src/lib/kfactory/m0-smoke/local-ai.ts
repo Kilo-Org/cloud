@@ -30,7 +30,7 @@ import {
   type SmokeFetch,
 } from './client';
 import { requireActorToken, resolveSkillFilePath } from './config';
-import { assertNoDispatchFields, readTaskJournal } from './flow-helpers';
+import { assertNoDispatchFields, listAllTasks, readTaskJournal } from './flow-helpers';
 import { assertSmoke, assertSmokeEqual, SmokeAssertionError, type SmokeRunner } from './runner';
 import {
   captureConfigurationManifest,
@@ -329,8 +329,7 @@ export async function runLocalAiSession(
 }
 
 async function listPersonalTasks(client: SmokeClient): Promise<TaskSummary[]> {
-  const response = await client.request<{ tasks: TaskSummary[] }>('/api/kfactory/tasks');
-  return response.body.tasks;
+  return listAllTasks(client);
 }
 
 async function listPersonalConfigurations(client: SmokeClient): Promise<ConfigurationSummary[]> {

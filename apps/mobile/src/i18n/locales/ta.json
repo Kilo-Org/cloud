@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "வழங்குநர் பிழை",
     "metadataFailureTool": "கருவி பிழை",
     "metadataStopped": "கடைசி சுற்று நிறுத்தப்பட்டது",
-    "metadataFailureOther": "குறிப்பிடப்படாத பிழை"
+    "metadataFailureOther": "குறிப்பிடப்படாத பிழை",
+    "capped": "மிகச் சமீபத்திய அறிக்கைகள் காட்டப்படுகின்றன."
   },
   "systemSearch": {
     "couldNotOpenResult": "இந்தத் தேடல் முடிவைத் திறக்க முடியவில்லை"

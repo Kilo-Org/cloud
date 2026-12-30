@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "villa hjá þjónustuveitanda",
     "metadataFailureTool": "villa í verkfæri",
     "metadataStopped": "Síðasta umferð var stöðvuð",
-    "metadataFailureOther": "ótilgreind villa"
+    "metadataFailureOther": "ótilgreind villa",
+    "capped": "Nýjustu yfirlitin eru sýnd."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ekki tókst að opna þessa leitarniðurstöðu"

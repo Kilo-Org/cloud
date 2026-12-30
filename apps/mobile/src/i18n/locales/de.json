@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "Anbieterfehler",
     "metadataFailureTool": "Tool-Fehler",
     "metadataStopped": "Letzter Durchlauf gestoppt",
-    "metadataFailureOther": "Unspezifischer Fehler"
+    "metadataFailureOther": "Unspezifischer Fehler",
+    "capped": "Es werden die neuesten Briefings angezeigt."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dieses Suchergebnis konnte nicht geöffnet werden"

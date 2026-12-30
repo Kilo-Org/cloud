@@ -80,9 +80,9 @@ export function ReadToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
 
   const output = part.state.status === 'completed' ? part.state.output : undefined;
   const error = part.state.status === 'error' ? part.state.error : undefined;
-  const markdownBody = isMarkdownPath(filePath) ? resolveMarkdownBody(part) : undefined;
-  const codeBody = resolveReadCodeBody(part);
   const hasImages = getToolImageAttachments(part).length > 0;
+  const markdownBody = isMarkdownPath(filePath) ? resolveMarkdownBody(part) : undefined;
+  const codeBody = markdownBody === undefined && !hasImages ? resolveReadCodeBody(part) : undefined;
 
   return (
     <View className="gap-2">

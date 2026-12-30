@@ -1,4 +1,4 @@
-import type { ConfigurationJournalPage, JournalPage } from './api-types';
+import type { ConfigurationJournalPage, JournalPage, TaskSummary } from './api-types';
 import type { SmokeClient, SmokeResponse } from './client';
 import { assertSmoke, assertSmokeEqual } from './runner';
 
@@ -62,6 +62,24 @@ export function assertNoDispatchFields(value: unknown, label: string): void {
     keys.length === 0,
     `${label} exposes dispatch-like fields: ${keys.slice(0, 5).join(', ')}`
   );
+}
+
+const TASK_LIST_PAGE_LIMIT = 100;
+
+type TaskListPage = { tasks: TaskSummary[]; nextCursor: string | null };
+
+export async function listAllTasks(client: SmokeClient): Promise<TaskSummary[]> {
+  const tasks: TaskSummary[] = [];
+  let cursor: string | null = null;
+  do {
+    const response: SmokeResponse<TaskListPage> = await client.request<TaskListPage>(
+      '/api/kfactory/tasks',
+      { query: { limit: TASK_LIST_PAGE_LIMIT, ...(cursor ? { cursor } : {}) } }
+    );
+    tasks.push(...response.body.tasks);
+    cursor = response.body.nextCursor;
+  } while (cursor !== null);
+  return tasks;
 }
 
 export async function readTaskJournal(

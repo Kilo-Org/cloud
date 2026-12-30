@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "памылка правайдара",
     "metadataFailureTool": "памылка інструмента",
     "metadataStopped": "Апошні запыт быў спынены",
-    "metadataFailureOther": "неўдакладненая памылка"
+    "metadataFailureOther": "неўдакладненая памылка",
+    "capped": "Паказваюцца самыя апошнія зводкі."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не атрымалася адкрыць гэты вынік пошуку"

@@ -21,6 +21,7 @@ import { KILO_MCP_URL } from '@/lib/config';
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import {
   change,
+  changeAnswer,
   CHAT_UNAVAILABLE_KEY,
   type ChatTarget,
   type Displaced,
@@ -1246,7 +1247,11 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
         const next = answerParts({ sessionId, parts, event, now: Date.now() });
         if (next !== parts) {
           parts = next;
-          change(sessionId, { answering: parts });
+          if (event.kind === 'delta' || event.kind === 'reasoning') {
+            changeAnswer(sessionId, parts);
+          } else {
+            change(sessionId, { answering: parts });
+          }
         }
       })
     )

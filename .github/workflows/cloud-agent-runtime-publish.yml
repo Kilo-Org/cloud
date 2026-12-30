@@ -24,9 +24,9 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
       github.event_name == 'workflow_dispatch'
-    # Both jobs run on GitHub-hosted x86_64 ubuntu-latest so they share the same GitHub Actions
-    # cache partition for cloud-agent-runtime-published-v1-* markers (ARM64 and x86_64 caches are isolated).
-    runs-on: ubuntu-latest
+    # Both jobs run on allowlisted x86_64 KWF fast runners so they pass the Kilo-Org IP allow list
+    # and share the same x86_64 GitHub Actions cache partition for cloud-agent-runtime-published-v1-* markers.
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     outputs:
       source_sha: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
@@ -118,8 +118,9 @@ jobs:
       cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation; GitHub-hosted ubuntu-latest is x86_64.
-    runs-on: ubuntu-latest
+    # linux/amd64`) without QEMU emulation; kwf-gcp-spot-4vcpu is an isolated x86_64 VM with Docker
+    # and an allowlisted NAT IP.
+    runs-on: ${{ (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-spot-4vcpu' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 45
     permissions:
       actions: read

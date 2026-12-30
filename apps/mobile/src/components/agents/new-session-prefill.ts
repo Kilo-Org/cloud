@@ -1,4 +1,5 @@
-import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+import { formatGitUrlProject, parseGitUrlLocation } from '@kilocode/app-shared/git-url-project';
+import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
 import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
@@ -66,7 +67,15 @@ export function buildContinuePrefillParams(input: {
 
   if (input.gitUrl) {
     const project = formatGitUrlProject(input.gitUrl);
-    if (isGitHubUrl(input.gitUrl) && isValidOwnerRepo(project)) {
+    const location = isGitHubUrl(input.gitUrl) ? parseGitUrlLocation(input.gitUrl) : null;
+    const segments = location
+      ? decodePercentEncodedSegments(location.path).split('/').filter(Boolean)
+      : [];
+    const hasExactOwnerRepo =
+      segments.length === 2 &&
+      !segments.some(segment => segment === '.' || segment === '..' || segment.includes('\\')) &&
+      isValidOwnerRepo(project);
+    if (hasExactOwnerRepo) {
       params.repo = project;
     }
   }

@@ -15,6 +15,9 @@ export type GitUrlLocation = {
 
 const DEFAULT_PORTS: Record<string, string> = { http: '80', https: '443', ssh: '22' };
 
+const INVALID_AUTHORITY_CHARS = /[\s\\<>"`{}|^\p{Cc}]/u;
+const INVALID_HOST_CHARS = /[\s\\/?#@:%<>"`{}|^\p{Cc}]/u;
+
 /** Drop one trailing `.git`, the suffix a clone URL carries and a name does not. */
 function stripGitSuffix(value: string): string {
   return value.toLowerCase().endsWith('.git') ? value.slice(0, -4) : value;
@@ -29,32 +32,11 @@ function pathWithoutQueryOrFragment(pathText: string): string {
   return pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
 }
 
-function parseAuthority(authority: string): { host: string; port: string | null } | null {
-  const atIndex = authority.lastIndexOf('@');
-  const hostPort = atIndex === -1 ? authority : authority.slice(atIndex + 1);
-  if (!hostPort) return null;
-
-  let host: string;
-  let port: string | null = null;
-  if (hostPort.startsWith('[')) {
-    const close = hostPort.indexOf(']');
-    if (close === -1) return null;
-    host = hostPort.slice(0, close + 1);
-    const rest = hostPort.slice(close + 1);
-    if (rest.startsWith(':')) port = rest.slice(1) || null;
-    else if (rest !== '') return null;
-  } else {
-    const colon = hostPort.lastIndexOf(':');
-    if (colon === -1) {
-      host = hostPort;
-    } else {
-      host = hostPort.slice(0, colon);
-      port = hostPort.slice(colon + 1) || null;
-    }
+function isValidHost(host: string): boolean {
+  if (host.startsWith('[')) {
+    return /^\[[0-9a-fA-F:.]+\]$/.test(host);
   }
-
-  if (!host) return null;
-  return { host: host.toLowerCase(), port };
+  return !INVALID_HOST_CHARS.test(host);
 }
 
 /**
@@ -62,16 +44,23 @@ function parseAuthority(authority: string): { host: string; port: string | null 
  * scp-style (`git@host:owner/repo`) and protocol URLs (`https://`, `ssh://`,
  * …) share this pipeline: credentials, query strings, and fragments are
  * dropped, and the host is lowercased. Returns `null` for non-URL values.
+ *
+ * Authorities are validated with the WHATWG URL parser after rejecting raw
+ * whitespace and backslashes, so a URL such as
+ * `https://evil.example\@github.com/owner/repo` cannot be classified as GitHub
+ * when a browser would visit `evil.example`.
  */
 export function parseGitUrlLocation(gitUrl: string): GitUrlLocation | null {
   const trimmed = gitUrl.trim();
-  if (!trimmed) return null;
+  if (!trimmed || /[\s\\]/.test(trimmed)) return null;
 
-  const scpMatch = /^([^@/\s]+)@([^:/\s]+):(.+)$/.exec(trimmed);
+  const scpMatch = /^([^@/\s]+)@([^@:/\s]+):(.+)$/.exec(trimmed);
   if (scpMatch?.[2] && scpMatch[3] !== undefined) {
+    const host = scpMatch[2].toLowerCase();
+    if (!isValidHost(host)) return null;
     return {
       protocol: null,
-      host: scpMatch[2].toLowerCase(),
+      host,
       port: null,
       path: pathWithoutQueryOrFragment(scpMatch[3]).replace(/^\/+/, ''),
     };
@@ -81,15 +70,25 @@ export function parseGitUrlLocation(gitUrl: string): GitUrlLocation | null {
   if (!protocolMatch?.[1] || protocolMatch[2] === undefined) return null;
 
   const protocol = protocolMatch[1].toLowerCase();
-  const authority = parseAuthority(protocolMatch[2]);
-  if (!authority) return null;
+  const rawAuthority = protocolMatch[2];
+  if (!rawAuthority || INVALID_AUTHORITY_CHARS.test(rawAuthority)) return null;
 
-  let port = authority.port;
+  let parsed: URL;
+  try {
+    parsed = new URL(`${protocol}://${rawAuthority}`);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (!host || !isValidHost(host)) return null;
+
+  let port = parsed.port || null;
   if (port !== null && DEFAULT_PORTS[protocol] === port) port = null;
 
   return {
     protocol,
-    host: authority.host,
+    host,
     port,
     path: pathWithoutQueryOrFragment(protocolMatch[3] ?? '').replace(/^\/+/, ''),
   };
@@ -106,13 +105,52 @@ export function trimGitProjectSuffix(pathText: string): string {
 /**
  * Decode each path segment once, then trim trailing slashes and one `.git`
  * suffix. This is the shared path normalizer for strict clone parsers.
+ *
+ * A decoded separator or dot segment is rejected by leaving the raw path
+ * untouched so the caller's repository-path schema refuses it; decoding must
+ * not smuggle `/` or `.`/`..` into a validated project path.
  */
 export function normalizeGitProjectPath(pathText: string): string {
-  return trimGitProjectSuffix(decodePercentEncodedSegments(pathText));
+  const decodedSegments = pathText.split('/').map(segment => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+  if (
+    decodedSegments.some(
+      segment =>
+        segment.includes('/') || segment.includes('\\') || segment === '.' || segment === '..'
+    )
+  ) {
+    return pathText;
+  }
+  return trimGitProjectSuffix(decodedSegments.join('/'));
 }
 
 function isShortProjectPathHost(host: string): boolean {
   return host === 'github.com' || host === 'www.github.com' || host === 'bitbucket.org';
+}
+
+/**
+ * Decode each raw segment once and then split on the decoded separators. This
+ * applies the project-path limits to the decoded segments, so an encoded
+ * separator cannot reintroduce a delimiter after truncation. Dot segments are
+ * rejected rather than resolved so callers never derive a repository path
+ * from a traversal-like URL.
+ */
+function decodedProjectPathSegments(pathText: string): string[] | null {
+  const decoded = decodePercentEncodedSegments(pathText);
+  if (decoded.includes('\\')) return null;
+  const segments = decoded.split('/').filter(Boolean);
+  if (segments.some(segment => segment === '.' || segment === '..')) return null;
+  return segments;
+}
+
+function trimAtGitLabResourceMarker(segments: string[]): string[] {
+  const dashIndex = segments.indexOf('-', 2);
+  return dashIndex === -1 ? segments : segments.slice(0, dashIndex);
 }
 
 /**
@@ -123,13 +161,25 @@ function isShortProjectPathHost(host: string): boolean {
  * later, since the parts after it (`tree`, `blob`, `issues`) address something
  * inside the repository rather than the repository itself.
  */
-function projectPathSegments(location: GitUrlLocation): string[] {
-  const segments = location.path.split('/').filter(Boolean);
+function projectPathSegments(location: GitUrlLocation): string[] | null {
+  const segments = decodedProjectPathSegments(location.path);
+  if (!segments) return null;
   if (isShortProjectPathHost(location.host)) {
     return segments.slice(0, 2);
   }
-  const dashIndex = segments.indexOf('-', 2);
-  return dashIndex === -1 ? segments : segments.slice(0, dashIndex);
+  return trimAtGitLabResourceMarker(segments);
+}
+
+/**
+ * The full path segments used to name a repository. Unlike
+ * `projectPathSegments`, this keeps GitHub and Bitbucket paths intact so a
+ * deeper URL still ends at its repository segment, while GitLab resource
+ * markers still terminate the project path.
+ */
+function repositoryPathSegments(location: GitUrlLocation): string[] | null {
+  const segments = decodedProjectPathSegments(location.path);
+  if (!segments) return null;
+  return trimAtGitLabResourceMarker(segments);
 }
 
 /**
@@ -142,8 +192,8 @@ export function parseGitUrlProject(gitUrl: string): string | null {
   const location = parseGitUrlLocation(gitUrl);
   if (!location) return null;
   const segments = projectPathSegments(location);
-  if (segments.length < 2) return null;
-  return normalizeGitProjectPath(segments.join('/'));
+  if (!segments || segments.length < 2) return null;
+  return stripGitSuffix(segments.join('/'));
 }
 
 /**
@@ -179,12 +229,12 @@ export function repositoryNameFromGitUrl(gitUrl: string): string {
     return gitUrl;
   }
 
-  const segments = projectPathSegments(location);
-  const lastSegment = segments.at(-1);
+  const segments = repositoryPathSegments(location);
+  const lastSegment = segments?.at(-1);
   if (lastSegment === undefined) {
     return gitUrl;
   }
-  return stripGitSuffix(decodePercentEncodedSegments(lastSegment));
+  return stripGitSuffix(lastSegment);
 }
 
 /**

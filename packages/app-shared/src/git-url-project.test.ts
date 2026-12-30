@@ -154,6 +154,22 @@ describe('parseGitUrlProject', () => {
     expect(parseGitUrlProject('https://github.com/owner')).toBeNull();
     expect(parseGitUrlProject('git@github.com:/')).toBeNull();
   });
+
+  it('applies path limits after percent-decoding so separators cannot leak through', () => {
+    expect(parseGitUrlProject('https://github.com/owner/repo%2Fissues')).toBe('owner/repo');
+    expect(parseGitUrlProject('https://github.com/%2F/repo')).toBeNull();
+    expect(repositoryNameFromGitUrl('https://gitlab.com/group/project%2F-%2Fissues')).toBe(
+      'project'
+    );
+  });
+
+  it('rejects dot segments in raw and percent-encoded paths', () => {
+    expect(parseGitUrlProject('https://github.com/owner/../repo')).toBeNull();
+    expect(parseGitUrlProject('https://github.com/owner/%2e%2e/repo')).toBeNull();
+    expect(formatGitUrlProject('https://github.com/owner/../repo')).toBe(
+      'https://github.com/owner/../repo'
+    );
+  });
 });
 
 describe('parseGitUrlLocation', () => {
@@ -175,6 +191,13 @@ describe('parseGitUrlLocation', () => {
   it('returns null for non-URL values', () => {
     expect(parseGitUrlLocation('owner/repo')).toBeNull();
     expect(parseGitUrlLocation('')).toBeNull();
+  });
+
+  it('rejects backslashes, whitespace, and malformed authorities', () => {
+    expect(parseGitUrlLocation('https://evil.example\\@github.com/owner/repo')).toBeNull();
+    expect(parseGitUrlLocation('https://evil.example @github.com/owner/repo')).toBeNull();
+    expect(parseGitUrlLocation('https://github.com:abc/owner/repo')).toBeNull();
+    expect(detectGitUrlPlatform('https://evil.example\\@github.com/owner/repo')).toBeUndefined();
   });
 });
 
@@ -202,6 +225,13 @@ describe('repositoryNameFromGitUrl', () => {
       'project'
     );
     expect(repositoryNameFromGitUrl('git@gitlab.com:group/project/-/issues')).toBe('project');
+  });
+
+  it('keeps the full repository path before choosing the final segment', () => {
+    expect(repositoryNameFromGitUrl('https://github.com/org/team/subteam/project.git')).toBe(
+      'project'
+    );
+    expect(repositoryNameFromGitUrl('git@github.com:22/user/repo.git')).toBe('repo');
   });
 
   it('decodes segments once and keeps malformed escapes raw', () => {

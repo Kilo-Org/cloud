@@ -400,6 +400,7 @@ describe('parseGitLabProjectPath', () => {
     ['', 'empty input'],
     ['https://gitlab.com/group/../project.git', 'parent directory segment'],
     ['https://gitlab.com/group/./project.git', 'current directory segment'],
+    ['https://gitlab.com/group/project%2F-%2Fissues', 'encoded separators in project path'],
     ['https://gitlab.com?x=/group/project', 'query contains the first slash'],
     ['https://gitlab.com#/group/project', 'fragment contains the first slash'],
     ['https:/gitlab.com/group/project', 'missing second scheme slash'],

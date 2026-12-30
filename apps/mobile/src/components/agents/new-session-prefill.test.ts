@@ -44,6 +44,8 @@ describe('buildContinuePrefillParams', () => {
   it.each([
     { gitUrl: null as string | null, desc: 'null' },
     { gitUrl: 'https://github.com/group/sub/repo', desc: 'too many segments' },
+    { gitUrl: 'https://github.com/owner/repo%2Fissues', desc: 'encoded separator' },
+    { gitUrl: 'https://github.com/owner/../repo', desc: 'parent directory segment' },
     { gitUrl: 'https://gitlab.com/owner/repo.git', desc: 'non-GitHub HTTPS' },
     { gitUrl: 'git@gitlab.com:owner/repo.git', desc: 'non-GitHub scp-style' },
     { gitUrl: 'https://git.example.com/owner/repo.git', desc: 'self-hosted HTTPS' },

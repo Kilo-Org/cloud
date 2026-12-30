@@ -1,4 +1,5 @@
 import type { CodeReviewPlatform } from '@kilocode/app-shared/code-review';
+import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import {
   detectGitUrlPlatform,
   parseGitUrlLocation,
@@ -33,6 +34,14 @@ export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | 
 
   const location = parseGitUrlLocation(gitUrl);
   if (!location) return undefined;
+
+  const decodedPath = decodePercentEncodedSegments(location.path);
+  if (
+    decodedPath.includes('\\') ||
+    decodedPath.split('/').some(segment => segment === '.' || segment === '..')
+  ) {
+    return undefined;
+  }
 
   const origin =
     location.protocol === 'http' || location.protocol === 'https'

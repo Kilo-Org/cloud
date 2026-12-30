@@ -143,6 +143,11 @@ describe('parseGitUrl', () => {
     expect(parseGitUrl('https://example.com/team/repo.git')).toBeNull();
   });
 
+  it('rejects ambiguous backslash authorities and dot path segments', () => {
+    expect(parseGitUrl('https://evil.example\\@github.com/org/repo.git')).toBeNull();
+    expect(parseGitUrl('https://github.com/owner/../repo.git')).toBeNull();
+  });
+
   it('handles GitLab subgroups in HTTPS URLs', () => {
     expect(parseGitUrl('https://gitlab.com/group/subgroup/project.git')).toEqual({
       platform: 'gitlab',

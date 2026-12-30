@@ -83,6 +83,11 @@ describe('buildRepoBrowseUrl', () => {
     );
   });
 
+  test('rejects dot path segments in raw and encoded form', () => {
+    expect(buildRepoBrowseUrl('https://github.com/owner/../repo')).toBeUndefined();
+    expect(buildRepoBrowseUrl('https://github.com/owner/%2e%2e/repo')).toBeUndefined();
+  });
+
   test('null returns undefined', () => {
     expect(buildRepoBrowseUrl(null)).toBeUndefined();
   });
@@ -246,6 +251,12 @@ describe('extractRepoFromGitUrl', () => {
   test('ignores query strings and fragments', () => {
     expect(extractRepoFromGitUrl('https://github.com/owner/repo.git?ref=main')).toBe('owner/repo');
     expect(extractRepoFromGitUrl('https://gitlab.com/group/project#readme')).toBe('group/project');
+  });
+
+  test('rejects dot and encoded-separator paths', () => {
+    expect(extractRepoFromGitUrl('https://github.com/owner/../repo')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/%2e%2e/repo')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/repo%2Fissues')).toBe('owner/repo');
   });
 
   test('null returns undefined', () => {

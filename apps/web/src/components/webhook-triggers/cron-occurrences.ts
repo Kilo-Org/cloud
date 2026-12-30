@@ -49,18 +49,80 @@ function sameWallTime(a: ZonedWallTime, b: ZonedWallTime): boolean {
   );
 }
 
+function timezoneOffsetMs(date: Date, timezone: string): number {
+  const wall = zonedWallTime(date, timezone);
+  return wallTimeAsUtcMs(wall) - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+type OffsetTransition = {
+  at: number;
+  before: number;
+  after: number;
+};
+
+function offsetTransitionsBetween(
+  startMs: number,
+  endMs: number,
+  timezone: string
+): OffsetTransition[] {
+  const transitions: OffsetTransition[] = [];
+  if (endMs <= startMs) return transitions;
+  const startOffset = timezoneOffsetMs(new Date(startMs), timezone);
+  const endOffset = timezoneOffsetMs(new Date(endMs), timezone);
+  if (startOffset === endOffset) return transitions;
+  const stepMs = 6 * 60 * 60 * 1000;
+  let previousMs = startMs;
+  let previousOffset = startOffset;
+  for (;;) {
+    const cursorMs = Math.min(previousMs + stepMs, endMs);
+    const cursorOffset = timezoneOffsetMs(new Date(cursorMs), timezone);
+    if (cursorOffset !== previousOffset) {
+      let low = previousMs;
+      let high = cursorMs;
+      while (high - low > 1) {
+        const middle = Math.floor((low + high) / 2);
+        const middleOffset = timezoneOffsetMs(new Date(middle), timezone);
+        if (middleOffset === previousOffset) low = middle;
+        else high = middle;
+      }
+      transitions.push({ at: high, before: previousOffset, after: cursorOffset });
+      previousOffset = cursorOffset;
+    }
+    if (cursorMs === endMs) break;
+    previousMs = cursorMs;
+  }
+  return transitions;
+}
+
 function wallTimeToUtcMs(wall: ZonedWallTime, timezone: string): number {
   const wallMs = wallTimeAsUtcMs(wall);
-  const observed = zonedWallTime(new Date(wallMs), timezone);
-  const candidate = wallMs + (wallMs - wallTimeAsUtcMs(observed));
-  const candidateWall = zonedWallTime(new Date(candidate), timezone);
-  if (sameWallTime(candidateWall, wall)) {
-    const before = candidate - 60 * 60 * 1000;
-    return sameWallTime(zonedWallTime(new Date(before), timezone), wall) ? before : candidate;
+  const transitions = offsetTransitionsBetween(
+    wallMs - 48 * 60 * 60 * 1000,
+    wallMs + 48 * 60 * 60 * 1000,
+    timezone
+  );
+  for (const transition of transitions) {
+    if (transition.after <= transition.before) continue;
+    const gapStartWall = transition.at + transition.before;
+    const gapEndWall = transition.at + transition.after;
+    if (wallMs >= gapStartWall && wallMs < gapEndWall) {
+      return transition.at + (wallMs - gapStartWall);
+    }
   }
-  const adjusted = candidate + (wallMs - wallTimeAsUtcMs(candidateWall));
-  if (sameWallTime(zonedWallTime(new Date(adjusted), timezone), wall)) return adjusted;
-  return Math.max(candidate, adjusted);
+  const offsets = new Set<number>([timezoneOffsetMs(new Date(wallMs), timezone)]);
+  for (const transition of transitions) {
+    offsets.add(transition.before);
+    offsets.add(transition.after);
+  }
+  let earliest: number | null = null;
+  for (const offset of offsets) {
+    const candidate = wallMs - offset;
+    if (sameWallTime(zonedWallTime(new Date(candidate), timezone), wall)) {
+      if (earliest === null || candidate < earliest) earliest = candidate;
+    }
+  }
+  if (earliest !== null) return earliest;
+  return wallMs - timezoneOffsetMs(new Date(wallMs), timezone);
 }
 
 /**
@@ -82,11 +144,35 @@ export function nextCronOccurrence(
   const afterMs = after.getTime();
   if (Number.isNaN(afterMs)) return null;
 
+  let bestMs: number | null = null;
+  const recentTransitions = offsetTransitionsBetween(
+    afterMs - 48 * 60 * 60 * 1000,
+    afterMs,
+    timezone
+  );
+  for (const transition of recentTransitions) {
+    if (transition.after <= transition.before) continue;
+    const gapStartWall = transition.at + transition.before;
+    const gapEndWall = transition.at + transition.after;
+    let gapCursor = gapStartWall - 1;
+    for (let i = 0; i < MAX_CANDIDATES; i++) {
+      const match = wallMatcher.nextRun(new Date(gapCursor));
+      if (!match) break;
+      const matchMs = match.getTime();
+      if (matchMs >= gapEndWall) break;
+      const shiftedMs = transition.at + (matchMs - gapStartWall);
+      if (shiftedMs > afterMs && (bestMs === null || shiftedMs < bestMs)) {
+        bestMs = shiftedMs;
+      }
+      gapCursor = matchMs;
+    }
+  }
+
   const localAfter = zonedWallTime(after, timezone);
   let cursorMs = wallTimeAsUtcMs(localAfter);
   for (let i = 0; i < MAX_CANDIDATES; i++) {
     const match = wallMatcher.nextRun(new Date(cursorMs));
-    if (!match) return null;
+    if (!match) break;
     const wall: ZonedWallTime = {
       year: match.getUTCFullYear(),
       month: match.getUTCMonth() + 1,
@@ -96,8 +182,11 @@ export function nextCronOccurrence(
       second: match.getUTCSeconds(),
     };
     const occurrenceMs = wallTimeToUtcMs(wall, timezone);
-    if (occurrenceMs > afterMs) return new Date(occurrenceMs);
+    if (occurrenceMs > afterMs) {
+      if (bestMs === null || occurrenceMs < bestMs) bestMs = occurrenceMs;
+      break;
+    }
     cursorMs = match.getTime();
   }
-  return null;
+  return bestMs === null ? null : new Date(bestMs);
 }

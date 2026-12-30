@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { Text } from '@/components/ui/text';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { type SshBackup } from '@/lib/ssh/backup-payload';
-import { type SshConfigHostDraft } from '@/lib/ssh/config-import';
+import { type SshConfigHostDraft, type SshConfigPlan } from '@/lib/ssh/config-import';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { SshBackupAdditions } from './backup-additions';
 import { ImportPreviewRow } from './import-preview-row';
+import { SshConfigImportPreview } from './import-preview';
+
+const FLASH_LIST_VIEWPORT_ROWS = 4;
+
+const rowRenderCounts = vi.hoisted(() => new Map<string, number>());
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
@@ -18,7 +24,57 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'id-fixture' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/components/ui/eyebrow', () => ({ Eyebrow: 'Eyebrow' }));
+vi.mock('@/lib/a11y/tap-target', () => ({ STATE_ACTION_CLASS: '' }));
+vi.mock('@/lib/screen-insets', () => ({
+  useDetailScreenBottomPadding: () => 32,
+  useSideInsetMarginStyle: () => undefined,
+}));
+vi.mock('@/components/ui/choice-row', async () => {
+  const { createElement } = await import('react');
+  return {
+    ChoiceRow: (props: { accessibleName?: string; children?: React.ReactNode }) => {
+      const key = props.accessibleName ?? 'unknown';
+      rowRenderCounts.set(key, (rowRenderCounts.get(key) ?? 0) + 1);
+      return createElement('ChoiceRow', props, props.children);
+    },
+  };
+});
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement, Fragment } = await import('react');
+  return {
+    FlashList: (props: {
+      data?: (SshConfigHostDraft | undefined)[];
+      renderItem?: (info: {
+        item: SshConfigHostDraft | undefined;
+        index: number;
+      }) => React.ReactNode;
+      keyExtractor?: (item: SshConfigHostDraft | undefined, index: number) => string;
+      extraData?: unknown;
+      ListHeaderComponent?: React.ReactNode;
+      ListEmptyComponent?: React.ReactNode;
+      ListFooterComponent?: React.ReactNode;
+    }) => {
+      const data = props.data ?? [];
+      const visible = data.slice(0, FLASH_LIST_VIEWPORT_ROWS);
+      return createElement(
+        'FlashList',
+        { data, keyExtractor: props.keyExtractor, extraData: props.extraData },
+        props.ListHeaderComponent ?? null,
+        ...visible.map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+        data.length === 0 ? (props.ListEmptyComponent ?? null) : null,
+        props.ListFooterComponent ?? null
+      );
+    },
+  };
+});
 
 let mounted: ReactTestRenderer | null = null;
 
@@ -27,7 +83,27 @@ afterEach(() => {
     mounted?.unmount();
   });
   mounted = null;
+  rowRenderCounts.clear();
 });
+
+function hostDraft(alias: string): SshConfigHostDraft {
+  return {
+    alias,
+    hostname: `${alias}.example.test`,
+    port: 22,
+    username: 'ada',
+    authMethod: 'password',
+    identityFile: null,
+    jumpTarget: null,
+    jumpHostId: null,
+    forwards: [],
+    warnings: [],
+  };
+}
+
+function rowTarget(alias: string): string {
+  return `ada@${alias}.example.test:22`;
+}
 
 /** Everything the element prints, as one string. */
 function printed(element: React.ReactElement): string {
@@ -35,6 +111,18 @@ function printed(element: React.ReactElement): string {
     mounted = TestRenderer.create(element);
   });
   return JSON.stringify(mounted?.toJSON());
+}
+
+function render(element: React.ReactElement): ReactTestRenderer {
+  const holder: { current: ReactTestRenderer | null } = { current: null };
+  act(() => {
+    holder.current = TestRenderer.create(element);
+    mounted = holder.current;
+  });
+  if (holder.current === null) {
+    throw new Error('Element did not mount');
+  }
+  return holder.current;
 }
 
 const empty: SshBackup = {
@@ -224,5 +312,130 @@ describe('ImportPreviewRow', () => {
     const text = printed(<ImportPreviewRow draft={draft} checked onToggle={() => undefined} />);
 
     expect(text).not.toContain('ssh.hosts.viaJump');
+  });
+});
+
+describe('SshConfigImportPreview', () => {
+  it('virtualizes hosts through one FlashList and keys rows by alias', () => {
+    const hosts = Array.from({ length: 50 }, (_, index) => hostDraft(`host-${String(index)}`));
+    const plan: SshConfigPlan = { hosts, skipped: [], startSortOrder: 0 };
+    const view = render(
+      <SshConfigImportPreview
+        plan={plan}
+        header={<Text>form header</Text>}
+        unchecked={new Set()}
+        onToggle={() => undefined}
+        importing={false}
+        canImport
+        onImport={() => undefined}
+      />
+    );
+
+    const lists = view.root.findAll(node => String(node.type) === 'FlashList');
+    expect(lists).toHaveLength(1);
+    const extractor = lists[0]?.props.keyExtractor as
+      | ((item: SshConfigHostDraft | undefined, index: number) => string)
+      | undefined;
+    expect(extractor?.(hosts[7], 7)).toBe('host-7');
+
+    // Only the mocked viewport window mounts rows, never the whole plan.
+    expect(view.root.findAll(node => String(node.type) === 'ChoiceRow')).toHaveLength(
+      FLASH_LIST_VIEWPORT_ROWS
+    );
+    expect(JSON.stringify(view.toJSON())).toContain('form header');
+  });
+
+  it('re-renders only the toggled row and keeps peers stable across import state changes', () => {
+    const hosts = [hostDraft('alpha'), hostDraft('beta'), hostDraft('gamma')];
+    const plan: SshConfigPlan = { hosts, skipped: [], startSortOrder: 0 };
+    const onToggle = vi.fn<(alias: string) => void>();
+    const screen = (unchecked: ReadonlySet<string>, importing = false) => (
+      <SshConfigImportPreview
+        plan={plan}
+        header={<Text>form</Text>}
+        unchecked={unchecked}
+        onToggle={onToggle}
+        importing={importing}
+        canImport
+        onImport={() => undefined}
+      />
+    );
+
+    const view = render(screen(new Set()));
+    rowRenderCounts.clear();
+
+    act(() => {
+      view.update(screen(new Set(['alpha'])));
+    });
+    expect(rowRenderCounts.get(rowTarget('alpha'))).toBe(1);
+    expect(rowRenderCounts.get(rowTarget('beta'))).toBeUndefined();
+    expect(rowRenderCounts.get(rowTarget('gamma'))).toBeUndefined();
+
+    rowRenderCounts.clear();
+    act(() => {
+      view.update(screen(new Set(['alpha']), true));
+    });
+    expect(rowRenderCounts.get(rowTarget('alpha'))).toBeUndefined();
+    expect(rowRenderCounts.get(rowTarget('beta'))).toBeUndefined();
+    expect(rowRenderCounts.get(rowTarget('gamma'))).toBeUndefined();
+
+    const alphaRow = view.root.findAll(
+      node => String(node.type) === 'ChoiceRow' && node.props.accessibleName === rowTarget('alpha')
+    )[0];
+    act(() => {
+      (alphaRow?.props.onPress as (() => void) | undefined)?.();
+    });
+    expect(onToggle).toHaveBeenCalledWith('alpha');
+  });
+
+  it('shows only the form without a plan and keeps an empty-plan import disabled', () => {
+    const props = {
+      header: <Text>form</Text>,
+      unchecked: new Set<string>(),
+      onToggle: () => undefined,
+      importing: false,
+      onImport: () => undefined,
+    };
+    const view = render(<SshConfigImportPreview {...props} plan={null} canImport={false} />);
+    expect(view.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).toContain('form');
+    expect(JSON.stringify(view.toJSON())).not.toContain('ssh.import.nothingDescription');
+
+    act(() => {
+      view.update(
+        <SshConfigImportPreview
+          {...props}
+          plan={{ hosts: [], skipped: [], startSortOrder: 0 }}
+          canImport={false}
+        />
+      );
+    });
+    expect(view.root.findAll(node => String(node.type) === 'Button')).toHaveLength(1);
+    expect(JSON.stringify(view.toJSON())).toContain('ssh.import.nothingDescription');
+    const button = view.root.findAll(node => String(node.type) === 'Button')[0];
+    expect(button?.props.disabled).toBe(true);
+  });
+
+  it('shows skipped hosts and enables Apply only when a host is checked', () => {
+    const plan: SshConfigPlan = {
+      hosts: [hostDraft('alpha')],
+      skipped: [{ alias: 'broken', reason: 'noUsername' }],
+      startSortOrder: 0,
+    };
+    const view = render(
+      <SshConfigImportPreview
+        plan={plan}
+        unchecked={new Set()}
+        onToggle={() => undefined}
+        importing={false}
+        canImport
+        onImport={() => undefined}
+      />
+    );
+    const text = JSON.stringify(view.toJSON());
+    expect(text).toContain('ssh.import.notImported');
+    expect(text).toContain('ssh.import.skippedNoUsername');
+    const button = view.root.findAll(node => String(node.type) === 'Button')[0];
+    expect(button?.props.disabled).toBe(false);
   });
 });

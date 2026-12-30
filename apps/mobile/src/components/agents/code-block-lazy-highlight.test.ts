@@ -402,6 +402,24 @@ describe('chunkCodeLines streamed fence extension', () => {
     }
   });
 
+  it('re-highlights a long nested link label from its outer opener', () => {
+    const source = `[a **b** **c** **d** **e** **f**[g${'x'.repeat(300)}](/x)`;
+    let text = '';
+    for (const char of source) {
+      text += char;
+      highlightCalls.lines = [];
+      const page = chunkCodeLines(text, 'markdown', CODE_FIRST_PAINT_CHUNKS);
+      expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'markdown')));
+      if (text === source) {
+        // A far closing paren resolves the label's outer opener immediately
+        // instead of retrying reuse windows from the nested inner opener.
+        expect(highlightCalls.lines.length).toBeGreaterThan(0);
+        expect(highlightCalls.lines.length).toBeLessThanOrEqual(2);
+        expect(highlightCalls.lines.every(line => line === source)).toBe(true);
+      }
+    }
+  });
+
   it('re-arms far link fallback after a later markdown opener arrives', () => {
     const label = 'a'.repeat(300);
     const source = `[${label}](/x) [${label}](/y)`;

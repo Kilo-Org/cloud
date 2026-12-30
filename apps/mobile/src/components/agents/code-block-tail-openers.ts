@@ -47,17 +47,9 @@ function firstOpenerBefore(search: OpenSearch, opener: string): number {
 }
 
 function latestSquareOpenerBefore(search: CloserSearch): number {
-  const positions = search.openers.get('[');
-  if (
-    positions !== undefined &&
-    positions.lastPos < search.index &&
-    positions.lastPos < search.previousLength
-  ) {
-    return positions.lastPos;
-  }
-  // The last indexed `[` can sit inside the link destination after the closing
-  // `]`. Resolve the opener from the label itself instead of reusing tokens
-  // from a destination bracket that cannot open the link.
+  // Resolve the earliest unescaped opener of the label itself: the latest `[`
+  // can be nested inside the label or sit in the destination after the closing
+  // `]`, and either would leave stale tokens in the reused prefix.
   const match = findMatchingBracketOpen(search.text, search.index, { ...SQUARE, minIndex: 0 });
   return match !== null && match.offset < search.previousLength ? match.offset : -1;
 }

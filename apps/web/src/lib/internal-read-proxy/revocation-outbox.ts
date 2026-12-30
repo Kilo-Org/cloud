@@ -16,6 +16,12 @@ export const DRAIN_CONCURRENCY = 8;
 /** Attempt threshold above which pending rows are reported in the `stalled` observability metric. */
 export const STALLED_REVOCATION_ATTEMPTS = 50;
 
+/** How long delivered revocations are retained before retention cleanup deletes them. */
+export const DELIVERED_REVOCATION_RETENTION_DAYS = 30;
+
+/** Maximum delivered revocation rows deleted per retention pass. */
+export const DELIVERED_REVOCATION_PURGE_LIMIT = 5000;
+
 export type ReadProxyRevocationRow = {
   id: string;
   user_id: string;
@@ -176,10 +182,39 @@ export type DrainReadProxyRevocationsSummary = {
   delivered: number;
   failed: number;
   stalled: number;
+  purged: number;
   selectMs: number;
   deliverMs: number;
   totalMs: number;
 };
+
+/**
+ * Deletes delivered revocation rows older than `retentionDays`, oldest first, bounded by `limit`.
+ * Pending rows (`delivered_at IS NULL`) are never deleted: they have no foreign key to
+ * `kilocode_users` and must outlive deleted users until the proxy confirms delivery.
+ */
+export async function purgeDeliveredReadProxyRevocations(
+  limit = DELIVERED_REVOCATION_PURGE_LIMIT,
+  retentionDays = DELIVERED_REVOCATION_RETENTION_DAYS
+): Promise<number> {
+  const safeLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.min(limit, DELIVERED_REVOCATION_PURGE_LIMIT))
+    : DELIVERED_REVOCATION_PURGE_LIMIT;
+  const safeRetentionDays = Number.isFinite(retentionDays)
+    ? Math.max(1, retentionDays)
+    : DELIVERED_REVOCATION_RETENTION_DAYS;
+  const deleted = await db.delete(internal_read_proxy_revocations)
+    .where(sql`${internal_read_proxy_revocations.delivered_at} IS NOT NULL
+      AND ${internal_read_proxy_revocations.id} IN (
+        SELECT ${internal_read_proxy_revocations.id}
+        FROM ${internal_read_proxy_revocations}
+        WHERE ${internal_read_proxy_revocations.delivered_at} IS NOT NULL
+          AND ${internal_read_proxy_revocations.delivered_at} < now() - make_interval(days => ${safeRetentionDays})
+        ORDER BY ${internal_read_proxy_revocations.delivered_at} ASC
+        LIMIT ${safeLimit}
+      )`);
+  return deleted.rowCount ?? 0;
+}
 
 export async function drainPendingReadProxyRevocations(
   limit = 20,
@@ -228,11 +263,16 @@ export async function drainPendingReadProxyRevocations(
         JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
       );
     }
+    const purged =
+      options.deadlineMs === undefined || Date.now() < options.deadlineMs
+        ? await purgeDeliveredReadProxyRevocations()
+        : 0;
     return {
       attempted: 0,
       delivered: 0,
       failed: 0,
       stalled,
+      purged,
       selectMs,
       deliverMs: 0,
       totalMs: Date.now() - totalStartedAt,
@@ -339,11 +379,16 @@ export async function drainPendingReadProxyRevocations(
       JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
     );
   }
+  const purged =
+    options.deadlineMs === undefined || Date.now() < options.deadlineMs
+      ? await purgeDeliveredReadProxyRevocations()
+      : 0;
   return {
     attempted,
     delivered,
     failed,
     stalled,
+    purged,
     selectMs,
     deliverMs,
     totalMs: Date.now() - totalStartedAt,

@@ -1,12 +1,13 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
   organization_audit_logs,
   organizations,
   credit_transactions,
   organization_seats_purchases,
+  kilocode_users,
   organization_membership_removals,
   organization_memberships,
   organization_service_fee_exemptions,
@@ -3762,6 +3763,393 @@ describe('organization admin router', () => {
         await db
           .delete(organizations)
           .where(inArray(organizations.id, [tier19Org.id, tier49Org.id]));
+      }
+    });
+  });
+
+  describe('list — lateral subscription and Kilo Pass lookups', () => {
+    it('selects the newest seat subscription and filters/counts by its status', async () => {
+      const searchPrefix = `Admin Latest Subscription ${crypto.randomUUID()}`;
+      const newestOrg = await createTestOrganization(`${searchPrefix} newest`, adminUser.id, 0);
+      const singleOrg = await createTestOrganization(`${searchPrefix} single`, adminUser.id, 0);
+      const member = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@latest-subscription-member.example.com`,
+      });
+      const purchaseIds: string[] = [];
+
+      try {
+        await addUserToOrganization(newestOrg.id, member.id, 'member');
+        const purchases = await db
+          .insert(organization_seats_purchases)
+          .values([
+            {
+              organization_id: newestOrg.id,
+              subscription_stripe_id: `sub_test_latest_older_${crypto.randomUUID()}`,
+              subscription_status: 'active',
+              seat_count: 1,
+              amount_usd: 10,
+              created_at: '2026-01-01T00:00:00.000Z',
+              starts_at: '2026-01-01T00:00:00.000Z',
+              expires_at: '2027-01-01T00:00:00.000Z',
+              billing_cycle: 'yearly',
+            },
+            {
+              organization_id: newestOrg.id,
+              subscription_stripe_id: `sub_test_latest_newer_${crypto.randomUUID()}`,
+              subscription_status: 'past_due',
+              seat_count: 1,
+              amount_usd: 30,
+              created_at: '2026-02-01T00:00:00.000Z',
+              starts_at: '2026-02-01T00:00:00.000Z',
+              expires_at: '2027-02-01T00:00:00.000Z',
+              billing_cycle: 'yearly',
+            },
+            {
+              organization_id: singleOrg.id,
+              subscription_stripe_id: `sub_test_latest_single_${crypto.randomUUID()}`,
+              subscription_status: 'active',
+              seat_count: 1,
+              amount_usd: 20,
+              created_at: '2026-01-15T00:00:00.000Z',
+              starts_at: '2026-01-15T00:00:00.000Z',
+              expires_at: '2027-01-15T00:00:00.000Z',
+              billing_cycle: 'yearly',
+            },
+          ])
+          .returning({ id: organization_seats_purchases.id });
+        purchaseIds.push(...purchases.map(purchase => purchase.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+
+        const sorted = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'subscription_amount_usd',
+          sortOrder: 'desc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+        expect(
+          sorted.organizations.map(organization => ({
+            id: organization.id,
+            amount: organization.subscription_amount_usd,
+            status: organization.latest_stripe_status,
+          }))
+        ).toEqual([
+          { id: newestOrg.id, amount: 30, status: 'past_due' },
+          { id: singleOrg.id, amount: 20, status: 'active' },
+        ]);
+
+        const pastDueSingleUser = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+          stripe_status: 'past_due',
+          has_multiple_users: false,
+        });
+        expect(pastDueSingleUser.organizations.map(organization => organization.id)).toEqual([
+          newestOrg.id,
+        ]);
+        expect(pastDueSingleUser.pagination.total).toBe(1);
+
+        const pastDueMultiUser = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+          stripe_status: 'past_due',
+          has_multiple_users: true,
+        });
+        expect(pastDueMultiUser.organizations.map(organization => organization.id)).toEqual([
+          newestOrg.id,
+        ]);
+        expect(pastDueMultiUser.pagination.total).toBe(1);
+
+        const activeMultiUser = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+          stripe_status: 'active',
+          has_multiple_users: true,
+        });
+        expect(activeMultiUser.organizations).toEqual([]);
+        expect(activeMultiUser.pagination.total).toBe(0);
+      } finally {
+        if (purchaseIds.length > 0) {
+          await db
+            .delete(organization_seats_purchases)
+            .where(inArray(organization_seats_purchases.id, purchaseIds));
+        }
+        await db
+          .delete(organization_memberships)
+          .where(inArray(organization_memberships.organization_id, [newestOrg.id, singleOrg.id]));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [newestOrg.id, singleOrg.id]));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, member.id));
+      }
+    });
+
+    it('selects the preferred Kilo Pass agreement in both the sorted and deferred paths', async () => {
+      const searchPrefix = `Admin Lateral Kilo Pass ${crypto.randomUUID()}`;
+      const mixedOrg = await createTestOrganization(`${searchPrefix} mixed`, adminUser.id, 0);
+      const endedOrg = await createTestOrganization(`${searchPrefix} ended`, adminUser.id, 0);
+      const noneOrg = await createTestOrganization(`${searchPrefix} none`, adminUser.id, 0);
+      const termVersionIds: string[] = [];
+      const agreementIds: string[] = [];
+
+      try {
+        const now = new Date().toISOString();
+        const terms = await db
+          .insert(kilo_pass_org_term_versions)
+          .values([
+            {
+              version_key: crypto.randomUUID(),
+              tier: KiloPassTier.Tier19,
+              cadence: KiloPassCadence.Monthly,
+              billing_price_microdollars_per_pass: 19_000_000,
+              base_credit_microdollars_per_pass: 19_000_000,
+              bonus_credit_microdollars_per_pass: 4_000_000,
+              unlock_spend_microdollars_per_pass: 19_000_000,
+              bonus_mode: KiloPassOrgBonusMode.AfterBase,
+            },
+            {
+              version_key: crypto.randomUUID(),
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Monthly,
+              billing_price_microdollars_per_pass: 49_000_000,
+              base_credit_microdollars_per_pass: 49_000_000,
+              bonus_credit_microdollars_per_pass: 12_000_000,
+              unlock_spend_microdollars_per_pass: 49_000_000,
+              bonus_mode: KiloPassOrgBonusMode.AfterBase,
+            },
+          ])
+          .returning({ id: kilo_pass_org_term_versions.id });
+        termVersionIds.push(...terms.map(term => term.id));
+
+        const agreements = await db
+          .insert(kilo_pass_org_agreements)
+          .values([
+            {
+              parent_organization_id: mixedOrg.id,
+              term_version_id: terms[1]!.id,
+              state: 'ended',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-03-01T00:00:00.000Z',
+            },
+            {
+              parent_organization_id: mixedOrg.id,
+              term_version_id: terms[0]!.id,
+              state: 'active',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-01-01T00:00:00.000Z',
+            },
+            {
+              parent_organization_id: endedOrg.id,
+              term_version_id: terms[0]!.id,
+              state: 'ended',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-02-05T00:00:00.000Z',
+            },
+            {
+              parent_organization_id: endedOrg.id,
+              term_version_id: terms[1]!.id,
+              state: 'ended',
+              processing_condition: 'ready',
+              purchase_channel: 'self_serve',
+              cadence: KiloPassCadence.Monthly,
+              purchased_pass_capacity: 2,
+              issuance_anchor_at: now,
+              created_at: '2026-03-05T00:00:00.000Z',
+            },
+          ])
+          .returning({ id: kilo_pass_org_agreements.id });
+        agreementIds.push(...agreements.map(agreement => agreement.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+
+        const sortedByTier = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'kilo_pass_tier',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+        expect(
+          sortedByTier.organizations.map(organization => ({
+            id: organization.id,
+            tier: organization.kilo_pass_tier,
+            state: organization.kilo_pass_state,
+          }))
+        ).toEqual([
+          { id: mixedOrg.id, tier: KiloPassTier.Tier19, state: 'active' },
+          { id: endedOrg.id, tier: KiloPassTier.Tier49, state: 'ended' },
+          { id: noneOrg.id, tier: null, state: null },
+        ]);
+
+        const sortedByName = await caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: searchPrefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+        const byId = new Map(
+          sortedByName.organizations.map(organization => [organization.id, organization])
+        );
+        expect(byId.get(mixedOrg.id)).toMatchObject({
+          kilo_pass_tier: KiloPassTier.Tier19,
+          kilo_pass_state: 'active',
+        });
+        expect(byId.get(endedOrg.id)).toMatchObject({
+          kilo_pass_tier: KiloPassTier.Tier49,
+          kilo_pass_state: 'ended',
+        });
+        expect(byId.get(noneOrg.id)).toMatchObject({
+          kilo_pass_tier: null,
+          kilo_pass_state: null,
+        });
+      } finally {
+        if (agreementIds.length > 0) {
+          await db
+            .delete(kilo_pass_org_agreements)
+            .where(inArray(kilo_pass_org_agreements.id, agreementIds));
+        }
+        if (termVersionIds.length > 0) {
+          await db
+            .delete(kilo_pass_org_term_versions)
+            .where(inArray(kilo_pass_org_term_versions.id, termVersionIds));
+        }
+        await db
+          .delete(organization_memberships)
+          .where(
+            inArray(organization_memberships.organization_id, [
+              mixedOrg.id,
+              endedOrg.id,
+              noneOrg.id,
+            ])
+          );
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [mixedOrg.id, endedOrg.id, noneOrg.id]));
+      }
+    });
+
+    it('plans the admin list query without a window over subscriptions or agreements', async () => {
+      const searchPrefix = `Admin Lateral Explain ${crypto.randomUUID()}`;
+      const org = await createTestOrganization(`${searchPrefix} org`, adminUser.id, 0);
+
+      type CapturedQuery = { text: string; values: unknown[] };
+      type PlanNode = {
+        'Node Type': string;
+        'Relation Name'?: string;
+        Plans?: PlanNode[];
+      };
+
+      const captured: CapturedQuery[] = [];
+      const original = Client.prototype.query as unknown as (
+        this: InstanceType<typeof Client>,
+        ...args: unknown[]
+      ) => unknown;
+
+      try {
+        const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+          this: InstanceType<typeof Client>,
+          ...args: unknown[]
+        ) {
+          const [config, values] = args;
+          if (typeof config === 'string') {
+            captured.push({ text: config, values: Array.isArray(values) ? values : [] });
+          } else if (config && typeof config === 'object') {
+            const queryConfig = config as { text?: string; values?: unknown[] };
+            if (typeof queryConfig.text === 'string') {
+              captured.push({
+                text: queryConfig.text,
+                values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+              });
+            }
+          }
+          return original.apply(this, args);
+        } as unknown as typeof Client.prototype.query);
+        try {
+          const caller = await createSessionCallerForUser(adminUser.id);
+          await caller.organizations.admin.list({
+            page: 1,
+            limit: 1,
+            sortBy: 'kilo_pass_tier',
+            sortOrder: 'asc',
+            search: searchPrefix,
+            mode: 'all',
+            include_deleted: false,
+          });
+        } finally {
+          spy.mockRestore();
+        }
+
+        const mainQuery = captured.find(
+          query =>
+            query.text.includes('"latest_subscriptions"') &&
+            query.text.includes('ORDER BY') &&
+            query.text.toUpperCase().includes('LIMIT')
+        );
+        expect(mainQuery).toBeDefined();
+
+        const explained = await pool.query({
+          text: `EXPLAIN (FORMAT JSON) ${mainQuery!.text}`,
+          values: mainQuery!.values,
+        });
+        const raw = (explained.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+
+        const relationsUnderWindowAgg = new Set<string>();
+        const collectRelations = (node: PlanNode, output: Set<string>) => {
+          if (node['Relation Name']) output.add(node['Relation Name']);
+          node.Plans?.forEach(child => collectRelations(child, output));
+        };
+        const visit = (node: PlanNode) => {
+          if (node['Node Type'] === 'WindowAgg') {
+            collectRelations(node, relationsUnderWindowAgg);
+          }
+          node.Plans?.forEach(visit);
+        };
+        visit(root);
+
+        expect(relationsUnderWindowAgg.has('organization_seats_purchases')).toBe(false);
+        expect(relationsUnderWindowAgg.has('kilo_pass_org_agreements')).toBe(false);
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
       }
     });
   });

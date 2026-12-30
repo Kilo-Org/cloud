@@ -2086,7 +2086,10 @@ export const organizationAdminRouter = createTRPCRouter({
 
       const whereCondition = conditions.length > 0 ? and(...conditions) : undefined;
 
-      // Subquery to get the latest subscription per organization (any status).
+      // Lateral subquery to get the latest subscription per organization (any
+      // status). Correlated per organization so the existing composite index
+      // (organization_id, created_at DESC NULLS FIRST) answers one top-one
+      // lookup instead of scanning and sorting the whole table in a window.
       // Declared before orderCondition so derived sort keys (Stripe status,
       // Subscription) can reference it.
       const latestSubscriptions = db
@@ -2094,12 +2097,11 @@ export const organizationAdminRouter = createTRPCRouter({
           organization_id: organization_seats_purchases.organization_id,
           amount_usd: organization_seats_purchases.amount_usd,
           subscription_status: organization_seats_purchases.subscription_status,
-          row_num:
-            sql<number>`ROW_NUMBER() OVER (PARTITION BY ${organization_seats_purchases.organization_id} ORDER BY ${organization_seats_purchases.created_at} DESC)`.as(
-              'latest_subscription_row_num'
-            ),
         })
         .from(organization_seats_purchases)
+        .where(eq(organization_seats_purchases.organization_id, organizations.id))
+        .orderBy(desc(organization_seats_purchases.created_at))
+        .limit(1)
         .as('latest_subscriptions');
 
       // Built per request from the canonical paid status set and interpolated as
@@ -2109,21 +2111,27 @@ export const organizationAdminRouter = createTRPCRouter({
         sql`, `
       );
 
+      // Lateral top-one lookup for the organization's Kilo Pass agreement:
+      // prefer a non-ended agreement over any ended one, then newest created_at.
+      // Correlated per organization so it can stop after one index-ordered row
+      // instead of materializing a global ROW_NUMBER() partition.
       const organizationKiloPassAgreements = db
         .select({
           organization_id: kilo_pass_org_agreements.parent_organization_id,
           kilo_pass_tier: kilo_pass_org_term_versions.tier,
           kilo_pass_state: kilo_pass_org_agreements.state,
-          row_num:
-            sql<number>`ROW_NUMBER() OVER (PARTITION BY ${kilo_pass_org_agreements.parent_organization_id} ORDER BY CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END, ${kilo_pass_org_agreements.created_at} DESC)`.as(
-              'kilo_pass_agreement_row_num'
-            ),
         })
         .from(kilo_pass_org_agreements)
         .innerJoin(
           kilo_pass_org_term_versions,
           eq(kilo_pass_org_agreements.term_version_id, kilo_pass_org_term_versions.id)
         )
+        .where(eq(kilo_pass_org_agreements.parent_organization_id, organizations.id))
+        .orderBy(
+          sql`CASE WHEN ${kilo_pass_org_agreements.state} = 'ended' THEN 1 ELSE 0 END`,
+          desc(kilo_pass_org_agreements.created_at)
+        )
+        .limit(1)
         .as('organization_kilo_pass_agreements');
 
       let orderCondition: SQL;
@@ -2224,9 +2232,20 @@ export const organizationAdminRouter = createTRPCRouter({
       // is_bot. With LEFT JOINs and a `count(kilocode_users.id)` aggregate,
       // rows that don't match those filters drop out of the count without
       // dropping the org from the result set.
-      const baseQueryWithCommonJoins = db
+      // Attach the lateral lookups directly to organizations before the
+      // membership joins so each probe runs once per organization rather than
+      // once per membership row.
+      const baseQuery = db
         .select(organizationFields)
         .from(organizations)
+        .leftJoinLateral(latestSubscriptions, sql`true`)
+        .$dynamic();
+
+      const baseQueryWithKiloPassLateral = sortsByKiloPassTier
+        ? baseQuery.leftJoinLateral(organizationKiloPassAgreements, sql`true`)
+        : baseQuery;
+
+      const baseQueryWithCommonJoins = baseQueryWithKiloPassLateral
         .leftJoin(
           organization_memberships,
           and(
@@ -2240,24 +2259,7 @@ export const organizationAdminRouter = createTRPCRouter({
             eq(kilocode_users.id, organization_memberships.kilo_user_id),
             eq(kilocode_users.is_bot, false)
           )
-        )
-        .leftJoin(
-          latestSubscriptions,
-          and(
-            eq(organizations.id, latestSubscriptions.organization_id),
-            eq(latestSubscriptions.row_num, 1)
-          )
         );
-
-      const baseQuery = sortsByKiloPassTier
-        ? baseQueryWithCommonJoins.leftJoin(
-            organizationKiloPassAgreements,
-            and(
-              eq(organizations.id, organizationKiloPassAgreements.organization_id),
-              eq(organizationKiloPassAgreements.row_num, 1)
-            )
-          )
-        : baseQueryWithCommonJoins;
 
       // Add mode-based and stripe_status conditions
       const statusConditions: (SQL | undefined)[] = whereCondition ? [whereCondition] : [];
@@ -2314,7 +2316,7 @@ export const organizationAdminRouter = createTRPCRouter({
       const havingCondition = has_multiple_users ? gt(count(kilocode_users.id), 1) : undefined;
 
       // Execute main query with pagination
-      const filteredOrganizations = await baseQuery
+      const filteredOrganizations = await baseQueryWithCommonJoins
         .where(finalWhereCondition)
         .groupBy(
           organizations.id,
@@ -2347,13 +2349,9 @@ export const organizationAdminRouter = createTRPCRouter({
                 kilo_pass_tier: organizationKiloPassAgreements.kilo_pass_tier,
                 kilo_pass_state: organizationKiloPassAgreements.kilo_pass_state,
               })
-              .from(organizationKiloPassAgreements)
-              .where(
-                and(
-                  eq(organizationKiloPassAgreements.row_num, 1),
-                  inArray(organizationKiloPassAgreements.organization_id, organizationIds)
-                )
-              );
+              .from(organizations)
+              .innerJoinLateral(organizationKiloPassAgreements, sql`true`)
+              .where(inArray(organizations.id, organizationIds));
 
             const kiloPassByOrganizationId = new Map(
               agreementRows.map(row => [row.organization_id, row])
@@ -2374,9 +2372,14 @@ export const organizationAdminRouter = createTRPCRouter({
       if (has_multiple_users) {
         // Mirror the membership + user joins from baseQuery only when the
         // has_multiple_users HAVING clause needs the excluded member count.
-        const countBase = db
-          .select({ count: count() })
-          .from(organizations)
+        // Join the subscription lateral before the membership joins when the
+        // status filter needs it, and skip it entirely otherwise.
+        const countBase = db.select({ count: count() }).from(organizations).$dynamic();
+        const countBaseWithSubscription = stripe_status
+          ? countBase.leftJoinLateral(latestSubscriptions, sql`true`)
+          : countBase;
+
+        const countQuery = countBaseWithSubscription
           .leftJoin(
             organization_memberships,
             and(
@@ -2390,36 +2393,17 @@ export const organizationAdminRouter = createTRPCRouter({
               eq(kilocode_users.id, organization_memberships.kilo_user_id),
               eq(kilocode_users.is_bot, false)
             )
-          );
-
-        const countQuery = stripe_status
-          ? countBase
-              .leftJoin(
-                latestSubscriptions,
-                and(
-                  eq(organizations.id, latestSubscriptions.organization_id),
-                  eq(latestSubscriptions.row_num, 1)
-                )
-              )
-              .where(finalWhereCondition)
-              .groupBy(organizations.id)
-              .having(havingCondition)
-          : countBase.where(finalWhereCondition).groupBy(organizations.id).having(havingCondition);
+          )
+          .where(finalWhereCondition)
+          .groupBy(organizations.id)
+          .having(havingCondition);
 
         totalOrganizationCount = (await countQuery).length;
       } else {
-        const countBase = db.select({ count: count() }).from(organizations);
+        const countBase = db.select({ count: count() }).from(organizations).$dynamic();
 
         const countQuery = stripe_status
-          ? countBase
-              .leftJoin(
-                latestSubscriptions,
-                and(
-                  eq(organizations.id, latestSubscriptions.organization_id),
-                  eq(latestSubscriptions.row_num, 1)
-                )
-              )
-              .where(finalWhereCondition)
+          ? countBase.leftJoinLateral(latestSubscriptions, sql`true`).where(finalWhereCondition)
           : countBase.where(finalWhereCondition);
 
         const [countResult] = await countQuery;

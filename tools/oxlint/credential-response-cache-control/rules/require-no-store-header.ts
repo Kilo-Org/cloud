@@ -146,6 +146,37 @@ function isCallOrAwaitCallExpression(expression: ESTree.Expression): boolean {
   return unwrap(target.argument).type === 'CallExpression';
 }
 
+function resolvesToCallOrAwaitCallExpression(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<object>
+): boolean {
+  const target = unwrap(expression);
+  if (isCallOrAwaitCallExpression(target)) return true;
+  if (target.type !== 'Identifier') return false;
+  const variable = resolveVariable(sourceCode, target);
+  if (variable === null || seen.has(variable)) return false;
+  seen.add(variable);
+  try {
+    if (variable.references.some(reference => reference.isWrite() && !reference.init)) {
+      return false;
+    }
+    return variable.defs.some(definition => {
+      if (
+        definition.type !== 'Variable' ||
+        definition.node.type !== 'VariableDeclarator' ||
+        definition.node.id.type !== 'Identifier'
+      ) {
+        return false;
+      }
+      const init = definition.node.init;
+      return init !== null && resolvesToCallOrAwaitCallExpression(sourceCode, init, seen);
+    });
+  } finally {
+    seen.delete(variable);
+  }
+}
+
 function variableInitializers(sourceCode: SourceCode, variable: Variable): ESTree.Expression[] {
   if (variable.references.some(reference => reference.isWrite() && !reference.init)) {
     return [];
@@ -177,9 +208,10 @@ function variableInitializers(sourceCode: SourceCode, variable: Variable): ESTre
     if (init.type === 'ObjectExpression') {
       const value = findObjectPropertyValue(sourceCode, init, key);
       if (value !== null) initializers.push(value);
-    } else if (isCallOrAwaitCallExpression(init)) {
-      // A helper call initializer is kept whole so helper-name recognition can
-      // see the producer of a destructured property.
+    } else if (resolvesToCallOrAwaitCallExpression(sourceCode, init, new Set())) {
+      // A helper call initializer (directly or through an identifier) is kept
+      // whole so helper-name recognition can see the producer of a destructured
+      // property.
       initializers.push(init);
     }
   }

@@ -112,6 +112,12 @@ export function computedCredentialKeyAfterValue() {
   return NextResponse.json({ label: tokenKey, [tokenKey]: 'secret' }); // reported
 }
 
+export async function destructuredCredentialFromVariable() {
+  const result = await generateAccessCode('user');
+  const { code } = result;
+  return NextResponse.json({ code }); // reported
+}
+
 export function destructuredCredentialAlias() {
   const { token: value } = { token: 'secret' };
   const { ticket: ticketValue = 'secret' } = { ticket: 'secret' };

@@ -68,7 +68,7 @@ test('reports credential JSON responses missing Cache-Control: no-store', async 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 40);
+  assert.equal(expected.length, 41);
   assert.equal(exitCode, 1);
 });
 

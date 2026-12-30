@@ -14,6 +14,7 @@ import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-bac
 
 export const SETTLE_INTERVAL = sql`interval '1 hour'`;
 const HEALTH_RECHECK_MS = 20_000;
+const REPLICATION_LAG_RETRY_MS = 5_000;
 
 type Cursor = { cursor_at: string; cursor_id: string | null; end_at: string };
 type CopyResult = {
@@ -151,17 +152,17 @@ async function checkSafety(db: DrizzleDatabase, telemetry: BackfillTelemetry, de
   // Disabling read routing also suppresses the probe but does not stop WAL delivery.
   // Never increase write load while a physical replica cannot be monitored.
   const expectedReplicas = KNOWN_READ_REPLICA_COUNT - health.disabledReplicas.length;
-  const safe =
+  const maxReplayDelay = Math.max(...health.replicas.map(r => r.replay_delay_seconds ?? Infinity));
+  const replicationReady =
     health.healthy &&
     health.disabledReplicas.length === 0 &&
     health.replicas.length === expectedReplicas &&
+    Number.isFinite(maxReplayDelay) &&
     health.replicas.every(
       r =>
-        r.replay_delay_seconds !== null &&
-        r.replay_delay_seconds < 5 &&
-        r.receive_replay_gap_bytes !== null &&
-        Number(r.receive_replay_gap_bytes) < 32 * 1024 * 1024
+        r.receive_replay_gap_bytes !== null && Number(r.receive_replay_gap_bytes) < 32 * 1024 * 1024
     );
+  const safe = replicationReady && maxReplayDelay < 5;
   telemetry.log('replication', {
     healthy: health.healthy,
     safeToCopy: safe,
@@ -177,7 +178,10 @@ async function checkSafety(db: DrizzleDatabase, telemetry: BackfillTelemetry, de
     })),
   });
   if (!safe) {
-    return { stop: health.disabledReplicas.length ? 'replica_disabled' : 'replication' } as const;
+    return {
+      stop: health.disabledReplicas.length ? 'replica_disabled' : 'replication',
+      retryLag: replicationReady,
+    } as const;
   }
   if (Date.now() >= deadline) return { stop: 'budget' } as const;
   // Migration 0552 schedules an insert vacuum every 500k rows. Don't let multiple
@@ -252,7 +256,17 @@ export async function runUsageBackfill(
     if (Date.now() >= nextProbe) {
       const safety = await checkSafety(db, telemetry, deadline);
       if (safety.stop === 'budget') break;
-      // Only operators change paused. End this run and probe again next minute.
+      // Only replay delay can recover in-run. Leave nextProbe due so every gate
+      // must pass again before another batch can start.
+      if (
+        safety.stop === 'replication' &&
+        safety.retryLag &&
+        Date.now() + REPLICATION_LAG_RETRY_MS + INGEST_PROBE_BUDGET_MS < deadline
+      ) {
+        log('replication_retry', { waitMs: REPLICATION_LAG_RETRY_MS });
+        await sleep(REPLICATION_LAG_RETRY_MS);
+        continue;
+      }
       if (safety.stop !== null) return { status: 'unsafe', stop: safety.stop, ...progress };
       // Pull the last recheck forward to the start of the final safety window.
       // Even a 10s pacing interval then leaves room for the full 8s ingest probe.

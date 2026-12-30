@@ -1120,13 +1120,53 @@ describe('backfillUsageBatch', () => {
     expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete' });
   });
 
-  test.each(['lag', 'backlog', 'missing'] as const)(
+  test.each([
+    { outcome: 'recovered', status: 'complete', inserted: 1 },
+    { outcome: 'persistent lag', status: 'unsafe', stop: 'replication', inserted: 0 },
+    { outcome: 'ingest hold', status: 'unsafe', stop: 'queue_backlog_critical', inserted: 0 },
+  ])(
+    'rechecks replay lag within the original run budget: $outcome',
+    async ({ outcome, ...expected }) => {
+      await db.insert(microdollar_usage).values(usage());
+      const lagging = healthyReplicas();
+      lagging.replicas[0].replay_delay_seconds = 5;
+      jest
+        .mocked(collectReplicationHealth)
+        .mockResolvedValueOnce(lagging)
+        .mockResolvedValueOnce(lagging)
+        .mockResolvedValue(outcome === 'persistent lag' ? lagging : healthyReplicas());
+      let now = Date.now();
+      const startTime = now;
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const sleep = jest.spyOn(timers, 'setTimeout').mockImplementation(async (ms = 0) => {
+        now += ms;
+      });
+      jest.mocked(ingestSafety).mockImplementation(async () => ({
+        stop: outcome === 'ingest hold' && now > startTime ? 'queue_backlog_critical' : null,
+        expiresAt: now + 90_000,
+      }));
+      try {
+        // Two waits fit, but a third would leave less than the 8s ingest probe budget.
+        expect(await runUsageBackfill(db, undefined, 20_000)).toMatchObject(expected);
+        expect(sleep.mock.calls).toEqual(
+          outcome === 'ingest hold' ? [[5_000]] : [[5_000], [5_000]]
+        );
+      } finally {
+        sleep.mockRestore();
+        clock.mockRestore();
+      }
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(expected.inserted);
+    }
+  );
+
+  test.each(['backlog', 'missing'] as const)(
     'skips every unhealthy tick (%s) and copies on the first healthy tick',
     async reason => {
       await db.insert(microdollar_usage).values(usage());
       const health = healthyReplicas();
       const badHealth = structuredClone(health);
-      if (reason === 'lag') badHealth.replicas[0].replay_delay_seconds = 5;
+      // Concurrent lag must not make a hard replication stop retryable.
+      badHealth.replicas[0].replay_delay_seconds = 5;
       if (reason === 'backlog') badHealth.replicas[0].receive_replay_gap_bytes = '33554432';
       if (reason === 'missing') badHealth.replicas.pop();
       jest

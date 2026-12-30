@@ -3,6 +3,7 @@ import {
   getReasoningHeader,
   getReasoningPresentation,
   getReasoningSummary,
+  getReasoningView,
   REASONING_CACHE_MAX_CHARS,
   REASONING_CACHE_MAX_ENTRIES,
   REASONING_CACHE_TTL_MS,
@@ -243,6 +244,133 @@ it.each([
   });
 });
 
+function measureStringWork<T>(run: () => T): { result: T; scannedChars: number } {
+  const spies: jest.SpyInstance[] = [
+    jest.spyOn(String.prototype, 'trim'),
+    jest.spyOn(String.prototype, 'replace'),
+    jest.spyOn(String.prototype, 'replaceAll'),
+    jest.spyOn(String.prototype, 'indexOf'),
+    jest.spyOn(Array.prototype, 'join'),
+  ];
+  try {
+    const result = run();
+    const scannedChars = spies.reduce((total, spy) => {
+      return (
+        total +
+        spy.mock.contexts.reduce<number>((contextTotal, context) => {
+          if (typeof context === 'string') return contextTotal + context.length;
+          if (Array.isArray(context)) return contextTotal + context.length;
+          return contextTotal;
+        }, 0)
+      );
+    }, 0);
+    return { result, scannedChars };
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+it.each([
+  ['[REDACTED]\n**Review**\r\n\r\nKeep [REDACTED] text.\n<!-- comment -->tail', 1],
+  ['Title\n---\nBody with **markdown** and `code`', 2],
+  ['**Title** after **again**\nbody', 3],
+  ['# Heading ##\r\nBody\r\nMore', 2],
+  ['<h2>Status <em>ok</em></h2>\nBody', 1],
+  ['<!-- unclosed comment\nvisible text', 3],
+  ['a\r[REDACTED]\r\n[REDACTED] b\r<', 1],
+  ['<!--x-->   a<!--y-->b<!--', 2],
+] as const)(
+  'matches fresh parsing for every streamed prefix of %j with chunk size %i',
+  (text, chunkSize) => {
+    const observed: Array<{
+      text: string;
+      presentation: ReturnType<typeof getReasoningPresentation>;
+      summary: ReturnType<typeof getReasoningSummary>;
+    }> = [];
+    let accumulated = '';
+    try {
+      for (let index = 0; index < text.length; index += chunkSize) {
+        accumulated += text.slice(index, index + chunkSize);
+        const view = getReasoningView(accumulated);
+        observed.push({
+          text: accumulated,
+          presentation: view.presentation,
+          summary: view.summary,
+        });
+      }
+    } finally {
+      clearReasoningPresentationCache();
+    }
+    for (const item of observed) {
+      clearReasoningPresentationCache();
+      const view = getReasoningView(item.text);
+      expect(item.presentation).toEqual(view.presentation);
+      expect(item.summary).toEqual(view.summary);
+    }
+  }
+);
+
+it('returns the same cached presentation and summary from a combined view', () => {
+  clearReasoningPresentationCache();
+  const text = '## Review\n\nA long explanation.';
+  const view = getReasoningView(text);
+  expect(getReasoningPresentation(text)).toBe(view.presentation);
+  expect(getReasoningSummary(text)).toBe(view.summary);
+  const repeated = getReasoningView(text);
+  expect(repeated.presentation).toBe(view.presentation);
+  expect(repeated.summary).toBe(view.summary);
+});
+
+it('streams growing reasoning with bounded structural work', () => {
+  const line = 'streaming reasoning line with several words.\n';
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  const { scannedChars } = measureStringWork(() => {
+    for (let index = 0; index < 250; index++) {
+      accumulated += line + index + '\n';
+      getReasoningSummary(accumulated);
+      getReasoningPresentation(accumulated);
+    }
+  });
+  expect(accumulated.length).toBeGreaterThan(10_000);
+  expect(scannedChars).toBeLessThan(accumulated.length * 4);
+});
+
+it('resets safely for non-monotonic and interleaved reasoning streams', () => {
+  clearReasoningPresentationCache();
+  let first = '';
+  let second = '';
+  const lastSeen: Array<{
+    text: string;
+    presentation: ReturnType<typeof getReasoningPresentation>;
+    summary: ReturnType<typeof getReasoningSummary>;
+  }> = [];
+  for (let index = 0; index < 40; index++) {
+    first += `first ${index} `;
+    second += `second ${index} `;
+    getReasoningPresentation(first);
+    getReasoningSummary(second);
+    const view = getReasoningView(index % 2 === 0 ? first : second);
+    lastSeen.push({
+      text: index % 2 === 0 ? first : second,
+      presentation: view.presentation,
+      summary: view.summary,
+    });
+  }
+  const truncated = first.slice(0, 12);
+  const truncatedView = getReasoningView(truncated);
+  const replaced = getReasoningView('replacement text that starts differently');
+  clearReasoningPresentationCache();
+  expect(truncatedView).toEqual(getReasoningView(truncated));
+  clearReasoningPresentationCache();
+  expect(replaced).toEqual(getReasoningView('replacement text that starts differently'));
+  for (const item of lastSeen.slice(-2)) {
+    clearReasoningPresentationCache();
+    expect(item.presentation).toEqual(getReasoningView(item.text).presentation);
+    expect(item.summary).toEqual(getReasoningView(item.text).summary);
+  }
+});
+
 describe('reasoning presentation cache', () => {
   beforeEach(() => {
     clearReasoningPresentationCache();
@@ -325,5 +453,17 @@ describe('reasoning presentation cache', () => {
     );
     expect(summary).toEqual({ title: 'Review', hasBody: true });
     expect(longestTrimmed).toBeLessThan(text.length);
+  });
+
+  it('keeps unrelated cached presentations while one reasoning stream grows', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    let stream = '';
+    for (let index = 0; index < 300; index++) {
+      stream += `streaming part ${index} with words\n`;
+      getReasoningSummary(stream);
+      getReasoningPresentation(stream);
+    }
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
   });
 });

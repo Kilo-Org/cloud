@@ -171,6 +171,9 @@ function entryIdentityMatchesPausedModels(
   pausedModels: readonly string[]
 ): boolean {
   if (pausedModels.includes(entryLabel(entry.entry))) return true;
+  // Status rows only carry the concrete target for failed variants, so an unpinned alias
+  // entry's aliasTarget is what names the paused model for pending/running variants.
+  if (entry.aliasTarget != null && pausedModels.includes(entry.aliasTarget)) return true;
   const pin =
     entry.servingPin ??
     (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??

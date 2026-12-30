@@ -245,6 +245,30 @@ describe('gateMarkdownImages', () => {
     expect(findMarkdownImages(gated)).toEqual([]);
   });
 
+  it('does not spend the probe budget on images located by discovery offsets', () => {
+    clearMarkdownParseCachesForTests();
+    const images = Array.from(
+      { length: 5 },
+      (_, index) => `![img${index}](https://evil.example/${index}.png)`
+    );
+    const value = images.map(image => `\\${image} and ${image}`).join('\n\n');
+    const discovered = findMarkdownImages(value);
+    expect(discovered).toHaveLength(images.length);
+    const lexer = vi.spyOn(marked, 'lexer');
+    let gated = '';
+    try {
+      gated = gateMarkdownImages(value, discovered, t);
+      expect(lexer).toHaveBeenCalledTimes(1);
+    } finally {
+      lexer.mockRestore();
+      clearMarkdownParseCachesForTests();
+    }
+    for (const image of images) {
+      expect(gated).toContain(`\\${image} and [`);
+    }
+    expect(findMarkdownImages(gated)).toEqual([]);
+  });
+
   it('verifies streamed appends from the tail and reuses the original discovery', () => {
     clearMarkdownParseCachesForTests();
     const allowed = '![ok](https://good.example/ok.png)';

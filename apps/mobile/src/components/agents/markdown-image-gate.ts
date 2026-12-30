@@ -664,6 +664,9 @@ function collectImageTokenOffsets(
   baseOffset = 0
 ): Map<string, number[]> | null {
   const offsets = new Map<string, number[]>();
+  if (!value.includes('![')) {
+    return offsets;
+  }
   const mapped = collectImageTokenOffsetsFromSiblings(tokens, {
     slice: { text: value, offset: baseOffset },
     cursor: { at: 0 },
@@ -773,7 +776,7 @@ function gatedImageMarkdown(image: MarkdownImageRef, t: TFunction): string {
 const MAX_IMAGE_PROBES = 8;
 
 /** The complete original image discovery, for the exact source value it names. */
-export type MarkdownImageDiscovery = {
+type MarkdownImageDiscovery = {
   value: string;
   images: readonly MarkdownImageRef[];
 };
@@ -794,7 +797,7 @@ export type MarkdownImageGateVerification = {
   previous?: MarkdownImageVerificationState;
 };
 
-export type MarkdownImageGateOptions = {
+type MarkdownImageGateOptions = {
   /** The caller's complete discovery of `value`, when it belongs to that value. */
   discovery?: MarkdownImageDiscovery;
   /** Local streaming state this call may reuse and update. */
@@ -981,9 +984,6 @@ export function gateMarkdownImages(
     // The probe lexes uncached so it never evicts real values from the parse
     // cache. Without budget every copy is rewritten, as before.
     const withinProbeWindow = all.length > count && all.length <= probesLeft;
-    if (withinProbeWindow) {
-      probesLeft -= all.length;
-    }
     const known =
       withinProbeWindow &&
       positioned &&
@@ -994,6 +994,7 @@ export function gateMarkdownImages(
     if (known) {
       images = positions;
     } else if (probe) {
+      probesLeft -= all.length;
       images = all.filter(at => {
         const probed = `${value.slice(0, at)}x${value.slice(at + 1)}`;
         const left = collectImages(marked.lexer(probed, { gfm: true }));

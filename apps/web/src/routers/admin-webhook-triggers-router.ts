@@ -127,7 +127,11 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   getRequestLogs: sessionViewerProcedure
     .input(
       AdminTriggerGetInput.and(
-        z.object({ requestId: z.string().uuid(), cursor: z.string().optional() })
+        z.object({
+          requestId: z.string().uuid(),
+          cursor: z.string().optional(),
+          errorsOnly: z.boolean().optional(),
+        })
       )
     )
     .query(async ({ input, ctx }) => {
@@ -155,20 +159,26 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
         message: 'Viewed webhook trigger request logs',
         metadata: { triggerId: input.triggerId, requestId: input.requestId },
       });
-      return input.cursor !== undefined
-        ? getWebhookRequestLogs(
-            scope === 'user' ? id : undefined,
-            scope === 'org' ? id : undefined,
-            input.triggerId,
-            input.requestId,
-            { cursor: input.cursor }
-          )
-        : getWebhookRequestLogs(
-            scope === 'user' ? id : undefined,
-            scope === 'org' ? id : undefined,
-            input.triggerId,
-            input.requestId
-          );
+      const logOptions: { cursor?: string; errorsOnly?: boolean } = {};
+      if (input.cursor !== undefined) logOptions.cursor = input.cursor;
+      if (input.errorsOnly !== undefined) logOptions.errorsOnly = input.errorsOnly;
+      const scopeUserId = scope === 'user' ? id : undefined;
+      const scopeOrganizationId = scope === 'org' ? id : undefined;
+      if (Object.keys(logOptions).length === 0) {
+        return getWebhookRequestLogs(
+          scopeUserId,
+          scopeOrganizationId,
+          input.triggerId,
+          input.requestId
+        );
+      }
+      return getWebhookRequestLogs(
+        scopeUserId,
+        scopeOrganizationId,
+        input.triggerId,
+        input.requestId,
+        logOptions
+      );
     }),
 
   listRequests: sessionViewerProcedure

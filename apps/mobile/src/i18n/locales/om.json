@@ -1697,6 +1697,20 @@
       "description_other": "Qorataan Koodii kuusaawwan koodii filataman kee kan biroof dandeessifameera. Kuusaawwan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqamaniiru:",
       "toast_one": "Code Reviewer dandeessifame; kuusaan koodii {{count}} dhaameera. Odeeffannoo gadii ilaali.",
       "title_one": "Yeroo Code Reviewer dandeessisnu {{count}} kuusaan koodii dhaameera"
+    },
+    "compute": {
+      "description": "Maashinii sakatta'aan koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtiin Kilo kompiitara sakatta'aa addaa fayyadama.",
+      "kiloDefaultDescription": "Kompiitara sakatta'aa addaa",
+      "rowTitle": "Ramaddii",
+      "rowLabel": "Kompiitara: {{value}}",
+      "savedUnavailable": "Ramaddiin kompiitaraa kuufame hin argamu. Kilo kan durtii ykn filannoo biraa filadhu.",
+      "loadFailed": "Filannoowwan kompiitaraa fe'uun hin danda'amne.",
+      "reason": {
+        "kiloHosted": "Hangawwan konteeyinara Kilo keessatti keessummeeffaman sakatta'a koodiif hin argaman. Durtii Kilo ykn ramaddii BYOC filadhu.",
+        "unsupportedProvider": "Dhiyeessaan kompiitaraa kun sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC deeggarame filadhu.",
+        "disabled": "Filannoon kompiitaraa dhaabbata kanaaf hin dandeessifamne.",
+        "notOffered": "Ramaddiin kompiitaraa kun amma booda hin dhiyaatu."
+      }
     }
   },
   "securityAgent": {

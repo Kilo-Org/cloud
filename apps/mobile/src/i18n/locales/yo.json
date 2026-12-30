@@ -1669,6 +1669,20 @@
       "toast_other": "A ti mú Olùṣàyẹ̀wò Kóòdù ṣiṣẹ́; a ti pa àwọn ibi ìpamọ́ {{count}}. Wo àwọn àlàyé ní ìsàlẹ̀.",
       "title_other": "A ti pa {{count}} ibi ìpamọ́ dé nígbà tí a ń mú Olùṣàyẹ̀wò kóòdù ṣiṣẹ́",
       "description_other": "Olùṣàyẹ̀wò kóòdù ti wà ní ṣíṣẹ́ fún àwọn ibi ìpamọ́ rẹ mìíràn tí o yàn. A kò lè ṣètò àwọn ibi ìpamọ́ tó wà nísàlẹ̀, a sì yọ wọ́n kúrò nínú àyàn rẹ:"
+    },
+    "compute": {
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan yóò ṣiṣẹ́ lórí. Àìpẹ́ Kilo ń lo kọ̀mpútà àtúnyẹ̀wò àkànṣe.",
+      "kiloDefaultDescription": "Kọ̀mpútà àtúnyẹ̀wò àkànṣe",
+      "rowTitle": "Ìpín ìṣirò",
+      "rowLabel": "Kọ̀mpútà: {{value}}",
+      "savedUnavailable": "Ìpín ìṣirò tí a fi pamọ́ kò sí. Yan Kilo àkọ́kọ́ tàbí àṣàyàn mìíràn.",
+      "loadFailed": "A kò lè gbé àwọn àṣàyàn kọ̀mpútà wọlé.",
+      "reason": {
+        "kiloHosted": "Àwọn ìwọ̀n àpótí tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àìpẹ́ Kilo tàbí ìpín BYOC.",
+        "unsupportedProvider": "Olùpèsè kọ̀mpútà yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù. Yan àìpẹ́ Kilo tàbí ìpín BYOC tí a ń ṣe àtìlẹ́yìn fún.",
+        "disabled": "A kò ti mú yíyan kọ̀mpútà ṣiṣẹ́ fún ẹgbẹ́ yìí.",
+        "notOffered": "A kò tún pèsè ìpín kọ̀mpútà yìí mọ́."
+      }
     }
   },
   "securityAgent": {

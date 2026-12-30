@@ -1697,6 +1697,20 @@
       "description_other": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkiven nedan kunde inte konfigureras och togs bort från ditt urval:",
       "toast_one": "Code Reviewer aktiverades; {{count}} kodarkiv stängdes av. Granska detaljerna nedan.",
       "title_one": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades"
+    },
+    "compute": {
+      "description": "Välj den maskin som varje kodgranskning körs på. Kilos standardalternativ använder den dedikerade beräkningsresursen för granskning.",
+      "kiloDefaultDescription": "Dedikerad beräkningsresurs för granskning",
+      "rowTitle": "Tilldelning",
+      "rowLabel": "Beräkningsresurs: {{value}}",
+      "savedUnavailable": "Den sparade beräkningstilldelningen är inte tillgänglig. Välj Kilos standard eller ett annat alternativ.",
+      "loadFailed": "Kunde inte läsa in beräkningsalternativ.",
+      "reason": {
+        "kiloHosted": "Kilo-värdbaserade containerstorlekar är inte tillgängliga för kodgranskningar. Välj Kilos standardalternativ eller en BYOC-allokering.",
+        "unsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilos standardalternativ eller en BYOC-allokering som stöds.",
+        "disabled": "Beräkningsval är inte aktiverat för den här organisationen.",
+        "notOffered": "Den här beräkningsallokeringen erbjuds inte längre."
+      }
     }
   },
   "securityAgent": {

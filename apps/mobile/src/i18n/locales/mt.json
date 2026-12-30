@@ -1799,6 +1799,20 @@
       "description_other": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
       "toast_one": "Ir-Reviżur tal-kodiċi ġie attivat; {{count}} repożitorju ġie mitfi. Irrevedi d-dettalji hawn taħt.",
       "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
+      "rowTitle": "Allokazzjoni",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "L-allokazzjoni ta' komputazzjoni maħżuna mhijiex disponibbli. Agħżel il-default ta' Kilo jew għażla oħra.",
+      "loadFailed": "Ma setgħux jitgħabbu l-għażliet tal-compute.",
+      "reason": {
+        "kiloHosted": "Id-daqsijiet tal-kontainers ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC.",
+        "unsupportedProvider": "Dan il-fornitur tal-compute mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+        "disabled": "L-għażla tal-compute mhijiex attivata għal din l-organizzazzjoni.",
+        "notOffered": "Din l-allokazzjoni tal-compute m'għadhiex offruta."
+      }
     }
   },
   "securityAgent": {

@@ -1697,6 +1697,20 @@
       "description_other": "Kóðarýni er virkjuð fyrir aðrar geymslur sem þú valdir. Ekki tókst að setja upp geymslurnar hér fyrir neðan og þær voru fjarlægðar úr valinu þínu:",
       "toast_one": "Kóðarýni virkjuð; slökkt var á {{count}} geymslu. Skoðaðu upplýsingarnar hér að neðan.",
       "title_one": "Slökkt var á {{count}} geymslu við virkjun Kóðarýni"
+    },
+    "compute": {
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefið Kilo notar sérstakt reikniafl fyrir yfirferð.",
+      "kiloDefaultDescription": "Sérstakt reikniafl fyrir yfirferð",
+      "rowTitle": "Úthlutun",
+      "rowLabel": "Reikniafl: {{value}}",
+      "savedUnavailable": "Vistuð reikniaflsúthlutun er ekki tiltæk. Veldu sjálfgefna Kilo-úthlutun eða annan valkost.",
+      "loadFailed": "Ekki tókst að sækja valkosti fyrir reikniafl.",
+      "reason": {
+        "kiloHosted": "Stærðir gáma í hýsingu Kilo eru ekki tiltækar fyrir kóðarýni. Veldu sjálfgefið Kilo eða BYOC-úthlutun.",
+        "unsupportedProvider": "Þessi reikniaflsveitandi er ekki tiltækur fyrir kóðarýni. Veldu sjálfgefið Kilo eða studda BYOC-úthlutun.",
+        "disabled": "Val á reikniafli er ekki virkt fyrir þessi samtök.",
+        "notOffered": "Þessi reikniaflsúthlutun er ekki lengur í boði."
+      }
     }
   },
   "securityAgent": {

@@ -1697,6 +1697,20 @@
       "description_other": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite ngā pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
       "toast_one": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
       "title_one": "I whakawetohia {{count}} pūranga i te wā e whakahohea ana te Kaiarotake waehere"
+    },
+    "compute": {
+      "description": "Kōwhiria te mīhini e rere ai ia arotake waehere. Ka whakamahia e te taunoa o Kilo te rorohiko arotake motuhake.",
+      "kiloDefaultDescription": "Rorohiko arotake motuhake",
+      "rowTitle": "Tohanga",
+      "rowLabel": "Rorohiko: {{value}}",
+      "savedUnavailable": "Kāore i te wātea te tohanga rorohiko kua penapenatia. Kōwhiria te taunoa a Kilo, tētahi atu kōwhiringa rānei.",
+      "loadFailed": "Kāore i taea te uta i ngā kōwhiringa rorohiko.",
+      "reason": {
+        "kiloHosted": "Kāore ngā rahi ipu e hōtia ana e Kilo e wātea mō ngā arotake waehere. Kōwhiria te taunoa o Kilo, tētahi tohatoha BYOC rānei.",
+        "unsupportedProvider": "Kāore tēnei kaiwhakarato rorohiko e wātea mō ngā arotake waehere. Kōwhiria te taunoa o Kilo, tētahi tohatoha BYOC e tautokohia ana rānei.",
+        "disabled": "Kāore te kōwhiringa rorohiko i te whakahohea mō tēnei whakahaere.",
+        "notOffered": "Kua kore tēnei tohatoha rorohiko e tukuna."
+      }
     }
   },
   "securityAgent": {

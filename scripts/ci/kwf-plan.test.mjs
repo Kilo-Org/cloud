@@ -381,10 +381,7 @@ const CASES = [
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
-      assert.equal(
-        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
-        56
-      );
+      assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
     },
   },
   {
@@ -446,7 +443,7 @@ for (const caseDef of CASES) {
       baseSha: base,
       policySha: base,
       ...(caseDef.event === 'pull_request' ? { prNumber: 1 } : {}),
-      ...(caseDef.event === 'merge_group' ? { mergeGroupBaseSha: base } : {}),
+      ...(caseDef.event === 'merge_group' ? { mergeGroupBaseSha: 'c'.repeat(40) } : {}),
       ...(caseDef.forceFull ? { forceFull: true } : {}),
     };
     const plan = buildNativePlan(input, { cwd: dir, policyRoot: repoRoot });

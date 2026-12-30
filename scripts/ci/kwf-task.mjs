@@ -9,10 +9,7 @@ import { resolve } from 'node:path';
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
 import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
-import {
-  CAN_TARGETED_TEST_PATTERNS,
-  isValidCloudAgentRows,
-} from './cloud-agent-plan.mjs';
+import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor } from './pack-selected-tests.mjs';
 
@@ -155,7 +152,11 @@ function buildCommands(kind, input) {
       const shard = validateShardInput(input, { total: WIRING_SHARD_COUNT, label: 'ci-wiring' });
       return {
         steps: [
-          step('node', ['scripts/ci-wiring-suites.mjs', '--shard', `${shard.shard}/${shard.total}`]),
+          step('node', [
+            'scripts/ci-wiring-suites.mjs',
+            '--shard',
+            `${shard.shard}/${shard.total}`,
+          ]),
         ],
       };
     }
@@ -210,9 +211,7 @@ function buildCommands(kind, input) {
         if (!Array.isArray(input.files) || input.files.length === 0 || input.files.length > 128) {
           fail('related web-test-shard needs 1..128 files');
         }
-        const files = input.files.map((file, index) =>
-          requireSafePath(file, `files[${index}]`)
-        );
+        const files = input.files.map((file, index) => requireSafePath(file, `files[${index}]`));
         const shard = requirePositiveInt(input.shard ?? 1, 'shard');
         const total = requirePositiveInt(input.shardTotal ?? 1, 'shardTotal');
         if (shard > total) fail('web-test-shard shard out of range');
@@ -263,12 +262,17 @@ function buildCommands(kind, input) {
       }
       if (suite === 'session-ingest-do') {
         return {
-          steps: [step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'])],
+          steps: [
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration']),
+          ],
         };
       }
       if (suite === 'session-ingest-pg') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres']),
+          ],
         };
       }
       return {
@@ -478,9 +482,7 @@ function buildCommands(kind, input) {
             '--require-committed-summaries',
           ])
         );
-        steps.push(
-          step('pnpm', ['--filter', 'web', 'script', 'src/scripts/mcp-catalog/skill.ts'])
-        );
+        steps.push(step('pnpm', ['--filter', 'web', 'script', 'src/scripts/mcp-catalog/skill.ts']));
         steps.push(
           step('git', [
             'diff',
@@ -566,14 +568,18 @@ function buildCommands(kind, input) {
       validateInputFields(input, []);
       return {
         steps: [
-          step('pnpm', ['--filter', 'web', 'script', 'src/scripts/check-admin-allowed-networks.ts'], {
-            env: {
-              NODE_ENV: 'production',
-              VERCEL: '1',
-              VERCEL_ENV: 'production',
-              ADMIN_ALLOWED_NETWORKS: '10.0.0.0/8',
-            },
-          }),
+          step(
+            'pnpm',
+            ['--filter', 'web', 'script', 'src/scripts/check-admin-allowed-networks.ts'],
+            {
+              env: {
+                NODE_ENV: 'production',
+                VERCEL: '1',
+                VERCEL_ENV: 'production',
+                ADMIN_ALLOWED_NETWORKS: '10.0.0.0/8',
+              },
+            }
+          ),
           step(
             ...fixedNodeEval(
               "const fs=require('node:fs');const p='apps/web/public/kilo-anim.mp4';const st=fs.statSync(p);if(st.size<1024){const m=fs.readFileSync(p,'utf8').match(/^version https:\\/\\/git-lfs\\.github\\.com\\/spec\\/v1\\noid sha256:[0-9a-f]{64}\\nsize (\\d+)\\s*$/);if(!m||Number(m[1])<1024)throw new Error(p+' is not a valid Git LFS pointer');}"
@@ -726,8 +732,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
       add(match[1], Number(match[2]), Number(match[3]), match[4], match[5]);
       continue;
     }
-    match =
-      /^([A-Za-z0-9_.@()[\]/-]+):(\d+):(\d+):\s*(?:(error|warning):?\s*)?(.+)$/i.exec(line);
+    match = /^([A-Za-z0-9_.@()[\]/-]+):(\d+):(\d+):\s*(?:(error|warning):?\s*)?(.+)$/i.exec(line);
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
@@ -745,9 +750,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
     }
     match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
     if (match) {
-      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(
-        line
-      );
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
       if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
     }
   }

@@ -269,10 +269,7 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     },
     /name is invalid/
   );
-  rejects(
-    { kind: 'cloud-agent-row', row: 'unit-1; rm -rf /' },
-    /invalid Cloud Agent row/
-  );
+  rejects({ kind: 'cloud-agent-row', row: 'unit-1; rm -rf /' }, /invalid Cloud Agent row/);
   rejects(
     { kind: 'cloud-agent-row', row: 'unit-1', targetedFiles: ['scripts/evil.ts'] },
     /not a Cloud Agent test file/
@@ -386,8 +383,8 @@ test('kwf-task CLI bounds annotations and output for a failing task', () => {
   writeFileSync(
     join(workDir, 'fail.js'),
     [
-      "for (let i = 0; i < 120; i++) {",
-      "  console.error(`src/file${i}.ts(2,3): error TS9999: bad thing ${i}`);",
+      'for (let i = 0; i < 120; i++) {',
+      '  console.error(`src/file${i}.ts(2,3): error TS9999: bad thing ${i}`);',
       '}',
       "console.error('x'.repeat(120 * 1024));",
       'process.exitCode = 1;',

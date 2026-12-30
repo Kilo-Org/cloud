@@ -25,17 +25,13 @@ export const MAX_PLAN_BYTES = 2 * 1024 * 1024;
 export const MAX_TASK_INPUT_BYTES = 64 * 1024;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
-const SUITE_NAMES = Object.freeze([
-  'ci',
-  'kilo-app-ci',
-  'extension-ci',
-  'kilo-mcp-catalog',
-]);
+const SUITE_NAMES = Object.freeze(['ci', 'kilo-app-ci', 'extension-ci', 'kilo-mcp-catalog']);
 const PROFILE_VALUES = new Set(['fast', 'normal', 'postgres', 'isolated', 'hosted']);
 const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
-const POLICY_FILE_RE = /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/affected-workspaces\.mjs)$/;
+const POLICY_FILE_RE =
+  /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/affected-workspaces\.mjs)$/;
 
 const INPUT_KEYS = new Set([
   'version',
@@ -95,7 +91,8 @@ function requireStringArray(value, name) {
 }
 
 function requireSha(value, name) {
-  if (typeof value !== 'string' || !SHA_RE.test(value)) fail(`${name} must be a 40-character hex sha`);
+  if (typeof value !== 'string' || !SHA_RE.test(value))
+    fail(`${name} must be a 40-character hex sha`);
   return value;
 }
 
@@ -117,10 +114,7 @@ function validateInput(input) {
       }
     }
   }
-  if (
-    input.prNumber !== undefined &&
-    (!Number.isInteger(input.prNumber) || input.prNumber < 1)
-  ) {
+  if (input.prNumber !== undefined && (!Number.isInteger(input.prNumber) || input.prNumber < 1)) {
     fail('prNumber must be a positive integer');
   }
   if (
@@ -299,10 +293,12 @@ function parseMobilePatterns(policyRoot) {
   const text = readWorkflow(policyRoot, 'kilo-app-ci.yml');
   const block = stepRunBlock(text, 'detect');
   const lintOnly = /! grep -qv '([^']+)' <<< "\$changed"/.exec(block);
-  const catalogs =
-    /if grep -Eq '([^']+)' <<< "\$changed"; then\s*\n\s*echo "catalogs=true"/.exec(block);
-  const oxlint =
-    /if grep -Eq '([^']+)' <<< "\$changed"; then\s*\n\s*echo "mobile=true"/.exec(block);
+  const catalogs = /if grep -Eq '([^']+)' <<< "\$changed"; then\s*\n\s*echo "catalogs=true"/.exec(
+    block
+  );
+  const oxlint = /if grep -Eq '([^']+)' <<< "\$changed"; then\s*\n\s*echo "mobile=true"/.exec(
+    block
+  );
   const families =
     /if grep -Eq '([^']+)' <<< "\$changed" \|\|\s*\n\s*grep -Eq '([^']+)' <<< "\$changed"; then\s*\n\s*echo "mobile=true"/.exec(
       block
@@ -331,19 +327,11 @@ function parseCatalogPatterns(policyRoot) {
   return { catalog: new RegExp(patterns[0]), tooling: new RegExp(patterns[2]) };
 }
 
-function selectExtension({
-  policyRoot,
-  changedFiles,
-  event,
-  baseValid,
-  effectiveFull,
-}) {
+function selectExtension({ policyRoot, changedFiles, event, baseValid, effectiveFull }) {
   if (effectiveFull) return { extension: true, extensionE2e: true, forceFull: true };
   const patterns = parseExtensionPatterns(policyRoot);
   const hit = name =>
-    changedFiles.some(file =>
-      patterns[name].some(pattern => matchesFilterPattern(file, pattern))
-    );
+    changedFiles.some(file => patterns[name].some(pattern => matchesFilterPattern(file, pattern)));
   const emptyMergeBase = event === 'merge_group' && !baseValid;
   const runtime = changedFiles.some(
     file =>
@@ -374,7 +362,15 @@ function runProjectedAffected(repoDir, policyRoot, baseSha) {
   return requireObject(JSON.parse(out), 'projected affected');
 }
 
-function selectMobile({ policyRoot, repoDir, changedFiles, affected, baseSha, event, effectiveFull }) {
+function selectMobile({
+  policyRoot,
+  repoDir,
+  changedFiles,
+  affected,
+  baseSha,
+  event,
+  effectiveFull,
+}) {
   if (effectiveFull) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: true, forceFull: true };
   }
@@ -388,11 +384,7 @@ function selectMobile({ policyRoot, repoDir, changedFiles, affected, baseSha, ev
   if (changedFiles.some(file => patterns.oxlint.test(file))) {
     return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
   }
-  if (
-    changedFiles.some(
-      file => patterns.families.test(file) || patterns.installs.test(file)
-    )
-  ) {
+  if (changedFiles.some(file => patterns.families.test(file) || patterns.installs.test(file))) {
     return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
   }
   const selected =
@@ -602,7 +594,9 @@ function buildTasksFromObligations({ doc, rawWorkspaceRows, affected, filters })
           targetedFromTestOnly = true;
         }
       }
-      const lanes = obligations.map(id => partRows.get(id.slice('cloud-agent-next/'.length))?.profile.lane);
+      const lanes = obligations.map(
+        id => partRows.get(id.slice('cloud-agent-next/'.length))?.profile.lane
+      );
       const profile = lanes.includes('postgres') ? 'postgres' : 'normal';
       addTask({
         key: `ci/cloud-agent-next/${partsInRow[0]}`,
@@ -689,7 +683,10 @@ function buildTasksFromObligations({ doc, rawWorkspaceRows, affected, filters })
   for (const row of rows.filter(entry => entry.family === 'mobile')) {
     makeMobileTask(row, addTask);
   }
-  makeExtensionTasks(rows.filter(entry => entry.family === 'extension'), addTask);
+  makeExtensionTasks(
+    rows.filter(entry => entry.family === 'extension'),
+    addTask
+  );
   return tasks;
 }
 
@@ -738,13 +735,22 @@ function makeDedicatedTask(row, addTask) {
     ['dedicated/mobile-diagram-host', ['mobile-diagram-host', TIMEOUT_SECONDS.repoChecks]],
     ['dedicated/session-sync-postgres', ['session-sync-postgres', TIMEOUT_SECONDS.testScriptsDb]],
     ['dedicated/mobile-ssh-rust', ['mobile-ssh-rust', TIMEOUT_SECONDS.hostedLong]],
-    ['dedicated/mobile-ssh-rust-integration', ['mobile-ssh-rust-integration', TIMEOUT_SECONDS.hostedLong]],
+    [
+      'dedicated/mobile-ssh-rust-integration',
+      ['mobile-ssh-rust-integration', TIMEOUT_SECONDS.hostedLong],
+    ],
     ['dedicated/sts-db-lease-postgres', ['sts-db-lease-postgres', TIMEOUT_SECONDS.testScriptsDb]],
-    ['dedicated/webhook-execution-callbacks', ['webhook-execution-callbacks', TIMEOUT_SECONDS.ciWiring]],
+    [
+      'dedicated/webhook-execution-callbacks',
+      ['webhook-execution-callbacks', TIMEOUT_SECONDS.ciWiring],
+    ],
     ['dedicated/build', ['web-build', TIMEOUT_SECONDS.typecheck]],
     ['dedicated/dependency-cycle-check', ['dependency-cycle-check', TIMEOUT_SECONDS.typecheck]],
     ['dedicated/build-ai-gateway', ['build-ai-gateway', TIMEOUT_SECONDS.testScripts]],
-    ['dedicated/build-ai-gateway-secure-proxy', ['build-ai-gateway-secure-proxy', TIMEOUT_SECONDS.typecheck]],
+    [
+      'dedicated/build-ai-gateway-secure-proxy',
+      ['build-ai-gateway-secure-proxy', TIMEOUT_SECONDS.typecheck],
+    ],
     ['dedicated/drizzle-check', ['drizzle-check', TIMEOUT_SECONDS.typecheck]],
   ]);
   const entry = dedicated.get(id);
@@ -881,8 +887,7 @@ export function buildNativePlan(rawInput, options = {}) {
   const policyRoot =
     options.policyRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const baseSha = input.baseSha;
-  const baseValid =
-    typeof baseSha === 'string' && commitExists(baseSha, repoDir);
+  const baseValid = typeof baseSha === 'string' && commitExists(baseSha, repoDir);
   const changedFiles =
     input.changedFiles !== undefined
       ? [...input.changedFiles]
@@ -1104,7 +1109,11 @@ export function validateNativePlan(plan) {
     }
     if (!SUITE_NAMES.includes(task.suite)) problems.push(`task ${task.key} has unknown suite`);
     if (!PROFILE_VALUES.has(task.profile)) problems.push(`task ${task.key} has unknown profile`);
-    if (!Number.isInteger(task.timeoutSeconds) || task.timeoutSeconds < 1 || task.timeoutSeconds > 3600) {
+    if (
+      !Number.isInteger(task.timeoutSeconds) ||
+      task.timeoutSeconds < 1 ||
+      task.timeoutSeconds > 3600
+    ) {
       problems.push(`task ${task.key} has invalid timeoutSeconds`);
     }
     if (!Array.isArray(task.requires) || task.requires.some(entry => typeof entry !== 'string')) {

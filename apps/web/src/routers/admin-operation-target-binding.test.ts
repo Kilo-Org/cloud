@@ -152,6 +152,12 @@ describe('admin.readProxy.mintToken operation proof', () => {
           ttlDays: 7 as const,
           allowedBuckets: ['cloud-agent-runtime' as const, 'kilocode-sessions' as const],
         },
+        {
+          service: 'r2' as const,
+          name: 'debug',
+          ttlDays: 7 as const,
+          allowedGrants: [{ bucket: 'cloud-agent-runtime' as const, prefixes: ['releases/'] }],
+        },
       ]) {
         await expect(caller.admin.readProxy.mintToken(input)).rejects.toMatchObject({
           code: 'FORBIDDEN',
@@ -192,6 +198,90 @@ describe('admin.readProxy.mintToken operation proof', () => {
       mockMint.mockRejectedValueOnce(new Error('mint stub'));
       const confirmed = await caller.admin.readProxy
         .mintToken({ service: 'db', name: 'debug', ttlDays: 1 })
+        .catch((error: unknown) => error);
+      expect(confirmed instanceof TRPCError && confirmed.code === 'FORBIDDEN').toBe(false);
+      expect(await consumedAt(proofId)).not.toBeNull();
+    });
+  });
+
+  it('binds allowedGrants buckets and prefixes into the operation proof', async () => {
+    await withAdminStepUpEnabled(async () => {
+      const sessionId = crypto.randomUUID();
+      const operator = await insertTestUser({
+        is_admin: true,
+        can_use_internal_read_proxy: true,
+      });
+      const caller = await createSessionCallerForUser(operator.id, { webSessionId: sessionId });
+      const derived = derivedTargetForAdminProcedure('admin.readProxy.mintToken');
+      const confirmedGrants = [
+        { bucket: 'kilocode-sessions' as const, prefixes: ['sessions/org-1/', 'sessions/shared/'] },
+        { bucket: 'cloud-agent-runtime' as const, prefixes: ['releases/'] },
+      ];
+      const confirmedInput = {
+        service: 'r2' as const,
+        name: 'debug',
+        ttlDays: 7 as const,
+        allowedGrants: confirmedGrants,
+      };
+      const targetId = derived?.id(confirmedInput);
+      if (!targetId) throw new Error('expected a derived target id for an R2 grant scope');
+      expect(targetId.length).toBeLessThanOrEqual(200);
+      expect(
+        derived?.id({
+          ...confirmedInput,
+          allowedGrants: [...confirmedGrants].reverse().map(grant => ({
+            ...grant,
+            prefixes: [...grant.prefixes].reverse(),
+          })),
+        })
+      ).toBe(targetId);
+      expect(
+        derived?.id({
+          ...confirmedInput,
+          allowedGrants: [
+            { bucket: 'kilocode-sessions', prefixes: ['sessions/org-2/'] },
+            { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+          ],
+        })
+      ).not.toBe(targetId);
+      expect(
+        derived?.id({
+          ...confirmedInput,
+          allowedBuckets: ['cloud-agent-runtime'],
+        })
+      ).toBeNull();
+      expect(
+        derived?.id({
+          ...confirmedInput,
+          service: 'db',
+        })
+      ).toBeNull();
+
+      const proofId = await proofFor({
+        operatorId: operator.id,
+        sessionId,
+        actionClass: 'worker_admin',
+        route: 'admin.readProxy.mintToken',
+        target: { kind: 'service', id: targetId },
+      });
+      await expect(
+        caller.admin.readProxy.mintToken({
+          ...confirmedInput,
+          allowedGrants: [
+            { bucket: 'kilocode-sessions', prefixes: ['sessions/org-2/'] },
+            { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+          ],
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+      });
+      expect(await consumedAt(proofId)).toBeNull();
+      expect(mockMint).not.toHaveBeenCalled();
+
+      mockMint.mockRejectedValueOnce(new Error('mint stub'));
+      const confirmed = await caller.admin.readProxy
+        .mintToken(confirmedInput)
         .catch((error: unknown) => error);
       expect(confirmed instanceof TRPCError && confirmed.code === 'FORBIDDEN').toBe(false);
       expect(await consumedAt(proofId)).not.toBeNull();

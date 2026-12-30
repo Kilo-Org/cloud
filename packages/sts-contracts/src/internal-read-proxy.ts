@@ -181,17 +181,24 @@ export const InternalReadProxyTokenNameSchema = z
 export const InternalReadProxyTokenIdSchema = z.uuid();
 export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 
+/**
+ * The canonical fields of an internal read-proxy mint request, before the R2 scope binding check.
+ * Callers that derive an input (for example the admin router, which omits the server-owned
+ * `permissionGeneration` and defaults `service`) must keep this base strict and apply
+ * `requireInternalReadProxyR2BucketBinding` themselves.
+ */
+export const InternalReadProxyMintRequestBaseSchema = z.strictObject({
+  service: InternalReadProxyKnownServiceSchema,
+  name: InternalReadProxyTokenNameSchema,
+  ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
+  permissionGeneration: InternalReadProxyGenerationSchema,
+  allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+  allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
+});
+
 /** The Worker refuses a known service that is not enabled with `forbidden: service_not_enabled`. */
-export const InternalReadProxyMintRequestSchema = z
-  .strictObject({
-    service: InternalReadProxyKnownServiceSchema,
-    name: InternalReadProxyTokenNameSchema,
-    ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
-    permissionGeneration: InternalReadProxyGenerationSchema,
-    allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
-    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
-  })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+export const InternalReadProxyMintRequestSchema =
+  InternalReadProxyMintRequestBaseSchema.superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Lowercase-hex SHA-256 digest of the canonical read-proxy mint scope parameters. */

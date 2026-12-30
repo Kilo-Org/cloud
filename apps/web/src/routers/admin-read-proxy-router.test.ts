@@ -1,7 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
+import { admin_action_audit_logs, kilocode_users } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import * as readProxyClient from '@/lib/internal-read-proxy/client';
 
@@ -105,6 +105,116 @@ describe('admin.readProxy router', () => {
       code: 'FORBIDDEN',
       message: 'permission_missing',
     });
+  });
+
+  it('rejects unknown mint fields, including client-supplied permissionGeneration', async () => {
+    const user = await createUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+      internal_read_proxy_generation: 4,
+    });
+    const caller = await createSessionCallerForUser(user.id);
+
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'db',
+        name: 'CLI debug',
+        ttlDays: 7,
+        extra: true,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'db',
+        name: 'CLI debug',
+        ttlDays: 7,
+        permissionGeneration: 999,
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+
+  it('forwards allowedGrants for r2 and records them in the mint audit metadata', async () => {
+    const user = await createUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+      internal_read_proxy_generation: 4,
+    });
+    const caller = await createSessionCallerForUser(user.id);
+    const allowedGrants = [{ bucket: 'cloud-agent-runtime' as const, prefixes: ['releases/'] }];
+    const tokenId = '33333333-3333-4333-8333-333333333333';
+    mockMint.mockResolvedValue({
+      status: 'minted',
+      token: `kilo_irp_r2_${'B'.repeat(43)}`,
+      summary: {
+        tokenId,
+        service: 'r2',
+        name: 'R2 debug',
+        lastFour: 'BBBB',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        lastUsedAt: null,
+        revokedAt: null,
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants,
+      },
+    });
+
+    await caller.admin.readProxy.mintToken({
+      service: 'r2',
+      name: 'R2 debug',
+      ttlDays: 7,
+      allowedGrants,
+    });
+    expect(mockMint).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: user.id }) }),
+      {
+        service: 'r2',
+        name: 'R2 debug',
+        ttlDays: 7,
+        allowedGrants,
+        permissionGeneration: 4,
+      }
+    );
+
+    const [auditRow] = await db
+      .select({ metadata: admin_action_audit_logs.metadata })
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, user.id),
+          eq(admin_action_audit_logs.target_id, tokenId)
+        )
+      );
+    expect(auditRow?.metadata).toMatchObject({ allowedGrants });
+  });
+
+  it('rejects combined R2 scope inputs and allowedGrants on non-r2 services', async () => {
+    const user = await createUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(user.id);
+    const allowedGrants = [{ bucket: 'cloud-agent-runtime' as const, prefixes: ['releases/'] }];
+
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'r2',
+        name: 'R2 debug',
+        ttlDays: 7,
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.readProxy.mintToken({
+        service: 'db',
+        name: 'DB debug',
+        ttlDays: 7,
+        allowedGrants,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockMint).not.toHaveBeenCalled();
   });
 
   it('reports an unavailable list or revoke as safe to retry', async () => {

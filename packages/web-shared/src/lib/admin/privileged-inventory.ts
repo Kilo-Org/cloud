@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
+  InternalReadProxyR2AllowedGrantsSchema,
+} from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
   AdminAccessSurface,
@@ -1851,13 +1854,15 @@ function bulkCreditsDigest(input: unknown): string | null {
 }
 
 /**
- * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
- * valid scope.
+ * `db;ttl=<days>d`, `r2:<sorted distinct buckets>;ttl=<days>d`, or
+ * `r2:grants:<sha256 of canonical grants>;ttl=<days>d`; null when the input names no valid scope.
+ * `allowedBuckets` and `allowedGrants` are mutually exclusive, and grants are only valid for R2.
  */
 function readProxyMintScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
   const service = 'service' in input && input.service !== undefined ? input.service : 'db';
   const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  const grants = 'allowedGrants' in input ? input.allowedGrants : undefined;
   const ttlDays =
     'ttlDays' in input && input.ttlDays !== undefined
       ? input.ttlDays
@@ -1865,6 +1870,17 @@ function readProxyMintScope(input: unknown): string | null {
   if (typeof service !== 'string' || service.length === 0) return null;
   if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
   const lifetime = `;ttl=${ttlDays}d`;
+  if (buckets !== undefined && grants !== undefined) return null;
+  if (grants !== undefined) {
+    if (service !== 'r2') return null;
+    const parsed = InternalReadProxyR2AllowedGrantsSchema.safeParse(grants);
+    if (!parsed.success) return null;
+    const canonical = parsed.data
+      .map(grant => ({ bucket: grant.bucket, prefixes: [...new Set(grant.prefixes)].sort() }))
+      .sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0));
+    const digest = createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    return `r2:grants:${digest}${lifetime}`;
+  }
   if (buckets === undefined) return `${service}${lifetime}`;
   if (!Array.isArray(buckets) || buckets.length === 0) return null;
   const names: string[] = [];

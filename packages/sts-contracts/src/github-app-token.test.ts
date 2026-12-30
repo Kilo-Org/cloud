@@ -7,8 +7,13 @@ import {
   GITHUB_APP_ORGANIZATION_PERMISSION_NAMES,
   GITHUB_APP_PERMISSION_NAMES,
   GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
+  GITHUB_APP_TOKEN_MAX_PERMISSIONS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
+  GITHUB_BARE_REPOSITORY_NAME_REGEX,
   GITHUB_RELAY_AUTHORIZATION_HEADER,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
   GithubAppTokenRequestSchema,
   GithubInstallationReplySchema,
   GithubRelayedInstallationReplySchema,
@@ -211,6 +216,44 @@ const EXPECTED = {
 describe('GitHub relay wire contracts', () => {
   it('pins the relay authorization header name shared by STS and the relay', () => {
     expect(GITHUB_RELAY_AUTHORIZATION_HEADER).toBe('kilo-relay-authorization');
+  });
+
+  it('exposes a mint body bound that admits the largest valid contract payload', () => {
+    const repositories = Array.from({ length: GITHUB_APP_TOKEN_MAX_REPOSITORIES }, (_, index) =>
+      `${index}`.padStart(GITHUB_REPOSITORY_NAME_MAX_LENGTH, 'a')
+    );
+    const permissions = Object.fromEntries(
+      [...GITHUB_APP_PERMISSION_NAMES]
+        .sort((left, right) => right.length - left.length)
+        .slice(0, GITHUB_APP_TOKEN_MAX_PERMISSIONS)
+        .map(name => [name, 'write'])
+    );
+    const payload = JSON.stringify({ repositories, permissions });
+    expect(new TextEncoder().encode(payload).byteLength).toBe(4334);
+    expect(GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES).toBe(4334);
+    expect(new TextEncoder().encode(payload).byteLength).toBe(GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES);
+    for (const name of repositories) {
+      expect(GITHUB_BARE_REPOSITORY_NAME_REGEX.test(name)).toBe(true);
+    }
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: repositories.map(name => `Kilo-Org/${name}`),
+        permissions,
+      }).success
+    ).toBe(true);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: ['a'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH + 1)],
+      }).success
+    ).toBe(false);
+    expect(
+      GithubAppTokenRequestSchema.safeParse({
+        repositories: Array.from(
+          { length: GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1 },
+          (_, index) => `repo-${index}`
+        ),
+      }).success
+    ).toBe(false);
   });
 });
 

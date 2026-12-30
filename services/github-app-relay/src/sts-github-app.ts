@@ -1,6 +1,9 @@
 import {
   GITHUB_API_VERSION,
   GITHUB_APP_JWT_BACKDATE_SECONDS as BACKDATE_SECONDS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES,
+  GITHUB_BARE_REPOSITORY_NAME_REGEX,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
@@ -42,9 +45,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 512;
 /** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
 const REVOKE_TIMEOUT_MS = 10_000;
 
-export const MAX_STS_MINT_BODY_BYTES = 4 * 1024;
-
-const BARE_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+export const MAX_STS_MINT_BODY_BYTES = GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES;
 const GITHUB_INSTALLATION_AUTH = /^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i;
 const RETRY_AFTER_SECONDS = /^[0-9]{1,6}$/;
 const PASSTHROUGH_ERROR_STATUSES = new Set([401, 403, 404, 422, 429]);
@@ -230,7 +231,11 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
     return { ok: false };
   }
   const rawRepos: unknown = Reflect.get(raw, 'repositories');
-  if (!Array.isArray(rawRepos) || rawRepos.length === 0 || rawRepos.length > 32) {
+  if (
+    !Array.isArray(rawRepos) ||
+    rawRepos.length === 0 ||
+    rawRepos.length > GITHUB_APP_TOKEN_MAX_REPOSITORIES
+  ) {
     return { ok: false };
   }
   const repositories: string[] = [];
@@ -238,7 +243,7 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
   for (const entry of rawRepos) {
     if (
       typeof entry !== 'string' ||
-      !BARE_REPO_NAME.test(entry) ||
+      !GITHUB_BARE_REPOSITORY_NAME_REGEX.test(entry) ||
       entry === '.' ||
       entry === '..'
     ) {

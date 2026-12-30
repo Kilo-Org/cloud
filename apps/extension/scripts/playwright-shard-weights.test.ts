@@ -4,36 +4,58 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-type PackageManifest = {
-  devDependencies?: Record<string, string>;
-  version?: string;
-};
+function readJsonObject(filePath: string | URL): object {
+  const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new TypeError(`Expected package manifest object at ${String(filePath)}`);
+  }
+  return parsed;
+}
 
-// The Chrome e2e shards pass PWTEST_SHARD_WEIGHTS, a Playwright internal env
-// var. A Playwright bump that drops it would silently fall back to even shard
-// weights (or stop validating the count), so the installed package is checked
-// here, where the extension closure guarantees Playwright is present.
-describe('Playwright shard weights', () => {
-  it('reads PWTEST_SHARD_WEIGHTS and fails closed on a weight-count mismatch', () => {
-    const fromExtension = createRequire(import.meta.url);
-    const testManifestPath = fromExtension.resolve('@playwright/test/package.json');
-    const fromPlaywrightTest = createRequire(testManifestPath);
-    const playwrightManifestPath = fromPlaywrightTest.resolve('playwright/package.json');
-    const playwrightRoot = dirname(playwrightManifestPath);
+function readStringProperty(target: object, key: string): string | undefined {
+  const value: unknown = Reflect.get(target, key);
+  return typeof value === 'string' ? value : undefined;
+}
 
-    const extensionManifest = JSON.parse(
-      readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-    ) as PackageManifest;
-    const testManifest = JSON.parse(readFileSync(testManifestPath, 'utf8')) as PackageManifest;
-    const playwrightManifest = JSON.parse(
-      readFileSync(playwrightManifestPath, 'utf8')
-    ) as PackageManifest;
-    const pinned = extensionManifest.devDependencies?.['@playwright/test'];
+function readPinnedPlaywrightVersion(): string | undefined {
+  const manifest = readJsonObject(new URL('../package.json', import.meta.url));
+  const devDeps: unknown = Reflect.get(manifest, 'devDependencies');
+  if (typeof devDeps !== 'object' || devDeps === null) {
+    return undefined;
+  }
+  return readStringProperty(devDeps, '@playwright/test');
+}
+
+function resolveInstalledPlaywright() {
+  const fromExtension = createRequire(import.meta.url);
+  const testManifestPath = fromExtension.resolve('@playwright/test/package.json');
+  const fromPlaywrightTest = createRequire(testManifestPath);
+  const playwrightManifestPath = fromPlaywrightTest.resolve('playwright/package.json');
+  return {
+    playwrightManifestPath,
+    playwrightRoot: dirname(playwrightManifestPath),
+    testManifestPath,
+  };
+}
+
+/*
+ * Chrome e2e shards pass PWTEST_SHARD_WEIGHTS, a Playwright internal env var.
+ * A Playwright bump that drops it would silently fall back to even shard
+ * weights or stop validating the count, so the installed package is checked
+ * here where the extension closure guarantees Playwright is present.
+ */
+describe('playwright shard weights', () => {
+  it('matches the pinned @playwright/test version', () => {
+    const { playwrightManifestPath, testManifestPath } = resolveInstalledPlaywright();
+    const pinned = readPinnedPlaywrightVersion();
 
     expect(pinned).toBeDefined();
-    expect(testManifest.version).toBe(pinned);
-    expect(playwrightManifest.version).toBe(pinned);
+    expect(readStringProperty(readJsonObject(testManifestPath), 'version')).toBe(pinned);
+    expect(readStringProperty(readJsonObject(playwrightManifestPath), 'version')).toBe(pinned);
+  });
 
+  it('reads PWTEST_SHARD_WEIGHTS and fails closed on a weight-count mismatch', () => {
+    const { playwrightRoot } = resolveInstalledPlaywright();
     const testActions = readFileSync(join(playwrightRoot, 'lib/cli/testActions.js'), 'utf8');
     const runner = readFileSync(join(playwrightRoot, 'lib/runner/index.js'), 'utf8');
 

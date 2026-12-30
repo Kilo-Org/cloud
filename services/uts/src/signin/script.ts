@@ -1784,9 +1784,16 @@ const SCRIPT = `'use strict';
         }
       });
     }
+    let clickedSubmitter = null;
+    for (const button of form.querySelectorAll('button')) {
+      button.addEventListener('click', () => {
+        clickedSubmitter = button;
+      });
+    }
     onRestore(() => {
       if (waiting !== null) status('');
       release();
+      clickedSubmitter = null;
       resetOnRetry = false;
       if (widget) resetTurnstileWidget(widget);
     });
@@ -1796,17 +1803,18 @@ const SCRIPT = `'use strict';
         event.preventDefault();
         return;
       }
+      const submitter = event.submitter || clickedSubmitter;
+      clickedSubmitter = null;
       const bypassTurnstile =
-        event.submitter &&
-        event.submitter.getAttribute &&
-        event.submitter.getAttribute('data-turnstile-bypass') === 'true';
+        submitter &&
+        submitter.getAttribute &&
+        submitter.getAttribute('data-turnstile-bypass') === 'true';
       if (widget && !bypassTurnstile && token() === '' && !untokened) {
         event.preventDefault();
         if (resetOnRetry) {
           resetOnRetry = false;
           resetTurnstileWidget(widget);
         }
-        const submitter = event.submitter;
         lock();
         status('Checking your browser…');
         let ticks = 0;
@@ -1827,7 +1835,7 @@ const SCRIPT = `'use strict';
         }, TURNSTILE_POLL_MS);
         return;
       }
-      choice = keepChoice(form, event.submitter);
+      choice = keepChoice(form, submitter);
       lock();
     });
   };

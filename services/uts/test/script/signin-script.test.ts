@@ -1933,6 +1933,26 @@ describe('one decision per form', () => {
     expect(denyPage.hiddenInputs()).toContainEqual(
       expect.objectContaining({ name: 'decision', value: 'deny' })
     );
+
+    // Older browsers (Safari < 15.4) omit SubmitEvent.submitter; clicking Deny must still bypass Turnstile.
+    const legacyDenyPage = await load(
+      confirmAppPage({
+        appName: 'Kilo',
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        allowDenial: true,
+        turnstile: { siteKey: '0x4AAAAAAA-test', action: 'mobile-authorize' },
+      }),
+      { capabilities: { relatedOrigins: true } }
+    );
+    await legacyDenyPage.click('confirm-app-deny');
+    const legacyDenied = await legacyDenyPage.submitForm('confirm-app-form');
+    expect(legacyDenied.defaultPrevented).toBe(false);
+    expect(
+      legacyDenyPage.element('confirm-app-form').buttons.every(button => button.disabled)
+    ).toBe(true);
+    expect(legacyDenyPage.hiddenInputs()).toContainEqual(
+      expect.objectContaining({ name: 'decision', value: 'deny' })
+    );
   });
 
   it('disables Allow and Deny together once either is chosen, and keeps the choice', async () => {

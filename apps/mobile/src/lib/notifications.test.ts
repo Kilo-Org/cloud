@@ -21,6 +21,7 @@ import {
   getLastGlanceableSnapshot,
   getLocalScopeKey,
   persistGlanceableSink,
+  restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import {
@@ -1947,6 +1948,54 @@ describe('glanceable publication storage fences', () => {
     expect(sink.surface.widget).toMatchObject({ scopeKey, revision: 4, running: 9 });
     expect(sink.surface.activity).toEqual(sink.surface.widget);
     expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: null });
+  });
+
+  it('reuses the restored signed-in scope without reading identity hints again', async () => {
+    _setLastGlanceableSnapshotForTests(null);
+    secureStore.set('glanceable-snapshot', JSON.stringify(glanceableSnapshot({ revision: 1 })));
+    secureStore.set('glanceable-scope-key', SCOPE_KEY);
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStore.set(ORGANIZATION_STORAGE_KEY, 'org-9');
+    await restorePersistedGlanceable();
+    mocks.getItemAsync.mockClear();
+
+    const applied = await applyGlanceablePushData(
+      activeGlanceablePush({ updatedAt: '2026-01-02T00:00:00.000Z', running: 9 })
+    );
+
+    expect(applied).toBe(true);
+    expect(sink.surface.widget).toMatchObject({ scopeKey: SCOPE_KEY, running: 9 });
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+  });
+
+  it('drops a push when a restored known scope does not rebuild the local scope', async () => {
+    _setLastGlanceableSnapshotForTests(null);
+    secureStore.set(
+      'glanceable-snapshot',
+      JSON.stringify(
+        glanceableSnapshot({
+          revision: 1,
+          scopeKey: buildOpaqueScopeKey({ userId: 'u2', organizationId: 'org-9' }),
+        })
+      )
+    );
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u2');
+    secureStore.set(ORGANIZATION_STORAGE_KEY, 'org-9');
+    await restorePersistedGlanceable();
+    mocks.getItemAsync.mockClear();
+    const current = getLastGlanceableSnapshot();
+
+    const applied = await applyGlanceablePushData(
+      activeGlanceablePush({ updatedAt: '2026-01-02T00:00:00.000Z', running: 9 })
+    );
+
+    expect(applied).toBe(false);
+    expect(getLastGlanceableSnapshot()).toBe(current);
+    expect(sink.surface.widget).toBeNull();
+    expect(sink.surface.activity).toBeNull();
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
   });
 
   it.each([

@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -31,6 +31,50 @@ const hook = vi.hoisted(() => ({
   },
   calls: [] as HookArgs[],
 }));
+const fontScale = vi.hoisted(() => ({ value: 1 }));
+const formatCalls = vi.hoisted(() => ({
+  calendarDate: 0,
+  duration: 0,
+  hourlyRate: 0,
+  amount: 0,
+}));
+const flashList = vi.hoisted(() => ({
+  windowSize: undefined as number | undefined,
+  scrollToOffset: vi.fn(),
+}));
+
+type FlashListStubProps = {
+  data?: unknown[];
+  renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  keyExtractor?: (item: unknown, index: number) => string;
+};
+
+type LayoutEvent = { nativeEvent: { layout: { height: number } } };
+
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: React.forwardRef<unknown, FlashListStubProps>(function FlashListStub(props, ref) {
+      React.useImperativeHandle(ref, () => ({ scrollToOffset: flashList.scrollToOffset }), []);
+      const data = props.data ?? [];
+      const count =
+        flashList.windowSize === undefined
+          ? data.length
+          : Math.min(flashList.windowSize, data.length);
+      const cells: ReactNode[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const item = data[index];
+        const key = props.keyExtractor ? props.keyExtractor(item, index) : String(index);
+        const child = props.renderItem ? props.renderItem({ item, index }) : null;
+        cells.push(React.createElement(React.Fragment, { key }, child));
+      }
+      return React.createElement('FlashList', props, ...cells);
+    }),
+  };
+});
+vi.mock('@/lib/font-scale/system-font-scale-context', () => ({
+  useLiveFontScale: () => fontScale.value,
+}));
 
 vi.mock('@/lib/hooks/use-compute-charges', () => ({
   useComputeCharges: (args: HookArgs) => {
@@ -41,7 +85,19 @@ vi.mock('@/lib/hooks/use-compute-charges', () => ({
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', () => ({
+  RowGroup: 'RowGroup',
+  RowGroupItem: 'RowGroupItem',
+  rowGroupPosition: ({ first: isFirst, last }: { first: boolean; last: boolean }) => {
+    if (isFirst && last) {
+      return 'only';
+    }
+    if (isFirst) {
+      return 'first';
+    }
+    return last ? 'last' : 'middle';
+  },
+}));
 vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -50,12 +106,24 @@ vi.mock('@/components/ui/icons', () => ({ Cpu: 'Cpu' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/lib/format', () => ({
-  formatCalendarDate: (value: string) => `date:${value}`,
-  formatDurationIncludingZero: (value: number) => `${value}s`,
+  formatCalendarDate: (value: string) => {
+    formatCalls.calendarDate += 1;
+    return `date:${value}`;
+  },
+  formatDurationIncludingZero: (value: number) => {
+    formatCalls.duration += 1;
+    return `${value}s`;
+  },
 }));
 vi.mock('./usage-format', () => ({
-  formatComputeAmount: (value: number) => `$${(value / 1_000_000).toFixed(6)}`,
-  formatComputeHourlyRate: (value: number) => `rate:${value}`,
+  formatComputeAmount: (value: number) => {
+    formatCalls.amount += 1;
+    return `$${(value / 1_000_000).toFixed(6)}`;
+  },
+  formatComputeHourlyRate: (value: number) => {
+    formatCalls.hourlyRate += 1;
+    return `rate:${value}`;
+  },
 }));
 
 function lastCall(): HookArgs {
@@ -73,6 +141,29 @@ function selectGroupBy(renderer: Parameters<typeof first>[0], value: ComputeChar
   });
 }
 
+function flashListNode(renderer: Parameters<typeof first>[0]) {
+  return first(renderer, 'FlashList');
+}
+
+function rowGroupItems(renderer: Parameters<typeof first>[0]) {
+  return findAll(renderer, 'RowGroupItem');
+}
+
+function rowsPage(count: number): ComputeCharges {
+  const base = charges().rows[0];
+  if (base === undefined) {
+    throw new Error('Expected a fixture compute charge row');
+  }
+  return charges({
+    rows: Array.from({ length: count }, (_, index) => ({
+      ...base,
+      day: `2026-12-${String((index % 28) + 1).padStart(2, '0')}`,
+      skuId: `sku-${index}`,
+      sessionId: `workspace_session_${index}`,
+    })),
+  });
+}
+
 beforeEach(() => {
   hook.calls = [];
   hook.result = {
@@ -81,6 +172,13 @@ beforeEach(() => {
     isFetching: false,
     refetch: vi.fn(),
   };
+  fontScale.value = 1;
+  flashList.windowSize = undefined;
+  flashList.scrollToOffset.mockClear();
+  formatCalls.calendarDate = 0;
+  formatCalls.duration = 0;
+  formatCalls.hourlyRate = 0;
+  formatCalls.amount = 0;
 });
 
 describe('ComputeChargesSection states', () => {
@@ -317,6 +415,114 @@ describe('ComputeChargesSection pagination', () => {
       ui.renderer.update(createElement(ComputeChargesSection, { scope: ORG, range: '90d' }));
     });
     expect(lastCall()).toMatchObject({ scope: ORG, page: 0 });
+    ui.unmount();
+  });
+});
+
+describe('ComputeChargesSection virtualization', () => {
+  it('renders a 100-row page through FlashList with grouped positions and a capped viewport', async () => {
+    hook.result.data = rowsPage(100);
+    const ui = await mount(PERSONAL, '30d');
+
+    const list = flashListNode(ui.renderer);
+    expect(list.props.nestedScrollEnabled).toBe(true);
+    expect(list.props.maintainVisibleContentPosition).toEqual({ disabled: true });
+    expect(list.props.style).toEqual({ flex: 0, height: 420 });
+    const items = rowGroupItems(ui.renderer);
+    expect(items).toHaveLength(100);
+    expect(items[0]?.props.position).toBe('first');
+    expect(items[1]?.props.position).toBe('middle');
+    expect(items[99]?.props.position).toBe('last');
+    expect(findAll(ui.renderer, 'RowFrame')).toHaveLength(100);
+    ui.unmount();
+
+    hook.result.data = charges();
+    const single = await mount(PERSONAL, '30d');
+    expect(rowGroupItems(single.renderer)[0]?.props.position).toBe('only');
+    single.unmount();
+  });
+
+  it('mounts and formats only the viewport rows a windowed FlashList renders', async () => {
+    hook.result.data = rowsPage(100);
+    flashList.windowSize = 8;
+    const ui = await mount(ORG, '30d');
+
+    expect(flashListNode(ui.renderer)).toBeDefined();
+    expect(findAll(ui.renderer, 'RowFrame')).toHaveLength(8);
+    expect(formatCalls.calendarDate).toBe(8);
+    expect(formatCalls.duration).toBe(8);
+    expect(formatCalls.hourlyRate).toBe(8);
+    expect(formatCalls.amount).toBe(8);
+    ui.unmount();
+  });
+
+  it('sizes the viewport from row lines and font scale, and measures only short lists', async () => {
+    hook.result.data = charges();
+    const twoLine = await mount(PERSONAL, '30d');
+    expect(flashListNode(twoLine.renderer).props.style).toEqual({ flex: 0, height: 54.25 });
+    twoLine.unmount();
+
+    const threeLine = await mount(ORG, '30d');
+    expect(flashListNode(threeLine.renderer).props.style).toEqual({ flex: 0, height: 70 });
+    threeLine.unmount();
+
+    fontScale.value = 2;
+    const scaled = await mount(PERSONAL, '30d');
+    expect(flashListNode(scaled.renderer).props.style).toEqual({ flex: 0, height: 85.75 });
+    scaled.unmount();
+
+    fontScale.value = 1;
+    const shortList = await mount(PERSONAL, '30d');
+    const item = rowGroupItems(shortList.renderer)[0];
+    const onLayout = item?.props.onLayout as ((event: LayoutEvent) => void) | undefined;
+    expect(typeof onLayout).toBe('function');
+    act(() => {
+      onLayout?.({ nativeEvent: { layout: { height: 90 } } });
+    });
+    expect(flashListNode(shortList.renderer).props.style).toEqual({ flex: 0, height: 90 });
+    shortList.unmount();
+
+    hook.result.data = rowsPage(100);
+    const capped = await mount(PERSONAL, '30d');
+    expect(rowGroupItems(capped.renderer)[0]?.props.onLayout).toBeUndefined();
+    expect(flashListNode(capped.renderer).props.style).toEqual({ flex: 0, height: 420 });
+    capped.unmount();
+  });
+
+  it('resets scroll to the top on range, grouping, scope, and page changes', async () => {
+    hook.result.data = charges({ hasMore: true });
+    const ui = await mount(PERSONAL, '30d');
+    expect(flashList.scrollToOffset).toHaveBeenCalledTimes(1);
+    expect(flashList.scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+
+    act(() => {
+      ui.renderer.update(createElement(ComputeChargesSection, { scope: PERSONAL, range: '90d' }));
+    });
+    expect(flashList.scrollToOffset).toHaveBeenCalledTimes(2);
+
+    selectGroupBy(ui.renderer, 'session');
+    expect(flashList.scrollToOffset).toHaveBeenCalledTimes(3);
+
+    press(ui.renderer, 'compute-charges-next');
+    expect(flashList.scrollToOffset).toHaveBeenCalledTimes(4);
+
+    act(() => {
+      ui.renderer.update(createElement(ComputeChargesSection, { scope: ORG, range: '90d' }));
+    });
+    expect(flashList.scrollToOffset).toHaveBeenCalledTimes(5);
+    expect(flashList.scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+    ui.unmount();
+  });
+
+  it('handles stale undefined items in renderItem and keyExtractor', async () => {
+    hook.result.data = charges();
+    const ui = await mount(PERSONAL, '30d');
+    const list = flashListNode(ui.renderer);
+    const props = list.props as FlashListStubProps;
+
+    expect(props.renderItem?.({ item: undefined, index: 0 })).toBeNull();
+    expect(props.keyExtractor?.(undefined, 3)).toBe('3');
+    expect(typeof props.keyExtractor?.(charges().rows[0], 0)).toBe('string');
     ui.unmount();
   });
 });

@@ -7,7 +7,6 @@ import { QueryError } from '@/components/query-error';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Cpu } from '@/components/ui/icons';
-import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -18,11 +17,10 @@ import {
   useComputeCharges,
 } from '@/lib/hooks/use-compute-charges';
 import { type UsageRange } from '@/lib/hooks/usage-window';
-import { formatCalendarDate, formatDurationIncludingZero } from '@/lib/format';
 
+import { ComputeChargesList } from './compute-charges-list';
 import { selectUsageErrorView } from './usage-error-view';
 import { usageScopeKey } from './usage-filters';
-import { formatComputeAmount, formatComputeHourlyRate } from './usage-format';
 import { type SingleOrganizationUsageScope, type UsageScope } from './usage-scope';
 
 const GROUP_OPTIONS = [
@@ -31,49 +29,6 @@ const GROUP_OPTIONS = [
 ] as const;
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
-
-function ComputeChargeRow({
-  row,
-  scope,
-  groupBy,
-}: Readonly<{
-  row: ComputeCharges['rows'][number];
-  scope: UsageScope;
-  groupBy: ComputeChargesGroupBy;
-}>) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.language;
-  const date = formatCalendarDate(row.day, locale);
-  const duration = formatDurationIncludingZero(row.seconds, locale);
-  const rate = t('cloudAgent.compute.perHour', {
-    rate: formatComputeHourlyRate(row.rateCentsPerSecond, locale),
-  });
-
-  const context: string[] = [];
-  if (groupBy === 'session') {
-    context.push(row.sessionId ?? t('usage.compute.sharedSession'));
-  }
-  if (scope.kind !== 'personal' || scope.organizationId !== undefined) {
-    context.push(row.memberName ?? row.memberId ?? t('usage.compute.unassignedMember'));
-  }
-
-  return (
-    <RowFrame
-      title={row.skuName}
-      subtitle={{ text: `${date} · ${duration} × ${rate}` }}
-      secondSubtitle={
-        context.length === 0
-          ? undefined
-          : { text: context.join(' · '), face: groupBy === 'session' ? 'mono' : 'default' }
-      }
-      trailing={{
-        kind: 'value',
-        text: formatComputeAmount(row.amountMicrodollars, locale),
-        face: 'numeric',
-      }}
-    />
-  );
-}
 
 type ComputeChargesViewProps = Readonly<{
   scope: UsageScope;
@@ -86,6 +41,7 @@ type ComputeChargesViewProps = Readonly<{
   onPrevious: () => void;
   onNext: () => void;
   onRetry: () => void;
+  scrollResetKey?: string;
 }>;
 
 /**
@@ -105,6 +61,7 @@ export function ComputeChargesView({
   onPrevious,
   onNext,
   onRetry,
+  scrollResetKey,
 }: ComputeChargesViewProps) {
   const { t } = useTranslation();
   const groupOptions = GROUP_OPTIONS.map(option => ({
@@ -112,7 +69,9 @@ export function ComputeChargesView({
     label: t(option.labelKey),
   }));
   const personalPayer = scope.kind === 'personal' && scope.organizationId === undefined;
+  const showMember = !personalPayer;
   const payer = personalPayer ? t('usage.compute.payerPersonal') : t('common.organization');
+  const listScrollResetKey = scrollResetKey ?? `${page}:${groupBy}:${usageScopeKey(scope)}`;
   // A retryable background refetch failure keeps the rows already on screen;
   // a terminal one (the resource is gone or access ended) replaces them.
   const selectedError = error === null ? null : selectUsageErrorView(error);
@@ -144,13 +103,7 @@ export function ComputeChargesView({
           <RowSkeleton
             key={row}
             subtitle
-            lines={
-              groupBy === 'session' ||
-              scope.kind !== 'personal' ||
-              scope.organizationId !== undefined
-                ? 3
-                : 2
-            }
+            lines={groupBy === 'session' || showMember ? 3 : 2}
             rowFrame
           />
         ))}
@@ -160,16 +113,12 @@ export function ComputeChargesView({
     body = <EmptyState icon={Cpu} title={t('usage.compute.emptyTitle')} placement="top" />;
   } else if (data !== undefined) {
     body = (
-      <RowGroup>
-        {data.rows.map((row, index) => (
-          <ComputeChargeRow
-            key={`${row.day}-${row.skuId}-${row.sessionId ?? ''}-${row.memberId ?? ''}-${index}`}
-            row={row}
-            scope={scope}
-            groupBy={groupBy}
-          />
-        ))}
-      </RowGroup>
+      <ComputeChargesList
+        rows={data.rows}
+        groupBy={groupBy}
+        showMember={showMember}
+        scrollResetKey={listScrollResetKey}
+      />
     );
   }
 
@@ -264,6 +213,7 @@ function ComputeChargesConnected({
         setPage(page + 1);
       }}
       onRetry={handleRetry}
+      scrollResetKey={`${range}:${groupBy}:${usageScopeKey(scope)}:${page}`}
     />
   );
 }

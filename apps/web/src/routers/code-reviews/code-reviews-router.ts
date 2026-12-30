@@ -94,6 +94,12 @@ import {
   type CodeReviewRetryRefusalReason,
 } from '@/lib/code-reviews/retry-review';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
+import {
+  resolveReviewDetailAttempt,
+  resolveReviewDetailAttempts,
+  resolveReviewDetailOrganizationAccess,
+  resolveReviewDetailReview,
+} from './review-detail-prefetch-cache';
 
 /**
  * Retryable copy for a code review list that did not settle inside the mobile
@@ -416,7 +422,9 @@ export const codeReviewRouter = createTRPCRouter({
     .input(GetCodeReviewInputSchema)
     .query(async ({ input, ctx }) => {
       try {
-        const review = await getCodeReviewById(input.reviewId);
+        const review = await resolveReviewDetailReview(ctx, input.reviewId, () =>
+          getCodeReviewById(input.reviewId)
+        );
 
         if (!review) {
           throw new TRPCError({
@@ -428,8 +436,11 @@ export const codeReviewRouter = createTRPCRouter({
         // Authorization check based on owner type
         let canSeeRawIds = true;
         if (review.owned_by_organization_id) {
+          const organizationId = review.owned_by_organization_id;
           // Organization review: verify user is org member
-          const callerRole = await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
+          const callerRole = await resolveReviewDetailOrganizationAccess(ctx, organizationId, () =>
+            ensureOrganizationAccess(ctx, organizationId)
+          );
           canSeeRawIds = callerRole === 'owner' || callerRole === 'admin';
         } else if (review.owned_by_user_id) {
           // Personal review: verify user owns it
@@ -456,7 +467,9 @@ export const codeReviewRouter = createTRPCRouter({
         // 5s in-flight polls. `getCodeReviewById` omits the heavy JSONB, so the detail screen
         // (the one consumer) loads it explicitly here, in parallel with attempts/billing.
         const shouldLoadCouncilResult = review.review_type === 'council' && isTerminal;
-        const attemptsPromise = listCodeReviewAttempts(input.reviewId);
+        const attemptsPromise = resolveReviewDetailAttempts(ctx, input.reviewId, () =>
+          listCodeReviewAttempts(input.reviewId)
+        );
         const [attempts, billingUsage, council_result, containerCostMusd] = await Promise.all([
           attemptsPromise,
           shouldLoadBillingUsage
@@ -825,7 +838,9 @@ export const codeReviewRouter = createTRPCRouter({
     )
     .query(async ({ input, ctx }) => {
       try {
-        const review = await getCodeReviewById(input.reviewId);
+        const review = await resolveReviewDetailReview(ctx, input.reviewId, () =>
+          getCodeReviewById(input.reviewId)
+        );
 
         if (!review) {
           throw new TRPCError({
@@ -836,7 +851,10 @@ export const codeReviewRouter = createTRPCRouter({
 
         // Authorization check based on owner type
         if (review.owned_by_organization_id) {
-          await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
+          const organizationId = review.owned_by_organization_id;
+          await resolveReviewDetailOrganizationAccess(ctx, organizationId, () =>
+            ensureOrganizationAccess(ctx, organizationId)
+          );
         } else if (review.owned_by_user_id) {
           assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
@@ -852,10 +870,13 @@ export const codeReviewRouter = createTRPCRouter({
           });
         }
 
-        const attempt = input.attemptId
-          ? await getCodeReviewAttemptForReview(input.reviewId, input.attemptId)
+        const attemptId = input.attemptId;
+        const attempt = attemptId
+          ? await resolveReviewDetailAttempt(ctx, input.reviewId, attemptId, () =>
+              getCodeReviewAttemptForReview(input.reviewId, attemptId)
+            )
           : null;
-        if (input.attemptId && !attempt) {
+        if (attemptId && !attempt) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Code review attempt not found',

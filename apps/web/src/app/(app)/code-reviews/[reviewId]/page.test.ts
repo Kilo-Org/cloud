@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const REVIEW_ID = '00000000-0000-0000-0000-000000000000';
+const AUTH_RESPONSE = { user: { id: 'user-1' } };
 const QUERY_KEY = ['codeReviews', 'get', { reviewId: REVIEW_ID }];
 const STREAM_QUERY_KEY = ['codeReviews', 'getReviewStreamInfo', { reviewId: REVIEW_ID }];
 const REVIEW_DETAIL_DATA = {
@@ -19,9 +20,12 @@ const STREAM_INFO_DATA = {
   agentVersion: 'v2',
 };
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(path?: string) => Promise<{ id: string; google_user_name: string }>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<
+    (path?: string) => Promise<{ auth: unknown; user: { id: string; google_user_name: string } }>
+  >();
+const mockCreateTRPCContext =
+  jest.fn<(options?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockCodeReviewDetailClient = jest.fn((_props: { reviewId: string }) => null);
@@ -62,8 +66,8 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('./CodeReviewDetailClient', () => ({
   CodeReviewDetailClient: mockCodeReviewDetailClient,
@@ -101,9 +105,9 @@ async function renderPage() {
 describe('CodeReviewDetailPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({
-      id: 'user-1',
-      google_user_name: 'Test User',
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH_RESPONSE,
+      user: { id: 'user-1', google_user_name: 'Test User' },
     });
     mockHeaders.mockResolvedValue(new Headers());
     mockCreateTRPCContext.mockResolvedValue({
@@ -117,10 +121,11 @@ describe('CodeReviewDetailPage prefetch', () => {
   it('prefetches code review detail with the full request context and hydrates it', async () => {
     const page = await renderPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       `/users/sign_in?callbackPath=/code-reviews/${REVIEW_ID}`
     );
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         router: {},
@@ -156,7 +161,7 @@ describe('CodeReviewDetailPage prefetch', () => {
   });
 
   it('redirects on unauthenticated requests before creating a tRPC context', async () => {
-    mockGetUserFromAuthOrRedirect.mockRejectedValueOnce(new Error('NEXT_REDIRECT'));
+    mockGetServerComponentUserOrRedirect.mockRejectedValueOnce(new Error('NEXT_REDIRECT'));
 
     await expect(renderPage()).rejects.toThrow('NEXT_REDIRECT');
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();

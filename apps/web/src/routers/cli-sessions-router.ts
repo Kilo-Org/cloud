@@ -44,9 +44,10 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  resolveAccessibleOrganizationIds,
+  assertSessionTenantAccess,
+  resolveSessionListTenants,
   tenantCondition,
-  type AccessibleOrganizationsContext,
+  type SessionTenantContext,
 } from './accessible-organizations';
 import {
   verifyOrgOwnsSessionV2ByCloudAgentId,
@@ -498,8 +499,6 @@ function buildScopeConditions(opts: {
 
 type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
 
-type CliSessionScopeContext = AccessibleOrganizationsContext;
-
 async function assertCloudAgentSessionOwnership(
   ctx: CliSessionTenantContext,
   organizationId: string | null,
@@ -521,46 +520,18 @@ async function assertCloudAgentSessionOwnership(
   }
 }
 
+type CliSessionScopeContext = SessionTenantContext;
+
 /**
  * The stored row's tenant decides: a signed or personal-only delegated
  * credential acts only in its own tenant, and an organization row also needs
  * live membership. Ownership (`kilo_user_id`) alone never admits.
  */
 async function assertCliSessionTenant(
-  ctx: CliSessionTenantContext,
+  ctx: CliSessionScopeContext,
   session: { organization_id: string | null }
 ): Promise<void> {
-  assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
-  if (session.organization_id) {
-    await ensureOrganizationAccess(ctx, session.organization_id);
-  }
-}
-
-/**
- * The tenants a list may read, where `null` is the personal tenant: a
- * personal-only delegated grant reads personal rows only, a signed organization
- * credential reads its own organization, and any named organization needs live
- * access. An unfiltered list reads personal rows and the live organizations
- * whose SSO policy admits the credential.
- */
-async function resolveCliSessionListTenants(
-  ctx: CliSessionScopeContext,
-  organizationId: string | null | undefined
-): Promise<(string | null)[]> {
-  if (ctx.utsPersonalScopeOnly === true) {
-    assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-    return [null];
-  }
-  if (organizationId === null) {
-    assertSignedOrganizationScope(ctx, undefined);
-    return [null];
-  }
-  const scopedOrganizationId = organizationId ?? ctx.signedOrganizationId;
-  if (scopedOrganizationId === undefined) {
-    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
-  }
-  await ensureOrganizationAccess(ctx, scopedOrganizationId);
-  return [scopedOrganizationId];
+  await assertSessionTenantAccess(ctx, session.organization_id);
 }
 
 /** The tenant predicate a session write binds to the tenant it authorized. */
@@ -574,18 +545,11 @@ async function createCliSession(
   ctx: CliSessionScopeContext & { user: { id: string } },
   input: z.infer<typeof CreateSessionInputSchema>
 ) {
-  assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
-  if (input.organization_id) {
-    await ensureOrganizationAccess(ctx, input.organization_id);
-  }
+  await assertSessionTenantAccess(ctx, input.organization_id ?? null);
 
   if (input.parent_session_id) {
     const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
-    assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
-
-    if (parentSession.organization_id) {
-      await ensureOrganizationAccess(ctx, parentSession.organization_id);
-    }
+    await assertSessionTenantAccess(ctx, parentSession.organization_id ?? null);
   }
 
   if (input.cloud_agent_session_id) {
@@ -613,7 +577,7 @@ async function createCliSession(
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy, gitUrl } = input;
-    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
+    const tenants = await resolveSessionListTenants(ctx, input.organizationId);
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
@@ -663,7 +627,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform, gitUrl } = input;
-    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
+    const tenants = await resolveSessionListTenants(ctx, input.organizationId);
     const escapedSearch = escapeLikePattern(search_string);
 
     const whereCondition = and(
@@ -736,10 +700,7 @@ export const cliSessionsRouter = createTRPCRouter({
       input.organization_id !== undefined &&
       input.organization_id !== existingSession.organization_id;
     if (input.organization_id !== undefined) {
-      assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
-      if (input.organization_id) {
-        await ensureOrganizationAccess(ctx, input.organization_id);
-      }
+      await assertSessionTenantAccess(ctx, input.organization_id);
       if (organizationChanged && existingSession.cloud_agent_session_id) {
         await assertCloudAgentSessionOwnership(
           ctx,

@@ -9,13 +9,9 @@ import {
   timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
 import {
-  assertSignedOrganizationScope,
-  ensureOrganizationAccess,
-} from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  resolveAccessibleOrganizationIds,
+  resolveSessionListTenants,
   tenantCondition,
-  type AccessibleOrganizationsContext,
+  type SessionTenantContext,
 } from './accessible-organizations';
 import {
   RECENT_DAYS_LIMIT,
@@ -78,8 +74,7 @@ function buildScopeFragments(
   opts: {
     userId: string;
     createdOnPlatform?: string | string[];
-    organizationId?: string | null;
-    accessibleOrganizationIds?: readonly string[];
+    tenants: readonly (string | null)[];
     includeSubSessions?: boolean;
     gitUrl?: string | string[];
   }
@@ -94,15 +89,7 @@ function buildScopeFragments(
   );
   if (platformCondition) fragments.push(platformCondition);
 
-  if (opts.organizationId !== undefined) {
-    fragments.push(tenantCondition(table.organization_id, [opts.organizationId]));
-  } else {
-    // Unfiltered lists span personal rows and only the live organizations whose
-    // SSO policy admits this credential's provenance. Callers resolve that set
-    // from live direct/inherited memberships before building the scope.
-    const organizationIds = opts.accessibleOrganizationIds ?? [];
-    fragments.push(tenantCondition(table.organization_id, [null, ...organizationIds]));
-  }
+  fragments.push(tenantCondition(table.organization_id, opts.tenants));
 
   if (!opts.includeSubSessions) {
     fragments.push(sql`${table.parent_session_id} IS NULL`);
@@ -160,36 +147,8 @@ function v2Columns(): SQL {
     'v2' AS source`;
 }
 
-/**
- * The tenant a unified list may read: a personal-only delegated grant sees
- * personal rows only, a signed organization credential sees its organization,
- * and a named organization needs live access. Unscoped ordinary callers keep
- * the SSO-filtered union in `buildScopeFragments`.
- */
-async function resolveUnifiedScope(
-  ctx: AccessibleOrganizationsContext,
-  organizationId: string | null | undefined
-): Promise<string | null | undefined> {
-  if (ctx.utsPersonalScopeOnly === true) {
-    assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-    return null;
-  }
-  if (organizationId) {
-    await ensureOrganizationAccess(ctx, organizationId);
-    return organizationId;
-  }
-  if (organizationId === null) {
-    assertSignedOrganizationScope(ctx, undefined);
-    return null;
-  }
-  if (ctx.signedOrganizationId !== undefined) {
-    await ensureOrganizationAccess(ctx, ctx.signedOrganizationId);
-  }
-  return ctx.signedOrganizationId;
-}
-
 async function resolveScopeFragments(
-  ctx: AccessibleOrganizationsContext,
+  ctx: SessionTenantContext,
   opts: {
     userId: string;
     organizationId: string | null | undefined;
@@ -199,16 +158,9 @@ async function resolveScopeFragments(
   }
 ): Promise<{ v1Where: SQL[]; v2Where: SQL[] }> {
   const { userId, organizationId: requestedOrganizationId, ...scopeFilters } = opts;
-  const organizationId = await resolveUnifiedScope(ctx, requestedOrganizationId);
-  const accessibleOrganizationIds =
-    organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
+  const tenants = await resolveSessionListTenants(ctx, requestedOrganizationId);
 
-  const scopeOpts = {
-    userId,
-    ...scopeFilters,
-    organizationId,
-    ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
-  };
+  const scopeOpts = { userId, ...scopeFilters, tenants };
 
   return {
     v1Where: buildScopeFragments('cli_sessions', scopeOpts),

@@ -38,6 +38,7 @@ import {
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as SessionOwnershipModule from '@/lib/cloud-agent/session-ownership';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 
 const testRouter = createTRPCRouter({ cliSessions: cliSessionsRouter });
@@ -3565,6 +3566,99 @@ describe('cli-sessions-router', () => {
           .delete(organization_memberships)
           .where(eq(organization_memberships.organization_id, organization.id));
         await db.delete(organizations).where(eq(organizations.id, organization.id));
+      }
+    });
+  });
+
+  describe('personal UTS organization authorization', () => {
+    it('restricts non-mobile personal grants and enforces live SSO for the mobile grant', async () => {
+      const user = await insertTestUser();
+      const ssoOrganization = await createTestOrganization(
+        `CLI Sessions personal UTS SSO ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+      const nonSsoOrganization = await createTestOrganization(
+        `CLI Sessions personal UTS non-SSO ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+      const ssoSessionId = crypto.randomUUID();
+      const nonSsoSessionId = crypto.randomUUID();
+      try {
+        await db.insert(organization_sso_domains).values({
+          organization_id: ssoOrganization.id,
+          domain: `${crypto.randomUUID()}.cli-sessions-personal-sso.example.com`,
+        });
+        await db.insert(cliSessions).values([
+          {
+            session_id: ssoSessionId,
+            kilo_user_id: user.id,
+            title: `sso ${crypto.randomUUID()}`,
+            organization_id: ssoOrganization.id,
+            created_on_platform: 'cli',
+          },
+          {
+            session_id: nonSsoSessionId,
+            kilo_user_id: user.id,
+            title: `non-sso ${crypto.randomUUID()}`,
+            organization_id: nonSsoOrganization.id,
+            created_on_platform: 'cli',
+          },
+        ]);
+
+        const nonMobileCaller = cliSessionsRouter.createCaller({
+          user,
+          userBearerFamily: 'uts',
+          userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+          headersList: new Headers(),
+        });
+        await expect(
+          nonMobileCaller.list({ organizationId: nonSsoOrganization.id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Session access denied' });
+        await expect(nonMobileCaller.get({ session_id: nonSsoSessionId })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Session access denied',
+        });
+        const unfiltered = await nonMobileCaller.list({});
+        expect(unfiltered.cliSessions.map(session => session.session_id)).not.toContain(
+          nonSsoSessionId
+        );
+
+        const mobileCaller = cliSessionsRouter.createCaller({
+          user,
+          userBearerFamily: 'uts',
+          userBearerClientId: KILO_MOBILE_CLIENT_ID,
+          headersList: new Headers(),
+        });
+        await expect(
+          mobileCaller.list({ organizationId: ssoOrganization.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+        await expect(mobileCaller.get({ session_id: ssoSessionId })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      } finally {
+        await db
+          .delete(cliSessions)
+          .where(inArray(cliSessions.session_id, [ssoSessionId, nonSsoSessionId]));
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+        await db
+          .delete(organization_memberships)
+          .where(
+            inArray(organization_memberships.organization_id, [
+              ssoOrganization.id,
+              nonSsoOrganization.id,
+            ])
+          );
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [ssoOrganization.id, nonSsoOrganization.id]));
       }
     });
   });

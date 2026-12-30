@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { classifyGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  type GitHubAppType,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
@@ -29,13 +30,6 @@ type GitHubAppCredentials = {
   appId: string;
   privateKey: string;
 };
-
-/**
- * Type of GitHub App to use
- * - 'standard': Full-featured KiloConnect app with read/write permissions
- * - 'lite': Read-only KiloConnect-Lite app
- */
-export type GitHubAppType = 'standard' | 'lite';
 
 // GitHub's installation-token permissions parameter excludes omitted permissions.
 // Session installation tokens only receive the proven repository permissions below:

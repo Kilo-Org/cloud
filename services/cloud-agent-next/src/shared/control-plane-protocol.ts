@@ -14,6 +14,7 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { z } from 'zod';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import {
   cloudWakeupCommandSchema,
   cloudWakeupReplySchema,
@@ -634,7 +635,7 @@ const routeSpecObjectSchema = z
       .object({
         repo: z.string().min(1).max(256),
         pullRequestNumber: z.number().int().positive(),
-        appType: z.enum(['standard', 'lite']),
+        appType: GitHubAppTypeSchema,
         botUserId: z.string().min(1).max(256),
       })
       .strict()

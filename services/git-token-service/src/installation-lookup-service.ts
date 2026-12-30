@@ -13,6 +13,10 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, desc, exists, isNull, isNotNull, notExists, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
+import {
+  GitHubAppTypeSchema,
+  type GitHubAppType,
+} from '@kilocode/worker-utils/github-authorization';
 
 export type FindInstallationParams = {
   githubRepo: string;
@@ -32,7 +36,7 @@ export type FindInstallationForRepositoryIdParams = {
 const InstallationLookupResultSchema = z.object({
   platform_installation_id: z.string(),
   platform_account_login: z.string().nullable(),
-  github_app_type: z.enum(['standard', 'lite']).nullable().optional(),
+  github_app_type: GitHubAppTypeSchema.nullable().optional(),
   owned_by_organization_id: z.string().nullable(),
 });
 
@@ -66,7 +70,7 @@ export type InstallationLookupSuccess = {
   success: true;
   installationId: string;
   accountLogin: string;
-  githubAppType: 'standard' | 'lite';
+  githubAppType: GitHubAppType;
 };
 
 export type InstallationLookupFailure = {
@@ -86,7 +90,7 @@ export type InstallationRefreshCandidate = {
   integrationId: string;
   installationId: string;
   accountLogin: string | null;
-  githubAppType: 'standard' | 'lite';
+  githubAppType: GitHubAppType;
 };
 
 export type InstallationRefreshCandidatesResult =
@@ -183,9 +187,7 @@ function buildAuthorizedInstallationsQuery(
       platform_account_login: sql<
         string | null
       >`COALESCE(${github_app_installations.account_login}, ${platform_integrations.platform_account_login})`,
-      github_app_type: sql<
-        'standard' | 'lite' | null
-      >`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
+      github_app_type: sql<GitHubAppType | null>`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
       integration_status: platform_integrations.integration_status,
       owned_by_organization_id: platform_integrations.owned_by_organization_id,
       owned_by_user_id: platform_integrations.owned_by_user_id,
@@ -330,9 +332,7 @@ export function buildActiveAssociationByIdQuery(
       installationId: sql<
         string | null
       >`COALESCE(${github_app_installations.installation_id}, ${platform_integrations.platform_installation_id})`,
-      githubAppType: sql<
-        'standard' | 'lite' | null
-      >`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
+      githubAppType: sql<GitHubAppType | null>`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
     })
     .from(platform_integrations)
     .leftJoin(
@@ -641,7 +641,7 @@ export class InstallationLookupService {
 
   async assertActiveAssociationForInstallation(
     installationId: string,
-    appType: 'standard' | 'lite',
+    appType: GitHubAppType,
     expectedIntegrationId?: string,
     allowAuthenticationRecovery = false
   ): Promise<void> {
@@ -750,8 +750,7 @@ export class InstallationLookupService {
     integrationId: string,
     owner: { userId: string; orgId?: string }
   ): Promise<
-    | { success: true; installationId: string; githubAppType: 'standard' | 'lite' }
-    | { success: false }
+    { success: true; installationId: string; githubAppType: GitHubAppType } | { success: false }
   > {
     if (
       !this.isConfigured() ||

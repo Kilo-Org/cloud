@@ -11,7 +11,7 @@ import { type ComputeCharges, type ComputeChargesGroupBy } from '@/lib/hooks/use
 
 import { formatComputeAmount, formatComputeHourlyRate } from './usage-format';
 
-export const COMPUTE_LIST_MAX_HEIGHT = 420;
+const COMPUTE_LIST_MAX_HEIGHT = 420;
 
 const EMPTY_ROW_HEIGHTS: ReadonlyMap<string, number> = new Map();
 

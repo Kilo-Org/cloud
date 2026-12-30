@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- follow lifecycle and tray sync share one map and render path */
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
   isFinishedSessionCardStatus,
+  SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
@@ -17,10 +19,12 @@ import {
 } from '@/lib/glanceable/live-activity-switch';
 import {
   registerAndroidSessionToken,
+  registerAndroidSessionTokens,
   releaseAndroidSessionToken,
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
+import { areStructuredValuesEqual } from '@/lib/structural-equality';
 
 import { buildSessionNotificationCard } from './session-notification-card';
 import {
@@ -106,6 +110,23 @@ export function followedSessionCounts(): FollowedSessionCounts {
     }
   }
   return counts;
+}
+
+const DRAWN_CONTENT_FIELDS = SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS.filter(
+  field => field !== 'updatedAt'
+);
+
+/** True when the content the card draws is unchanged; only the update stamp moved. */
+function drawsSameContent(
+  stored: SessionLiveActivityContentState | null,
+  next: SessionLiveActivityContentState
+): boolean {
+  if (stored === null) {
+    return false;
+  }
+  return DRAWN_CONTENT_FIELDS.every(field =>
+    areStructuredValuesEqual(stored[field] ?? null, next[field] ?? null)
+  );
 }
 
 /** Post or update one followed session's notification from its content. */
@@ -196,8 +217,14 @@ export function restoreFollowedSessionCards(
     return;
   }
   setAndroidSessionScope(ctx);
-  for (const sessionId of kept.keys()) {
-    void registerAndroidSessionToken({ sessionId, ...ctx });
+  if (kept.size > 0) {
+    void registerAndroidSessionTokens(
+      [...kept.keys()].map(sessionId => ({
+        sessionId,
+        userId: ctx.userId,
+        organizationId: ctx.organizationId,
+      }))
+    );
   }
 }
 
@@ -292,12 +319,18 @@ export function syncFollowedSessionCards(
 ): void {
   // Every publish is a chance to land a registration a network failure left pending.
   void retryAndroidSessionTokens();
-  if (followed.size === 0) {
+  if (followed.size === 0 || rows.length === 0) {
     return;
+  }
+  const rowsById = new Map<string, SessionLiveActivityRow>();
+  for (const row of rows) {
+    if (!rowsById.has(row.id)) {
+      rowsById.set(row.id, row);
+    }
   }
   const updatedAt = new Date(checkedAt).toISOString();
   for (const [sessionId, stored] of followed) {
-    const row = rows.find(candidate => candidate.id === sessionId);
+    const row = rowsById.get(sessionId);
     if (row !== undefined) {
       const content = buildSessionLiveActivityContentState(row, {
         approvalKey: stored.approvalKey,
@@ -312,7 +345,22 @@ export function syncFollowedSessionCards(
         previous: stored.content ?? undefined,
       });
       if (isLiveKind(content.statusKind)) {
-        render(content, stored.ctx);
+        const current = stored.content;
+        if (current !== null && drawsSameContent(current, content)) {
+          // Advance the freshness stamp without reposting or emitting, but never
+          // move it backwards: server-stamped content may be newer than the
+          // device clock this tray sync was stamped with.
+          followed.set(sessionId, {
+            content:
+              content.updatedAt >= current.updatedAt
+                ? content
+                : { ...content, updatedAt: current.updatedAt },
+            approvalKey: content.approvalKey,
+            ctx: stored.ctx,
+          });
+        } else {
+          render(content, stored.ctx);
+        }
       } else {
         postSessionCard(
           buildSessionNotificationCard(content, stored.ctx),

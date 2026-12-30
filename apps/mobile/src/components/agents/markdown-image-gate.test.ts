@@ -12,6 +12,7 @@ import {
   MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS,
   MARKDOWN_IMAGE_CACHE_MAX_ENTRIES,
   MARKDOWN_IMAGE_CACHE_TTL_MS,
+  type MarkdownImageGateVerification,
   type MarkdownImagesSnapshot,
   parseImageLoadUrl,
 } from './markdown-image-gate';
@@ -104,6 +105,19 @@ describe('htmlImagesToMarkdown', () => {
 
     expect(markdown).toContain(code);
     expect(markdown).toContain(`- \`${TAG}\` ![a b](https://evil.example/x.png)`);
+  });
+
+  it('skips the verification lex when no HTML image candidate remains', () => {
+    clearMarkdownParseCachesForTests();
+    const lexer = vi.spyOn(marked, 'lexer');
+    try {
+      const markdown = htmlImagesToMarkdown('- <img src="https://evil.example/x.png" alt="shot">');
+      expect(markdown).toBe('- ![shot](https://evil.example/x.png)');
+      expect(lexer).toHaveBeenCalledTimes(1);
+    } finally {
+      lexer.mockRestore();
+      clearMarkdownParseCachesForTests();
+    }
   });
 });
 
@@ -209,6 +223,88 @@ describe('gateMarkdownImages', () => {
     expect(findMarkdownImages(gated).map(image => image.href)).toEqual([
       'https://good.example/ok.png',
     ]);
+  });
+
+  it('uses discovery offsets to separate a real image from literal copies without probing', () => {
+    clearMarkdownParseCachesForTests();
+    const value = `\\${IMAGE} and ${IMAGE}`;
+    const images = findMarkdownImages(value);
+    expect(images).toHaveLength(1);
+    const lexer = vi.spyOn(marked, 'lexer');
+    let gated = '';
+    try {
+      gated = gateMarkdownImages(value, images, t);
+      // One verification lex remains for the escaped copy, but no
+      // per-occurrence probe lexes the whole value.
+      expect(lexer).toHaveBeenCalledTimes(1);
+    } finally {
+      lexer.mockRestore();
+      clearMarkdownParseCachesForTests();
+    }
+    expect(gated.startsWith(`\\${IMAGE} and [`)).toBe(true);
+    expect(findMarkdownImages(gated)).toEqual([]);
+  });
+
+  it('does not spend the probe budget on images located by discovery offsets', () => {
+    clearMarkdownParseCachesForTests();
+    const images = Array.from(
+      { length: 5 },
+      (_, index) => `![img${index}](https://evil.example/${index}.png)`
+    );
+    const value = images.map(image => `\\${image} and ${image}`).join('\n\n');
+    const discovered = findMarkdownImages(value);
+    expect(discovered).toHaveLength(images.length);
+    const lexer = vi.spyOn(marked, 'lexer');
+    let gated = '';
+    try {
+      gated = gateMarkdownImages(value, discovered, t);
+      expect(lexer).toHaveBeenCalledTimes(1);
+    } finally {
+      lexer.mockRestore();
+      clearMarkdownParseCachesForTests();
+    }
+    for (const image of images) {
+      expect(gated).toContain(`\\${image} and [`);
+    }
+    expect(findMarkdownImages(gated)).toEqual([]);
+  });
+
+  it('verifies streamed appends from the tail and reuses the original discovery', () => {
+    clearMarkdownParseCachesForTests();
+    const allowed = '![ok](https://good.example/ok.png)';
+    const blockedImage = '![bad](https://evil.example/x.png)';
+    let value = `${allowed}\n\n${'Filler paragraph with words.\n\n'.repeat(20)}${blockedImage}\n\n`;
+    let discovery = findMarkdownImagesIncremental(value);
+    const blocked = () => discovery.filter(image => image.href === 'https://evil.example/x.png');
+    const verification: MarkdownImageGateVerification = {};
+    const lexer = vi.spyOn(marked, 'lexer');
+    const lexedCharacters: number[] = [];
+    try {
+      const first = gateMarkdownImages(value, blocked(), t, {
+        discovery: discovery.snapshot,
+        verification,
+      });
+      expect(first).toContain(allowed);
+      expect(verification.previous).toBeDefined();
+      for (let index = 0; index < 30; index += 1) {
+        value += `Paragraph ${index} with more words.\n\n`;
+        discovery = findMarkdownImagesIncremental(value, discovery.snapshot);
+        lexer.mockClear();
+        const gated = gateMarkdownImages(value, blocked(), t, {
+          discovery: discovery.snapshot,
+          verification,
+        });
+        for (const call of lexer.mock.calls) {
+          lexedCharacters.push(call[0].length);
+        }
+        expect(gated).toContain(allowed);
+        expect(gated).not.toContain('https://evil.example/x.png');
+      }
+    } finally {
+      lexer.mockRestore();
+      clearMarkdownParseCachesForTests();
+    }
+    expect(Math.max(...lexedCharacters)).toBeLessThan(value.length / 2);
   });
 });
 

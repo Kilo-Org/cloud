@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one encrypted store: the key, the open recovery, and every kv query share one module-level open */
 import * as Sentry from '@sentry/react-native';
-import { and, asc, eq, inArray, like, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, like, lt, sql } from 'drizzle-orm';
 // The `drizzle-orm/expo-sqlite` barrel also pulls in `useLiveQuery`, which
 // imports expo-sqlite for change listeners this store never uses; the driver
 // subpath is the same `drizzle()` without that.
@@ -994,6 +994,82 @@ export async function clearScopePrefix(prefix: string): Promise<void> {
   const db = await openDatabase();
   db.delete(kv)
     .where(like(kv.scope, sql`${prefix} || '%'`))
+    .run();
+}
+
+/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
+/** Whether every code unit in `value` is a complete surrogate pair or a BMP scalar value. */
+function isWellFormedUtf16(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const codePoint = value.codePointAt(index);
+    if (codePoint === undefined) {
+      return false;
+    }
+    // A lone surrogate surfaces as a code point in the surrogate range; a
+    // complete pair surfaces as a single astral code point and is skipped whole.
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+      return false;
+    }
+    if (codePoint > 0xffff) {
+      index += 1;
+    }
+  }
+  return true;
+}
+
+/**
+ * The smallest string that sorts after every string starting with `prefix`
+ * under SQLite's UTF-8 BINARY collation, or null when no such string exists
+ * (every code point is U+10FFFF).
+ *
+ * The last code point below U+10FFFF is incremented, carrying past trailing
+ * U+10FFFF code points, and the surrogate range is skipped because those code
+ * points have no UTF-8 encoding.
+ */
+export function keyPrefixUpperBound(prefix: string): string | null {
+  // oxlint-disable-next-line unicorn/prefer-spread -- iterate code points so astral characters stay whole
+  const codePoints = Array.from(prefix);
+  for (let index = codePoints.length - 1; index >= 0; index -= 1) {
+    const codePoint = codePoints[index]?.codePointAt(0) ?? 0;
+    if (codePoint !== 0x10ffff) {
+      const incremented = codePoint + 1;
+      const next = incremented >= 0xd800 && incremented <= 0xdfff ? 0xe000 : incremented;
+      return codePoints.slice(0, index).join('') + String.fromCodePoint(next);
+    }
+  }
+  return null;
+}
+/* oxlint-enable unicorn/number-literal-case */
+
+/**
+ * Removes every entry in `scope` whose key starts with `prefix`.
+ *
+ * Uses a primary-key range predicate on `(scope, k)` so the delete is a single
+ * index-range statement and `%`, `_`, and other characters in `prefix` are
+ * matched literally instead of as SQL `LIKE` wildcards.
+ */
+export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
+  validateScope(scope);
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
+  if (typeof prefix !== 'string' || prefix.length === 0) {
+    throw new TypeError('encrypted-kv: prefix must be a non-empty string');
+  }
+  // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
+  // which sorts after the bound derived from the surrogate range and makes
+  // the delete match the wrong keys. Reject it before touching the database.
+  if (!isWellFormedUtf16(prefix)) {
+    throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
+  }
+  const db = await openDatabase();
+  const upperBound = keyPrefixUpperBound(prefix);
+  db.delete(kv)
+    .where(
+      and(
+        eq(kv.scope, scope),
+        gte(kv.k, prefix),
+        upperBound === null ? undefined : lt(kv.k, upperBound)
+      )
+    )
     .run();
 }
 

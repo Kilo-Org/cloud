@@ -28,8 +28,8 @@ internal object HomeWidgetStore {
   private const val DEFAULT_REFRESH_MS = 1_800_000L
   private const val MIN_REFRESH_DELAY_MS = 900_000L
   private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
-  /** Mutable snapshot and timing live only in dedicated preferences, never in the protected config. */
-  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay")
+  /** Mutable snapshot, timing, and iOS-only presentation fields live only in the refresh response or dedicated preferences, never in the protected config. */
+  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay", "home", "presentationTimeline")
   private fun prefs(context: Context) = context.getSharedPreferences("home-widget-refresh", Context.MODE_PRIVATE)
   /** The one cadence clamp: a refresh instant becomes a delay of at least the minimum. */
   private fun delayFrom(refreshAt: Long, now: Long): Long = (refreshAt - now).coerceAtLeast(MIN_REFRESH_DELAY_MS)

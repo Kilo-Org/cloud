@@ -25,6 +25,7 @@ import {
   type RenderPartFn,
 } from './child-session-section';
 import { describeChildHistoryFailure } from './child-session-history-failure';
+import { useChildSessionModelResolver } from './child-session-model';
 import { ChildSessionModelLabel } from './child-session-model-label';
 import {
   areStoredMessageListsEqual,
@@ -115,12 +116,17 @@ export function ChildSessionSheet({
   // A reasoning-only message keeps its place in `messages` so the sheet stays in
   // the content state and the footer spinner reads "Thinking", but it renders no
   // row. Drop it from the list so its padded wrapper cannot leave an empty row.
+  const modelResolver = useChildSessionModelResolver(sessionId);
   const messageSnapshotRef = useRef<ChildSessionSheetMessageSnapshot | null>(null);
-  const messageSnapshot = deriveChildSessionSheetMessageSnapshot(messageSnapshotRef.current, {
-    sessionId,
-    messages,
-    modelOptions,
-  });
+  const messageSnapshot = deriveChildSessionSheetMessageSnapshot(
+    messageSnapshotRef.current,
+    {
+      sessionId,
+      messages,
+      modelOptions,
+    },
+    modelResolver
+  );
   messageSnapshotRef.current = messageSnapshot;
   const { rowMessages, modelLabel } = messageSnapshot;
   const sheetState = getChildSessionSheetState(hydrationState, messages.length, sessionError);

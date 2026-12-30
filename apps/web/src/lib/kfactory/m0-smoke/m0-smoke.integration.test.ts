@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 import {
   agent_environment_profiles,
   device_sessions,
@@ -19,7 +17,7 @@ import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
-import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { createSmokeClient } from '@/lib/kfactory/m0-smoke/client';
 import { loadSmokeConfig } from '@/lib/kfactory/m0-smoke/config';
 import { runApiSmoke } from '@/lib/kfactory/m0-smoke/api-flow';
@@ -297,64 +295,40 @@ function failedCases(cases: SmokeCaseResult[]): SmokeCaseResult[] {
 }
 
 describe('KFactory M0 smoke harness', () => {
-  const databaseName = `kfactory_m0_smoke_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
-  let db: ReturnType<typeof openKFactoryDatabase>['db'];
-  let created = false;
+  let testDatabase: KFactoryTestDatabase | undefined;
+  let databaseName: string;
+  let db: KFactoryTestDatabase['db'];
   let restoreEnv: (() => void) | undefined;
-  let server: ReturnType<typeof createServer> | undefined;
+  let server: Server | undefined;
   let port = 0;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory M0 smoke integration tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    const pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory M0 smoke test connection failed'));
-    db = drizzle(pool);
-    server = createServer((req, res) => {
+    testDatabase = await createKFactoryTestDatabase('kfactory_m0_smoke');
+    databaseName = testDatabase.databaseName;
+    db = testDatabase.db;
+    const testServer = createServer((req, res) => {
       handleRequest(req, res, port).catch(() => {
         res.statusCode = 500;
         res.end();
       });
     });
-    await new Promise<void>(resolve => {
-      server?.listen(0, '127.0.0.1', () => resolve());
-    });
-    const address = server.address();
+    server = testServer;
+    const listening = Promise.withResolvers<void>();
+    testServer.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const address = testServer.address();
     if (!address || typeof address === 'string') throw new Error('Unable to bind test server');
     port = address.port;
   });
 
   afterAll(async () => {
     restoreEnv?.();
-    await new Promise<void>(resolve => {
-      if (!server) return resolve();
-      server.close(() => resolve());
-    });
-    await db?.$client.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
+    if (server) {
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
     }
+    await testDatabase?.cleanup();
   });
 
   function useFactory(database: string, store: KFactoryBlobStore) {

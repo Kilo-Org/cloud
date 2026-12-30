@@ -1641,9 +1641,7 @@ test('kilo-app CI restores the harness SDK and tRPC declarations directly in eac
       `${name} installs the declaration closure before the action`
     );
     const guarded =
-      name === 'mobile-typecheck'
-        ? ['Generate the Expo Router types', 'Typecheck', 'Read Expo config']
-        : ['Lint'];
+      name === 'mobile-typecheck' ? ['Generate the Expo Router types', 'Typecheck'] : ['Lint'];
     for (const stepName of guarded) {
       assert.equal(
         steps.find(step => step.name === stepName).if,
@@ -1652,6 +1650,20 @@ test('kilo-app CI restores the harness SDK and tRPC declarations directly in eac
       );
     }
   }
+  // mobile-test's shard 1 runs `pnpm assert:all`, which evaluates app.config.ts,
+  // so every selection whose shards run already fails on a broken config. Only
+  // a trpc_only change skips the shards while mobile-typecheck still runs, and
+  // it keeps the same types_changed guard as the other guarded steps.
+  assert.equal(
+    jobs['mobile-typecheck'].steps.find(step => step.name === 'Read Expo config').if,
+    "needs.mobile-changes.outputs.trpc_only == 'true' && steps.trpc.outputs.types_changed != 'false'",
+    'mobile-typecheck reads the Expo config only where mobile-test skips the shards'
+  );
+  assert.equal(
+    jobs['mobile-test'].steps.find(step => step.name === 'Run mobile invariant assertions').run,
+    'pnpm --filter kilo-app run assert:all',
+    'mobile-test evaluates app.config.ts through assert:all on every non-trpc_only run'
+  );
   assert.equal(
     jobs['mobile-typecheck'].outputs.types_changed,
     '${{ steps.trpc.outputs.types_changed }}',

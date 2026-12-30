@@ -994,6 +994,11 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       return;
     }
     current.recordingStarted = true;
+    // Warm the session's single credential resolution now that capture is live
+    // so the model/token/organization reads overlap dictation instead of
+    // landing on the post-stop upload path. Errors stay in the shared promise
+    // and surface only through the ordered upload path.
+    void resolveCredentials(current);
     if (current.stopped) {
       // `stop()` arrived while we were still preparing: emit transcribing
       // after start, then run the upload path so the session terminalizes.

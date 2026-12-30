@@ -149,10 +149,3 @@ export {
   type BotKeyLookupResult,
   type BotKeyRecord,
 } from './bot-key';
-export {
-  EGRESS_TLS_STRICT_CURVES,
-  EGRESS_TLS_COMPAT_CURVES,
-  EGRESS_TLS_STRICT_CIPHERS,
-  EGRESS_TLS_13_COMPAT_CIPHERS,
-  EGRESS_TLS_12_COMPAT_CIPHERS,
-} from './egress-tls';

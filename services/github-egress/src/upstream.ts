@@ -4,7 +4,7 @@ import type { Socket } from 'node:net';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { TLSSocket } from 'node:tls';
-import { EGRESS_TLS_COMPAT_CURVES, EGRESS_TLS_STRICT_CIPHERS } from '@kilocode/verify';
+import { EGRESS_TLS_COMPAT_CURVES, EGRESS_TLS_STRICT_CIPHERS } from '@kilocode/sts-contracts';
 import { DestinationError, isPublicAddress } from './destination';
 
 /** The one request function the transport uses; a test injects a local one. */

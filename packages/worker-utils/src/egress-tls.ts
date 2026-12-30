@@ -4,4 +4,4 @@ export {
   EGRESS_TLS_STRICT_CIPHERS,
   EGRESS_TLS_13_COMPAT_CIPHERS,
   EGRESS_TLS_12_COMPAT_CIPHERS,
-} from '@kilocode/verify';
+} from '@kilocode/sts-contracts';

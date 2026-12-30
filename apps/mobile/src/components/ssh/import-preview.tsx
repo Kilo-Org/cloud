@@ -1,6 +1,6 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type TFunction } from 'i18next';
-import { type ReactElement, useCallback, useEffect, useMemo, useRef } from 'react';
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   type LayoutChangeEvent,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
+import { clampLiftPad, type LiftFrameMeasurement } from '@/components/agents/owned-keyboard-lift';
 import {
   useKeyboardMotionHeight,
   useKeyboardMotionTransition,
@@ -85,9 +86,10 @@ export function SshConfigImportPreview({
   const occlusionRef = useRef(0);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
+  const [measuredFrame, setMeasuredFrame] = useState<LiftFrameMeasurement | null>(null);
 
   const keyboardInsetStyle = useAnimatedStyle(() => ({
-    marginBottom: Math.max(keyboardHeight.value, 0),
+    paddingBottom: clampLiftPad(Math.max(keyboardHeight.value, 0), measuredFrame, windowHeight),
   }));
 
   const scheduleReveal = useCallback(() => {
@@ -137,6 +139,11 @@ export function SshConfigImportPreview({
   const handleFrameLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const { width, height } = event.nativeEvent.layout;
+      setMeasuredFrame(previous =>
+        previous?.height === height && previous.windowHeight === windowHeight
+          ? previous
+          : { height, windowHeight }
+      );
       const last = lastFrameRef.current;
       lastFrameRef.current = { width, height };
       if (
@@ -149,7 +156,7 @@ export function SshConfigImportPreview({
         scheduleReveal();
       }
     },
-    [keyboardHeight, scheduleReveal]
+    [keyboardHeight, scheduleReveal, windowHeight]
   );
 
   const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {

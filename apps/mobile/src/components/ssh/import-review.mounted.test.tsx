@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Text } from '@/components/ui/text';
+import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { type SshBackup } from '@/lib/ssh/backup-payload';
 import { type SshConfigHostDraft, type SshConfigPlan } from '@/lib/ssh/config-import';
@@ -14,6 +15,7 @@ const FLASH_LIST_VIEWPORT_ROWS = 4;
 
 const rowRenderCounts = vi.hoisted(() => new Map<string, number>());
 const listControls = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+const windowState = vi.hoisted(() => ({ height: 914 }));
 const keyboardMotion = vi.hoisted(() => ({
   value: 0,
   settledHeight: 0,
@@ -28,7 +30,12 @@ type FlashListHandleMock = {
 
 vi.mock('react-native', () => ({
   View: 'View',
-  useWindowDimensions: () => ({ width: 411, height: 914, scale: 2.625, fontScale: 1 }),
+  useWindowDimensions: () => ({
+    width: 411,
+    height: windowState.height,
+    scale: 2.625,
+    fontScale: 1,
+  }),
 }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
@@ -147,6 +154,7 @@ afterEach(() => {
   keyboardMotion.settledHeight = 0;
   keyboardMotion.transitionListeners.clear();
   reveal.scrollFocusedInputAboveKeyboard.mockReset();
+  windowState.height = 914;
   vi.useRealTimers();
 });
 
@@ -592,7 +600,7 @@ describe('SshConfigImportPreview', () => {
     const frames = view.root.findAll(node => String(node.type) === 'Animated.View');
     expect(frames).toHaveLength(1);
     const frameStyle = frames[0]?.props.style as unknown[];
-    expect(frameStyle).toContainEqual({ marginBottom: 240 });
+    expect(frameStyle).toContainEqual({ paddingBottom: 240 });
     const listNode = view.root.findAll(node => String(node.type) === 'FlashList')[0];
     expect(listNode?.props.automaticallyAdjustKeyboardInsets).toBeUndefined();
 
@@ -611,5 +619,66 @@ describe('SshConfigImportPreview', () => {
     };
     options.current?.scrollTo({ y: 120, animated: false });
     expect(listControls.scrollToOffset).toHaveBeenCalledWith({ offset: 120, animated: false });
+  });
+
+  it('clamps the IME inset to keep the list viewport and drops a stale frame measurement', () => {
+    keyboardMotion.value = 336;
+    const preview = () => (
+      <SshConfigImportPreview
+        plan={null}
+        header={<Text>form</Text>}
+        unchecked={new Set()}
+        onToggle={() => undefined}
+        importing={false}
+        canImport={false}
+        onImport={() => undefined}
+      />
+    );
+    const view = render(preview());
+    const frame = () => {
+      const frameNode = view.root.findAll(child => String(child.type) === 'Animated.View')[0];
+      if (!frameNode) {
+        throw new TypeError('The import preview renders no frame');
+      }
+      return frameNode;
+    };
+    const layout = (height: number) => {
+      const onLayout = frame().props.onLayout as
+        | ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void)
+        | undefined;
+      if (!onLayout) {
+        throw new TypeError('The import preview frame renders no layout handler');
+      }
+      act(() => {
+        onLayout({ nativeEvent: { layout: { width: 411, height } } });
+      });
+    };
+    const inset = () => {
+      const style = frame().props.style as (Record<string, unknown> | undefined)[];
+      const entry = style.find(
+        item => item !== undefined && typeof item.paddingBottom === 'number'
+      );
+      if (typeof entry?.paddingBottom !== 'number') {
+        throw new TypeError('The import preview frame wrote no numeric paddingBottom');
+      }
+      return entry.paddingBottom;
+    };
+
+    layout(758);
+    expect(inset()).toBe(336);
+
+    layout(253);
+    expect(inset()).toBe(253 - MIN_BODY_VIEWPORT);
+
+    // A rotation render still carries the portrait frame measurement, which
+    // says nothing about the landscape room.
+    windowState.height = 402;
+    act(() => {
+      view.update(preview());
+    });
+    expect(inset()).toBe(0);
+
+    layout(298);
+    expect(inset()).toBe(298 - MIN_BODY_VIEWPORT);
   });
 });

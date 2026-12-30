@@ -23,6 +23,7 @@ import {
   CLOUD_AGENT_FULL_ROWS,
   CLOUD_AGENT_PACK_TARGET_SECONDS,
   CLOUD_AGENT_PART_SECONDS,
+  CLOUD_AGENT_ROW_CAP_SECONDS,
   CLOUD_AGENT_UNIT_PARTS,
   cloudAgentPartSeconds,
   cloudAgentRowSeconds,
@@ -1569,6 +1570,133 @@ test('a lane that exits 0 without a result line fails the job', async t => {
   });
   assert.notEqual(result.status, 0, result.stderr);
   assert.match(result.stderr, /missing terminal results/);
+});
+
+function multiPartLanedRunnerFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-multipart-laned-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/bin/sh',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
+      'echo $$ > "$STUB_DIR/pid-$shard"',
+      'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
+      'case "$shard" in 2) other=12 ;; 12) other=2 ;; *) other="" ;; esac',
+      'if [ -n "$other" ]; then n=0; while [ ! -f "$STUB_DIR/pid-$other" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; fi',
+      'sleep "${STUB_SLEEP:-0.2}"',
+      'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
+      '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  const summary = join(dir, 'summary.md');
+  const row = 'workers-2+workers-44|workers-12+workers-42';
+  const env = extra => ({
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    ROW: row,
+    CLOUD_AGENT_LANES_ACTIVE: 'true',
+    RUNNER_TEMP: dir,
+    GITHUB_STEP_SUMMARY: summary,
+    STUB_DIR: dir,
+    ...extra,
+  });
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const log = shard => {
+    const lines = readFileSync(join(dir, `log-${shard}`), 'utf8')
+      .trim()
+      .split('\n');
+    const start = lines.find(line => line.startsWith('start '));
+    const end = lines.find(line => line.startsWith('end '));
+    assert.ok(start && end, `shard ${shard} must log start and end`);
+    return {
+      start: Number(/^start (\d+)/.exec(start)[1]),
+      end: Number(/^end (\d+)/.exec(end)[1]),
+      suffix: /suffix=(\S*)/.exec(start)[1],
+      tmpdir: /tmpdir=(\S*)/.exec(start)[1],
+    };
+  };
+  const summaryResultLines = () =>
+    readFileSync(summary, 'utf8')
+      .split('\n')
+      .filter(line => line.startsWith('| cloud-agent-next '));
+  return { dir, summary, row, env, script, repoRoot, log, summaryResultLines };
+}
+
+test('laned runner runs multi-part lanes concurrently and sequentially', async t => {
+  const f = multiPartLanedRunnerFixture(t);
+  assert.equal(isValidCloudAgentRows([f.row]), true);
+  assert.equal(cloudAgentRowSeconds(f.row), CLOUD_AGENT_ROW_CAP_SECONDS);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({}),
+    timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const shard2 = f.log(2);
+  const shard44 = f.log(44);
+  const shard12 = f.log(12);
+  const shard42 = f.log(42);
+  assert.ok(
+    shard2.start < shard12.end && shard12.start < shard2.end,
+    'the two lanes overlapped in time'
+  );
+  assert.ok(shard2.end <= shard44.start, 'lane 0 parts ran sequentially');
+  assert.ok(shard12.end <= shard42.start, 'lane 1 parts ran sequentially');
+  assert.equal(shard2.suffix, shard44.suffix, 'lane 0 shares one vite cache suffix');
+  assert.equal(shard12.suffix, shard42.suffix, 'lane 1 shares one vite cache suffix');
+  assert.notEqual(shard2.suffix, shard12.suffix, 'the two lanes have distinct vite cache suffixes');
+  assert.equal(shard2.tmpdir, shard44.tmpdir, 'lane 0 shares one scratch dir');
+  assert.equal(shard12.tmpdir, shard42.tmpdir, 'lane 1 shares one scratch dir');
+  assert.notEqual(shard2.tmpdir, shard12.tmpdir, 'the two lanes have distinct scratch dirs');
+  const resultLines = f.summaryResultLines();
+  assert.equal(resultLines.length, 4);
+  const escapedRow = f.row.replace('|', '\\|');
+  for (const part of ['workers-2', 'workers-44', 'workers-12', 'workers-42']) {
+    const matches = resultLines.filter(line => line.includes(`| \`${part}\` |`));
+    assert.equal(matches.length, 1, part);
+    assert.ok(matches[0].startsWith(`| cloud-agent-next (${escapedRow}) |`), part);
+    assert.ok(matches[0].endsWith(`| \`${part}\` | passed |`), part);
+  }
+  assert.doesNotMatch(result.stderr, /missing terminal results/);
+});
+
+test('a failing first part in a multi-part lane still runs the remaining parts', async t => {
+  const f = multiPartLanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ STUB_FAIL_SHARD: '2', STUB_SLEEP: '0.1' }),
+    timeout: 15000,
+  });
+  assert.notEqual(result.status, 0);
+  const shard2 = f.log(2);
+  const shard44 = f.log(44);
+  const shard12 = f.log(12);
+  const shard42 = f.log(42);
+  assert.ok(shard2.end <= shard44.start, 'lane 0 continued to its second part sequentially');
+  assert.ok(shard12.end <= shard42.start, 'lane 1 ran its parts sequentially');
+  const resultLines = f.summaryResultLines();
+  assert.equal(resultLines.length, 4);
+  const expected = {
+    'workers-2': 'failed (exit 3)',
+    'workers-44': 'passed',
+    'workers-12': 'passed',
+    'workers-42': 'passed',
+  };
+  for (const [part, status] of Object.entries(expected)) {
+    const matches = resultLines.filter(line => line.includes(`| \`${part}\` |`));
+    assert.equal(matches.length, 1, part);
+    assert.ok(matches[0].endsWith(`| \`${part}\` | ${status} |`), part);
+  }
+  assert.doesNotMatch(result.stderr, /missing terminal results/);
 });
 
 test('laned rows sort by their lowest canonical part', () => {

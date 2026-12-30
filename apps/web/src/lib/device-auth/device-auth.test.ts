@@ -493,12 +493,12 @@ describe('Device Auth', () => {
         const secretMock = jest.mocked(readNextAuthSecret);
         const realSecret = secretMock.getMockImplementation();
         secretMock.mockImplementationOnce(async () => {
-          // Expire the approval inside the database during the prefetch, so
-          // the claim compares its database clock read against a deadline
-          // already in the past without any wall-clock wait.
+          // Stamp the row's expiry with the database clock during prefetch so
+          // pre-prefetch clock < expires_at <= post-prefetch claim clock without
+          // any wall-clock wait.
           await db
             .update(device_auth_requests)
-            .set({ expires_at: new Date(Date.now() - 1_000).toISOString() })
+            .set({ expires_at: sql`clock_timestamp()` })
             .where(eq(device_auth_requests.user_code, request.userCode));
           return realSecret ? realSecret() : '';
         });
@@ -681,6 +681,10 @@ describe('Device Auth', () => {
         // is past its deadline — so the five expired rows do not count and the
         // request is admitted.
         const waiting = createDeviceAuthRequest({ ipAddress });
+        // Attach a rejection observer so a poll timeout or early rejection
+        // never triggers an unhandled rejection before awaiting `waiting`.
+        void waiting.catch(() => {});
+        const pollDeadlineMs = Date.now() + 4_000;
         while (
           (
             await db.execute<{ count: number }>(sql`
@@ -694,6 +698,11 @@ describe('Device Auth', () => {
             `)
           ).rows[0]!.count === 0
         ) {
+          if (Date.now() >= pollDeadlineMs) {
+            throw new Error(
+              `Timed out waiting for createDeviceAuthRequest(${ipAddress}) to queue on the address advisory lock`
+            );
+          }
           await delay(10);
         }
         const remainingWaitMs = Math.max(0, rowsDeadlineMs + 100 - Date.now());

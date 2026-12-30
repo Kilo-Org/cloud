@@ -1,6 +1,8 @@
 package expo.modules.kiloandroidmodel
 
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -17,6 +19,7 @@ import kotlinx.coroutines.launch
 
 class KiloAndroidModelModule : Module() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val mainHandler = Handler(Looper.getMainLooper())
   // All operation state, events, and promise settlement are serialized on Main.
   private var foreground = false
   private var active: Operation? = null
@@ -90,10 +93,22 @@ class KiloAndroidModelModule : Module() {
         }
       ) { operation ->
         if (id.isEmpty()) throw ModelFailure("invalid_request")
-        createBackend(operation).generate(ModelRequest.parse(request)) { text ->
-          if (!operation.terminal) {
-            sendEvent("onModelEvent", mapOf("id" to id, "kind" to "delta", "text" to text))
+        val coalescer = DeltaCoalescer(
+          emit = { text ->
+            if (!operation.terminal) {
+              sendEvent("onModelEvent", mapOf("id" to id, "kind" to "delta", "text" to text))
+            }
+          },
+          schedule = { delayMs, action ->
+            val runnable = Runnable { action() }
+            mainHandler.postDelayed(runnable, delayMs)
+            { mainHandler.removeCallbacks(runnable) }
           }
+        )
+        operation.finishText = { coalescer.finish() }
+        operation.cancelText = { coalescer.cancel() }
+        createBackend(operation).generate(ModelRequest.parse(request)) { text ->
+          if (!operation.terminal) coalescer.append(text)
         }
       }
     }
@@ -140,8 +155,11 @@ class KiloAndroidModelModule : Module() {
         val result = body(operation)
         currentCoroutineContext().ensureActive()
         if (!operation.terminal) {
-          operation.terminal = true
-          complete(result)
+          operation.finishText?.invoke()
+          if (!operation.terminal) {
+            operation.terminal = true
+            complete(result)
+          }
         }
       } catch (error: CancellationException) {
         fail(operation, "cancelled")
@@ -200,6 +218,8 @@ class KiloAndroidModelModule : Module() {
 
   private fun fail(operation: Operation, reason: String) {
     if (operation.terminal) return
+    operation.finishText?.invoke()
+    if (operation.terminal) return
     operation.terminal = true
     operation.id?.let { id ->
       sendEvent("onModelEvent", mapOf("id" to id, "kind" to "error", "reason" to reason))
@@ -212,6 +232,10 @@ class KiloAndroidModelModule : Module() {
   }
 
   private fun close(operation: Operation) {
+    val cancelText = operation.cancelText
+    operation.cancelText = null
+    operation.finishText = null
+    cancelText?.invoke()
     val backend = operation.backend ?: return
     operation.backend = null
     closeQuietly(backend)
@@ -232,6 +256,8 @@ class KiloAndroidModelModule : Module() {
     val isDownload: Boolean,
     val job: Job,
     var backend: PromptBackend? = null,
+    var finishText: (() -> Unit)? = null,
+    var cancelText: (() -> Unit)? = null,
     var terminal: Boolean = false
   )
 }

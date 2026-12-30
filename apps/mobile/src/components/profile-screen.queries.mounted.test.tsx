@@ -35,6 +35,28 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
   useSinglePushRoute: () => routerPush,
 }));
 
+// Reset all shared harness state before every test so merged describes stay order-independent.
+beforeEach(() => {
+  vi.useRealTimers();
+  onlineManager.setOnline(true);
+  connectivityState.value = 'online';
+  authState.token = 'token-1';
+  authState.hasSession = true;
+  organizationState.organizationId = 'org-1';
+  organizationState.isLoaded = true;
+  deleteAccountState.phase = 'idle';
+  deleteAccountState.code = '';
+  deleteAccountState.canSubmitCode = false;
+  idleState.storedCallback = undefined;
+  idleState.cancel.mockReset();
+  getProfileAgentScopeMock.mockReset();
+  setOrganizationIdFn.mockReset();
+  providersQueryFn.mockReset();
+  organizationsQueryFn.mockReset();
+  routerPush.mockReset();
+  signOutFn.mockReset();
+});
+
 describe('profile-screen.queries', () => {
   describe('ProfileScreen deferred queries', () => {
     beforeEach(() => {

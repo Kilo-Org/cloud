@@ -3,6 +3,7 @@ import { type Href, useRouter } from 'expo-router';
 import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import {
@@ -53,9 +54,8 @@ type ProfileItem = Extract<ProfileListItem<AgentProfileListItem>, { kind: 'profi
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
 /**
- * The row's leading icon names its owner, the same split the web list row
- * makes (`ProfilesListDialog.tsx:372-376`): a building for an organization
- * profile, a person for a personal one.
+ * The row's leading icon names its owner, as the web list row does: a building
+ * for an organization profile, a person for a personal one.
  */
 function ownerIcon(profile: AgentProfileListItem): LucideIcon {
   return profileOwnerType(profile) === 'organization' ? Building2 : User;
@@ -74,7 +74,6 @@ function ProfileListSkeleton() {
     </RowGroup>
   );
 }
-
 const ProfileRowCell = memo(function ProfileRowCell({
   item,
   primaryColor,
@@ -114,11 +113,7 @@ const RepoDefaultsRowCell = memo(function RepoDefaultsRowCell({
   title,
   accessibilityLabel,
   onPress,
-}: Readonly<{
-  title: string;
-  accessibilityLabel: string;
-  onPress: () => void;
-}>) {
+}: Readonly<{ title: string; accessibilityLabel: string; onPress: () => void }>) {
   return (
     <View className="px-4">
       <RowGroupItem position="only" leadingTile>
@@ -292,7 +287,7 @@ export function ProfilesListScreen({
         }
       />
       {isLoaded && !isLoading && sections.length > 0 ? (
-        <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+        <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
           <FlashList
             style={listStyle}
             data={items}
@@ -313,7 +308,7 @@ export function ProfilesListScreen({
               <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
             }
           />
-        </View>
+        </Animated.View>
       ) : (
         <TabScreenScrollView
           className="flex-1"

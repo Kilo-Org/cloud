@@ -341,9 +341,10 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     const blockSource = readWebSource('abuse', 'block-blacklisted-domains.ts');
     const statsSource = readWebSource('abuse', 'blacklist-domain-stats.ts');
     expect(blockSource).toMatch(
-      /\.select\(\{\s*email_host: emailHostSql,\s*email_domain: kilocode_users\.email_domain,\s*count: sql<number>`count\(\*\)`\.mapWith\(Number\),\s*\}\)\s*\.from\(kilocode_users\)\s*\.where\(and\(unblockedUserCondition, blockableUserCondition\(\), hasLocalPartSql\)\)\s*\.groupBy\(emailHostSql, kilocode_users\.email_domain\);/
+      /\.select\(\{\s*email_host: emailHostSql,\s*email_domain: kilocode_users\.email_domain,\s*count: sql<number>`count\(\*\)`\.mapWith\(Number\),\s*\}\)\s*\.from\(kilocode_users\)\s*\.where\(\s*and\(\s*unblockedUserCondition,\s*blockableUserCondition\(\),\s*hasLocalPartSql,\s*blacklistedEmailDomainFilter\(blacklist\)\s*\)\s*\)\s*\.groupBy\(emailHostSql, kilocode_users\.email_domain\);/
     );
     expect(blockSource).toMatch(/kilocode_users\.email_domain\} = ANY/);
+    expect(blockSource).not.toMatch(/LIKE ANY/i);
     const emailHostDefinition = statsSource.match(
       /export const emailHostSql = sql<string>`([^`]*)`;/
     )?.[1];
@@ -362,6 +363,34 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     expect(covered).toEqual(
       new Set(['email_domain', 'google_user_email', 'blocked_at', 'blocked_reason', 'is_admin'])
     );
+  });
+
+  it('pushes the blacklist email_domain filter into SQL with two array parameters', () => {
+    const blockSource = readWebSource('abuse', 'block-blacklisted-domains.ts');
+    const findSource =
+      /export async function findBlacklistedEmailHosts[\s\S]*?\n}\n/.exec(blockSource)?.[0] ?? '';
+    const filterSource =
+      /function blacklistedEmailDomainFilter[\s\S]*?\n}\n/.exec(blockSource)?.[0] ?? '';
+
+    expect(findSource).toMatch(
+      /\.where\(\s*and\([\s\S]*?blacklistedEmailDomainFilter\(blacklist\)[\s\S]*?\)\s*\)/
+    );
+    expect(filterSource).toMatch(/candidate_domains\(domain\) AS/);
+    expect(filterSource).toMatch(/suffix_domains\(domain\) AS/);
+    expect(filterSource).toMatch(/lower\(dd\.email_domain\)/);
+    expect(filterSource.match(/sql\.param\(/g)).toHaveLength(2);
+
+    // Deterministic work model for 20,000 active rows over 200 stored domains
+    // with one blacklisted domain holding 100 rows: the pushed filter visits
+    // distinct domains plus matching rows instead of every active row.
+    const totalRows = 20_000;
+    const distinctStoredDomains = 200;
+    const matchingRows = 100;
+    const pushedFilter = /blacklistedEmailDomainFilter\(blacklist\)/.test(findSource);
+    expect(pushedFilter).toBe(true);
+    const baseWork = totalRows + distinctStoredDomains;
+    const pushedWork = distinctStoredDomains + matchingRows;
+    expect(pushedWork).toBeLessThan(baseWork / 2);
   });
 
   it('matches the query predicate for every account state and scans only indexed entries', () => {

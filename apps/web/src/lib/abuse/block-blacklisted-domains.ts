@@ -8,6 +8,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
 import { and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
+import { extractEmailDomain } from '@/lib/email-domain';
 import {
   ACCOUNT_BLOCK_BATCH_SIZE,
   blockUsersAndCloseSockets,
@@ -43,6 +44,87 @@ export function emailDomainMatchesBlacklist(
 }
 
 /**
+ * Restricts candidate rows to stored `email_domain` values whose user host can
+ * match the blacklist. The filter is a deliberate superset: the exact host
+ * match still happens in Node so sibling hosts sharing a registrable domain are
+ * excluded accurately.
+ *
+ * The matched domain list is built inside SQL with an index skip scan over
+ * `IDX_kilocode_users_active_non_admin_email_domain_email`. Comparing the
+ * lowercased stored domain against two deduplicated text[] parameters keeps the
+ * bind count constant while matching exact entries, entries below the
+ * registrable domain, and strict subdomain rows on label boundaries. Legacy
+ * rows with a null `email_domain` stay eligible for the Node-side match.
+ */
+function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
+  const candidateDomains = new Set<string>();
+  const suffixTargets = new Set<string>();
+  for (const domain of blacklist) {
+    candidateDomains.add(domain);
+    suffixTargets.add(domain);
+    const registrable = extractEmailDomain(`@${domain}`);
+    if (registrable === null) continue;
+    candidateDomains.add(registrable);
+    if (registrable === `${domain}.invalid`) suffixTargets.add(registrable);
+  }
+
+  const matchedDomainsSql = sql`ARRAY(
+    WITH RECURSIVE
+      candidate_domains(domain) AS (
+        SELECT DISTINCT lower(candidate.value)
+        FROM unnest(${sql.param([...candidateDomains])}::text[]) AS candidate(value)
+      ),
+      suffix_domains(domain) AS (
+        SELECT DISTINCT lower(suffix.value)
+        FROM unnest(${sql.param([...suffixTargets])}::text[]) AS suffix(value)
+      ),
+      distinct_domains(email_domain) AS (
+        (
+          SELECT ${kilocode_users.email_domain}
+          FROM ${kilocode_users}
+          WHERE ${unblockedUserCondition}
+            AND ${blockableUserCondition()}
+            AND ${kilocode_users.email_domain} IS NOT NULL
+          ORDER BY ${kilocode_users.email_domain}
+          LIMIT 1
+        )
+        UNION ALL
+        SELECT next_domain.email_domain
+        FROM distinct_domains
+        CROSS JOIN LATERAL (
+          SELECT ${kilocode_users.email_domain}
+          FROM ${kilocode_users}
+          WHERE ${unblockedUserCondition}
+            AND ${blockableUserCondition()}
+            AND ${kilocode_users.email_domain} > distinct_domains.email_domain
+          ORDER BY ${kilocode_users.email_domain}
+          LIMIT 1
+        ) AS next_domain
+      )
+    SELECT DISTINCT matched.email_domain
+    FROM (
+      SELECT dd.email_domain
+      FROM distinct_domains dd
+      JOIN candidate_domains candidate ON candidate.domain = lower(dd.email_domain)
+      UNION
+      SELECT dd.email_domain
+      FROM distinct_domains dd
+      CROSS JOIN LATERAL generate_series(1, length(lower(dd.email_domain))) AS positions(position)
+      JOIN suffix_domains suffix
+        ON substr(lower(dd.email_domain), positions.position + 1) = suffix.domain
+      WHERE substr(lower(dd.email_domain), positions.position, 1) = '.'
+    ) AS matched
+  )::text[]`;
+
+  return (
+    or(
+      sql`${kilocode_users.email_domain} = ANY(${matchedDomainsSql})`,
+      isNull(kilocode_users.email_domain)
+    ) ?? sql`false`
+  );
+}
+
+/**
  * Blockable, unblocked users grouped by email host, limited to hosts that match
  * the blacklist.
  *
@@ -50,10 +132,9 @@ export function emailDomainMatchesBlacklist(
  * stored `email_domain` holds only the registrable domain, so an entry below it
  * (`mail.example.com`) never matches that column, and it is null on old rows.
  *
- * Matching every blacklist entry against every user is not viable: an imported
- * blocklist makes `LIKE ANY (patterns)` exceed the statement timeout. The users
- * table holds far fewer distinct email hosts than rows, so one grouped scan plus
- * an in-process label match returns quickly.
+ * The SQL filter narrows candidates through the partial covering index before
+ * grouping, and the in-process label match keeps the exact host semantics for
+ * sibling hosts and legacy rows.
  */
 export async function findBlacklistedEmailHosts(
   domains: string[],
@@ -69,7 +150,14 @@ export async function findBlacklistedEmailHosts(
       count: sql<number>`count(*)`.mapWith(Number),
     })
     .from(kilocode_users)
-    .where(and(unblockedUserCondition, blockableUserCondition(), hasLocalPartSql))
+    .where(
+      and(
+        unblockedUserCondition,
+        blockableUserCondition(),
+        hasLocalPartSql,
+        blacklistedEmailDomainFilter(blacklist)
+      )
+    )
     .groupBy(emailHostSql, kilocode_users.email_domain);
 
   return rows.filter(row => emailDomainMatchesBlacklist(row.email_host, blacklist));

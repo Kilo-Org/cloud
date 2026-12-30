@@ -15,13 +15,23 @@ const DB_PATH_RE =
 const DB_HELPER_RE =
   /(?:cleanupDbForTest|provisionTestPartitions|createTestUser|createTestOrg(?:anization)?|createTestApiKey|insertTestUser|tests\/test-utils|\/test-utils['"]|tests\/helpers\/(?:user|organization|ai-gateway)\.helper)/;
 
-// Match real module imports/requires (including multi-line named imports and dynamic import())
-// without matching quoted string fixtures such as those inside template-db.test.ts.
-const DRIZZLE_IMPORT_RE =
-  /(?:(?:^|\n)\s*(?:import\b|\}\s*from\b)[^'"\n]*|(?<!['"])(?:import|require)\(\s*)['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+// Match runtime module imports/requires (excluding runtime-erased `import type` statements
+// and quoted string fixtures such as those inside template-db.test.ts).
+const STATIC_DRIZZLE_IMPORT_RE =
+  /(?:^|\n)\s*import\b[^;'"`]*['"]@kilocode\/web-shared\/lib\/drizzle['"]/g;
+const DYNAMIC_DRIZZLE_IMPORT_RE =
+  /(?<!['"])(?:import|require)\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
 const DRIZZLE_MOCK_RE = /(?:^|\n)\s*jest\.mock\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
 const DRIZZLE_PARTIAL_MOCK_RE =
   /requireActual[^(]*\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+
+function hasRuntimeDrizzleImport(source) {
+  if (DYNAMIC_DRIZZLE_IMPORT_RE.test(source)) return true;
+  for (const match of source.matchAll(STATIC_DRIZZLE_IMPORT_RE)) {
+    if (!/^\s*import\s+type\b/.test(match[0])) return true;
+  }
+  return false;
+}
 
 // Pure-content cache keyed by absolute path within one Jest process.
 const cache = new Map();
@@ -54,7 +64,7 @@ function isDbTestFile(testPath) {
   const needsDb =
     EXPLICIT_DB_PRAGMA_RE.test(source) ||
     DB_HELPER_RE.test(source) ||
-    (DRIZZLE_IMPORT_RE.test(source) &&
+    (hasRuntimeDrizzleImport(source) &&
       (!DRIZZLE_MOCK_RE.test(source) || DRIZZLE_PARTIAL_MOCK_RE.test(source)));
 
   cache.set(normalized, needsDb);

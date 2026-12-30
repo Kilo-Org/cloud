@@ -1597,6 +1597,42 @@ export async function loadTaskCurrentState(
   return { task, snapshot };
 }
 
+export type KFactoryLockedTaskState = {
+  task: {
+    id: string;
+    version: number;
+    currentRevisionId: string;
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  snapshot: KFactoryTaskSnapshot;
+  workflow: KFactoryWorkflowDefinition;
+};
+
+export async function lockKFactoryTaskCurrentState(
+  tx: KFactoryTransaction,
+  ownerId: string,
+  taskId: string
+): Promise<KFactoryLockedTaskState | null> {
+  const [task] = await tx
+    .select(taskRowSelection)
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1)
+    .for('update');
+  if (!task) return null;
+  const snapshot = await loadRevisionSnapshot(tx, ownerId, taskId, task.currentRevisionId);
+  if (!snapshot) throw new Error('KFactory task revision is unavailable');
+  const workflow = await resolveConfigurationPinWorkflow(
+    tx,
+    ownerId,
+    snapshot.configurationId,
+    snapshot.configurationRevisionId
+  );
+  if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
+  return { task, snapshot, workflow };
+}
+
 export function resolveKFactoryTaskMachineState(
   taskState: string,
   workflow: KFactoryWorkflowDefinition

@@ -121,7 +121,25 @@ test('an unexpected sign-in exception is attributed without leaking request valu
   expect(logged).not.toContain('sensitive-session-value');
   expect(logged).not.toContain(failure.message);
   expect(captureException).toHaveBeenCalledTimes(1);
-  expect(captureException).toHaveBeenCalledWith(failure, {
+  const [reported] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(failure);
+  expect((reported as Error).name).toBe('Error');
+  expect((reported as Error).message).toBe('UTS callback failed during complete_sign_in');
+  expect((reported as Error).cause).toBeUndefined();
+  expect(Object.getOwnPropertyNames(reported as Error).sort()).toEqual([
+    'message',
+    'name',
+    'stack',
+  ]);
+  expect((reported as Error).stack).toMatch(
+    /^Error: UTS callback failed during complete_sign_in(\n|\s*$)/
+  );
+  expect(JSON.stringify(reported)).not.toContain(state);
+  expect(JSON.stringify(reported)).not.toContain(code);
+  expect(JSON.stringify(reported)).not.toContain('sensitive-session-value');
+  expect((reported as Error).stack).not.toContain(failure.message);
+  expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
     tags: { route: '/api/auth/uts/callback', operation: 'complete_sign_in' },
   });
 });
@@ -133,6 +151,13 @@ test.each([
     Object.assign(new Error('state leak'), { name: 'bad name state=sensitive' }),
     'Error',
   ],
+  [
+    'an object-valued error name',
+    Object.assign(new Error('state leak'), {
+      name: { toString: () => 'TypeError', state: 'sensitive-object-state' },
+    }),
+    'Error',
+  ],
 ])('attributes %s with a bounded error name', async (_label, thrown, expectedName) => {
   jest.mocked(completeBrowserSignIn).mockRejectedValue(thrown);
 
@@ -141,9 +166,108 @@ test.each([
   const events = errorEvents(errorSpy);
   expect(events).toHaveLength(1);
   expect(events[0]?.errorName).toBe(expectedName);
-  expect(captureException).toHaveBeenCalledWith(thrown, {
+  const [reported] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(thrown);
+  expect((reported as Error).name).toBe(expectedName);
+  expect((reported as Error).message).toBe('UTS callback failed during complete_sign_in');
+  expect((reported as Error).cause).toBeUndefined();
+  const reportedStack = (reported as Error).stack ?? '';
+  expect(
+    reportedStack.startsWith(`${expectedName}: UTS callback failed during complete_sign_in`)
+  ).toBe(true);
+  expect(reportedStack.split('\n')[0]).toBe(
+    `${expectedName}: UTS callback failed during complete_sign_in`
+  );
+  expect(Object.getOwnPropertyNames(reported as Error).sort()).toEqual([
+    'message',
+    'name',
+    'stack',
+  ]);
+  const serialized = JSON.stringify(reported);
+  expect(serialized).not.toContain('sensitive-string-throw');
+  expect(serialized).not.toContain('state leak');
+  expect(serialized).not.toContain('sensitive');
+  expect(reportedStack).not.toContain('sensitive-string-throw');
+  expect(reportedStack).not.toContain('state leak');
+  expect(reportedStack).not.toContain('sensitive');
+});
+
+test('captureException receives only bounded error data and genuine stack frames', async () => {
+  const failure = Object.assign(new Error('state=canary-state code=canary-code'), {
+    name: 'TypeError',
+    cause: new Error('cause-canary-secret'),
+    extraProperty: 'own-property-canary',
+  });
+  failure.stack = [
+    `TypeError: ${failure.message}`,
+    '    at genuineFrame (/app/api/auth/uts/callback/route.ts:1:1)',
+    '    at anotherFrame (/app/lib/session.ts:2:2)',
+  ].join('\n');
+  jest.mocked(completeBrowserSignIn).mockRejectedValue(failure);
+
+  await callback();
+
+  const [reported] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(failure);
+  expect((reported as Error).name).toBe('TypeError');
+  expect((reported as Error).message).toBe('UTS callback failed during complete_sign_in');
+  expect((reported as Error).cause).toBeUndefined();
+  expect((reported as Error).stack).toBe(
+    [
+      'TypeError: UTS callback failed during complete_sign_in',
+      '    at genuineFrame (/app/api/auth/uts/callback/route.ts:1:1)',
+      '    at anotherFrame (/app/lib/session.ts:2:2)',
+    ].join('\n')
+  );
+  const serialized = JSON.stringify(reported);
+  expect(serialized).not.toContain('canary-state');
+  expect(serialized).not.toContain('canary-code');
+  expect(serialized).not.toContain('cause-canary-secret');
+  expect(serialized).not.toContain('own-property-canary');
+  expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
     tags: { route: '/api/auth/uts/callback', operation: 'complete_sign_in' },
   });
+});
+
+test('multiline messages with spoofed stack-frame lines are dropped from the reported stack', async () => {
+  const failure = new Error(
+    'state=canary-state\n    at spoofedFrame (/app/spoofed.ts:6:6)\n    at realFrame (/app/real.ts:7:7)'
+  );
+  failure.stack = [`Error: ${failure.message}`, '    at genuineFrame (/app/genuine.ts:8:8)'].join(
+    '\n'
+  );
+  jest.mocked(completeBrowserSignIn).mockRejectedValue(failure);
+
+  await callback();
+
+  const [reported] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect((reported as Error).stack).toBe(
+    [
+      'Error: UTS callback failed during complete_sign_in',
+      '    at genuineFrame (/app/genuine.ts:8:8)',
+    ].join('\n')
+  );
+  const serialized = JSON.stringify(reported);
+  expect(serialized).not.toContain('canary-state');
+  expect(serialized).not.toContain('spoofedFrame');
+});
+
+test('an unrecognized stack header fails closed to the sanitized header only', async () => {
+  const failure = new Error('state=canary-state');
+  failure.stack = [
+    'UnknownHeader state=canary-state',
+    '    at spoofedFrame (/app/spoofed.ts:6:6)',
+  ].join('\n');
+  jest.mocked(completeBrowserSignIn).mockRejectedValue(failure);
+
+  await callback();
+
+  const [reported] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect((reported as Error).stack).toBe('Error: UTS callback failed during complete_sign_in');
+  expect(JSON.stringify(reported)).not.toContain('canary-state');
+  expect(JSON.stringify(reported)).not.toContain('spoofedFrame');
 });
 
 test('normal publication contention does not report an unexpected error', async () => {

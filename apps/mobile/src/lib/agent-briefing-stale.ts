@@ -1,5 +1,6 @@
 type BriefingQueryEntry = {
   readonly queryKey: readonly unknown[];
+  getObserversCount(): number;
   isStale(): boolean;
 };
 
@@ -12,11 +13,15 @@ type BriefingQueryClient = {
 };
 
 /**
- * The cached briefing entry keys that are past their freshness window.
+ * The cached briefing entry keys that need foreground reconciliation.
  *
- * Foreground keeps fresh entries untouched; stale entries are reconciled by
- * their exact key so a fresh sibling under the shared briefing path never gets
- * invalidated alongside them.
+ * Foreground keeps fresh, mounted entries untouched; stale entries are
+ * reconciled by their exact key so a fresh sibling under the shared briefing
+ * path never gets invalidated alongside them. An unmounted entry is included
+ * even when `isStale()` says otherwise: `isStale()` evaluates only active
+ * observers, so an unmounted infinite list with retained pages would survive
+ * untouched and refetch every page on its next stale mount instead of only
+ * page one.
  */
 export function staleBriefingQueryKeys(
   client: BriefingQueryClient,
@@ -24,7 +29,7 @@ export function staleBriefingQueryKeys(
 ): readonly (readonly unknown[])[] {
   const keys: (readonly unknown[])[] = [];
   for (const entry of client.getQueryCache().findAll({ queryKey: pathKey })) {
-    if (entry.isStale()) {
+    if (entry.getObserversCount() === 0 || entry.isStale()) {
       keys.push(entry.queryKey);
     }
   }

@@ -796,6 +796,41 @@ describe('BriefingSyncMount dismissal drain', () => {
     unsubscribeFailed();
   });
 
+  it('drops an unmounted retained briefing list on activation even when it was never invalidated', async () => {
+    const client = mountedClient();
+    state.dismissals = [];
+    client.setQueryData(DISMISSALS_KEY, []);
+    await rerender();
+
+    const listKey = ['agentBriefing', 'list'];
+    const listObserver = new InfiniteQueryObserver(client, {
+      queryKey: listKey,
+      queryFn: () => Promise.resolve({ reports: [], nextCursor: null }),
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+      staleTime: 60_000,
+    });
+    const unsubscribe = listObserver.subscribe(() => undefined);
+    await advance(0);
+    client.setQueryData(listKey, {
+      pages: [
+        { reports: [{ id: 'report-1' }], nextCursor: 'cursor-2' },
+        { reports: [{ id: 'report-2' }], nextCursor: null },
+      ],
+      pageParams: [undefined, 'cursor-2'],
+    });
+    unsubscribe();
+    expect(client.getQueryData(listKey)).toBeDefined();
+
+    state.isActive = false;
+    await rerender();
+    state.isActive = true;
+    await rerender();
+    await advance(0);
+
+    expect(client.getQueryData(listKey)).toBeUndefined();
+  });
+
   it('refreshes only page one of a mounted briefing list after a dismissal batch settles', async () => {
     const client = mountedClient();
     state.dismissals = [];

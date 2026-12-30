@@ -3,6 +3,8 @@ import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
 import {
   canManageOrganizationBilling,
   invitableOrganizationRoles,
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
 } from '@kilocode/app-shared/organizations';
 import {
   organization_memberships,
@@ -178,8 +180,9 @@ function assertOrganizationListingNotDelegated(ctx: {
 async function loadInheritedChildrenByParentId(
   directOrganizations: ReadonlyArray<{ organizationId: string; role: OrganizationRole }>
 ): Promise<Map<string, InheritedChildOrganization[]>> {
-  const eligibleParents = directOrganizations.filter(
-    org => org.role === 'owner' || org.role === 'billing_manager'
+  const directRoles = new Map(directOrganizations.map(org => [org.organizationId, org.role]));
+  const eligibleParents = directOrganizations.filter(org =>
+    ORGANIZATION_PARENT_ACCESS_ROLES.some(role => role === org.role)
   );
   const eligibleParentIds = eligibleParents.map(org => org.organizationId);
   const inheritedChildren =
@@ -200,12 +203,16 @@ async function loadInheritedChildrenByParentId(
           .orderBy(asc(organizations.name))
       : [];
 
-  const parentRoles = new Map(eligibleParents.map(org => [org.organizationId, org.role]));
   const childrenByParentId = new Map<string, InheritedChildOrganization[]>();
   for (const child of inheritedChildren) {
     if (!child.parentOrganizationId) continue;
-    const role = parentRoles.get(child.parentOrganizationId);
-    if (!role) continue;
+    const inheritedRole = directRoles.get(child.parentOrganizationId);
+    if (!inheritedRole) continue;
+    const directChildRole = directRoles.get(child.organizationId);
+    const role =
+      ORGANIZATION_ROLE_PRIORITY.find(
+        candidate => candidate === directChildRole || candidate === inheritedRole
+      ) ?? inheritedRole;
     const children = childrenByParentId.get(child.parentOrganizationId) ?? [];
     children.push({
       organizationId: child.organizationId,

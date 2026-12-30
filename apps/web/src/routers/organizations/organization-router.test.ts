@@ -757,8 +757,8 @@ describe('organizations trpc router', () => {
       });
       const older = await createOrganization('Older Sidebar Org', user.id);
       const demo = await createOrganization('Sales Demo Sidebar Org', user.id);
-      const childA = await createOrganization('Alpha Sidebar Child', childOwner.id);
       const childB = await createOrganization('Zeta Sidebar Child', childOwner.id);
+      const childA = await createOrganization('Alpha Sidebar Child', childOwner.id);
 
       await db
         .update(organizations)
@@ -794,6 +794,77 @@ describe('organizations trpc router', () => {
         await db
           .delete(organizations)
           .where(inArray(organizations.id, [childA.id, childB.id, demo.id, older.id]));
+      }
+    });
+
+    it('inherits children for parent admins and resolves the higher direct child role', async () => {
+      const parentAdmin = await insertTestUser({
+        google_user_email: `sidebar-parent-admin-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Parent Admin',
+        is_admin: false,
+      });
+      const parentBilling = await insertTestUser({
+        google_user_email: `sidebar-parent-billing-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Parent Billing Manager',
+        is_admin: false,
+      });
+      const childOwner = await insertTestUser({
+        google_user_email: `sidebar-effective-child-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Effective Child Owner',
+        is_admin: false,
+      });
+      const parent = await createOrganization('Sidebar Effective Parent', childOwner.id);
+      await addUserToOrganization(parent.id, parentAdmin.id, 'admin');
+      await addUserToOrganization(parent.id, parentBilling.id, 'billing_manager');
+      const inheritedChild = await createOrganization('Sidebar Inherited Child', childOwner.id);
+      const directChild = await createOrganization('Sidebar Direct Child', childOwner.id);
+      await addUserToOrganization(directChild.id, parentBilling.id, 'owner');
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(inArray(organizations.id, [inheritedChild.id, directChild.id]));
+
+      try {
+        const adminCaller = await createCallerForUser(parentAdmin.id);
+        const adminSidebar = await adminCaller.organizations.listSidebar();
+        const adminParent = adminSidebar.find(org => org.organizationId === parent.id);
+        expect(adminParent?.inheritedChildren).toEqual([
+          {
+            organizationId: directChild.id,
+            organizationName: 'Sidebar Direct Child',
+            role: 'admin',
+          },
+          {
+            organizationId: inheritedChild.id,
+            organizationName: 'Sidebar Inherited Child',
+            role: 'admin',
+          },
+        ]);
+
+        const billingCaller = await createCallerForUser(parentBilling.id);
+        const billingSidebar = await billingCaller.organizations.listSidebar();
+        const billingParent = billingSidebar.find(org => org.organizationId === parent.id);
+        expect(billingParent?.role).toBe('billing_manager');
+        expect(billingParent?.inheritedChildren).toEqual([
+          {
+            organizationId: directChild.id,
+            organizationName: 'Sidebar Direct Child',
+            role: 'owner',
+          },
+          {
+            organizationId: inheritedChild.id,
+            organizationName: 'Sidebar Inherited Child',
+            role: 'billing_manager',
+          },
+        ]);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(inArray(organizations.id, [inheritedChild.id, directChild.id]));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [inheritedChild.id, directChild.id, parent.id]));
       }
     });
   });

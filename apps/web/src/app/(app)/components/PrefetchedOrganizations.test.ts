@@ -296,6 +296,58 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     expect(hydratedQueryData(tree, ['organizations'])).toBeUndefined();
   });
 
+  it('shares the full organization read on seat-bearing routes and derives the sidebar entry', async () => {
+    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+      user: { id: 'user-1' },
+    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    const sidebarQuery = jest.fn(() => {
+      throw new Error('sidebar query must not run when derived');
+    });
+    const listQuery = jest.fn().mockResolvedValue([
+      {
+        organizationId: 'org-1',
+        organizationName: 'Org 1',
+        role: 'owner',
+        inheritedChildren: [],
+        memberCount: 2,
+        balance: 5,
+      },
+    ]);
+    jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+      organizations: {
+        list: {
+          queryOptions: () => ({
+            queryKey: ['organizations', 'list'],
+            queryFn: listQuery,
+          }),
+        },
+        listSidebar: {
+          queryOptions: () => ({
+            queryKey: ['organizations', 'listSidebar'],
+            queryFn: sidebarQuery,
+          }),
+        },
+      },
+    } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+
+    const tree = await PrefetchedOrganizations({
+      pathname: '/profile',
+      children: React.createElement('span', null, 'app shell'),
+    });
+
+    expect(listQuery).toHaveBeenCalledTimes(1);
+    expect(sidebarQuery).not.toHaveBeenCalled();
+    expect(hydratedQueryData(tree, ['organizations', 'listSidebar'])).toEqual([
+      {
+        organizationId: 'org-1',
+        organizationName: 'Org 1',
+        role: 'owner',
+        inheritedChildren: [],
+      },
+    ]);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
   it('leaves no request-scoped query gc timers after a successful prefetch', async () => {
     jest.useFakeTimers();
     jest.mocked(createTRPCContext).mockResolvedValueOnce({

@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
 import { useToolDetail } from './ToolPartDetail';
 import { useStreamingCoalescedText } from './use-streaming-coalesced-text';
+import { useStickToBottom } from './hooks/useStickToBottom';
 
 type ToolCodeBlockProps = {
   content: string;
@@ -21,6 +22,7 @@ type ToolCodeBlockProps = {
   maxHeightClassName?: string;
   scrollRef?: RefObject<HTMLPreElement | null>;
   onScroll?: () => void;
+  stickToBottom?: boolean;
 };
 
 export function ToolCodeBlock({
@@ -33,9 +35,22 @@ export function ToolCodeBlock({
   maxHeightClassName = 'max-h-80',
   scrollRef,
   onScroll,
+  stickToBottom = false,
 }: ToolCodeBlockProps) {
   const detail = useToolDetail();
   const displayedContent = useStreamingCoalescedText(content, isStreaming);
+  const stickToBottomState = useStickToBottom<HTMLPreElement>(displayedContent, stickToBottom);
+  const setPreRef = useCallback(
+    (node: HTMLPreElement | null) => {
+      stickToBottomState.ref.current = node;
+      if (scrollRef) scrollRef.current = node;
+    },
+    [scrollRef, stickToBottomState.ref]
+  );
+  const handleScroll = () => {
+    if (stickToBottom) stickToBottomState.onScroll();
+    onScroll?.();
+  };
   // Until the complete call loads, copying takes only the visible preview.
   const copiesPreview = detail !== null && detail.state.status !== 'complete';
   const copyButton = (
@@ -70,8 +85,8 @@ export function ToolCodeBlock({
         </div>
       )}
       <pre
-        ref={scrollRef}
-        onScroll={onScroll}
+        ref={setPreRef}
+        onScroll={handleScroll}
         role="region"
         tabIndex={0}
         aria-label={label}

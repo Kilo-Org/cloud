@@ -189,7 +189,7 @@ it('recovers on the same instance after a rejected database credential is correc
   expect(openKFactoryDatabase).toHaveBeenCalledTimes(2);
   expect(openKFactoryDatabase).toHaveBeenNthCalledWith(2, 'corrected-credential');
   expect(rejected.query).toHaveBeenCalledTimes(1);
-  expect(corrected.query).toHaveBeenCalledTimes(2);
+  expect(corrected.query).toHaveBeenCalledTimes(1);
   expect(attachDatabasePool).toHaveBeenCalledWith(corrected.pool);
   expect(rejected.end).toHaveBeenCalledTimes(1);
   expect(corrected.end).not.toHaveBeenCalled();
@@ -223,4 +223,167 @@ it('lets in-flight database operations finish on the retired pool during rotatio
   await expect(inFlight).resolves.toBe('allowed');
   expect(original.end).toHaveBeenCalledTimes(1);
   expect(replacement.end).not.toHaveBeenCalled();
+});
+
+it('reads the credential on every request while reusing successful storage readiness', async () => {
+  enableKFactoryInProduction();
+  jest.mocked(readServerSecret).mockResolvedValue('cached-readiness-credential');
+  const storage = mockKFactoryDatabase();
+  const { getKFactoryAccess } = await import('./runtime');
+
+  await expect(getKFactoryAccess('tester')).resolves.toBe('allowed');
+  await expect(getKFactoryAccess('tester')).resolves.toBe('allowed');
+
+  expect(readServerSecret).toHaveBeenCalledTimes(2);
+  expect(readServerSecret).toHaveBeenCalledWith('FACTORY_DATABASE_URL');
+  expect(openKFactoryDatabase).toHaveBeenCalledTimes(1);
+  expect(storage.query).toHaveBeenCalledTimes(1);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(1);
+});
+
+it('coalesces concurrent storage readiness probes for the same configuration', async () => {
+  enableKFactoryInProduction();
+  jest.mocked(readServerSecret).mockResolvedValue('coalesced-readiness-credential');
+  const storage = mockKFactoryDatabase();
+  const probeStarted = Promise.withResolvers<void>();
+  const probe = Promise.withResolvers<{ rows: never[] }>();
+  storage.query.mockImplementationOnce(() => {
+    probeStarted.resolve();
+    return probe.promise;
+  });
+  const { getKFactoryStorageStatus } = await import('./runtime');
+
+  const first = getKFactoryStorageStatus();
+  const second = getKFactoryStorageStatus();
+  await probeStarted.promise;
+  expect(storage.query).toHaveBeenCalledTimes(1);
+  probe.resolve({ rows: [] });
+
+  await expect(Promise.all([first, second])).resolves.toEqual(['available', 'available']);
+  expect(readServerSecret).toHaveBeenCalledTimes(2);
+  expect(openKFactoryDatabase).toHaveBeenCalledTimes(1);
+  expect(storage.query).toHaveBeenCalledTimes(1);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(1);
+});
+
+it('does not cache failed readiness probes and recovers on the next request', async () => {
+  enableKFactoryInProduction();
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  jest.mocked(readServerSecret).mockResolvedValue('failed-readiness-credential');
+  const storage = mockKFactoryDatabase();
+  jest.mocked(kfactoryBlobStore).mockRejectedValueOnce(new Error('missing OIDC'));
+  const { getKFactoryStorageStatus } = await import('./runtime');
+
+  await expect(getKFactoryStorageStatus()).resolves.toBe('unavailable');
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+
+  expect(storage.query).toHaveBeenCalledTimes(2);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(2);
+  expect(openKFactoryDatabase).toHaveBeenCalledTimes(1);
+});
+
+it('expires cached readiness after five seconds', async () => {
+  enableKFactoryInProduction();
+  let now = 1_000_000;
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  jest.mocked(readServerSecret).mockResolvedValue('expiring-readiness-credential');
+  const storage = mockKFactoryDatabase();
+  const { getKFactoryStorageStatus } = await import('./runtime');
+
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  now += 4_999;
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(storage.query).toHaveBeenCalledTimes(1);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(1);
+
+  now += 1;
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(storage.query).toHaveBeenCalledTimes(2);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(2);
+});
+
+it('invalidates cached readiness when the credential, Blob configuration, or feature state changes', async () => {
+  enableKFactoryInProduction();
+  let credential = 'config-a-credential';
+  jest.mocked(readServerSecret).mockImplementation(async () => credential);
+  const first = mockKFactoryDatabase();
+  const second = mockKFactoryDatabase();
+  const { getKFactoryStorageStatus } = await import('./runtime');
+
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  credential = 'config-b-credential';
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(first.query).toHaveBeenCalledTimes(1);
+  expect(second.query).toHaveBeenCalledTimes(1);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(2);
+
+  process.env.FACTORY_BLOB_STORE_ID = 'changed-blob-store';
+  try {
+    await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+    expect(second.query).toHaveBeenCalledTimes(2);
+    expect(kfactoryBlobStore).toHaveBeenCalledTimes(3);
+  } finally {
+    delete process.env.FACTORY_BLOB_STORE_ID;
+  }
+
+  process.env.VERCEL_ENV = 'preview';
+  await expect(getKFactoryStorageStatus()).resolves.toBe('unavailable');
+  process.env.VERCEL_ENV = 'production';
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(second.query).toHaveBeenCalledTimes(3);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(4);
+});
+
+it('ignores superseded in-flight probes and keeps newer readiness', async () => {
+  enableKFactoryInProduction();
+  jest.mocked(readServerSecret).mockResolvedValue('stale-probe-credential');
+  const original = mockKFactoryDatabase();
+  const replacement = mockKFactoryDatabase();
+  const probeStarted = Promise.withResolvers<void>();
+  const originalProbe = Promise.withResolvers<{ rows: never[] }>();
+  original.query.mockImplementationOnce(() => {
+    probeStarted.resolve();
+    return originalProbe.promise;
+  });
+  const { getKFactoryStorageStatus } = await import('./runtime');
+
+  const stale = getKFactoryStorageStatus();
+  await probeStarted.promise;
+  jest.mocked(readServerSecret).mockResolvedValue('fresh-probe-credential');
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(replacement.query).toHaveBeenCalledTimes(1);
+
+  originalProbe.resolve({ rows: [] });
+  await expect(stale).resolves.toBe('available');
+
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(replacement.query).toHaveBeenCalledTimes(1);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(2);
+});
+
+it('bounds in-flight probe lifetime and does not restore expired readiness', async () => {
+  enableKFactoryInProduction();
+  let now = 2_000_000;
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  jest.mocked(readServerSecret).mockResolvedValue('inflight-expiry-credential');
+  const storage = mockKFactoryDatabase();
+  const probeStarted = Promise.withResolvers<void>();
+  const firstProbe = Promise.withResolvers<{ rows: never[] }>();
+  storage.query.mockImplementationOnce(() => {
+    probeStarted.resolve();
+    return firstProbe.promise;
+  });
+  const { getKFactoryStorageStatus } = await import('./runtime');
+
+  const first = getKFactoryStorageStatus();
+  await probeStarted.promise;
+  now += 5_000;
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(storage.query).toHaveBeenCalledTimes(2);
+
+  firstProbe.resolve({ rows: [] });
+  await expect(first).resolves.toBe('available');
+  await expect(getKFactoryStorageStatus()).resolves.toBe('available');
+  expect(storage.query).toHaveBeenCalledTimes(2);
+  expect(kfactoryBlobStore).toHaveBeenCalledTimes(2);
 });

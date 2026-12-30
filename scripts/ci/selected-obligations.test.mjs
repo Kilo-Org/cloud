@@ -2116,7 +2116,7 @@ test('parity: ci:full label (pull_request)', () => runParityCase(73));
 test('parity: ai-gateway secure proxy source (pull_request)', () => runParityCase(74));
 
 test('parity corpus size', () => {
-  assert.ok(CASES.length >= 62, `expected at least 62 comparisons, defined ${CASES.length}`);
+  assert.equal(CASES.length, 75, `expected 75 comparisons, defined ${CASES.length}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -2425,6 +2425,14 @@ const malformedInputs = [
     /uts_postgres_suites/,
   ],
 ];
+
+test('strict input corpus size', () => {
+  assert.equal(
+    malformedInputs.length,
+    51,
+    `expected 51 strict-input cases, defined ${malformedInputs.length}`
+  );
+});
 
 const assertStrictInput = index => {
   const [, input, pattern] = malformedInputs[index];

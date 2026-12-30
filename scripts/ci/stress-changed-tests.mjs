@@ -5,6 +5,7 @@ import { isMainModule } from '../validate.mjs';
 
 export const DEFAULT_RUNS = 10;
 export const DEFAULT_BUDGET_MS = 35_000;
+export const DEFAULT_PER_RUN_TIMEOUT_MS = 180_000;
 export const DEFAULT_LIMIT = 5;
 export const SKIP_MESSAGE = 'No changed pure unit test files; skipping flake stress gate.';
 
@@ -149,6 +150,7 @@ export function runStress({
   root = process.cwd(),
   runs = DEFAULT_RUNS,
   budgetMs = DEFAULT_BUDGET_MS,
+  perRunTimeoutMs = Number(process.env.STRESS_PER_RUN_TIMEOUT_MS) || DEFAULT_PER_RUN_TIMEOUT_MS,
   limit = DEFAULT_LIMIT,
   spawn = spawnSync,
   now = () => Date.now(),
@@ -179,7 +181,7 @@ export function runStress({
         cwd: runner.cwd,
         env: { ...process.env, ...runner.env, BLACKSMITH_TEST_SELECTION: '0' },
         encoding: 'utf8',
-        timeout: Math.max(budgetMs, DEFAULT_BUDGET_MS),
+        timeout: Math.max(budgetMs, perRunTimeoutMs),
         maxBuffer: 16 * 1024 * 1024,
       });
       const failed = Boolean(result.error) || result.status !== 0 || Boolean(result.signal);

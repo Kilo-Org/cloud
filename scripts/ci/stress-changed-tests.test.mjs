@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   DEFAULT_BUDGET_MS,
   DEFAULT_LIMIT,
+  DEFAULT_PER_RUN_TIMEOUT_MS,
   DEFAULT_RUNS,
   SKIP_MESSAGE,
   installFiltersFor,
@@ -235,7 +236,7 @@ test('a started run that hangs past the per-run timeout reports FLAKE', () => {
   });
   assert.equal(result.exitCode, 1);
   assert.equal(calls.length, 2);
-  assert.equal(calls[1], 35_000);
+  assert.equal(calls[1], DEFAULT_PER_RUN_TIMEOUT_MS);
   assert.match(
     output.stdout,
     /FLAKE scripts\/ci\/slow\.test\.mjs failed on run 2\/10 \(timed out, signal SIGTERM\):/

@@ -35,6 +35,7 @@ import {
   type KFactoryImplementationRef,
 } from './handoff-schema';
 import {
+  kfactoryTaskRevisionContainsUnits,
   loadKFactoryTaskContext,
   loadKFactoryTaskRevisionContext,
   lockKFactoryTaskContext,
@@ -756,9 +757,12 @@ export async function listKFactoryHandoffs(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.unitId !== undefined && !context.unitIds.has(input.unitId)) {
+  if (
+    input.unitId !== undefined &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [input.unitId]))
+  ) {
     return { status: 'not_found' };
   }
 

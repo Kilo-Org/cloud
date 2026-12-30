@@ -31,7 +31,12 @@ import {
   artifactConsumptions,
   artifactPublications,
 } from './handoff-schema';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  kfactoryTaskRevisionContainsUnits,
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  lockKFactoryTaskContext,
+} from './task-context';
 
 export const MAX_KFACTORY_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_ARTIFACT_LIST_LIMIT = 100;
@@ -744,12 +749,15 @@ export async function listKFactoryArtifacts(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.producerUnitId !== undefined && !context.unitIds.has(input.producerUnitId)) {
-    return { status: 'not_found' };
-  }
-  if (input.consumerUnitId !== undefined && !context.unitIds.has(input.consumerUnitId)) {
+  const unitFilters = [input.producerUnitId, input.consumerUnitId].filter(
+    (unitId): unitId is string => unitId !== undefined
+  );
+  if (
+    unitFilters.length > 0 &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, unitFilters))
+  ) {
     return { status: 'not_found' };
   }
 
@@ -1708,9 +1716,14 @@ export async function listKFactoryArtifactConsumptions(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.consumerUnitId !== undefined && !context.unitIds.has(input.consumerUnitId)) {
+  if (
+    input.consumerUnitId !== undefined &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [
+      input.consumerUnitId,
+    ]))
+  ) {
     return { status: 'not_found' };
   }
   if (input.documentId !== undefined) {

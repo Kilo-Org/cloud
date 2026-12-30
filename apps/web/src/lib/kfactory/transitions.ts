@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KFactoryDatabase } from './database';
 import {
@@ -18,7 +19,12 @@ import {
   type KFactoryTaskSnapshot,
   type KFactoryTaskWaitingReason,
 } from './tasks';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionWorkflow,
+  lockKFactoryTaskContext,
+  lockKFactoryTaskRow,
+} from './task-context';
 import {
   assertionSummary,
   evaluateTransitionCondition,
@@ -29,6 +35,7 @@ import {
   type KFactoryConditionTarget,
   type KFactoryTransitionConditionEvaluation,
 } from './transition-conditions';
+import { taskRevisionUnits } from './schema';
 import { manualAssertions } from './transition-schema';
 import {
   kfactoryWorkflowNameSchema,
@@ -696,33 +703,38 @@ export async function assertKFactoryCondition(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.input.target.kind === 'unit' && !context.unitIds.has(input.input.target.unitId)) {
-    return { status: 'not_found' };
-  }
-
   try {
     return await runKFactoryIdempotentWrite({
       ...idempotency,
       responseSchema: assertionResponseSchema,
       write: async tx => {
-        const locked = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
+        const locked = await lockKFactoryTaskRow(tx, input.ownerId, input.taskId);
         if (!locked) throw new TransitionCommandError('not_found');
-        const current = await loadTaskCurrentState(tx, input.ownerId, input.taskId);
-        if (!current) throw new TransitionCommandError('not_found');
+        const workflow = await loadKFactoryTaskRevisionWorkflow(
+          tx,
+          input.ownerId,
+          input.taskId,
+          locked.currentRevisionId
+        );
+        if (!workflow) throw new TransitionCommandError('not_found');
         const target = input.input.target;
-        if (
-          target.kind === 'unit' &&
-          !current.snapshot.units.some(unit => unit.id === target.unitId)
-        ) {
-          throw new TransitionCommandError('not_found');
+        if (target.kind === 'unit') {
+          const [unit] = await tx
+            .select({ unitId: taskRevisionUnits.unitId })
+            .from(taskRevisionUnits)
+            .where(
+              and(
+                eq(taskRevisionUnits.revisionId, locked.currentRevisionId),
+                eq(taskRevisionUnits.unitId, target.unitId)
+              )
+            )
+            .limit(1);
+          if (!unit) throw new TransitionCommandError('not_found');
         }
-        if (current.task.version !== input.input.expectedVersion) {
+        if (locked.version !== input.input.expectedVersion) {
           throw new TransitionCommandError('stale_version');
         }
-        const machine =
-          target.kind === 'task' ? locked.workflow.taskMachine : locked.workflow.unitMachine;
+        const machine = target.kind === 'task' ? workflow.taskMachine : workflow.unitMachine;
         const condition = machine.conditions.find(item => item.id === input.input.conditionId);
         if (!condition || condition.implementation !== 'manual:assertion') {
           throw new TransitionCommandError('invalid_request');
@@ -790,7 +802,7 @@ export async function assertKFactoryCondition(
         const response: KFactoryManualAssertion = {
           id: row.id,
           taskId: input.taskId,
-          taskVersion: current.task.version,
+          taskVersion: locked.version,
           target,
           conditionId: row.conditionId,
           implementation: 'manual:assertion',
@@ -808,7 +820,7 @@ export async function assertKFactoryCondition(
           target: `condition:${input.input.conditionId}`,
           outcome: input.input.asserted ? 'asserted' : 'withdrawn',
           taskId: input.taskId,
-          taskRevisionId: current.snapshot.revisionId,
+          taskRevisionId: locked.currentRevisionId,
           unitId: target.kind === 'unit' ? target.unitId : null,
           conditionId: input.input.conditionId,
           version: row.version,

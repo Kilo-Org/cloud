@@ -151,6 +151,13 @@ test.each([
     Object.assign(new Error('state leak'), { name: 'bad name state=sensitive' }),
     'Error',
   ],
+  [
+    'an object-valued error name',
+    Object.assign(new Error('state leak'), {
+      name: { toString: () => 'TypeError', state: 'sensitive-object-state' },
+    }),
+    'Error',
+  ],
 ])('attributes %s with a bounded error name', async (_label, thrown, expectedName) => {
   jest.mocked(completeBrowserSignIn).mockRejectedValue(thrown);
 

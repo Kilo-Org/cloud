@@ -49,7 +49,9 @@ const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 function sanitizedErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+  return typeof error.name === 'string' && ERROR_NAME_PATTERN.test(error.name)
+    ? error.name
+    : 'Error';
 }
 
 function extractStackFrames(error: Error): string[] {

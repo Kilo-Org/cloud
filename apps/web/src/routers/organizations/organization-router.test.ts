@@ -1644,4 +1644,163 @@ describe('organizations trpc router', () => {
       ).rejects.toThrow('You do not have access to this organization');
     });
   });
+
+  describe('getSummary and getPaymentSummary procedures', () => {
+    it('allows members to read the narrow summary and rejects non-members', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const member = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Summary ${crypto.randomUUID()}`, owner.id);
+      await addUserToOrganization(org.id, member.id, 'member');
+
+      try {
+        const memberCaller = await createCallerForUser(member.id);
+        await expect(
+          memberCaller.organizations.getSummary({ organizationId: org.id })
+        ).resolves.toMatchObject({
+          id: org.id,
+          name: org.name,
+          plan: 'teams',
+        });
+
+        const nonMemberCaller = await createCallerForUser(nonMemberUser.id);
+        await expect(
+          nonMemberCaller.organizations.getSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('requires billing access for the payment summary', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const member = await insertTestUser({ is_admin: false });
+      const billingManager = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Payment Summary ${crypto.randomUUID()}`, owner.id);
+      await addUserToOrganization(org.id, member.id, 'member');
+      await addUserToOrganization(org.id, billingManager.id, 'billing_manager');
+
+      try {
+        const memberCaller = await createCallerForUser(member.id);
+        await expect(
+          memberCaller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+        const billingCaller = await createCallerForUser(billingManager.id);
+        await expect(
+          billingCaller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).resolves.toEqual({
+          name: org.name,
+          settings: { enable_usage_limits: false, code_indexing_enabled: true },
+          total_microdollars_acquired: 0,
+          microdollars_used: 0,
+        });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it.each(['teams', 'enterprise'] as const)(
+      'filters settings through toClientOrganizationSettings for %s organizations',
+      async plan => {
+        const owner = await insertTestUser({ is_admin: false });
+        const name = `Settings ${plan} ${crypto.randomUUID()}`;
+        const org = await createOrganization(name, owner.id, true, undefined, plan);
+        const settings = {
+          default_model: 'model-x',
+          disable_openrouter: true,
+          data_region: 'us' as const,
+          disable_new_models: true,
+        };
+        await db.update(organizations).set({ settings }).where(eq(organizations.id, org.id));
+
+        try {
+          const caller = await createCallerForUser(owner.id);
+          const expectedSettings =
+            plan === 'enterprise'
+              ? settings
+              : {
+                  default_model: settings.default_model,
+                };
+
+          await expect(
+            caller.organizations.getSummary({ organizationId: org.id })
+          ).resolves.toEqual({
+            id: org.id,
+            name,
+            plan,
+            settings: expectedSettings,
+          });
+          await expect(
+            caller.organizations.getPaymentSummary({ organizationId: org.id })
+          ).resolves.toEqual({
+            name,
+            settings: expectedSettings,
+            total_microdollars_acquired: 0,
+            microdollars_used: 0,
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, org.id));
+        }
+      }
+    );
+
+    it('reconciles due credit expirations in the payment summary', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Expiring ${crypto.randomUUID()}`, owner.id);
+      try {
+        await db
+          .update(organizations)
+          .set({
+            microdollars_used: 3_000_000,
+            total_microdollars_acquired: 10_000_000,
+            microdollars_balance: 7_000_000,
+            next_credit_expiration_at: '2024-01-10T00:00:00Z',
+          })
+          .where(eq(organizations.id, org.id));
+        await db.insert(credit_transactions).values({
+          kilo_user_id: owner.id,
+          organization_id: org.id,
+          amount_microdollars: 10_000_000,
+          is_free: true,
+          expiry_date: '2024-01-10T00:00:00Z',
+          expiration_baseline_microdollars_used: 0,
+          original_baseline_microdollars_used: 0,
+        });
+
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).resolves.toEqual({
+          name: org.name,
+          settings: { enable_usage_limits: false, code_indexing_enabled: true },
+          total_microdollars_acquired: 3_000_000,
+          microdollars_used: 3_000_000,
+        });
+      } finally {
+        await db.delete(credit_transactions).where(eq(credit_transactions.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('rejects soft-deleted organizations with NOT_FOUND', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Deleted ${crypto.randomUUID()}`, owner.id);
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, org.id));
+
+      try {
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.getSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        await expect(
+          caller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+  });
 });

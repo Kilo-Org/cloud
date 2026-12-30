@@ -10,10 +10,10 @@ import {
   MAX_NAMED_POLICY_DRAFTS,
   type NamedPolicyDraft,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import {
   modelAccessModeLabels,
   type ModelAccessPolicyTarget,
@@ -45,6 +45,18 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
+const MEMBER_SEARCH_DEBOUNCE_MS = 200;
+const MEMBER_SEARCH_MAX_LENGTH = 100;
+
+export function toggleVisibleMemberSelection(
+  current: string[],
+  visibleMemberIds: string[],
+  checked: boolean
+): string[] {
+  return checked
+    ? [...new Set([...current, ...visibleMemberIds])]
+    : current.filter(id => !visibleMemberIds.includes(id));
+}
 
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
@@ -78,7 +90,6 @@ export function GroupDetailsPanel({
   const modelAccessTarget: ModelAccessPolicyTarget = isDefaults ? 'default' : 'group';
   const canEdit = !isDefaults || entry.canEdit;
   const { showNamedPolicies } = entry;
-  const organizationQuery = useOrganizationWithMembers(organizationId, { enabled: !isDefaults });
   const groupQuery = useQuery({
     ...trpc.organizations.groups.get.queryOptions({
       organizationId,
@@ -101,6 +112,15 @@ export function GroupDetailsPanel({
   const [description, setDescription] = useState('');
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
+  const debouncedMemberSearch = useDebouncedValue(memberSearch.trim(), MEMBER_SEARCH_DEBOUNCE_MS);
+  const membersQuery = useQuery({
+    ...trpc.organizations.groups.searchMembers.queryOptions({
+      organizationId,
+      query: debouncedMemberSearch,
+    }),
+    enabled: !isDefaults,
+    placeholderData: keepPreviousData,
+  });
   const [draftModelMode, setDraftModelMode] = useState<GroupModelAccessMode>();
   const [draftModelSelection, setDraftModelSelection] =
     useState<OrganizationGroupModelAccessPolicy>();
@@ -328,27 +348,19 @@ export function GroupDetailsPanel({
     );
   }
 
-  const members =
-    organizationQuery.data?.members.flatMap(member =>
-      member.status === 'active' ? [member] : []
-    ) ?? [];
-  const visibleMembers = members.filter(member =>
-    `${member.name} ${member.email}`.toLowerCase().includes(memberSearch.toLowerCase())
-  );
+  const visibleMembers = membersQuery.data?.members ?? [];
+  const membersHasMore = membersQuery.data?.hasMore ?? false;
   const visibleMemberIds = visibleMembers.map(member => member.id);
   const selectedVisibleCount = visibleMemberIds.filter(id => memberIds.includes(id)).length;
   const allVisibleSelected =
     visibleMembers.length > 0 && selectedVisibleCount === visibleMembers.length;
   const isFilteringMembers = memberSearch.trim().length > 0;
+  const selectAllLabel = isFilteringMembers || membersHasMore ? 'Select all matches' : 'Select all';
 
   // Selecting all applies to the current search results and leaves selections
-  // outside the filter untouched.
+  // outside the search window untouched.
   function toggleAllVisibleMembers(checked: boolean) {
-    setMemberIds(current =>
-      checked
-        ? [...new Set([...current, ...visibleMemberIds])]
-        : current.filter(id => !visibleMemberIds.includes(id))
-    );
+    setMemberIds(current => toggleVisibleMemberSelection(current, visibleMemberIds, checked));
   }
 
   return (
@@ -533,6 +545,7 @@ export function GroupDetailsPanel({
               onChange={event => setMemberSearch(event.target.value)}
               placeholder="Search members"
               aria-label="Search members"
+              maxLength={MEMBER_SEARCH_MAX_LENGTH}
             />
             <div className="overflow-hidden rounded-lg border">
               {visibleMembers.length > 0 && (
@@ -542,18 +555,24 @@ export function GroupDetailsPanel({
                       allVisibleSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false
                     }
                     disabled={isSaving}
-                    aria-label={isFilteringMembers ? 'Select all matches' : 'Select all members'}
+                    aria-label={selectAllLabel}
                     onCheckedChange={toggleAllVisibleMembers}
                   />
-                  <span className="type-label font-medium">
-                    {isFilteringMembers ? 'Select all matches' : 'Select all'}
-                  </span>
+                  <span className="type-label font-medium">{selectAllLabel}</span>
                   <span className="type-label text-muted-foreground ml-auto tabular-nums">
                     {selectedVisibleCount}/{visibleMembers.length}
                   </span>
                 </label>
               )}
-              {visibleMembers.length === 0 ? (
+              {membersQuery.isLoading ? (
+                <p className="type-body text-muted-foreground px-3 py-4 text-center">
+                  Loading members...
+                </p>
+              ) : membersQuery.isError ? (
+                <p role="alert" className="type-body text-status-destructive px-3 py-4 text-center">
+                  Unable to load members.
+                </p>
+              ) : visibleMembers.length === 0 ? (
                 <p className="type-body text-muted-foreground px-3 py-4 text-center">
                   No members match your search.
                 </p>
@@ -586,6 +605,11 @@ export function GroupDetailsPanel({
                 ))
               )}
             </div>
+            {membersHasMore && !membersQuery.isLoading && !membersQuery.isError && (
+              <p className="type-label text-muted-foreground">
+                Showing first 50 matches. Refine your search to see more.
+              </p>
+            )}
           </section>
         )}
       </div>

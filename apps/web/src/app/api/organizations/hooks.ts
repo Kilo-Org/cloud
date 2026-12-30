@@ -35,6 +35,40 @@ export function useOrganizationWithMembers(id: string, options?: { enabled?: boo
   );
 }
 
+export function useOrganizationSummary(id: string, options?: { enabled?: boolean }) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.getSummary.queryOptions(
+      { organizationId: id },
+      {
+        ...options,
+        trpc: {
+          context: {
+            skipBatch: true,
+          },
+        },
+      }
+    )
+  );
+}
+
+export function useOrganizationPaymentSummary(id: string, options?: { enabled?: boolean }) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.getPaymentSummary.queryOptions(
+      { organizationId: id },
+      {
+        ...options,
+        trpc: {
+          context: {
+            skipBatch: true,
+          },
+        },
+      }
+    )
+  );
+}
+
 export { useSubOrganizationUsage } from '@/components/usage-analytics/hooks';
 
 export function useSubOrganizationOverview(id: string, options?: { enabled?: boolean }) {
@@ -135,6 +169,12 @@ const useInvalidateOrganizationAndMembers = () => {
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
     });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+    });
   };
 };
 
@@ -162,6 +202,12 @@ const useInvalidateAdminOrganizationFields = () => {
   }) {
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
     if (invalidateTrialStatus) {
@@ -802,6 +848,16 @@ function useInvalidateOrganizationModes() {
       }),
       queryClient.invalidateQueries({
         queryKey: trpc.organizations.withMembers.queryKey({
+          organizationId: variables.organizationId,
+        }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.organizations.getSummary.queryKey({
+          organizationId: variables.organizationId,
+        }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.organizations.getPaymentSummary.queryKey({
           organizationId: variables.organizationId,
         }),
       }),

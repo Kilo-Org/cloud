@@ -5,7 +5,7 @@ import { motion } from 'motion/react';
 import {
   useOrganizationModes,
   useDeleteOrganizationMode,
-  useOrganizationWithMembers,
+  useOrganizationSummary,
 } from '@/app/api/organizations/hooks';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
@@ -213,7 +213,7 @@ function ModesList({
 export function CustomModesLayout({ organizationId, role }: CustomModesLayoutProps) {
   const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data, isLoading, error, refetch } = useOrganizationModes(organizationId);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData } = useOrganizationSummary(organizationId);
   const deleteMutation = useDeleteOrganizationMode();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [modeToDelete, setModeToDelete] = useState<DisplayMode | null>(null);

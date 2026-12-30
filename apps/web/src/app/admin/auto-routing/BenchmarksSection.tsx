@@ -35,9 +35,11 @@ import {
   type BenchmarkRunsResponse,
   type PolicySettingState,
   type PolicySettingValue,
+  POLICY_SETTING_VALUE_SCHEMAS,
   resolvePolicySettings,
   type BenchmarkRunProgress,
 } from '@kilocode/auto-routing-contracts';
+import type { ZodType } from 'zod';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminRetryDelay } from './admin-fetch';
@@ -127,25 +129,11 @@ function overrideFormFromConfig(config: BenchmarkConfig | null): PolicyOverrideF
   };
 }
 
-function parseBoundedOverride(text: string): number | null {
+function parsePolicyNumber<T>(text: string, schema: ZodType<T>): T | null {
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
-}
-
-function parseTurnOverride(text: string): number | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return null;
-  const turns = Math.round(Number(trimmed));
-  return Number.isFinite(turns) && turns >= 1 ? turns : null;
-}
-
-function parseOptionalNumber(text: string): number | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) ? value : null;
+  const parsed = schema.safeParse(Number(trimmed));
+  return parsed.success ? parsed.data : null;
 }
 
 // Both blank clears the profile; a single blank side counts as zero tokens.
@@ -153,24 +141,31 @@ function parseTokenProfile(state: {
   uncachedInputTokens: string;
   cachedInputTokens: string;
 }): BenchmarkConfig['productionTokenProfile'] {
-  const uncachedInputTokens = parseOptionalNumber(state.uncachedInputTokens);
-  const cachedInputTokens = parseOptionalNumber(state.cachedInputTokens);
-  if (uncachedInputTokens === null && cachedInputTokens === null) return null;
-  return {
-    uncachedInputTokens: uncachedInputTokens ?? 0,
-    cachedInputTokens: cachedInputTokens ?? 0,
-  };
+  const uncachedText = state.uncachedInputTokens.trim();
+  const cachedText = state.cachedInputTokens.trim();
+  if (uncachedText.length === 0 && cachedText.length === 0) return null;
+  const parsed = POLICY_SETTING_VALUE_SCHEMAS.productionTokenProfile.safeParse({
+    uncachedInputTokens: uncachedText.length === 0 ? 0 : Number(uncachedText),
+    cachedInputTokens: cachedText.length === 0 ? 0 : Number(cachedText),
+  });
+  return parsed.success ? parsed.data : null;
 }
 
 export function policyOverridesFromForm(
   form: PolicyOverrideForm
 ): BenchmarkConfig['policyOverrides'] {
   const overrides: NonNullable<BenchmarkConfig['policyOverrides']> = {};
-  const minAccuracy = parseBoundedOverride(form.minAccuracy);
+  const minAccuracy = parsePolicyNumber(form.minAccuracy, POLICY_SETTING_VALUE_SCHEMAS.minAccuracy);
   if (minAccuracy !== null) overrides.minAccuracy = minAccuracy;
-  const accuracyNoiseBand = parseBoundedOverride(form.accuracyNoiseBand);
+  const accuracyNoiseBand = parsePolicyNumber(
+    form.accuracyNoiseBand,
+    POLICY_SETTING_VALUE_SCHEMAS.accuracyNoiseBand
+  );
   if (accuracyNoiseBand !== null) overrides.accuracyNoiseBand = accuracyNoiseBand;
-  const switchHorizonTurns = parseTurnOverride(form.switchHorizonTurns);
+  const switchHorizonTurns = parsePolicyNumber(
+    form.switchHorizonTurns,
+    POLICY_SETTING_VALUE_SCHEMAS.switchHorizonTurns
+  );
   if (switchHorizonTurns !== null) overrides.switchHorizonTurns = switchHorizonTurns;
   const productionTokenProfile = parseTokenProfile(form);
   if (productionTokenProfile !== null) {
@@ -422,7 +417,10 @@ export function formStateToConfig(
     minAccuracy: state.minAccuracy,
     accuracyNoiseBand: state.accuracyNoiseBand,
     productionTokenProfile: parseTokenProfile(state),
-    switchHorizonTurns: parseOptionalNumber(state.switchHorizonTurns),
+    switchHorizonTurns: parsePolicyNumber(
+      state.switchHorizonTurns,
+      POLICY_SETTING_VALUE_SCHEMAS.switchHorizonTurns
+    ),
     benchmarkUserId: benchmarkUserId.length > 0 ? benchmarkUserId : null,
     benchmarkOrgId: benchmarkOrgId.length > 0 ? benchmarkOrgId : null,
     policyOverrides: policyOverridesFromForm(state.policyOverrides),
@@ -676,7 +674,10 @@ export function BenchmarkConfigEditor({
         minAccuracy: form.minAccuracy,
         accuracyNoiseBand: form.accuracyNoiseBand,
         productionTokenProfile: parseTokenProfile(form),
-        switchHorizonTurns: parseOptionalNumber(form.switchHorizonTurns),
+        switchHorizonTurns: parsePolicyNumber(
+          form.switchHorizonTurns,
+          POLICY_SETTING_VALUE_SCHEMAS.switchHorizonTurns
+        ),
         policyOverrides: policyOverridesFromForm(form.policyOverrides),
         policyComputed: config?.policyComputed ?? null,
       }),

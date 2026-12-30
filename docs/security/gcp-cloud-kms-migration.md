@@ -178,10 +178,10 @@ the binding rewrites no row.
 ## 3. Verification
 
 OpenTofu owns the ring, the five keys and their individual grants in
-`infra/gcp/kms.tf` and `infra/gcp/kms_iam.tf`. Automatic rotation keeps old
+`Kilo-Org/infra`'s `gcp/kms.tf` and `gcp/kms_iam.tf`. Automatic rotation keeps old
 versions enabled because stored envelopes pin their version.
 
-Run `infra/scripts/verify-gcp-kms-envelopes.sh` with `gcloud`, `python3`, `curl`
+Run `Kilo-Org/infra`'s `scripts/verify-gcp-kms-envelopes.sh` with `gcloud`, `python3`, `curl`
 and permission to read the keys and their policies and impersonate all four
 service accounts. Set `KILO_GCP_PROJECT`, `WEB_SA_EMAIL`,
 `GIT_TOKEN_SERVICE_SA_EMAIL` and `CLOUD_AGENT_NEXT_SA_EMAIL`. `KILOCLAW_SA_EMAIL`
@@ -198,14 +198,15 @@ If IAM has just changed, let it propagate and run the check again.
 `VERIFY_EFFECTIVE_IAM=0` checks only configuration and direct grants; it cannot
 establish effective access.
 
-To add a key or a grant, note that `infra-apply.yml` only imports and never creates:
+To add a key or a grant, note that `Kilo-Org/infra`'s `infra-apply.yml` only imports and
+never creates:
 
 1. An authorized operator creates it with `gcloud kms`: purpose `encryption`,
    software protection, 90-day rotation with a next rotation time, 30-day
    destroy duration, and one grant for each service account.
 2. A pull request adds it to `kms.tf` and `kms_iam.tf`, and to `KEYS` and
    `expected_access` in the check.
-3. After the merge, run `infra-apply.yml` with root `infra/gcp`: first `plan`,
+3. After the merge, run `Kilo-Org/infra`'s `infra-apply.yml` with root `gcp`: first `plan`,
    then `apply` when the plan shows only the new imports.
 
 ## 4. Online re-wrap: expand, verify, contract

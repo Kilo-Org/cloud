@@ -18,11 +18,12 @@ import {
 import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_AGENTS } from '@/lib/agent-profile-forms';
-import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { resetFormDraftsForTests, writeFormDraft } from '@/lib/form-draft';
 
 const h = vi.hoisted(() => ({
   useAvailableModels: vi.fn(),
-  onSave: vi.fn(),
+  onSave:
+    vi.fn<(payload: { slug: string; name: string; config: Record<string, unknown> }) => void>(),
   onClose: vi.fn(),
   confirm: vi.fn(),
   scrollTo: vi.fn(),
@@ -135,6 +136,25 @@ function confirmRequest(index: number): ConfirmRequest | undefined {
 
 function modelOption(id: string, variants: string[]) {
   return { id, name: id, variants, isPreferred: false };
+}
+
+function trackedModelOptions(options: ReturnType<typeof modelOption>[]) {
+  const reads = { id: 0, variants: 0 };
+  const models = options.map(
+    option =>
+      new Proxy(option, {
+        get(target, property, receiver) {
+          if (property === 'id') {
+            reads.id += 1;
+          }
+          if (property === 'variants') {
+            reads.variants += 1;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      })
+  );
+  return { models, reads };
 }
 
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
@@ -302,6 +322,105 @@ describe('AgentFormSheet parity fields', () => {
     expect(switchFor('edit')?.props.accessibilityHint).toBeUndefined();
 
     unmount();
+  });
+
+  it('types a model with the same variants without catalog reads or a sheet rerender', async () => {
+    const tracked = trackedModelOptions([
+      modelOption('anthropic/claude', ['low', 'high']),
+      modelOption('openai/gpt', ['low', 'high']),
+    ]);
+    h.useAvailableModels.mockReturnValue({ models: tracked.models });
+
+    const { renderer, unmount } = await mountSheet(agentSource());
+    pressVariant(renderer.root, 'high');
+    const readsAfterMount = tracked.reads.id + tracked.reads.variants;
+    const handlerBefore = findField(renderer.root, 'Model override').props.onChangeText;
+
+    changeText(renderer.root, 'Model override', 'openai/gpt');
+
+    expect(tracked.reads.id + tracked.reads.variants).toBe(readsAfterMount);
+    expect(findField(renderer.root, 'Model override').props.onChangeText).toBe(handlerBefore);
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'openai/gpt', variant: 'high' },
+    });
+
+    unmount();
+  });
+
+  it('clears a selected effort when the typed model does not offer it', async () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [
+        modelOption('anthropic/claude', ['low', 'high']),
+        modelOption('openai/gpt', ['low']),
+      ],
+    });
+
+    const { renderer, unmount } = await mountSheet(agentSource());
+    pressVariant(renderer.root, 'high');
+
+    changeText(renderer.root, 'Model override', 'openai/gpt');
+
+    const labels = findAll(renderer.root, 'Pressable').map(node =>
+      String(node.props.accessibilityLabel)
+    );
+    expect(labels).toContain('low thinking effort');
+    expect(labels).not.toContain('high thinking effort');
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'openai/gpt' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
+
+    unmount();
+  });
+
+  it('updates available variants when the catalog refreshes without remounting', () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low'])],
+    });
+    const base = agentSource();
+    function SheetHost({ agent }: Readonly<{ agent: AgentSource }>) {
+      return createElement(AgentFormSheet, {
+        agent,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: () => Promise.resolve(),
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { agent: base }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+    const labels = () =>
+      findAll(renderer.root, 'Pressable').map(node => String(node.props.accessibilityLabel));
+    expect(labels()).toContain('low thinking effort');
+    expect(labels()).not.toContain('high thinking effort');
+
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low', 'high'])],
+    });
+    act(() => {
+      renderer.update(
+        createElement(SheetHost, {
+          agent: { ...base, name: 'Refreshed' },
+        })
+      );
+    });
+
+    expect(labels()).toContain('high thinking effort');
+    act(() => {
+      renderer.unmount();
+    });
   });
 
   it('happy: lists the model variants and saves the picked effort', async () => {
@@ -602,6 +721,51 @@ describe('AgentFormSheet draft', () => {
     const second = await mountSheet(null);
     expect(findField(second.renderer.root, 'Agent slug').props.defaultValue).toBe('');
     second.unmount();
+  });
+
+  it('derives the variant picker from the rebound draft when the scope changes', () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low']), modelOption('openai/gpt', ['medium'])],
+    });
+    writeFormDraft('profiles:agents:rebound', 'model', 'openai/gpt');
+    function ScopedSheet({ scope }: Readonly<{ scope: string }>) {
+      return createElement(AgentFormSheet, {
+        agent: agentSource(),
+        draftScope: scope,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: () => Promise.resolve(),
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(
+        createElement(ScopedSheet, { scope: 'profiles:agents:current' })
+      );
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+    const labels = () =>
+      findAll(renderer.root, 'Pressable').map(node => String(node.props.accessibilityLabel));
+    expect(labels()).toContain('low thinking effort');
+    expect(labels()).not.toContain('medium thinking effort');
+
+    act(() => {
+      renderer.update(createElement(ScopedSheet, { scope: 'profiles:agents:rebound' }));
+    });
+
+    expect(labels()).toContain('medium thinking effort');
+    expect(labels()).not.toContain('low thinking effort');
+    act(() => {
+      renderer.unmount();
+    });
   });
 
   it('derives the variant picker from the restored model draft', async () => {

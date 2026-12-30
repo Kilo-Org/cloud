@@ -1,6 +1,6 @@
 import { type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -21,7 +21,10 @@ import { Button } from '@/components/ui/button';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { RefreshCw, Terminal, WifiOff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
-import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
+import {
+  type CachedActiveSessionsData,
+  CLOUD_AGENT_CONNECTION_ID,
+} from '@/lib/active-sessions-live';
 import { useActiveSessions } from '@/lib/active-sessions-query';
 import { openExternalUrl } from '@/lib/external-link';
 import { useTerminalFontSize } from '@/lib/hooks/use-terminal-font-size';
@@ -62,12 +65,20 @@ export function SandboxTerminalScreen({
   // Match the selected context's cache, which is the scope the app-level live
   // sync attaches to, so the header follows socket updates and floor polls. A
   // route opened outside that context falls back to its route props below.
-  const activeSessions = useActiveSessions({ organizationId: selectedOrganizationId });
-  const liveSession = activeSessions.data?.sessions.find(
-    session =>
-      session.connectionId === CLOUD_AGENT_CONNECTION_ID &&
-      session.cloudAgentSessionId === cloudAgentSessionId
+  const selectLiveSession = useCallback(
+    (data: CachedActiveSessionsData) =>
+      data.sessions.find(
+        session =>
+          session.connectionId === CLOUD_AGENT_CONNECTION_ID &&
+          session.cloudAgentSessionId === cloudAgentSessionId
+      ),
+    [cloudAgentSessionId]
   );
+  const activeSessions = useActiveSessions({
+    organizationId: selectedOrganizationId,
+    select: selectLiveSession,
+  });
+  const liveSession = activeSessions.data;
   // A live row is authoritative for both scope and name. The route props stay
   // accepted as fallbacks for deep links and sessions that have ended.
   const effectiveOrganizationId = liveSession

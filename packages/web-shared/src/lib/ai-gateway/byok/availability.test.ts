@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import type {
   GatewayModelMap,

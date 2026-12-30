@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import {
+  I18nManager,
   Switch as NativeSwitch,
   Platform,
   type SwitchProps,
@@ -9,6 +10,16 @@ import {
 
 import { TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+
+function rtlMirrorStyle() {
+  try {
+    return I18nManager.isRTL ? { transform: [{ scaleX: -1 }] } : undefined;
+  } catch {
+    // Tests that stub only their part of react-native omit the manager and
+    // stay left to right.
+    return undefined;
+  }
+}
 
 /**
  * The native `Switch`, painted with the app palette, with its disabled state
@@ -99,6 +110,11 @@ export function Switch({
   const dark = useColorScheme() === 'dark';
   const resolvedDisabled = disabled ?? accessibilityState?.disabled;
   const ios = Platform.OS === 'ios';
+  // The native controls draw their thumb for a left-to-right track even when
+  // the interface mirrors; flipping the control in an RTL interface puts the
+  // off thumb on the start edge and the on thumb on the end edge so the
+  // position still reads as the state.
+  const rtlStyle = rtlMirrorStyle();
   // Only Android needs the muted pair: iOS fades a disabled `UISwitch` itself.
   const inactive = resolvedDisabled === true && !ios;
   // The on pair is the olive accent at the luminance its grip needs: light
@@ -121,7 +137,15 @@ export function Switch({
   const control = (
     <NativeSwitch
       {...props}
-      style={ios ? undefined : [{ minHeight: TOUCH_TARGET_DP, minWidth: TOUCH_TARGET_DP }, style]}
+      style={
+        ios
+          ? rtlStyle
+          : [
+              { minHeight: TOUCH_TARGET_DP, minWidth: TOUCH_TARGET_DP },
+              ...(rtlStyle === undefined ? [] : [rtlStyle]),
+              style,
+            ]
+      }
       // The switch claims the JS responder, so a tap on it never reaches the touch box too.
       onStartShouldSetResponder={ios ? () => true : undefined}
       value={value}

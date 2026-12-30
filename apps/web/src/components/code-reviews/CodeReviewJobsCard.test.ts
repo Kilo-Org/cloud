@@ -61,7 +61,10 @@ const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockQueryClient = {
   invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
 };
-const mockStreamState: { onComplete?: () => void } = {};
+const mockStreamState: {
+  onComplete?: () => void;
+  props?: Record<string, unknown>;
+} = {};
 
 const mockTrpc = {
   codeReviews: {
@@ -125,6 +128,7 @@ jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
     return {
       modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
       isLoadingModels: false,
+      isCatalogLoaded: true,
       defaultModel: undefined,
     };
   },
@@ -134,7 +138,9 @@ jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
 jest.mock('./CodeReviewStreamView', () => ({
-  CodeReviewStreamView: ({ onComplete }: { reviewId: string; onComplete: () => void }) => {
+  CodeReviewStreamView: (props: Record<string, unknown> & { onComplete: () => void }) => {
+    const { onComplete } = props;
+    mockStreamState.props = props;
     mockStreamState.onComplete = onComplete;
     return createElement('button', {
       type: 'button',
@@ -630,5 +636,41 @@ describe('CodeReviewJobsCard', () => {
     await flush();
 
     expect(mockStreamState.onComplete).toBe(firstOnComplete);
+  });
+
+  it('passes review metadata hints to the expanded stream view', async () => {
+    await render(
+      'github',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'github',
+              status: 'running',
+              agent_version: 'v2',
+              owned_by_organization_id: 'org-1',
+            } as Review & { agent_version: string; owned_by_organization_id: string },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+    const viewProgress = findButton(dom.container, 'View Progress');
+    await act(async () => {
+      viewProgress?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockStreamState.props).toMatchObject({
+      reviewId: REVIEW.id,
+      reviewStatusHint: 'running',
+      agentVersionHint: 'v2',
+      organizationIdHint: 'org-1',
+      isOrganizationReviewHint: true,
+    });
   });
 });

@@ -5,6 +5,7 @@ import '../lib/load-env';
 import { readdirSync } from 'fs';
 import { join } from 'path';
 import { exitCodeForOutcome } from './lib/script-outcome';
+import { MissingDatabaseConfigError } from '@kilocode/db';
 
 // set this to true so other files can look & see if different config is needed
 // primarily used in the database file to configure database connections
@@ -17,23 +18,12 @@ const folders = readdirSync(scriptsDir, { withFileTypes: true })
 
 const args = process.argv.slice(2);
 
-function isMissingDrizzleConfigError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-
-  return (
-    message.includes('POSTGRES_URL not configured') ||
-    message.includes('POSTGRES_URL_PRODUCTION not configured') ||
-    message.includes('Missing required environment variable POSTGRES_CONNECT_TIMEOUT') ||
-    message.includes('Missing required environment variable POSTGRES_SCRIPT_URL')
-  );
-}
-
 async function closeAllDrizzleConnectionsIfConfigured(): Promise<void> {
   try {
     const { closeAllDrizzleConnections } = await import('@kilocode/web-shared/lib/drizzle');
     await closeAllDrizzleConnections();
   } catch (error) {
-    if (isMissingDrizzleConfigError(error)) {
+    if (error instanceof MissingDatabaseConfigError) {
       return;
     }
 

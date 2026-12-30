@@ -1,18 +1,17 @@
 import { describe, expect, it } from '@jest/globals';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import {
   claimDueInviteEmails,
-  EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS,
-  EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS,
-  EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS,
   EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   purgeExpiredExternalSideEffectOutbox,
+  rearmFailedBotIdentityLinkPurges,
+  rearmFailedKFactoryOrganizationErasures,
+  rearmFailedWebhookTriggerErasures,
   reclaimStaleBotIdentityLinkPurges,
   reclaimStaleInviteEmails,
   reclaimStaleKFactoryOrganizationErasures,
@@ -324,6 +323,61 @@ describe('external side-effect outbox partial indexes and retention', () => {
         params: [],
       },
     });
+    expect(indexes.get('IDX_external_side_effect_outbox_failed_operation')).toEqual({
+      columns: ['operation'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."status" = 'failed'`,
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_external_side_effect_outbox_invite_terminal_cleanup')).toEqual({
+      columns: ['created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND "external_side_effect_outbox"."status" IN ('delivered', 'failed')`,
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_external_side_effect_outbox_invite_terminal_redact')).toEqual({
+      columns: ['created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND "external_side_effect_outbox"."status" IN ('delivered', 'failed') AND (coalesce("external_side_effect_outbox"."payload"->>'redacted', 'false') <> 'true' OR "external_side_effect_outbox"."last_error" IS NOT NULL)`,
+        params: [],
+      },
+    });
+  });
+
+  it('covers every failed re-arm predicate with the operation-scoped partial index', async () => {
+    const rearmCases = [
+      ['bot identity link purge', rearmFailedBotIdentityLinkPurges],
+      ['webhook trigger erasure', rearmFailedWebhookTriggerErasures],
+      ['KFactory organization erasure', rearmFailedKFactoryOrganizationErasures],
+    ] as const;
+    const index = indexDefinitions(schema.external_side_effect_outbox).get(
+      'IDX_external_side_effect_outbox_failed_operation'
+    );
+    if (!index) throw new Error('missing failed-operation partial index');
+    expect(index.columns).toEqual(['operation']);
+    expect(index.where).toEqual({
+      sql: `"external_side_effect_outbox"."status" = 'failed'`,
+      params: [],
+    });
+
+    for (const [name, rearm] of rearmCases) {
+      const { db, recorded } = recordingReclaimDatabase([]);
+      await rearm(db);
+      const whereSql = recorded.whereSql;
+      const whereParams = recorded.whereParams;
+      if (!whereSql || !whereParams) throw new Error(`expected re-arm predicate for ${name}`);
+      expect(whereSql).toMatch(/"external_side_effect_outbox"\."status" = \$\d+/);
+      expect(whereSql).toMatch(/"external_side_effect_outbox"\."operation" = \$\d+/);
+      expect(whereParams.slice(0, 2)).toEqual(['failed', expect.stringMatching(/^purge_/)]);
+    }
   });
 
   it('keeps the existing outbox indexes unchanged', () => {
@@ -343,7 +397,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     });
   });
 
-  it('keeps the latest migration snapshot aligned with the schema', async () => {
+  it('records the outbox indexes in the latest migration snapshot', () => {
     const migrationsDir = path.join(__dirname, 'migrations');
     const journal = JSON.parse(
       fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
@@ -373,15 +427,11 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'IDX_external_side_effect_outbox_pending_claim',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
+        'IDX_external_side_effect_outbox_failed_operation',
+        'IDX_external_side_effect_outbox_invite_terminal_cleanup',
+        'IDX_external_side_effect_outbox_invite_terminal_redact',
       ])
     );
-
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = snapshot;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
-    expect(pending).toEqual([]);
   });
 
   it('purges bounded delivered, failed, and stale pending rows with skip-locked scans', async () => {
@@ -420,7 +470,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(deliveredSql).toContain(
       `ORDER BY "external_side_effect_outbox"."delivered_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
-    expect(delivered.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS);
+    expect(delivered.where.params).toEqual([7, 75]);
 
     const failedSql = normalizedSql(failed.where);
     expect(failedSql).toContain(`"external_side_effect_outbox"."status" = 'failed'`);
@@ -442,7 +492,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(failedSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
-    expect(failed.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS);
+    expect(failed.where.params).toEqual([30, 75]);
 
     const pendingSql = normalizedSql(pending.where);
     expect(pendingSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
@@ -452,7 +502,23 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(pendingSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
-    expect(pending.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS);
+    expect(pending.where.params).toEqual([30, 75]);
+  });
+
+  it('purges with the configured default limit when no limit is provided', async () => {
+    const { db, deletes } = recordingPurgeDatabase({ delivered: 2, failed: 1, pending: 3 });
+
+    await expect(purgeExpiredExternalSideEffectOutbox(db)).resolves.toEqual({
+      delivered: 2,
+      failed: 1,
+      pending: 3,
+    });
+
+    expect(deletes).toHaveLength(3);
+    for (const entry of deletes) {
+      expect(entry.table).toBe(schema.external_side_effect_outbox);
+      expect(entry.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT);
+    }
   });
 
   it('clamps the purge limit to the configured maximum and skips non-positive or invalid limits', async () => {

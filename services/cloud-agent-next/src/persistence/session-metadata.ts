@@ -2,6 +2,7 @@ import { environmentReferenceSchema } from '../environment-build/reference.js';
 import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   cloudAgentWorktreeIdSchema,
@@ -183,7 +184,7 @@ const MetadataRepositorySchema = z.preprocess(
           githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
           allowUserAuthorization: z.boolean().optional(),
           githubInstallationId: z.string().optional(),
-          githubAppType: z.enum(['standard', 'lite']).optional(),
+          githubAppType: GitHubAppTypeSchema.optional(),
           pullRequestNumber: z.number().int().positive().optional(),
           reviewBaseBranch: optionalReviewBaseBranchSchema,
           /** Exact pull-request head commit recorded for a synthetic review checkout. */

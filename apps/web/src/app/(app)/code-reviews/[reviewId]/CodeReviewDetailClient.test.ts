@@ -227,6 +227,12 @@ describe('CodeReviewDetailClient', () => {
 
     expect(mockGetDetail).toHaveBeenCalledTimes(1);
     expect(mockStreamViewState.props).toBeDefined();
+    expect(mockStreamViewState.props).toMatchObject({
+      reviewStatusHint: 'queued',
+      agentVersionHint: 'v2',
+      organizationIdHint: undefined,
+      isOrganizationReviewHint: false,
+    });
 
     await settle(() => mockStreamViewState.props?.onStatusChange?.('queued'));
     await advanceTime(14_000);
@@ -392,5 +398,39 @@ describe('CodeReviewDetailClient', () => {
       if (previousTz === undefined) delete process.env.TZ;
       else process.env.TZ = previousTz;
     }
+  });
+
+  it('passes available ownership, version, and status hints to the stream view', async () => {
+    const base = detail({ status: 'completed', agentVersion: 'v1' });
+    mockGetDetail.mockResolvedValue({
+      ...base,
+      review: {
+        ...base.review,
+        status: 'completed',
+        agent_version: 'v1',
+        owned_by_organization_id: 'org-1',
+      },
+      attempts: [
+        {
+          id: '00000000-0000-4000-8000-000000000001',
+          attempt_number: 1,
+          status: 'completed',
+        },
+      ],
+    } as unknown as DetailOutput);
+    await render();
+
+    expect(mockStreamViewState.props).toMatchObject({
+      reviewStatusHint: 'completed',
+      agentVersionHint: 'v1',
+      organizationIdHint: 'org-1',
+      isOrganizationReviewHint: true,
+      attempts: [
+        expect.objectContaining({
+          id: '00000000-0000-4000-8000-000000000001',
+          status: 'completed',
+        }),
+      ],
+    });
   });
 });

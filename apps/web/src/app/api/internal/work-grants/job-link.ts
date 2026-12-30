@@ -262,7 +262,8 @@ export function noLaterReviewAttempt() {
 
 export async function activeReview(
   input: WorkGrantJobLink,
-  runtime?: RuntimeAdmission
+  runtime?: RuntimeAdmission,
+  signal?: AbortSignal
 ): Promise<boolean> {
   const integrationId = input.root?.slice('review-installation:'.length);
   const root =
@@ -418,12 +419,15 @@ export async function activeReview(
       throw error;
     }
   }
-  return hasLiveGitLabProject({
-    integrationId: match.integrationId,
-    organizationId: input.org,
-    ownerUserId: match.gitLabUserId,
-    instanceUrl: match.gitLabInstance,
-    projectId: match.gitLabProjectId,
-    providerRepositoryId: match.repositoryId,
-  });
+  return hasLiveGitLabProject(
+    {
+      integrationId: match.integrationId,
+      organizationId: input.org,
+      ownerUserId: match.gitLabUserId,
+      instanceUrl: match.gitLabInstance,
+      projectId: match.gitLabProjectId,
+      providerRepositoryId: match.repositoryId,
+    },
+    signal
+  );
 }

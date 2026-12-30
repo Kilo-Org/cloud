@@ -71,23 +71,44 @@ function releaseShimmerClock(): void {
   }
 }
 
-export function Skeleton({ className }: Readonly<SkeletonProps>) {
-  const { reducedMotion } = useMotionPolicy();
+/**
+ * One module-level pulse clock shared by every animating Skeleton.
+ * Refcounted: 0→1 starts withRepeat; 1→0 cancels and resets.
+ */
+const pulseProgress = makeMutable(0.4);
+let pulseRefCount = 0;
+
+function retainPulseClock(): void {
+  pulseRefCount += 1;
+  if (pulseRefCount === 1) {
+    pulseProgress.value = 0.4;
+    pulseProgress.value = withRepeat(withTiming(1, { duration: PULSE_HALF_CYCLE_MS }), -1, true);
+  }
+}
+
+function releasePulseClock(): void {
+  if (pulseRefCount <= 0) {
+    return;
+  }
+  pulseRefCount -= 1;
+  if (pulseRefCount === 0) {
+    cancelAnimation(pulseProgress);
+    pulseProgress.value = 0.4;
+  }
+}
+
+function AnimatedSkeleton({ className }: Readonly<SkeletonProps>) {
   const colorScheme = useColorScheme();
   const layoutWidth = useSharedValue(0);
-  const pulse = useSharedValue(0.4);
 
   useEffect(() => {
-    if (reducedMotion) {
-      return undefined;
-    }
     retainShimmerClock();
-    pulse.value = withRepeat(withTiming(1, { duration: PULSE_HALF_CYCLE_MS }), -1, true);
+    retainPulseClock();
     return () => {
-      cancelAnimation(pulse);
+      releasePulseClock();
       releaseShimmerClock();
     };
-  }, [pulse, reducedMotion]);
+  }, []);
 
   const shimmerStyle = useAnimatedStyle(() => {
     const width = layoutWidth.value;
@@ -106,16 +127,11 @@ export function Skeleton({ className }: Readonly<SkeletonProps>) {
     };
   });
 
-  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulseProgress.value }));
 
   const onLayout = (event: LayoutChangeEvent) => {
     layoutWidth.value = event.nativeEvent.layout.width;
   };
-
-  // Reduced motion: static placeholder block at opacity 0.7 — no gradient, no clock.
-  if (reducedMotion) {
-    return <View className={cn('rounded-md bg-skeleton-fill opacity-70', className)} />;
-  }
 
   const shimmerColors = colorScheme === 'dark' ? DARK_SHIMMER : LIGHT_SHIMMER;
 
@@ -135,4 +151,15 @@ export function Skeleton({ className }: Readonly<SkeletonProps>) {
       </Animated.View>
     </Animated.View>
   );
+}
+
+export function Skeleton({ className }: Readonly<SkeletonProps>) {
+  const { reducedMotion } = useMotionPolicy();
+
+  // Reduced motion: static placeholder block at opacity 0.7 — no gradient, no clock.
+  if (reducedMotion) {
+    return <View className={cn('rounded-md bg-skeleton-fill opacity-70', className)} />;
+  }
+
+  return <AnimatedSkeleton className={className} />;
 }

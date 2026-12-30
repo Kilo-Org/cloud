@@ -1,7 +1,14 @@
+import { type TFunction } from 'i18next';
+import { memo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
+import { toast } from 'sonner-native';
 
-import { repoPlatformBadge, repoPlatformLabelKey } from '@/components/profiles/repo-bindings-model';
+import {
+  type RepoBindingPlatform,
+  repoPlatformBadge,
+  repoPlatformLabelKey,
+} from '@/components/profiles/repo-bindings-model';
 import { ProfileRowIdentity, profileRowLabel } from '@/components/profiles/profile-row-identity';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { ChevronDown, GitBranch, Trash2 } from '@/components/ui/icons';
@@ -19,7 +26,47 @@ import {
   FIELD_TRIGGER_FRAME_CLASS,
   ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 import { cn } from '@/lib/utils';
+
+/** The stable identity of one binding row: platform plus repository full name. */
+export function repoBindingKey(
+  item: { platform: string; repoFullName: string } | undefined,
+  index: number
+): string {
+  return item === undefined ? String(index) : `${item.platform}:${item.repoFullName}`;
+}
+
+/**
+ * One stable remove callback for every binding row, so unrelated screen state
+ * changes do not hand mounted rows a new callback identity.
+ */
+export function useRepoBindingRowUnbind(
+  mutation: {
+    mutateAsync: (input: { repoFullName: string; platform: RepoBindingPlatform }) => Promise<void>;
+  },
+  t: TFunction
+): (repoFullName: string, platform: RepoBindingPlatform) => void {
+  const mutationRef = useRef(mutation);
+  mutationRef.current = mutation;
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  return useCallback((repoFullName: string, platform: RepoBindingPlatform) => {
+    void (async () => {
+      try {
+        await mutationRef.current.mutateAsync({ repoFullName, platform });
+      } catch (error) {
+        if (!hasUsableMessage(error)) {
+          toast.error(translateRef.current('profiles.repoBindings.removeFailed'));
+        }
+        return;
+      }
+      toast.success(
+        translateRef.current('profiles.repoBindings.removedToast', { repo: repoFullName })
+      );
+    })();
+  }, []);
+}
 
 /**
  * Content-shaped rows in the same slot and height as a loaded binding row, so
@@ -36,7 +83,7 @@ export function RepoBindingsSkeleton() {
 }
 
 /** One binding row: repo full name, profile name, provider badge, remove. */
-export function RepoBindingRow({
+export const RepoBindingRow = memo(function RepoBindingRow({
   repoFullName,
   platform,
   profileName,
@@ -51,7 +98,7 @@ export function RepoBindingRow({
    * Absent for a caller who may not unbind, such as an organization member: the
    * row then renders no control, since the server would refuse it.
    */
-  onRemove?: () => void;
+  onRemove?: (repoFullName: string, platform: RepoBindingPlatform) => void;
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
@@ -92,14 +139,16 @@ export function RepoBindingRow({
           accessibilityRole="button"
           accessibilityLabel={t('profiles.repoBindings.removeForRepo', { repo: repoFullName })}
           disabled={isRemoving}
-          onPress={onRemove}
+          onPress={() => {
+            onRemove(repoFullName, platform as RepoBindingPlatform);
+          }}
         >
           <Trash2 size={18} color={colors.mutedForeground} />
         </Pressable>
       )}
     </View>
   );
-}
+});
 
 /** A tappable field row that opens one of the Add form's pickers. */
 export function PickerField({

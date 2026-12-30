@@ -218,8 +218,4 @@ export function syncWorkspaceOrderMutationCaches({
       predicate: query => invalidateHashes.has(query.queryHash),
     });
   }
-  void queryClient.invalidateQueries({
-    ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-    predicate: query => sidebarQueryMatchesUser(query.queryKey, currentUserId),
-  });
 }

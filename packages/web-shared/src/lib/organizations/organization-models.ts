@@ -29,16 +29,20 @@ import { isOrganizationAutoEnabled } from '@kilocode/web-shared/lib/organization
 import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
+  type ByokOwner,
   type DirectByokCatalogServing,
+  type EnabledByokProvider,
   getEnabledByokProviders,
   hasInferenceProviderUserByokForModel,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { prepareOpenAiChatGptByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { prepareClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import type { GrantedClaudeBillingConnectionLoader } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
   openAiChatGptSharedServicesOwner,
   type OpenAiChatGptOwner,
+  type OpenAiChatGptStoredConnectionLoader,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -55,8 +59,25 @@ import {
 } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import {
   getOrganizationGroupPolicyContext,
+  type OrganizationGroupPolicyContext,
   type OrganizationPolicySubject,
 } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
+
+/**
+ * Lazy, request-scoped loaders an authorization check can share between the
+ * organization catalog and the balance-check eligibility read. Every loader is
+ * optional: callers that omit them keep the original reads and replica policies.
+ */
+export type OrganizationCatalogSharedReads = {
+  loadPolicyContext?: () => Promise<OrganizationGroupPolicyContext>;
+  loadEnabledByokProviders?: (owner: ByokOwner) => Promise<EnabledByokProvider[]>;
+  loadDirectByokCatalogServing?: (
+    keys: readonly EnabledByokProvider[],
+    policy?: EffectiveOrganizationModelPolicy
+  ) => Promise<DirectByokCatalogServing>;
+  loadGrantedClaudeBillingConnection?: GrantedClaudeBillingConnectionLoader;
+  loadOpenAiChatGptStoredConnection?: OpenAiChatGptStoredConnectionLoader;
+};
 
 type ConnectionTaggedModel = {
   hasUserByokAvailable?: boolean;
@@ -129,6 +150,7 @@ export async function getAvailableModelsForOrganization(
     includeEnkrypt = true,
     preloadedCatalog,
     preloadedDirectByok,
+    sharedReads,
   }: {
     fromDb?: typeof db;
     /** Fold Enkrypt benchmarks into the returned models. Callers that publish
@@ -138,6 +160,8 @@ export async function getAvailableModelsForOrganization(
     preloadedCatalog?: OpenRouterModelsResponse;
     /** Already loaded organization keys and bespoke models, reused instead of reloading. */
     preloadedDirectByok?: DirectByokOwnerSnapshot;
+    /** Lazy loaders shared with other reads for the same authorization check. */
+    sharedReads?: OrganizationCatalogSharedReads;
     /** Scope inference_provider_ids to the member's policy for the dashboard summary. */
     scopeProvidersToMember?: boolean;
     /** An organization bot key: shared-services connections only, never a member's. */
@@ -147,7 +171,9 @@ export async function getAvailableModelsForOrganization(
     countryCode: string | null;
   }
 ): Promise<OpenRouterModelsResponse> {
-  const context = await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
+  const context = sharedReads?.loadPolicyContext
+    ? await sharedReads.loadPolicyContext()
+    : await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
@@ -185,9 +211,16 @@ export async function getAvailableModelsForOrganization(
     (async () => {
       const byokKeys = preloadedDirectByok
         ? preloadedDirectByok.enabledKeys
-        : await getEnabledByokProviders(readDb, { type: 'organization', id: organizationId });
+        : sharedReads?.loadEnabledByokProviders
+          ? await sharedReads.loadEnabledByokProviders({
+              type: 'organization',
+              id: organizationId,
+            })
+          : await getEnabledByokProviders(readDb, { type: 'organization', id: organizationId });
       const [directByokCatalogServing, directByokModels] = await Promise.all([
-        getAllowedDirectByokCatalogServing(organizationId, policy, byokKeys),
+        sharedReads?.loadDirectByokCatalogServing
+          ? sharedReads.loadDirectByokCatalogServing(byokKeys, policy)
+          : getAllowedDirectByokCatalogServing(organizationId, policy, byokKeys),
         preloadedDirectByok ? preloadedDirectByok.models : getDirectByokModels(byokKeys),
       ]);
       return { byokKeys, directByokCatalogServing, directByokModels };
@@ -197,8 +230,20 @@ export async function getAvailableModelsForOrganization(
       context.groups.map(group => group.id),
       countryCode
     ),
-    chatGptOwner ? prepareOpenAiChatGptByokEligibility(chatGptOwner) : Promise.resolve(null),
-    prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
+    chatGptOwner
+      ? sharedReads?.loadOpenAiChatGptStoredConnection
+        ? prepareOpenAiChatGptByokEligibility(
+            chatGptOwner,
+            sharedReads.loadOpenAiChatGptStoredConnection.bind(sharedReads)
+          )
+        : prepareOpenAiChatGptByokEligibility(chatGptOwner)
+      : Promise.resolve(null),
+    sharedReads?.loadGrantedClaudeBillingConnection
+      ? prepareClaudeBillingByokEligibility(
+          { kind: 'organization', organizationId },
+          sharedReads.loadGrantedClaudeBillingConnection.bind(sharedReads)
+        )
+      : prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(

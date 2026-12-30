@@ -44,7 +44,6 @@ export type PinnedUpstreamRequest = {
   url: URL;
   hostname: string;
   addresses: readonly string[];
-  lookup: LookupFunction;
   method: 'POST';
   headers: Headers;
   body: string;
@@ -593,8 +592,8 @@ function decodeResponseStream(incoming: IncomingMessage): Readable {
 }
 
 /**
- * Dials `request.url` over `node:https` using `request.lookup` so TCP connects
- * only to a validated pinned IP while preserving TLS `servername` (SNI),
+ * Dials `request.url` over `node:https` using a lookup pinned to
+ * `request.addresses` so TCP connects only to a validated pinned IP while preserving TLS `servername` (SNI),
  * certificate hostname verification, and the HTTP `Host` header. Never follows
  * redirects.
  */
@@ -652,7 +651,7 @@ export function pinnedHttpsRequest(
       method: request.method,
       headers,
       agent,
-      lookup: request.lookup,
+      lookup: createPinnedLookup(request.hostname, request.addresses),
       signal: request.signal,
       ...(servername !== undefined ? { servername } : {}),
     });

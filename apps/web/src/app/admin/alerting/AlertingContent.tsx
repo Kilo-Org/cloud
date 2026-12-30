@@ -38,7 +38,7 @@ export function AlertingContent() {
   const updateConfig = useUpdateAlertingConfig();
   const baselineMutation = useAlertingBaseline();
   const deleteConfig = useDeleteAlertingConfig();
-  const { drafts, updateDraft, addDraft, removeDraft } = useAlertingModelDrafts({
+  const { drafts, updateDraft, addDraft, removeDraft, isDirty } = useAlertingModelDrafts({
     configs: configsData?.configs,
   });
   const { baselines, setLoading, setBaseline, setError } = useBaselineState<AlertingBaseline>();
@@ -60,6 +60,7 @@ export function AlertingContent() {
     try {
       for (const config of configs) {
         const modelId = config.model;
+        if (!isDirty(modelId)) continue;
         const draft = drafts[modelId];
         if (!draft) continue;
 
@@ -81,6 +82,7 @@ export function AlertingContent() {
           errorRateSlo,
           minRequestsPerWindow: minRequests,
         });
+        removeDraft(modelId);
       }
       toast.success('Alerting configs saved');
     } catch (error) {

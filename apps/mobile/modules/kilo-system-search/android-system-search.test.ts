@@ -117,16 +117,80 @@ describe('indexed fingerprint ledger', () => {
     const catchIndex = body.indexOf('catch (error: Throwable)');
     const updateIndex = body.indexOf('FingerprintLedger.of(existing.snapshot())');
     const persistIndex = body.indexOf('persistLedger', updateIndex);
+    const cachePutIndex = body.indexOf('ledgerCache.put(updated.snapshot())', persistIndex);
     expect(body).toContain('synchronized(indexLock)');
-    expect(body).toContain('ledgerCache.invalidate()');
     expect(putIndex).toBeGreaterThanOrEqual(0);
     expect(removeIndex).toBeGreaterThan(putIndex);
     expect(catchIndex).toBeGreaterThan(removeIndex);
     expect(updateIndex).toBeGreaterThan(catchIndex);
     expect(persistIndex).toBeGreaterThan(updateIndex);
+    expect(cachePutIndex).toBeGreaterThan(persistIndex);
+    expect(body).not.toContain('ledgerCache.invalidate()');
     const failureBranch = body.slice(catchIndex, updateIndex);
     expect(failureBranch).toContain('discardLedger(preferences)');
     expect(failureBranch).not.toContain('persistLedger');
+  });
+
+  it('repopulates the ledger cache in place after a successful sync', () => {
+    const body = memberFunctionBody('applyUpdateLocked');
+    const persistIndex = body.indexOf('persistLedger(preferences, updated)');
+    const cachePut = 'ledgerCache.put(updated.snapshot())';
+    const cachePutIndex = body.indexOf(cachePut);
+    expect(persistIndex).toBeGreaterThanOrEqual(0);
+    expect(cachePutIndex).toBeGreaterThan(persistIndex);
+    expect(body.indexOf(cachePut, cachePutIndex + cachePut.length)).toBe(-1);
+    const afterCachePut = body.slice(cachePutIndex + cachePut.length);
+    expect(afterCachePut).not.toContain('ledgerCache.invalidate()');
+    expect(afterCachePut).not.toContain('ledgerReconciled');
+    expect(body).toContain('if (existing != null)');
+  });
+
+  it('does not re-parse the persisted ledger after a sync/read cycle', () => {
+    // Model the cache contract: an in-place put after sync means the following
+    // read returns the updated snapshot without parsing SharedPreferences.
+    const body = memberFunctionBody('applyUpdateLocked');
+    const readBody = memberFunctionBody('indexedFingerprintsLocked');
+    const refreshesCache = body.includes('ledgerCache.put(updated.snapshot())');
+    const cacheIndex = readBody.indexOf('ledgerCache.get()');
+    const parseIndex = readBody.indexOf('FingerprintLedger.parse');
+    expect(cacheIndex).toBeGreaterThanOrEqual(0);
+    expect(parseIndex).toBeGreaterThanOrEqual(0);
+    expect(cacheIndex).toBeLessThan(parseIndex);
+    let parseCount = 0;
+    let cache: Map<string, string> | null = null;
+    const parse = (serialized: string): Map<string, string> => {
+      parseCount += 1;
+      return new Map(
+        serialized.split('\n').map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)] as const;
+        })
+      );
+    };
+    const read = (serialized: string): Map<string, string> => {
+      if (cache) {
+        return cache;
+      }
+      cache = parse(serialized);
+      return cache;
+    };
+    const applyUpdate = (serialized: string, id: string, fingerprint: string): string => {
+      const existing = read(serialized);
+      const updated = new Map([...existing, [id, fingerprint] as const]);
+      const nextSerialized = [...updated.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => `${key}=${value}`)
+        .join('\n');
+      cache = refreshesCache ? updated : null;
+      return nextSerialized;
+    };
+    let serialized = 'entry0=0';
+    read(serialized);
+    for (let cycle = 1; cycle <= 5; cycle += 1) {
+      serialized = applyUpdate(serialized, 'entry0', String(cycle));
+      read(serialized);
+    }
+    expect(parseCount).toBe(1);
   });
 
   it('requires persistence preferences before mutating the index', () => {

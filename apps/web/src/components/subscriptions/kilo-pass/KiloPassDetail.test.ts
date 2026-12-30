@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals
 
 import {
   KiloPassCadence,
+  KiloPassIssuanceItemKind,
   KiloPassPaymentProvider,
   KiloPassTier,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -36,6 +37,7 @@ function subscriptionFixture(overrides: Partial<KiloPassSubscription> = {}): Kil
     currentPeriodBaseCreditsUsd: 19,
     currentPeriodUsageUsd: 0,
     currentPeriodBonusCreditsUsd: 0,
+    currentPeriodBonus: null,
     isBonusUnlocked: false,
     isBonusAvailableToUnlock: false,
     nextBonusCreditsUsd: null,
@@ -164,7 +166,7 @@ function queryOptionsFor(fixture: QueryOptions['fixture']): QueryOptions {
 }
 
 function renderDetail(initialPaymentProvider?: KiloPassPaymentProvider) {
-  renderToStaticMarkup(
+  return renderToStaticMarkup(
     initialPaymentProvider === undefined
       ? createElement(KiloPassDetail)
       : createElement(KiloPassDetail, { initialPaymentProvider })
@@ -226,5 +228,80 @@ describe('KiloPassDetail', () => {
 
     expect(mockQueryOptions.some(options => options.fixture === 'scheduled')).toBe(false);
     expect(queryOptionsFor('billing').enabled).toBe(false);
+  });
+
+  it('renders the actual granted amount and label for an issued referral bonus', () => {
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          currentPeriodBonusCreditsUsd: 79.6,
+          isBonusUnlocked: true,
+          currentPeriodBonus: {
+            status: 'issued',
+            kind: KiloPassIssuanceItemKind.ReferralBonus,
+            actualAmountUsd: 9.5,
+            projectedAmountUsd: 79.6,
+          },
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+
+    const markup = renderDetail();
+
+    expect(markup).toContain('Referral bonus');
+    expect(markup).toContain('$9.50');
+    expect(markup).not.toContain('Free bonus</div>');
+    expect(markup).not.toContain('$79.60');
+  });
+
+  it('renders the projected amount and Available free bonus label for an available bonus', () => {
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          currentPeriodBonusCreditsUsd: 0.95,
+          isBonusAvailableToUnlock: true,
+          currentPeriodBonus: {
+            status: 'available',
+            kind: KiloPassIssuanceItemKind.Bonus,
+            actualAmountUsd: null,
+            projectedAmountUsd: 0.95,
+          },
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+
+    const markup = renderDetail();
+
+    expect(markup).toContain('Available free bonus');
+    expect(markup).toContain('$0.95');
+  });
+
+  it('hides the usage progress section when an issued bonus has no actual amount', () => {
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          currentPeriodBonusCreditsUsd: 79.6,
+          isBonusUnlocked: true,
+          currentPeriodBonus: {
+            status: 'issued',
+            kind: KiloPassIssuanceItemKind.ReferralBonus,
+            actualAmountUsd: null,
+            projectedAmountUsd: 79.6,
+          },
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+
+    const markup = renderDetail();
+
+    expect(markup).not.toContain('This month');
+    expect(markup).not.toContain('Referral bonus');
+    expect(markup).not.toContain('$79.60');
   });
 });

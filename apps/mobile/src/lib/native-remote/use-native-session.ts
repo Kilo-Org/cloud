@@ -113,7 +113,21 @@ export function useNativeSession(client: NativeRemoteClient, session?: NativeSes
       }
     }
   }
-  const conversation = useMemo(() => (state ? readNativeConversation(state) : undefined), [state]);
+  const conversation = useMemo(
+    () => (state ? readNativeConversation(state) : undefined),
+    // readNativeConversation only reads these slices; unrelated state publishes preserve them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      state?.session,
+      state?.snapshot,
+      state?.messages,
+      state?.assetURLs,
+      state?.unavailableAssetKeys,
+      state?.pendingSnapshotMessageIDs,
+      state?.pending,
+      state?.error,
+    ]
+  );
   const pending = conversation?.pending ?? {
     permissions: [],
     questions: [],

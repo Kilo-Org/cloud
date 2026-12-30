@@ -20,6 +20,7 @@ import {
   announceReviewerSaveFailure,
   gitLabWebhookWarningQueryKey,
   isPersonal,
+  reconcileGitLabSkippedRepositories,
   toNumericRepositoryIds,
   toPersonalPlatform,
   useReviewConfigCacheReader,
@@ -80,6 +81,13 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
             result.webhookSync.errors.length > 0
           );
         }
+        // Added repositories are selected again, so any skipped-repository
+        // notice for them is stale after this save.
+        reconcileGitLabSkippedRepositories(queryClient, {
+          scope,
+          platform,
+          selection: { selectedRepositoryIds: vars.add },
+        });
         return result;
       }),
     onError: (error, vars) => {

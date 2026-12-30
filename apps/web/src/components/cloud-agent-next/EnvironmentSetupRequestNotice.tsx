@@ -14,9 +14,11 @@ import { EnvironmentDialog } from './EnvironmentDialog';
 export function EnvironmentSetupRequestNotice({
   run,
   organizationId,
+  organizationName,
 }: {
   run: SetupRunResponse;
   organizationId?: string;
+  organizationName?: string;
 }) {
   const access = useEnvironmentSetupEnabled({ organizationId });
   const [secretsOpen, setSecretsOpen] = useState(false);
@@ -57,6 +59,7 @@ export function EnvironmentSetupRequestNotice({
         open={secretsOpen}
         onOpenChange={setSecretsOpen}
         organizationId={organizationId}
+        organizationName={organizationName}
         repository={undefined}
         environmentId={run.draftEnvironmentId}
         canManage={access.data.canStart}

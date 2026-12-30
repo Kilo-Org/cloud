@@ -43,6 +43,15 @@ describe('normalizeProviderIconUrl', () => {
     );
   });
 
+  test('drops icons outside the catalog path scope or default HTTPS port', () => {
+    expect(normalizeProviderIconUrl('https://t0.gstatic.com/favicon.ico')).toBeNull();
+    expect(normalizeProviderIconUrl('https://placehold.co/200?text=AA')).toBeNull();
+    expect(normalizeProviderIconUrl('https://openrouter.ai:8443/images/icons/x.svg')).toBeNull();
+    expect(normalizeProviderIconUrl('https://t0.gstatic.com:443/faviconV2?url=x')).toBe(
+      'https://t0.gstatic.com/faviconV2?url=x'
+    );
+  });
+
   test('drops icons on hosts outside the catalog', () => {
     expect(normalizeProviderIconUrl('https://attacker.invalid/pixel.png')).toBeNull();
     expect(

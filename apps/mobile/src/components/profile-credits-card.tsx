@@ -148,15 +148,17 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // billing manager it answers `$0.00`, which is the defect this split fixes.
   const selectedEntry = orgs?.find(entry => entry.organizationId === selectedOrgId);
   const paintsOrgListBalance = selectedEntry !== undefined && isMoneyRole(selectedEntry.role);
-  // While an organization context's membership list has not answered, the role
-  // is unknown; wait for it before choosing whether the member read is needed.
-  const orgRolePending = selectedOrgId != null && orgList.status !== 'ready';
+  // A failed membership list leaves no role to choose a source by, so the
+  // balance read stays off for an organization context. While the list is
+  // loading it may still answer a member role, so the read starts in parallel
+  // with the list and only its presentation waits for the role to settle.
+  const orgListFailed = selectedOrgId != null && orgList.status === 'error';
   // The balance and credit reads need no identity read of their own (the query
   // key stays 2-element and sign-out clears the cache), so they start in
-  // parallel with `getMe`. A money role's amount comes from the membership row,
-  // and an unresolved role cannot choose a source yet, so neither pays for the
-  // unused member read.
-  const balanceQueryEnabled = enabled && isLoaded && !paintsOrgListBalance && !orgRolePending;
+  // parallel with `getMe` and with `organizations.list`. A known money role's
+  // amount comes from the membership row, so that read is skipped once the
+  // role is known.
+  const balanceQueryEnabled = enabled && isLoaded && !paintsOrgListBalance && !orgListFailed;
 
   const balanceOptions = trpc.user.getContextBalance.queryOptions({
     organizationId: selectedOrgId,
@@ -233,9 +235,10 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
 
   // The list is this context's own read: while it has not answered there is no
   // role to choose a source by, so the slot stays on its skeleton rather than
-  // painting the member balance a money role cannot spend. A failed list read
-  // owns the failure surface, because without it the card cannot know which
-  // balance the context is entitled to.
+  // painting the member balance a money role cannot spend, even after the
+  // parallel balance read has answered. A failed list read owns the failure
+  // surface, because without it the card cannot know which balance the context
+  // is entitled to.
   const orgListLoading = selectedOrgId != null && orgList.status === 'loading';
   const orgListError = selectedOrgId != null && isLoaded && orgList.status === 'error';
   // The list's own error, so the failure kind below names the list's cause too:
@@ -243,8 +246,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // Retry for one could never succeed. Only an organization context reads its
   // balance from the list, so a Personal context never lets the membership
   // read's error rewrite the personal balance failure's kind.
-  const orgListFailure =
-    selectedOrgId != null && isLoaded && orgList.status === 'error' ? orgList.error : undefined;
+  const orgListFailure = orgListError ? orgList.error : undefined;
 
   const balanceFailed =
     orgListError || (!orgListLoading && !paintsOrgListBalance && balanceReadFailed);
@@ -257,9 +259,15 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // identity reads. The read itself settles regardless of the online manager
   // (`SETTLE_WHILE_OFFLINE`), so an unreachable one names the connection by
   // having no server answer at all — no separate probe is needed here.
-  const balanceFailureErrors = [balanceError, userIdFailure, orgListFailure].filter(
-    failure => failure != null
-  );
+  // The parallel member read runs while the organization role is still
+  // loading. Its error is irrelevant once the list fails (the list owns the
+  // surface) or answers a money role (the read is unused), so only a member
+  // context whose list has settled may classify with it.
+  const balanceFailureErrors = [
+    !orgListError && !orgListLoading && !paintsOrgListBalance ? balanceError : undefined,
+    userIdFailure,
+    orgListFailure,
+  ].filter(failure => failure != null);
   const balanceFailureKind = classifyReadFailureKind({
     errors: balanceFailureErrors,
     isPaused: false,
@@ -269,8 +277,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
 
   const creditData = selectedOrgId ? orgCreditData : personalCreditData;
   const creditsFailed = isLoaded && (selectedOrgId ? orgCreditsError : personalCreditsError);
-  const creditsReady =
-    creditData !== undefined && !(Boolean(selectedOrgId) && orgCreditsPlaceholder);
+  const creditsReady = creditData !== undefined && (!selectedOrgId || !orgCreditsPlaceholder);
   const creditsPending = !hasUserId || !isLoaded || !creditsReady;
 
   // Microdollars for a money role's organization, dollars from the member read

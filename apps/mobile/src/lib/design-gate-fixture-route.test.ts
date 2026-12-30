@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['enabled', 'disabled', 'saving', 'read-only', 'loading', 'error', 'unavailable'])(
+    'routes the providers gateways fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/providers-gateways-fixture/${state}`)).toBe(
+        `/(auth)/providers-gateways-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['loading', 'empty', 'happy', 'error', 'read-only'])(
     'routes the Code Reviewer excluded branches fixture state %s',
     state => {

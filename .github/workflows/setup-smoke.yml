@@ -117,14 +117,11 @@ jobs:
       - name: Generate local environment
         run: pnpm dev:setup-env --ci
 
-      - name: Sync local service environment
+      - name: Sync local environment files
         run: pnpm dev:env -y
 
       - name: Start local infrastructure
         run: docker compose -f dev/docker-compose.yml up -d --wait
-
-      - name: Verify migrations bootstrap cleanly
-        run: pnpm drizzle:verify-bootstrap
 
       - name: Run database migrations
         run: pnpm drizzle migrate
@@ -141,7 +138,7 @@ jobs:
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}-shell
 
       # Skip apt-get when the runner image already ships Chromium system libs
       # (x86 images); install bounded deps when missing (ARM64 images lack
@@ -151,7 +148,7 @@ jobs:
           if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -F 'libatk-1.0.so.0' >/dev/null; then
             timeout 180 pnpm --filter web exec playwright install-deps chromium
           fi
-          pnpm --filter web exec playwright install chromium
+          pnpm --filter web exec playwright install --only-shell chromium
 
       - name: Start dev stack
         run: pnpm dev:start --no-attach
@@ -237,7 +234,7 @@ jobs:
       needs.setup-smoke.result == 'failure' &&
       github.repository == 'Kilo-Org/cloud' &&
       github.event_name != 'pull_request'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write

@@ -3,7 +3,10 @@ import {
   DISCORD_RUN_STREAM_PATHS,
   discordStreamReference,
   discordStreamTicket,
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
+  KILO_MOBILE_CLIENT_ID,
   automationWorkspaceId,
   AutomationRuntimeSourceSchema,
   BotRuntimeLinkSchema,
@@ -75,13 +78,14 @@ import {
 import { handleTokenExchange } from '../../src/exchange/endpoint';
 import { type ExchangeWindows, newExchangeWindows } from '../../src/exchange/limits';
 import { grantsAccess } from '../../src/grants/binding';
+import { noPersonalGrantSso } from '../../src/grants/personal-sso';
 import { paramsOf } from '../../src/oauth/params';
 import { SignableClaimsSchema } from '../../src/keys/claims';
 import { IdentityStore } from '../../src/db/client';
 import { serializeList } from '../../src/revocation/entries';
 import { readFeedEntries } from '../../src/revocation/store';
 
-import type { SignerAccess } from '../../src/token/mint';
+import { accessTokenClaims, type SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
 import { handleDiscordStream } from '../../src/tickets/discord-stream';
@@ -92,6 +96,7 @@ import {
   insertAccount,
   insertBrowserSession,
   insertDeviceSession,
+  proofOf,
   randomHash,
   waitForLockWaiters,
 } from './harness';
@@ -290,6 +295,25 @@ async function exchange(
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: subjectKid })
     .sign(keyPair.privateKey);
+  const result = await exchangeSubject(subject, { bundle, enabled, ...overrides });
+  return { accountId, grantId, ...result };
+}
+
+async function exchangeSubject(
+  subject: string,
+  options: {
+    bundle?: UtsSecrets;
+    enabled?: boolean;
+    sessionDeadline?: number;
+    runtimeStore?: RuntimeDelegations;
+  } = {}
+) {
+  const {
+    bundle = cachedBundle,
+    enabled = true,
+    sessionDeadline = deadline,
+    runtimeStore = store,
+  } = options;
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   if (resource === undefined || resource === null)
     throw new Error('missing gateway fixture origin');
@@ -305,7 +329,7 @@ async function exchange(
         subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
         resource,
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        session_deadline: String(overrides.sessionDeadline ?? deadline),
+        session_deadline: String(sessionDeadline),
       })
     ),
     {
@@ -327,7 +351,7 @@ async function exchange(
         ...(enabled
           ? {
               runtime: {
-                store,
+                store: runtimeStore,
                 pepper: (id: string) => pepper(id, bundle),
                 publish: runtimePublish,
               },
@@ -336,15 +360,75 @@ async function exchange(
       },
     }
   );
-  return { accountId, grantId, response, grantCalls };
+  return { response, grantCalls };
 }
 
 async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
   const { accountId, grantId, response } = await exchange(subjectScope, orgId, subjectKid, bundle);
+  return { accountId, grantId, ...(await issuedLease(response)) };
+}
+
+async function issuedLease(response: Response) {
   expect(response.status).toBe(200);
   const issued = TokenExchangeResponseSchema.parse(await response.json());
   if (issued.delegation_id === undefined) throw new Error('missing delegation id');
-  return { accountId, grantId, id: issued.delegation_id, issued };
+  return { id: issued.delegation_id, issued };
+}
+
+async function mobileSubject(sso: 'none' | 'matching' | 'other' = 'none') {
+  const accountId = await insertAccount(owner);
+  const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+  const grantId = randomUUID();
+  const orgId = randomUUID();
+  const tokenHash = randomHash();
+  const jkt = randomHash();
+  authorityFixture.member(accountId, orgId);
+  const originalOrgId = sso === 'other' ? randomUUID() : orgId;
+  const proof = sso === 'none' ? [null, null, null] : await selectedSso(accountId, originalOrgId);
+  if (sso === 'matching') authorityFixture.policy(orgId, 'required');
+  if (sso !== 'none') {
+    await owner.query(
+      `UPDATE uts.device_sessions SET amr = '{sso}', sso_organization_id = $2 WHERE id = $1`,
+      [sessionId, proof[1]]
+    );
+  }
+  await owner.query(
+    `INSERT INTO uts.refresh_grants (
+       id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+       allowed_scopes, org_id, idle_expires_at, expires_at,
+       selected_sso_connection, selected_sso_organization, selected_sso_activation
+     ) VALUES ($1, $2, $3, $4, 'mobile', $5, $6, $7, NULL,
+       now() + interval '1 day', now() + interval '2 days', $8, $9, $10)`,
+    [
+      grantId,
+      accountId,
+      sessionId,
+      KILO_MOBILE_CLIENT_ID,
+      tokenHash,
+      jkt,
+      [subjectScope, KILO_API_PROFILE_READ_SCOPE],
+      ...proof,
+    ]
+  );
+  const grants = grantsAccess(db.url('uts_app_a'), context, authorityFixture.ports);
+  const minted = await grants(g =>
+    g.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId,
+      clientId: KILO_MOBILE_CLIENT_ID,
+      proof: proofOf(jkt),
+      requestedOrgId: orgId,
+      scopes: [subjectScope],
+      resources: ['kilo-api'],
+    })
+  );
+  if (minted.outcome !== 'issued') throw new Error(`silent refresh: ${minted.outcome}`);
+  const [claims] = accessTokenClaims(config, KILO_MOBILE_CLIENT_ID, grantId, minted, now);
+  expect(claims).toMatchObject({ sub: accountId, sid: grantId, scope: subjectScope, org: orgId });
+  const signed = await sign(grantId, [claims]);
+  if (signed.status !== 'signed') throw new Error(`silent subject: ${signed.status}`);
+  return { accountId, sessionId, grantId, orgId, originalOrgId, subject: signed.tokens[0], claims };
 }
 
 async function subjectIssuedAt(id: string) {
@@ -1781,6 +1865,141 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(randomUUID()));
   });
 
+  it.each(['none', 'matching'] as const)(
+    'exchanges and renews a silent mobile org subject with %s SSO proof',
+    async sso => {
+      const { accountId, grantId, orgId, subject } = await mobileSubject(sso);
+      const { id, issued } = await issuedLease((await exchangeSubject(subject)).response);
+      const expected = {
+        org: orgId,
+        sub: accountId,
+        sid: grantId,
+        dlg: id,
+        client_id: KILO_MOBILE_CLIENT_ID,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        act: { sub: actor },
+      };
+      const initial = await verify(issued.access_token, now);
+      expect(initial).toMatchObject(expected);
+      expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+      const response = await act(id);
+      expect(response.status).toBe(200);
+      const renewed = TokenExchangeResponseSchema.parse(await response.json());
+      const claims = await verify(renewed.access_token, now + 90);
+      expect(claims).toMatchObject(expected);
+      expect(claims.jti).not.toBe(initial.jti);
+    }
+  );
+
+  it.each([
+    'membership removed',
+    'SSO newly required',
+    'other organization proof',
+    'missing SSO AMR',
+    'original connection disabled',
+    'write scope removed',
+    'profile scope removed',
+    'grant revoked',
+    'personal domain SSO required',
+  ] as const)('rejects silent mobile exchange and renewal after %s', async change => {
+    const sso =
+      change === 'missing SSO AMR'
+        ? 'matching'
+        : change === 'other organization proof' || change === 'original connection disabled'
+          ? 'other'
+          : 'none';
+    const { accountId, sessionId, grantId, orgId, originalOrgId, subject } =
+      await mobileSubject(sso);
+    const runtimeStore = runtimeDelegations(db.url('uts_app_a'), context, authorityFixture.ports, {
+      personalDomainSsoMode: 'enforce',
+    });
+    const { id } = await issuedLease((await exchangeSubject(subject, { runtimeStore })).response);
+    switch (change) {
+      case 'membership removed':
+        authorityFixture.removeMember(accountId, orgId);
+        break;
+      case 'SSO newly required':
+      case 'other organization proof':
+        await selectedSso(accountId, orgId);
+        authorityFixture.policy(orgId, 'required');
+        break;
+      case 'missing SSO AMR':
+        await owner.query(`UPDATE uts.device_sessions SET amr = '{passkey}' WHERE id = $1`, [
+          sessionId,
+        ]);
+        break;
+      case 'original connection disabled':
+        authorityFixture.disconnect(originalOrgId);
+        break;
+      case 'write scope removed':
+      case 'profile scope removed':
+        await owner.query('UPDATE uts.refresh_grants SET allowed_scopes = $2 WHERE id = $1', [
+          grantId,
+          [change === 'write scope removed' ? KILO_API_PROFILE_READ_SCOPE : subjectScope],
+        ]);
+        break;
+      case 'grant revoked':
+        await owner.query(
+          `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+             revoke_reason = 'user_revoke' WHERE id = $1`,
+          [grantId]
+        );
+        break;
+      case 'personal domain SSO required': {
+        const domainOrg = randomUUID();
+        await selectedSso(accountId, domainOrg);
+        authorityFixture.policy(domainOrg, 'required');
+        await owner.query('UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', [
+          accountId,
+          `member@${domainOrg}.example.test`,
+        ]);
+        break;
+      }
+    }
+    const { response } = await exchangeSubject(subject, { runtimeStore });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    await invalidGrant(await act(id, { store: runtimeStore }));
+    await invalidGrant(await act(id, { store: runtimeStore, bundle: rotatedBundle }));
+  });
+
+  it.each(['widget child', 'kilo-extension'] as const)(
+    'does not accept an org token backed by a personal %s grant',
+    async kind => {
+      const { grantId, claims } = await mobileSubject();
+      const sid = randomUUID();
+      const child = kind === 'widget child';
+      const clientId = child ? KILO_MOBILE_CLIENT_ID : 'kilo-extension';
+      await owner.query(
+        `INSERT INTO uts.refresh_grants (
+           id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+           allowed_scopes, idle_expires_at, expires_at, parent_grant_id, audit_environment
+         ) SELECT $2, account_id, device_session_id, $3, $4, $5, dpop_jkt, $6,
+             idle_expires_at, expires_at, $7, $8 FROM uts.refresh_grants WHERE id = $1`,
+        [
+          grantId,
+          sid,
+          clientId,
+          child ? 'mobile' : 'desktop',
+          randomHash(),
+          child ? [KILO_API_HOME_WIDGET_SCOPE] : [subjectScope, KILO_API_PROFILE_READ_SCOPE],
+          child ? grantId : null,
+          child ? environment : null,
+        ]
+      );
+      const signed = await sign(sid, [{ ...claims, sid, client_id: clientId }]);
+      if (signed.status !== 'signed') throw new Error('missing test subject');
+      const { response } = await exchangeSubject(signed.tokens[0]);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+      const leases = await owner.query(
+        'SELECT 1 FROM uts.runtime_delegations WHERE grant_id = $1',
+        [sid]
+      );
+      expect(leases.rowCount).toBe(0);
+    }
+  );
+
   it('refuses an organization-bound grant without an active membership', async () => {
     const orgId = randomUUID();
     const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {
@@ -1809,16 +2028,19 @@ describe('Cloud Agent runtime delegation', () => {
     expect(authority).toEqual({ kind: 'not_member' });
     const grant = {
       boundOrg: orgId,
-      live: true,
-      scopeHeld: true,
+      parentId: null,
+      scopes: [subjectScope],
+      deviceAmr: ['passkey'],
       connection: null,
       organization: null,
-      activation: null,
     };
-    expect(selectedOrgCurrent(authority, { orgId }, grant)).toBe(false);
-    expect(selectedOrgCurrent(authority, { orgId }, undefined)).toBe(false);
+    const lease = { orgId, grantId: randomUUID(), subjectScope };
+    expect(selectedOrgCurrent(authority, lease, grant, noPersonalGrantSso)).toBe(false);
+    expect(selectedOrgCurrent(authority, lease, undefined, noPersonalGrantSso)).toBe(false);
     // A personal lease reads no organization authority.
-    expect(selectedOrgCurrent(authority, { orgId: null }, grant)).toBe(true);
+    expect(
+      selectedOrgCurrent(authority, { ...lease, orgId: null }, grant, noPersonalGrantSso)
+    ).toBe(true);
   });
 
   it('refuses a read-scope subject and stores no delegation', async () => {

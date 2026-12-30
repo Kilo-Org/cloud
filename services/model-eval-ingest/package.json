@@ -6,7 +6,7 @@
     "deploy:prod": "wrangler deploy",
     "deploy:dev": "wrangler deploy --env dev",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/model-eval-ingest/src",
     "types": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts",
     "test": "vitest run"
@@ -21,7 +21,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
     "@types/node": ">=24 <25",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",
     "wrangler": "catalog:"

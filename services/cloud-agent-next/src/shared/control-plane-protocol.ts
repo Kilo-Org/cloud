@@ -22,6 +22,7 @@ import {
 import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import { hostedGitHubRepositoryIdentitySchema } from '@kilocode/worker-utils/github-authorization';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
 import { MAX_GIT_BRANCH_LENGTH, optionalReviewBaseBranchSchema } from './git-branch.js';
 import {
@@ -813,15 +814,7 @@ export const controlPlaneRegistrationRouteSpecSchema = controlPlaneRouteSpecSche
  * and re-issue the route's Git and Kilo credential grant. It must never be
  * serialized into a wrapper frame.
  */
-export const hostedGitHubRepositoryIdentitySchema = z
-  .object({
-    id: z.number().int().positive(),
-    fullName: z
-      .string()
-      .max(500)
-      .regex(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/),
-  })
-  .strict();
+export { hostedGitHubRepositoryIdentitySchema };
 
 export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type', [
   z

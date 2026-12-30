@@ -452,6 +452,22 @@ describe('external side-effect outbox partial indexes and retention', () => {
     expect(pending.where.params).toEqual([30, 75]);
   });
 
+  it('purges with the configured default limit when no limit is provided', async () => {
+    const { db, deletes } = recordingPurgeDatabase({ delivered: 2, failed: 1, pending: 3 });
+
+    await expect(purgeExpiredExternalSideEffectOutbox(db)).resolves.toEqual({
+      delivered: 2,
+      failed: 1,
+      pending: 3,
+    });
+
+    expect(deletes).toHaveLength(3);
+    for (const entry of deletes) {
+      expect(entry.table).toBe(schema.external_side_effect_outbox);
+      expect(entry.where.params).toContain(EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT);
+    }
+  });
+
   it('clamps the purge limit to the configured maximum and skips non-positive or invalid limits', async () => {
     const high = recordingPurgeDatabase({ delivered: 1, failed: 1, pending: 1 });
     await purgeExpiredExternalSideEffectOutbox(

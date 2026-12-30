@@ -104,7 +104,7 @@ describe('audit-report-screen', () => {
       setQueryState({
         data: {
           status: 'ok',
-          report: makeReport({ findings: [], summary: { findingCount: 0, activityCount: 0 } }),
+          summary: makeReport({ findings: [], summary: { findingCount: 0, activityCount: 0 } }),
         },
       });
       const root = renderScreen('personal');
@@ -130,7 +130,7 @@ describe('audit-report-screen.report', () => {
       setQueryState({
         isError: true,
         error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
-        data: { status: 'ok', report: makeReport() },
+        data: { status: 'ok', summary: makeReport() },
       });
       const tree = renderScreen('personal');
       expect(findByType(tree.root, 'CollapsibleSection')).toHaveLength(1);
@@ -142,7 +142,7 @@ describe('audit-report-screen.report', () => {
     it('shows a full-body failure when the cached report has no activity', () => {
       setQueryState({
         isError: true,
-        data: { status: 'ok', report: makeReport({ findings: [] }) },
+        data: { status: 'ok', summary: makeReport({ findings: [] }) },
       });
       const tree = renderScreen('personal');
       expect(findByType(tree.root, 'QueryError')).toHaveLength(1);
@@ -155,7 +155,7 @@ describe('audit-report-screen.report', () => {
       setQueryState({
         isError: true,
         error: { data: { code } },
-        data: { status: 'ok', report: makeReport() },
+        data: { status: 'ok', summary: makeReport() },
       });
       const tree = renderScreen('org-123');
       expect(findByType(tree.root, 'CollapsibleSection')).toHaveLength(0);
@@ -169,7 +169,7 @@ describe('audit-report-screen.report', () => {
         findingId: `f${index}`,
         title: `Finding ${index}`,
       }));
-      setQueryState({ data: { status: 'ok', report: makeReport({ findings }) } });
+      setQueryState({ data: { status: 'ok', summary: makeReport({ findings }) } });
       const root = renderScreen('personal');
 
       const list = findByType(root.root, 'FlashList')[0];
@@ -212,7 +212,7 @@ describe('audit-report-screen.report', () => {
     });
 
     it('renders one section per finding group for a non-empty report', () => {
-      setQueryState({ data: { status: 'ok', report: makeReport() } });
+      setQueryState({ data: { status: 'ok', summary: makeReport() } });
       const root = renderScreen('personal');
 
       expect(findByType(root.root, 'CollapsibleSection')).toHaveLength(1);

@@ -5,7 +5,7 @@ import {
   SecurityAuditLogAction,
 } from '@kilocode/app-shared/security-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { type TFunction } from 'i18next';
 import { memo, type ReactNode, useCallback, useMemo, useState } from 'react';
 import { FileText, ShieldOff } from '@/components/ui/icons';
@@ -34,14 +34,20 @@ import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
-type AuditReportResponse = RouterOutputs['securityAgent']['getAuditReport'];
-type SecurityAgentAuditReport = Extract<AuditReportResponse, { status: 'ok' }>['report'];
-type SecurityFindingAuditSection = SecurityAgentAuditReport['findings'][number];
-type SecurityFindingAuditEvent = SecurityFindingAuditSection['events'][number];
+type AuditReportSummaryResponse = RouterOutputs['securityAgent']['getAuditReportSummary'];
+type SecurityAgentAuditReportSummary = Extract<
+  AuditReportSummaryResponse,
+  { status: 'ok' }
+>['summary'];
+type SecurityFindingAuditHeader = SecurityAgentAuditReportSummary['findings'][number];
+type AuditReportFindingEventsResponse =
+  RouterOutputs['securityAgent']['getAuditReportFindingEvents'];
+type AuditReportFindingEventsPage = Extract<AuditReportFindingEventsResponse, { status: 'ok' }>;
+type SecurityFindingAuditEvent = AuditReportFindingEventsPage['events'][number];
 type SecurityAgentAuditReportActor = SecurityFindingAuditEvent['actor'];
 
-// Event rows paginate in memory so expanding a finding formats and mounts at
-// most one page of events, even when the server returned its 10,000-event cap.
+// Finding events load one server keyset page at a time, defaulting to 20 rows
+// per request and never asking the server for the full multi-week event set.
 const FINDING_EVENTS_PAGE_SIZE = 20;
 
 const MASKED_ACTOR_LABEL_KEYS = {
@@ -128,14 +134,51 @@ function eventLabel(action: string, serverLabel: string): string {
 // types even when structurally identical, so we always call both hooks (one
 // disabled) and return whichever is active — the same branching pattern as
 // use-security-agent.ts.
-function useSecurityAgentAuditReport(scope: string) {
+function useSecurityAgentAuditReportSummary(scope: string) {
   const trpc = useTRPC();
   const personal = useQuery({
-    ...trpc.securityAgent.getAuditReport.queryOptions({}),
+    ...trpc.securityAgent.getAuditReportSummary.queryOptions({}),
     enabled: isPersonalSecurityScope(scope),
   });
   const organization = useQuery({
-    ...trpc.organizations.securityAgent.getAuditReport.queryOptions({ organizationId: scope }),
+    ...trpc.organizations.securityAgent.getAuditReportSummary.queryOptions({
+      organizationId: scope,
+    }),
+    enabled: !isPersonalSecurityScope(scope),
+  });
+  return isPersonalSecurityScope(scope) ? personal : organization;
+}
+
+function useSecurityAgentAuditReportFindingEvents(
+  scope: string,
+  input: {
+    findingId: string;
+    startDate: string;
+    endDate: string;
+    dataThrough: string;
+  }
+) {
+  const trpc = useTRPC();
+  const personalOptions = {
+    getNextPageParam: (lastPage: AuditReportFindingEventsResponse) =>
+      lastPage.status === 'ok' ? (lastPage.nextCursor ?? undefined) : undefined,
+  };
+  const organizationOptions = {
+    getNextPageParam: (lastPage: AuditReportFindingEventsResponse) =>
+      lastPage.status === 'ok' ? (lastPage.nextCursor ?? undefined) : undefined,
+  };
+  const personal = useInfiniteQuery({
+    ...trpc.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(
+      { ...input, limit: FINDING_EVENTS_PAGE_SIZE },
+      personalOptions
+    ),
+    enabled: isPersonalSecurityScope(scope),
+  });
+  const organization = useInfiniteQuery({
+    ...trpc.organizations.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(
+      { organizationId: scope, ...input, limit: FINDING_EVENTS_PAGE_SIZE },
+      organizationOptions
+    ),
     enabled: !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
@@ -158,14 +201,14 @@ function AuditReportSkeleton() {
 // components are formatted as they are. The header and the empty state both
 // render these values through `periodUtc`, so neither can describe the window in
 // the reader's own calendar days without saying which zone it is.
-function reportPeriod(report: SecurityAgentAuditReport) {
+function reportPeriod(report: SecurityAgentAuditReportSummary) {
   return {
     start: formatDate(parseTimestamp(report.period.start), i18n.language, { timeZone: 'UTC' }),
     end: formatCalendarDate(report.period.displayEnd, i18n.language),
   };
 }
 
-function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReport }>) {
+function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReportSummary }>) {
   const { t } = useTranslation();
   const { start, end } = reportPeriod(report);
   const generatedAt = formatUtcTimestamp(report.generatedAt);
@@ -206,29 +249,57 @@ const AuditEventRow = memo(function AuditEventRow({
 const FindingEventsCard = memo(function FindingEventsCard({
   finding,
   meta,
+  scope,
+  startDate,
+  endDate,
+  dataThrough,
 }: Readonly<{
-  finding: SecurityFindingAuditSection;
+  finding: SecurityFindingAuditHeader;
   meta: string;
+  scope: string;
+  startDate: string;
+  endDate: string;
+  dataThrough: string;
 }>) {
   const { t } = useTranslation();
-  const [visibleCount, setVisibleCount] = useState(FINDING_EVENTS_PAGE_SIZE);
-  const visibleEvents = finding.events.slice(0, visibleCount);
-  const hasMoreEvents = visibleCount < finding.events.length;
+  const query = useSecurityAgentAuditReportFindingEvents(scope, {
+    findingId: finding.findingId,
+    startDate,
+    endDate,
+    dataThrough,
+  });
+  const pages = query.data?.pages;
+  const events = useMemo(
+    () => pages?.flatMap(page => (page.status === 'ok' ? page.events : [])) ?? [],
+    [pages]
+  );
+  const failed = query.isError || (pages?.some(page => page.status === 'query_failed') ?? false);
   const loadMore = useCallback(() => {
-    setVisibleCount(count => count + FINDING_EVENTS_PAGE_SIZE);
-  }, []);
+    void query.fetchNextPage();
+  }, [query]);
 
   return (
     <Card>
       <Text variant="muted" className="text-xs">
         {meta}
       </Text>
+      {failed && events.length === 0 ? (
+        <QueryError
+          message={t('securityAgent.auditReport.couldNotLoad')}
+          onRetry={() => void query.refetch()}
+        />
+      ) : null}
       <View className="gap-3">
-        {visibleEvents.map(event => (
+        {events.map(event => (
           <AuditEventRow key={event.id} event={event} />
         ))}
-        {hasMoreEvents ? (
-          <Button variant="secondary" accessibilityLabel={t('common.loadMore')} onPress={loadMore}>
+        {query.hasNextPage ? (
+          <Button
+            variant="secondary"
+            accessibilityLabel={t('common.loadMore')}
+            onPress={loadMore}
+            disabled={query.isFetchingNextPage}
+          >
             <Text>{t('common.loadMore')}</Text>
           </Button>
         ) : null}
@@ -241,10 +312,18 @@ const FindingSection = memo(function FindingSection({
   finding,
   expanded,
   toggleFinding,
+  scope,
+  startDate,
+  endDate,
+  dataThrough,
 }: Readonly<{
-  finding: SecurityFindingAuditSection;
+  finding: SecurityFindingAuditHeader;
   expanded: boolean;
   toggleFinding: (findingId: string) => void;
+  scope: string;
+  startDate: string;
+  endDate: string;
+  dataThrough: string;
 }>) {
   const { t } = useTranslation();
   const onToggle = useCallback(() => {
@@ -271,7 +350,16 @@ const FindingSection = memo(function FindingSection({
           built only while the section is expanded. The card is keyed by the
           finding through this section's key, so its page state never outlives
           a collapse or leaks onto a recycled cell. */}
-      {() => <FindingEventsCard finding={finding} meta={meta} />}
+      {() => (
+        <FindingEventsCard
+          finding={finding}
+          meta={meta}
+          scope={scope}
+          startDate={startDate}
+          endDate={endDate}
+          dataThrough={dataThrough}
+        />
+      )}
     </CollapsibleSection>
   );
 });
@@ -289,8 +377,13 @@ function FindingSeparator() {
 
 function AuditReportView({
   report,
+  scope,
   onRetry,
-}: Readonly<{ report: SecurityAgentAuditReport; onRetry?: () => void }>) {
+}: Readonly<{
+  report: SecurityAgentAuditReportSummary;
+  scope: string;
+  onRetry?: () => void;
+}>) {
   const { t } = useTranslation();
   // Finding expansion is owned here, keyed by findingId, so recycled cells
   // never inherit another finding's expanded state.
@@ -313,7 +406,7 @@ function AuditReportView({
   }, []);
 
   const renderFinding = useCallback(
-    ({ item: finding }: { item: SecurityFindingAuditSection | undefined }) => {
+    ({ item: finding }: { item: SecurityFindingAuditHeader | undefined }) => {
       if (!finding) {
         return null;
       }
@@ -323,10 +416,21 @@ function AuditReportView({
           finding={finding}
           expanded={expandedFindingIds.has(finding.findingId)}
           toggleFinding={toggleFinding}
+          scope={scope}
+          startDate={report.period.start.slice(0, 10)}
+          endDate={report.period.displayEnd}
+          dataThrough={report.dataThrough}
         />
       );
     },
-    [expandedFindingIds, toggleFinding]
+    [
+      expandedFindingIds,
+      report.dataThrough,
+      report.period.displayEnd,
+      report.period.start,
+      scope,
+      toggleFinding,
+    ]
   );
 
   // Keep the header element stable across finding toggles: expanding a row only
@@ -385,7 +489,7 @@ function AuditReportView({
       style={[listStyle, sideInsetMarginStyle]}
       data={report.findings}
       extraData={expandedFindingIds}
-      keyExtractor={(finding: SecurityFindingAuditSection | undefined, index) =>
+      keyExtractor={(finding: SecurityFindingAuditHeader | undefined, index) =>
         finding?.findingId ?? String(index)
       }
       maintainVisibleContentPosition={{ disabled: true }}
@@ -398,14 +502,27 @@ function AuditReportView({
   );
 }
 
+type AuditReportSummaryEnvelope = {
+  summary?: SecurityAgentAuditReportSummary;
+  report?: SecurityAgentAuditReportSummary;
+};
+
+function auditReportSummaryFromData(
+  data: AuditReportSummaryResponse | undefined
+): SecurityAgentAuditReportSummary | undefined {
+  if (data?.status !== 'ok') {
+    return undefined;
+  }
+  const envelope: AuditReportSummaryEnvelope = data;
+  return envelope.summary ?? envelope.report;
+}
+
 export function AuditReportScreen({ scope }: Readonly<{ scope: string }>) {
   const { t } = useTranslation();
-  const query = useSecurityAgentAuditReport(scope);
+  const query = useSecurityAgentAuditReportSummary(scope);
   const errorCode = query.error?.data?.code;
-  const hasReport = query.data?.status === 'ok' && query.data.report.findings.length > 0;
-  // An empty report has nowhere else to name its owner: the header carries the
-  // name, and the findings view names it in its own first line.
-  const report = query.data?.status === 'ok' ? query.data.report : undefined;
+  const report = auditReportSummaryFromData(query.data);
+  const hasReport = report !== undefined && report.findings.length > 0;
   const ownerSubtitle =
     !query.isError && report?.findings.length === 0 ? report.owner.displayName : undefined;
   // The org procedure is `organizationBillingProcedure`, which rejects
@@ -460,15 +577,13 @@ export function AuditReportScreen({ scope }: Readonly<{ scope: string }>) {
         />
       )}
 
-      {!query.isLoading &&
-        !forbidden &&
-        (!query.isError || hasReport) &&
-        query.data?.status === 'ok' && (
-          <AuditReportView
-            report={query.data.report}
-            onRetry={query.isError ? () => void query.refetch() : undefined}
-          />
-        )}
+      {!query.isLoading && !forbidden && (!query.isError || hasReport) && report !== undefined && (
+        <AuditReportView
+          report={report}
+          scope={scope}
+          onRetry={query.isError ? () => void query.refetch() : undefined}
+        />
+      )}
     </View>
   );
 }

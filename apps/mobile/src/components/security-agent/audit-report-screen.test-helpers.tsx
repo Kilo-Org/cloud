@@ -1,17 +1,11 @@
+/* eslint-disable max-lines -- the mounted audit-report suites share one mock harness and fixture set */
 // Test support for audit-report-screen.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
-// report fixtures, and the render/query helpers. The vi.mock registrations in
-// this module body run while it is evaluated — which is why the test files
-// must import this module FIRST, before the screen or any other module that
-// has to resolve against these mocks.
-//
-// Audit-report screen contract: loading shows a skeleton; a network error and
-// a `query_failed` response are retryable (inline error + Retry); the org
-// billing-gate denial (FORBIDDEN/UNAUTHORIZED) is non-retryable with an
-// explanation and no Retry; an empty period shows EmptyState. The screen
-// branches personal vs. org on the tRPC procedure, mirroring
-// use-security-agent.ts.
+// summary and event fixtures, and the render/query helpers. The vi.mock
+// registrations in this module body run while it is evaluated — which is why
+// the test files must import this module FIRST, before the screen or any other
+// module that has to resolve against these mocks.
 
 import { createElement, Fragment, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
@@ -21,15 +15,18 @@ import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
+export type AuditEventFixture = ReturnType<typeof makeAuditEvent>;
+
 const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
+  personalEventsOptions: vi.fn(),
+  orgEventsOptions: vi.fn(),
   useQuery: vi.fn(),
+  useInfiniteQuery: vi.fn(),
   formatDate: vi.fn(String),
 }));
 
-// FlashList renders through callbacks, so a host-string mock would drop its
-// header, rows and footer. This mirrors the real list's data-driven children.
 const flashListMock = vi.hoisted(
   () =>
     (props: {
@@ -58,8 +55,11 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
+export const personalEventsOptions = hoisted.personalEventsOptions;
+export const orgEventsOptions = hoisted.orgEventsOptions;
 export const formatDate = hoisted.formatDate;
 const useQuery = hoisted.useQuery;
+const useInfiniteQuery = hoisted.useInfiniteQuery;
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -72,13 +72,22 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: personalQueryOptions },
+      getAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: orgQueryOptions },
+        getAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+      },
+    },
   }),
 }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: hoisted.useQuery }));
-// Faithful mirror of the real classifier (covered by its own suite): only the
-// literal 'personal' scope is personal.
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: hoisted.useQuery,
+  useInfiniteQuery: hoisted.useInfiniteQuery,
+}));
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
   const actual = await importOriginal<typeof SecurityAgentModule>();
   return {
@@ -104,9 +113,6 @@ vi.mock('@/components/screen-header', () => ({
       props.subtitle ? createElement('Text', { key: 'subtitle' }, props.subtitle) : null
     ),
 }));
-// The real state renders the title, then its description node (string or node),
-// below it; the mock forwards its props and renders both, so prop-based and
-// rendered-text assertions both hold.
 vi.mock('@/components/empty-state', () => ({
   StateAction: 'StateAction',
   EmptyState: (props: { title?: string; description?: ReactNode }) =>
@@ -120,16 +126,20 @@ vi.mock('@/components/empty-state', () => ({
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/security-agent/collapsible-section', () => ({
-  // The real section resolves a function child inside its expanded branch; this
-  // suite renders that body (host element kept, so findByType still sees it).
+  // The real section only evaluates its function child while expanded; do the
+  // same here so collapsed sections never mount their event card.
   CollapsibleSection: (props: {
     children: ReactNode | (() => ReactNode);
     title: string;
     expanded?: boolean;
     onToggle?: () => void;
     animateLayout?: boolean;
-  }) =>
-    createElement(
+  }) => {
+    let children: ReactNode = null;
+    if (props.expanded) {
+      children = typeof props.children === 'function' ? props.children() : props.children;
+    }
+    return createElement(
       'CollapsibleSection',
       {
         title: props.title,
@@ -137,8 +147,9 @@ vi.mock('@/components/security-agent/collapsible-section', () => ({
         onToggle: props.onToggle,
         animateLayout: props.animateLayout,
       },
-      typeof props.children === 'function' ? props.children() : props.children
-    ),
+      children
+    );
+  },
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -170,27 +181,11 @@ export function makeAuditEvent(overrides: Record<string, unknown> = {}) {
 export function makeAuditFinding(overrides: Record<string, unknown> = {}) {
   return {
     findingId: 'f1',
-    source: 'dependabot',
-    sourceId: null,
     repository: 'org/repo',
     title: 'Prototype pollution in lodash',
     severity: 'high',
-    status: 'open',
-    packageName: 'lodash',
-    packageEcosystem: 'npm',
-    manifestPath: 'package.json',
-    patchedVersion: null,
-    ghsaId: null,
-    cveId: null,
-    cweIds: [],
-    cvssScore: null,
-    dependabotUrl: null,
-    firstDetectedAt: '2026-01-01T00:00:00.000Z',
-    canonicalFindingId: null,
-    deleted: false,
-    sla: { status: 'unknown', deadline: null, reason: 'missing_recorded_deadline' },
-    hasLegacySupplementalActivity: false,
-    events: [makeAuditEvent()],
+    eventCount: 1,
+    firstOccurredAt: '2026-01-01T00:00:00.000Z',
     ...overrides,
   };
 }
@@ -209,15 +204,52 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
     dataThrough: '2026-01-02T00:00:00.000Z',
     reliableCoverageStart: '2025-01-01T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
-    hasLegacySupplementalActivity: false,
     summary: {
       findingCount: 1,
       activityCount: 1,
       bySeverity: { critical: 0, high: 1, medium: 0, low: 0 },
-      byAction: {},
     },
     findings: [makeAuditFinding()],
     ...overrides,
+  };
+}
+
+export function makeFindingEventsPage(
+  events: readonly Record<string, unknown>[],
+  nextCursor: { effectiveAt: string; id: string } | null = null
+) {
+  return {
+    status: 'ok' as const,
+    events,
+    hasMore: nextCursor !== null,
+    nextCursor,
+  };
+}
+
+type EventsState = {
+  pages: ReturnType<typeof makeFindingEventsPage>[];
+  hasNextPage: boolean;
+  isFetchingNextPage?: boolean;
+  isError?: boolean;
+  refetch?: () => Promise<void>;
+  fetchNextPage?: () => Promise<void>;
+};
+
+let eventsState: EventsState = {
+  pages: [],
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  isError: false,
+};
+
+export function setEventsState(state: Partial<EventsState>): void {
+  eventsState = {
+    pages: state.pages ?? [],
+    hasNextPage: state.hasNextPage ?? false,
+    isFetchingNextPage: state.isFetchingNextPage ?? false,
+    isError: state.isError ?? false,
+    refetch: state.refetch ?? vi.fn(),
+    fetchNextPage: state.fetchNextPage ?? vi.fn(),
   };
 }
 
@@ -272,8 +304,6 @@ function isInstance(child: I | string): child is I {
   return typeof child !== 'string';
 }
 
-// The renderer keeps the top function component as `root.root`; its first
-// child is the screen's root View, whose first child must be the header.
 export function firstChildTypeOfScreenRoot(root: I): string | undefined {
   const screenView = root.children.find(isInstance);
   const first = screenView?.children.find(isInstance);
@@ -283,7 +313,6 @@ export function firstChildTypeOfScreenRoot(root: I): string | undefined {
   if (typeof first.type === 'string') {
     return first.type;
   }
-  // Composite mocks render a host element of the same name underneath.
   const host = first.children.find(isInstance);
   return host && typeof host.type === 'string' ? host.type : undefined;
 }
@@ -297,10 +326,47 @@ export function useQueryEnabledFlags(): boolean[] {
   });
 }
 
+export function useInfiniteQueryEnabledFlags(): boolean[] {
+  return useInfiniteQuery.mock.calls.map(call => {
+    const options: unknown = call[0];
+    return typeof options === 'object' && options !== null && 'enabled' in options
+      ? options.enabled === true
+      : false;
+  });
+}
+
+export function infiniteQueryCallCount(): number {
+  return useInfiniteQuery.mock.calls.length;
+}
+
+function setupInfiniteOptions(mock: typeof hoisted.personalEventsOptions, label: string) {
+  mock.mockImplementation((input: unknown, options: Record<string, unknown> = {}) => ({
+    ...options,
+    queryKey: [label, input],
+    input,
+  }));
+}
+
+setupInfiniteOptions(personalEventsOptions, 'personal.events');
+setupInfiniteOptions(orgEventsOptions, 'org.events');
+
+useInfiniteQuery.mockImplementation(() => ({
+  data: { pages: eventsState.pages, pageParams: [] },
+  hasNextPage: eventsState.hasNextPage,
+  isFetchingNextPage: eventsState.isFetchingNextPage ?? false,
+  isError: eventsState.isError ?? false,
+  refetch: eventsState.refetch ?? vi.fn(),
+  fetchNextPage: eventsState.fetchNextPage ?? vi.fn(),
+}));
+
 export function resetQueryMocks(): void {
   personalQueryOptions.mockClear();
   orgQueryOptions.mockClear();
+  personalEventsOptions.mockClear();
+  orgEventsOptions.mockClear();
   useQuery.mockClear();
   useQuery.mockReset();
+  useInfiniteQuery.mockClear();
   formatDate.mockClear();
+  setEventsState({});
 }

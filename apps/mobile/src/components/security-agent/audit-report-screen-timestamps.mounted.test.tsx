@@ -11,12 +11,15 @@ import {
   type I,
   makeAuditEvent,
   makeAuditFinding,
+  makeFindingEventsPage,
   makeReport,
   renderScreen,
   resetQueryMocks,
+  setEventsState,
   setQueryState,
   unmountScreens,
 } from './audit-report-screen.test-helpers';
+import { act } from '@/test/renderer';
 
 const FINDING = makeAuditFinding();
 
@@ -37,7 +40,6 @@ function timestampReport(
       findingCount: findings.length,
       activityCount: 1,
       bySeverity: { critical: 0, high: 1, medium: 0, low: 0 },
-      byAction: {},
     },
     findings,
   });
@@ -45,9 +47,13 @@ function timestampReport(
 
 function renderReport(
   findings: unknown[] = [FINDING],
-  owner: typeof PERSONAL_OWNER | typeof ORGANIZATION_OWNER = PERSONAL_OWNER
+  owner: typeof PERSONAL_OWNER | typeof ORGANIZATION_OWNER = PERSONAL_OWNER,
+  events: ReturnType<typeof makeAuditEvent>[] = []
 ): I {
-  setQueryState({ data: { status: 'ok', report: timestampReport(findings, owner) } });
+  setEventsState({
+    pages: events.length > 0 ? [makeFindingEventsPage(events)] : [],
+  });
+  setQueryState({ data: { status: 'ok', summary: timestampReport(findings, owner) } });
   return renderScreen('personal').root;
 }
 
@@ -63,8 +69,15 @@ function renderedText(root: I): string[] {
     .filter(value => value.length > 0);
 }
 
-function eventWithActor(id: string, actor: Record<string, unknown>) {
-  return { ...makeAuditEvent(), id, actor };
+function eventWithActor(
+  id: string,
+  actor: Record<string, unknown>
+): ReturnType<typeof makeAuditEvent> {
+  return {
+    ...makeAuditEvent(),
+    id,
+    actor: actor as ReturnType<typeof makeAuditEvent>['actor'],
+  };
 }
 
 describe('AuditReportScreen timestamps and actor labels', () => {
@@ -118,38 +131,44 @@ describe('AuditReportScreen timestamps and actor labels', () => {
 
   it('labels the event actor in the app language and keeps a named user verbatim', async () => {
     await i18n.changeLanguage('de');
-    const root = renderReport([
-      {
-        ...FINDING,
-        events: [
-          eventWithActor('system', {
-            type: 'system',
-            displayName: 'Kilo system',
-            masked: false,
-          }),
-          eventWithActor('admin', {
-            type: 'user',
-            id: '00000000-0000-0000-0000-000000000000',
-            displayName: 'Kilo Admin',
-            masked: true,
-            maskedKind: 'kilo_admin',
-          }),
-          // A response that predates `maskedKind` still gets a localized label.
-          eventWithActor('masked', {
-            type: 'user',
-            id: '00000000-0000-0000-0000-000000000000',
-            displayName: 'Masked user',
-            masked: true,
-          }),
-          eventWithActor('named', {
-            type: 'user',
-            id: 'customer-user',
-            displayName: 'Ada Lovelace',
-            masked: false,
-          }),
-        ],
-      },
-    ]);
+    const events = [
+      eventWithActor('system', {
+        type: 'system',
+        displayName: 'Kilo system',
+        masked: false,
+      }),
+      eventWithActor('admin', {
+        type: 'user',
+        id: '00000000-0000-0000-0000-000000000000',
+        displayName: 'Kilo Admin',
+        masked: true,
+        maskedKind: 'kilo_admin',
+      }),
+      // A response that predates `maskedKind` still gets a localized label.
+      eventWithActor('masked', {
+        type: 'user',
+        id: '00000000-0000-0000-0000-000000000000',
+        displayName: 'Masked user',
+        masked: true,
+      }),
+      eventWithActor('named', {
+        type: 'user',
+        id: 'customer-user',
+        displayName: 'Ada Lovelace',
+        masked: false,
+      }),
+    ];
+    const root = renderReport([FINDING], PERSONAL_OWNER, events);
+    const section = findByType(root, 'CollapsibleSection').find(
+      node => node.props.title === FINDING.title
+    );
+    const toggle = section?.props.onToggle as (() => void) | undefined;
+    if (!toggle) {
+      throw new Error('no finding section');
+    }
+    act(() => {
+      toggle();
+    });
 
     const prefix = '2026-01-01T00:00:00.000Z UTC · ';
     expect(renderedText(root).filter(line => line.startsWith(prefix))).toEqual([

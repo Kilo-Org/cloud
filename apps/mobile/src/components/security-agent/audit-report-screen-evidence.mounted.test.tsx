@@ -9,48 +9,52 @@ import {
   type I,
   makeAuditEvent,
   makeAuditFinding,
+  makeFindingEventsPage,
   makeReport,
   renderScreen,
   resetQueryMocks,
+  setEventsState,
   setQueryState,
   unmountScreens,
 } from './audit-report-screen.test-helpers';
+import { act } from '@/test/renderer';
+
+const FINDING_EVENTS = [
+  makeAuditEvent(),
+  makeAuditEvent({
+    id: 'e2',
+    action: 'security.finding.analysis_completed',
+    label: 'Analysis completed',
+    afterState: { analysis_status: 'completed', confidence: 'medium' },
+  }),
+  makeAuditEvent({
+    id: 'e3',
+    action: 'security.finding.auto_dismissed',
+    label: 'Auto dismissed',
+    afterState: { status: 'ignored', reason_code: 'not_used' },
+    metadata: { reason_code: 'not_used', confidence: 'high' },
+  }),
+  makeAuditEvent({
+    id: 'e4',
+    action: 'security.finding.status_change',
+    label: 'Status changed',
+    beforeState: { status: 'open' },
+    afterState: { status: 'fixed' },
+  }),
+  makeAuditEvent({
+    id: 'e5',
+    action: 'security.finding.severity_changed',
+    label: 'Severity changed',
+    beforeState: { severity: 'critical' },
+    afterState: { severity: 'high' },
+  }),
+];
 
 const FINDING = makeAuditFinding({
   title: 'Prototype pollution in minimist',
   severity: 'critical',
   status: 'ignored',
   packageName: 'minimist',
-  events: [
-    makeAuditEvent(),
-    makeAuditEvent({
-      id: 'e2',
-      action: 'security.finding.analysis_completed',
-      label: 'Analysis completed',
-      afterState: { analysis_status: 'completed', confidence: 'medium' },
-    }),
-    makeAuditEvent({
-      id: 'e3',
-      action: 'security.finding.auto_dismissed',
-      label: 'Auto dismissed',
-      afterState: { status: 'ignored', reason_code: 'not_used' },
-      metadata: { reason_code: 'not_used', confidence: 'high' },
-    }),
-    makeAuditEvent({
-      id: 'e4',
-      action: 'security.finding.status_change',
-      label: 'Status changed',
-      beforeState: { status: 'open' },
-      afterState: { status: 'fixed' },
-    }),
-    makeAuditEvent({
-      id: 'e5',
-      action: 'security.finding.severity_changed',
-      label: 'Severity changed',
-      beforeState: { severity: 'critical' },
-      afterState: { severity: 'high' },
-    }),
-  ],
 });
 
 const EVIDENCE_SUMMARY = {
@@ -76,9 +80,21 @@ function summaryLabels(root: I): (string | undefined)[] {
     .map(node => node.props.accessibilityLabel);
 }
 
+function expandFinding(root: I, title: string): void {
+  const section = findByType(root, 'CollapsibleSection').find(node => node.props.title === title);
+  const toggle = section?.props.onToggle as (() => void) | undefined;
+  if (!toggle) {
+    throw new Error(`no finding section titled ${title}`);
+  }
+  act(() => {
+    toggle();
+  });
+}
+
 beforeEach(() => {
   resetQueryMocks();
-  setQueryState({ data: { status: 'ok', report: evidenceReport() } });
+  setQueryState({ data: { status: 'ok', summary: evidenceReport() } });
+  setEventsState({ pages: [makeFindingEventsPage(FINDING_EVENTS)] });
 });
 
 afterEach(unmountScreens);
@@ -86,6 +102,7 @@ afterEach(unmountScreens);
 describe('AuditReportScreen evidence', () => {
   it('shows the reason and the confidence an auto-dismissal recorded', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
     const strings = textStrings(root.root);
 
     expect(strings).toContain('Reason: Vulnerable code is not used');
@@ -94,12 +111,14 @@ describe('AuditReportScreen evidence', () => {
 
   it('shows the confidence a finished analysis recorded', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
 
     expect(textStrings(root.root)).toContain('Confidence: Medium');
   });
 
   it('shows the previous and new value of a status and a severity change', () => {
     const root = renderScreen('personal');
+    expandFinding(root.root, FINDING.title);
     const strings = textStrings(root.root);
 
     expect(strings).toContain('Status: Open → Fixed');
@@ -123,7 +142,7 @@ describe('AuditReportScreen evidence', () => {
     setQueryState({
       data: {
         status: 'ok',
-        report: evidenceReport({
+        summary: evidenceReport({
           summary: {
             findingCount: 12,
             activityCount: 1,

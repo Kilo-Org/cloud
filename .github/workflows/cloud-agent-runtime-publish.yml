@@ -22,7 +22,7 @@ jobs:
   admit:
     # Failed or cancelled CI never publishes; the scripts verify the source again.
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
     # Both jobs run on allowlisted x86_64 KWF fast runners so they pass the Kilo-Org IP allow list
     # and share the same x86_64 GitHub Actions cache partition for cloud-agent-runtime-published-v1-* markers.
@@ -118,9 +118,8 @@ jobs:
       cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation; kwf-gcp-spot-4vcpu is an isolated x86_64 VM with Docker
-    # and an allowlisted NAT IP.
-    runs-on: ${{ (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-spot-4vcpu' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    # linux/amd64`) without QEMU emulation; GitHub-hosted ubuntu-latest is x86_64.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       actions: read

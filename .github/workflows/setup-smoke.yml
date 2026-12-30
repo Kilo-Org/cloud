@@ -54,7 +54,7 @@ jobs:
     # Guard: a fork with Actions enabled can trigger this on schedule or via
     # workflow_dispatch. Only the canonical repo needs this smoke test.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ (((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud')) && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-spot-8vcpu' || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 45
 
     env:

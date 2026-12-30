@@ -280,6 +280,9 @@ jobs:
           fi
           pnpm_spec="${pkg_mgr%%+*}"
           if command -v corepack >/dev/null 2>&1; then
+            export COREPACK_HOME="${RUNNER_TEMP}/corepack"
+            mkdir -p "$COREPACK_HOME"
+            echo "COREPACK_HOME=${COREPACK_HOME}" >> "$GITHUB_ENV"
             COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack enable pnpm
             COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack prepare "$pkg_mgr" --activate
           else

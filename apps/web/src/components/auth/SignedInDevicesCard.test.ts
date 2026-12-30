@@ -7,7 +7,7 @@ import type * as CardModule from './SignedInDevicesCard';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockQueryClient = { removeQueries: jest.fn() };
+const mockQueryClient = { removeQueries: jest.fn(), setQueryData: jest.fn() };
 const mockRefetch = jest.fn<() => Promise<unknown>>(async () => ({}));
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryResult: {
@@ -24,6 +24,7 @@ const mockQueryResult: {
 let capturedQueryFn: ((ctx: { signal: AbortSignal }) => Promise<unknown>) | undefined;
 type CapturedQueryOptions = {
   queryKey?: readonly unknown[];
+  refetchOnWindowFocus?: boolean;
   staleTime?: number | ((query: { state: { data?: unknown } }) => number);
   gcTime?: number;
   queryFn?: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -97,6 +98,7 @@ beforeEach(() => {
   mockQueryResult.data = { status: 'empty' };
   mockQueryResult.isError = false;
   mockQueryResult.error = null;
+  mockQueryClient.setQueryData.mockReset();
   mockFetch.mockReset();
   mockRefetch.mockReset();
   mockRefetch.mockResolvedValue({});
@@ -180,6 +182,7 @@ describe('SignedInDevicesCard', () => {
     renderToStaticMarkup(createElement(SignedInDevicesCard, BASE));
 
     expect(capturedQueryOptions?.queryKey).toEqual(['uts-signed-in-devices', 'session-reference']);
+    expect(capturedQueryOptions?.refetchOnWindowFocus).toBe(false);
     expect(capturedQueryOptions?.gcTime).toBe(5 * 60_000);
     const staleTime = capturedQueryOptions?.staleTime;
     expect(typeof staleTime).toBe('function');
@@ -205,7 +208,7 @@ describe('SignedInDevicesCard', () => {
     ]);
   });
 
-  it('disconnects a device on 204 and refetches the list', async () => {
+  it('disconnects a device on 204 and removes it from the cached list without refetching', async () => {
     mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
     mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await withDom(async (container, root) => {
@@ -235,7 +238,20 @@ describe('SignedInDevicesCard', () => {
           headers: { 'x-kilo-credential-session': 'session-reference' },
         })
       );
-      expect(mockRefetch).toHaveBeenCalledTimes(1);
+      expect(mockRefetch).not.toHaveBeenCalled();
+      expect(mockQueryClient.setQueryData).toHaveBeenCalledTimes(1);
+      const [cacheKey, updater] = mockQueryClient.setQueryData.mock.calls[0] as [
+        readonly unknown[],
+        (current: unknown) => unknown,
+      ];
+      expect(cacheKey).toEqual(['uts-signed-in-devices', 'session-reference']);
+      const current = { status: 'ready', devices: [DEVICE] } as const;
+      expect(updater(current)).toEqual({ status: 'empty' });
+      const unchanged = { status: 'failed', message: 'Failed.' } as const;
+      expect(updater(unchanged)).toBe(unchanged);
+      const otherDevice = { ...DEVICE, sid: '33333333-3333-4333-8333-333333333333' };
+      const untouched = { status: 'ready', devices: [otherDevice] } as const;
+      expect(updater(untouched)).toBe(untouched);
     });
   });
 
@@ -333,7 +349,16 @@ describe('SignedInDevicesCard', () => {
         retryBtn?.click();
       });
       expect(mockFetch).toHaveBeenCalledTimes(2);
-      expect(mockRefetch).toHaveBeenCalledTimes(1);
+      expect(mockRefetch).not.toHaveBeenCalled();
+      expect(mockQueryClient.setQueryData).toHaveBeenCalledTimes(1);
+      const [, updater] = mockQueryClient.setQueryData.mock.calls[0] as [
+        readonly unknown[],
+        (current: unknown) => unknown,
+      ];
+      expect(updater({ status: 'ready', devices: [DEVICE, otherDevice] })).toEqual({
+        status: 'ready',
+        devices: [otherDevice],
+      });
       expect(container.textContent).not.toContain('Couldn’t disconnect');
       expect(siblingDisconnectBtn?.hasAttribute('disabled')).toBe(false);
     });
@@ -373,6 +398,45 @@ describe('SignedInDevicesCard', () => {
       expect(await capturedQueryFn!({ signal })).toMatchObject({ status: 'retryable' });
       expect(await capturedQueryFn!({ signal })).toMatchObject({ status: 'failed' });
       expect(await capturedQueryFn!({ signal })).toMatchObject({ status: 'failed' });
+    });
+  });
+
+  it('leaves the cache untouched when the card lifetime is aborted before the 204 response resolves', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    const pending = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(pending.promise);
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const confirmBtn = [
+        ...(container.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? []),
+      ].find(btn => btn.textContent === 'Disconnect');
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      await act(async () => {
+        const event = new window.Event('storage');
+        Object.assign(event, {
+          key: 'nextauth.message',
+          newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        });
+        window.dispatchEvent(event);
+      });
+      mockQueryClient.setQueryData.mockClear();
+      await act(async () => {
+        pending.resolve(new Response(null, { status: 204 }));
+        await pending.promise;
+        await Promise.resolve();
+      });
+      expect(mockQueryClient.setQueryData).not.toHaveBeenCalled();
+      expect(mockRefetch).not.toHaveBeenCalled();
     });
   });
 

@@ -139,6 +139,30 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
   };
 });
 
+jest.mock('@/lib/code-reviews/db/code-reviews', () => {
+  const actual = jest.requireActual<typeof CodeReviewsDbModule>(
+    '@/lib/code-reviews/db/code-reviews'
+  );
+  return {
+    ...actual,
+    getCodeReviewById: jest.fn(actual.getCodeReviewById),
+    listCodeReviewAttempts: jest.fn(actual.listCodeReviewAttempts),
+    getCodeReviewAttemptForReview: jest.fn(actual.getCodeReviewAttemptForReview),
+  };
+});
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: jest.fn(actual.ensureOrganizationAccess),
+  };
+});
+
+import type * as CodeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
+import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import * as browserSessions from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
@@ -158,6 +182,13 @@ import {
   createUtsBearerCallerForUser,
 } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import {
+  getCodeReviewAttemptForReview,
+  getCodeReviewById,
+  listCodeReviewAttempts,
+} from '@/lib/code-reviews/db/code-reviews';
+import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { loadCodeReviewDetailWithStreamInfo } from '@/routers/code-reviews/code-reviews-router';
 import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
@@ -825,6 +856,139 @@ describe('codeReviewRouter.get role-gated ids', () => {
       await db.delete(microdollar_usage_metadata).where(eq(microdollar_usage_metadata.id, usageId));
       await db.delete(microdollar_usage).where(eq(microdollar_usage.id, usageId));
       await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, review.id));
+    }
+  });
+
+  async function insertOrgReviewWithAttempts(
+    reviewSessionId: string,
+    attempts: { attemptNumber: number; status: ReviewStatus; sessionId: string }[]
+  ) {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_organization_id: organization.id,
+        owned_by_user_id: null,
+        platform_integration_id: null,
+        repo_full_name: 'test-org/stream-info-repo',
+        pr_number: 3,
+        pr_url: 'https://github.com/test-org/stream-info-repo/pull/3',
+        pr_title: 'Stream info PR',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: `feature/stream-${crypto.randomUUID()}`,
+        head_sha: `sha-stream-${crypto.randomUUID()}`,
+        status: 'completed',
+        agent_version: 'v2',
+        session_id: reviewSessionId,
+        cli_session_id: 'ses-stream-review',
+        dispatch_reservation_id: 'reservation-stream-review',
+        check_run_id: 54321,
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (attempts.length > 0) {
+      await db.insert(cloud_agent_code_review_attempts).values(
+        attempts.map(attempt => ({
+          code_review_id: review.id,
+          attempt_number: attempt.attemptNumber,
+          status: attempt.status,
+          session_id: attempt.sessionId,
+          cli_session_id: `ses-${attempt.sessionId}`,
+          execution_id: `exec-${attempt.sessionId}`,
+        }))
+      );
+    }
+
+    return review.id;
+  }
+
+  it('loads unredacted stream metadata once while redacting detail for org members', async () => {
+    const reviewId = await insertOrgReviewWithAttempts('agent-review-stream', [
+      { attemptNumber: 1, status: 'completed', sessionId: 'agent-attempt-stream' },
+    ]);
+    const getReviewMock = jest.mocked(getCodeReviewById);
+    const listAttemptsMock = jest.mocked(listCodeReviewAttempts);
+    const getAttemptMock = jest.mocked(getCodeReviewAttemptForReview);
+    const accessMock = jest.mocked(ensureOrganizationAccess);
+    getReviewMock.mockClear();
+    listAttemptsMock.mockClear();
+    getAttemptMock.mockClear();
+    accessMock.mockClear();
+
+    try {
+      const loaded = await loadCodeReviewDetailWithStreamInfo(
+        { user: memberUser } as Parameters<typeof loadCodeReviewDetailWithStreamInfo>[0],
+        reviewId
+      );
+
+      expect(getReviewMock).toHaveBeenCalledTimes(1);
+      expect(accessMock).toHaveBeenCalledTimes(1);
+      expect(listAttemptsMock).toHaveBeenCalledTimes(1);
+      expect(getAttemptMock).not.toHaveBeenCalled();
+
+      expect(loaded.detail.success).toBe(true);
+      if (!loaded.detail.success) throw new Error('expected load success');
+      expect(loaded.detail.review.rawIdsRedacted).toBe(true);
+      expect(loaded.detail.review.session_id).toBeNull();
+      expect(loaded.detail.review.cli_session_id).toBeNull();
+      expect(loaded.detail.review.dispatch_reservation_id).toBeNull();
+      expect(loaded.detail.review.check_run_id).toBeNull();
+      expect(loaded.detail.attempts).toHaveLength(1);
+      expect(loaded.detail.attempts[0]?.session_id).toBeNull();
+      expect(loaded.detail.attempts[0]?.cli_session_id).toBeNull();
+      expect(loaded.detail.attempts[0]?.execution_id).toBeNull();
+
+      expect(loaded.streamInfo).toEqual({
+        success: true,
+        cloudAgentSessionId: 'agent-attempt-stream',
+        organizationId: organization.id,
+        status: 'completed',
+        agentVersion: 'v2',
+      });
+    } finally {
+      await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, reviewId));
+    }
+  });
+
+  it('derives stream metadata from the latest completed or in-flight attempt', async () => {
+    const terminalReviewId = await insertOrgReviewWithAttempts('agent-review-terminal', [
+      { attemptNumber: 1, status: 'completed', sessionId: 'agent-attempt-one' },
+      { attemptNumber: 2, status: 'completed', sessionId: 'agent-attempt-two' },
+      { attemptNumber: 3, status: 'failed', sessionId: 'agent-attempt-three' },
+    ]);
+    const runningReviewId = await insertOrgReviewWithAttempts('agent-review-running', [
+      { attemptNumber: 1, status: 'completed', sessionId: 'agent-attempt-done' },
+      { attemptNumber: 2, status: 'running', sessionId: 'agent-attempt-in-flight' },
+    ]);
+
+    try {
+      const terminal = await loadCodeReviewDetailWithStreamInfo(
+        { user: memberUser } as Parameters<typeof loadCodeReviewDetailWithStreamInfo>[0],
+        terminalReviewId
+      );
+      expect(terminal.streamInfo).toEqual({
+        success: true,
+        cloudAgentSessionId: 'agent-attempt-two',
+        organizationId: organization.id,
+        status: 'completed',
+        agentVersion: 'v2',
+      });
+
+      const running = await loadCodeReviewDetailWithStreamInfo(
+        { user: memberUser } as Parameters<typeof loadCodeReviewDetailWithStreamInfo>[0],
+        runningReviewId
+      );
+      expect(running.streamInfo).toEqual({
+        success: true,
+        cloudAgentSessionId: 'agent-attempt-in-flight',
+        organizationId: organization.id,
+        status: 'running',
+        agentVersion: 'v2',
+      });
+    } finally {
+      await db
+        .delete(cloud_agent_code_reviews)
+        .where(inArray(cloud_agent_code_reviews.id, [terminalReviewId, runningReviewId]));
     }
   });
 });

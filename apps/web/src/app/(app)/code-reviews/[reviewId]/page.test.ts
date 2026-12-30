@@ -40,8 +40,31 @@ const defaultStreamInfoQueryOptions = (_input: {
   queryKey: STREAM_QUERY_KEY,
   queryFn: () => Promise.resolve(STREAM_INFO_DATA),
 });
-const mockGetQueryOptions = jest.fn(defaultGetQueryOptions);
-const mockGetStreamInfoQueryOptions = jest.fn(defaultStreamInfoQueryOptions);
+type LoadedResultPart = { success: boolean; [key: string]: unknown };
+type LoadedDetailResult = {
+  detail: LoadedResultPart;
+  streamInfo: LoadedResultPart;
+};
+let detailQueryFnCalls = 0;
+let streamQueryFnCalls = 0;
+const mockGetQueryOptions = jest.fn((input: { reviewId: string }): MockQueryOptions => ({
+  ...defaultGetQueryOptions(input),
+  queryFn: () => {
+    detailQueryFnCalls += 1;
+    return Promise.resolve(REVIEW_DETAIL_DATA);
+  },
+}));
+const mockGetStreamInfoQueryOptions = jest.fn(
+  (input: { reviewId: string; attemptId?: string }): MockQueryOptions => ({
+    ...defaultStreamInfoQueryOptions(input),
+    queryFn: () => {
+      streamQueryFnCalls += 1;
+      return Promise.resolve(STREAM_INFO_DATA);
+    },
+  })
+);
+const mockLoadCodeReviewDetailWithStreamInfo =
+  jest.fn<(ctx: Record<string, unknown>, reviewId: string) => Promise<LoadedDetailResult>>();
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   codeReviews: {
     get: {
@@ -56,6 +79,10 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
+jest.mock('@/routers/code-reviews/code-reviews-router', () => ({
+  loadCodeReviewDetailWithStreamInfo: (...args: [Record<string, unknown>, string]) =>
+    mockLoadCodeReviewDetailWithStreamInfo(...args),
+}));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
 }));
@@ -89,6 +116,13 @@ function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unkn
   return data;
 }
 
+function dehydratedQueryKeys(node: React.ReactNode): unknown[][] {
+  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
+  if (!boundary) throw new Error('missing HydrationBoundary');
+  const state = boundary.props.state as { queries?: { queryKey: unknown[] }[] };
+  return (state.queries ?? []).map(query => query.queryKey);
+}
+
 async function loadPage() {
   return (await import('./page')).default;
 }
@@ -110,11 +144,31 @@ describe('CodeReviewDetailPage prefetch', () => {
       user: { id: 'user-1' },
       signedOrganizationId: '00000000-0000-0000-0000-000000000000',
     });
-    mockGetQueryOptions.mockImplementation(defaultGetQueryOptions);
-    mockGetStreamInfoQueryOptions.mockImplementation(defaultStreamInfoQueryOptions);
+    detailQueryFnCalls = 0;
+    streamQueryFnCalls = 0;
+    mockGetQueryOptions.mockImplementation((input: { reviewId: string }) => ({
+      ...defaultGetQueryOptions(input),
+      queryFn: () => {
+        detailQueryFnCalls += 1;
+        return Promise.resolve(REVIEW_DETAIL_DATA);
+      },
+    }));
+    mockGetStreamInfoQueryOptions.mockImplementation(
+      (input: { reviewId: string; attemptId?: string }) => ({
+        ...defaultStreamInfoQueryOptions(input),
+        queryFn: () => {
+          streamQueryFnCalls += 1;
+          return Promise.resolve(STREAM_INFO_DATA);
+        },
+      })
+    );
+    mockLoadCodeReviewDetailWithStreamInfo.mockResolvedValue({
+      detail: REVIEW_DETAIL_DATA,
+      streamInfo: STREAM_INFO_DATA,
+    });
   });
 
-  it('prefetches code review detail with the full request context and hydrates it', async () => {
+  it('loads detail and stream metadata once and hydrates both queries', async () => {
     const page = await renderPage();
 
     expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
@@ -131,10 +185,20 @@ describe('CodeReviewDetailPage prefetch', () => {
         queryClient: expect.any(QueryClient),
       })
     );
+    expect(mockLoadCodeReviewDetailWithStreamInfo).toHaveBeenCalledTimes(1);
+    expect(mockLoadCodeReviewDetailWithStreamInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: 'user-1' } }),
+      REVIEW_ID
+    );
     expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+    expect(detailQueryFnCalls).toBe(0);
+    expect(streamQueryFnCalls).toBe(0);
     expect(hydratedQueryData(page, QUERY_KEY)).toEqual(REVIEW_DETAIL_DATA);
     expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
+    const dehydratedKeys = dehydratedQueryKeys(page);
+    expect(dehydratedKeys).toHaveLength(2);
+    expect(dehydratedKeys).toEqual(expect.arrayContaining([QUERY_KEY, STREAM_QUERY_KEY]));
     const client = collectElements(page).find(
       element => element.type === mockCodeReviewDetailClient
     );
@@ -147,6 +211,7 @@ describe('CodeReviewDetailPage prefetch', () => {
     const page = await renderPage();
 
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockLoadCodeReviewDetailWithStreamInfo).not.toHaveBeenCalled();
     expect(mockGetQueryOptions).not.toHaveBeenCalled();
     expect(mockGetStreamInfoQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
@@ -160,18 +225,32 @@ describe('CodeReviewDetailPage prefetch', () => {
 
     await expect(renderPage()).rejects.toThrow('NEXT_REDIRECT');
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockLoadCodeReviewDetailWithStreamInfo).not.toHaveBeenCalled();
     expect(mockGetQueryOptions).not.toHaveBeenCalled();
   });
 
+  it('rejects malformed review ids before loading detail and suppresses the refusal', async () => {
+    const Page = await loadPage();
+    const page = await Page({ params: Promise.resolve({ reviewId: 'not-a-uuid' }) });
+
+    expect(mockLoadCodeReviewDetailWithStreamInfo).not.toHaveBeenCalled();
+    expect(mockGetQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetStreamInfoQueryOptions).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
+    expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toBeUndefined();
+  });
+
   it('evicts transient { success: false } results before dehydration', async () => {
-    mockGetQueryOptions.mockImplementation(() => ({
-      queryKey: QUERY_KEY,
-      queryFn: () => Promise.resolve({ success: false, error: 'transient failure' }),
-    }));
+    mockLoadCodeReviewDetailWithStreamInfo.mockResolvedValue({
+      detail: { success: false, error: 'transient failure' },
+      streamInfo: { success: false, error: 'transient failure' },
+    });
 
     const page = await renderPage();
 
     expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
+    expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toBeUndefined();
     expect(mockCaptureException).not.toHaveBeenCalled();
     expect(collectElements(page).some(element => element.type === mockCodeReviewDetailClient)).toBe(
       true
@@ -179,10 +258,7 @@ describe('CodeReviewDetailPage prefetch', () => {
   });
 
   it('reports unexpected prefetch errors to Sentry but still renders the client', async () => {
-    mockGetQueryOptions.mockImplementation(() => ({
-      queryKey: QUERY_KEY,
-      queryFn: () => Promise.reject(new Error('database unavailable')),
-    }));
+    mockLoadCodeReviewDetailWithStreamInfo.mockRejectedValue(new Error('database unavailable'));
 
     const page = await renderPage();
 
@@ -195,15 +271,13 @@ describe('CodeReviewDetailPage prefetch', () => {
   it.each(['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND', 'BAD_REQUEST'] as const)(
     'does not report expected %s refusals to Sentry',
     async code => {
-      mockGetQueryOptions.mockImplementation(() => ({
-        queryKey: QUERY_KEY,
-        queryFn: () => Promise.reject(new TRPCError({ code })),
-      }));
+      mockLoadCodeReviewDetailWithStreamInfo.mockRejectedValue(new TRPCError({ code }));
 
       const page = await renderPage();
 
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
+      expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toBeUndefined();
     }
   );
 
@@ -229,6 +303,7 @@ describe('CodeReviewDetailPage prefetch', () => {
       await jest.advanceTimersByTimeAsync(0);
 
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockLoadCodeReviewDetailWithStreamInfo).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
     } finally {
@@ -236,33 +311,30 @@ describe('CodeReviewDetailPage prefetch', () => {
     }
   });
 
-  it('cancels in-flight prefetches on timeout before dehydration', async () => {
+  it('does not hydrate a prefetch that resolves after the timeout', async () => {
     jest.useFakeTimers();
     try {
-      let aborted = false;
-      mockGetQueryOptions.mockImplementation(() => ({
-        queryKey: QUERY_KEY,
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
-              aborted = true;
-              reject(new Error('aborted'));
-            });
-          }),
-      }));
+      let resolveLoad: (result: LoadedDetailResult) => void = () => {};
+      mockLoadCodeReviewDetailWithStreamInfo.mockImplementation(
+        () =>
+          new Promise<LoadedDetailResult>(resolve => {
+            resolveLoad = resolve;
+          })
+      );
       const Page = await loadPage();
       const pagePromise = Page({ params: Promise.resolve({ reviewId: REVIEW_ID }) });
 
       await jest.advanceTimersByTimeAsync(0);
-      expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+      expect(mockLoadCodeReviewDetailWithStreamInfo).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
       const page = await pagePromise;
+      resolveLoad({ detail: REVIEW_DETAIL_DATA, streamInfo: STREAM_INFO_DATA });
       await jest.advanceTimersByTimeAsync(0);
 
-      expect(aborted).toBe(true);
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
+      expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }

@@ -6,6 +6,8 @@ import { TRPCError } from '@trpc/server';
 import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
+import { loadCodeReviewDetailWithStreamInfo } from '@/routers/code-reviews/code-reviews-router';
+import { GetCodeReviewInputSchema } from '@/lib/code-reviews/core';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 export const REVIEW_DETAIL_PREFETCH_TIMEOUT_MS = 1500;
@@ -49,27 +51,38 @@ export async function createReviewDetailQueryClient(reviewId: string): Promise<Q
     const prefetch = (async () => {
       const ctx = await createTRPCContext();
       if (timedOut) return;
+      const parsedInput = GetCodeReviewInputSchema.safeParse({ reviewId });
+      if (!parsedInput.success) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: parsedInput.error.message,
+        });
+      }
+      const validatedReviewId = parsedInput.data.reviewId;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-      const detailOptions = trpc.codeReviews.get.queryOptions({ reviewId });
-      const detail = await queryClient.query(detailOptions);
-      if (!detail.success) {
+      const detailOptions = trpc.codeReviews.get.queryOptions({ reviewId: validatedReviewId });
+      const loaded = await loadCodeReviewDetailWithStreamInfo(ctx, validatedReviewId);
+      if (timedOut) return;
+      if (!loaded.detail.success) {
         // Transient failures resolve `{ success: false }`; evict them so they are
         // not hydrated as fresh data and the client can fetch and retry normally.
         queryClient.removeQueries({ queryKey: detailOptions.queryKey, exact: true });
         return;
       }
-      if (timedOut) return;
+      queryClient.setQueryData(detailOptions.queryKey, loaded.detail);
 
-      const attemptId = resolveDefaultAttemptId(detail.attempts);
+      // The stream metadata is computed from the unredacted review and attempt
+      // rows, so non-admin organization members still get a usable session id
+      // even though the hydrated detail row redacts raw identifiers.
+      const attemptId = resolveDefaultAttemptId(loaded.detail.attempts);
       const streamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
-        reviewId,
+        reviewId: validatedReviewId,
         ...(attemptId ? { attemptId } : {}),
       });
-      const streamInfo = await queryClient.query(streamInfoOptions);
-      if (!streamInfo.success) {
-        // Non-admin organization members receive redacted detail rows, so the
-        // stream metadata must come from getReviewStreamInfo rather than the
-        // detail response. Evict a transient failure and let the client retry.
+      if (loaded.streamInfo.success) {
+        queryClient.setQueryData(streamInfoOptions.queryKey, loaded.streamInfo);
+      } else {
+        // Evict a transient failure and let the client retry.
         queryClient.removeQueries({ queryKey: streamInfoOptions.queryKey, exact: true });
       }
     })();

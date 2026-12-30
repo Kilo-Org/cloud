@@ -136,13 +136,92 @@ function resolvePlanTasks(plan) {
 
 let fixture;
 let rootDir;
+let savedPath;
+let savedSeedEnv;
+let fakePnpmBinDir;
+
+const FAKE_PNPM_SOURCE = `#!${process.execPath}
+const { readFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const runIndex = args.indexOf('run');
+if (runIndex !== -1) {
+  const scriptName = args[runIndex + 1];
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+  } catch {
+    process.exit(1);
+  }
+  const script = manifest.scripts?.[scriptName];
+  if (!script) process.exit(1);
+  const result = spawnSync(script, { shell: true, stdio: 'inherit' });
+  process.exit(result.status ?? 1);
+}
+process.exit(0);
+`;
+
+function writeExecutable(path, body) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+  chmodSync(path, 0o755);
+}
+
+function writeValidSeed(dir) {
+  const storeDir = join(dir, 'store');
+  const versionDir = join(storeDir, 'v11');
+  mkdirSync(join(versionDir, 'files'), { recursive: true });
+  writeFileSync(join(versionDir, 'index.db'), '');
+  const manifestPath = join(dir, 'manifest.json');
+  writeFileSync(manifestPath, JSON.stringify({ available: true, storeVersion: 'v11' }));
+  return { manifestPath, storeDir, versionDir };
+}
+
+function withSeedEnv(manifestPath, storeDir, callback) {
+  const previousManifest = process.env.KWF_SEED_MANIFEST_PATH;
+  const previousStore = process.env.KWF_SEED_STORE_DIR;
+  process.env.KWF_SEED_MANIFEST_PATH = manifestPath;
+  process.env.KWF_SEED_STORE_DIR = storeDir;
+  const restore = () => {
+    if (previousManifest === undefined) delete process.env.KWF_SEED_MANIFEST_PATH;
+    else process.env.KWF_SEED_MANIFEST_PATH = previousManifest;
+    if (previousStore === undefined) delete process.env.KWF_SEED_STORE_DIR;
+    else process.env.KWF_SEED_STORE_DIR = previousStore;
+  };
+  try {
+    const result = callback();
+    if (result && typeof result.then === 'function') return result.finally(restore);
+    restore();
+    return result;
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
 
 before(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'kwf-task-'));
   fixture = makeTaskFixture(rootDir);
+  fakePnpmBinDir = join(rootDir, 'fake-pnpm-bin');
+  writeExecutable(join(fakePnpmBinDir, 'pnpm'), FAKE_PNPM_SOURCE);
+  savedPath = process.env.PATH;
+  process.env.PATH = `${fakePnpmBinDir}:${savedPath ?? ''}`;
+  savedSeedEnv = {
+    manifest: process.env.KWF_SEED_MANIFEST_PATH,
+    store: process.env.KWF_SEED_STORE_DIR,
+  };
+  process.env.KWF_SEED_MANIFEST_PATH = join(rootDir, 'absent-seed', 'manifest.json');
+  process.env.KWF_SEED_STORE_DIR = join(rootDir, 'absent-seed', 'store');
 });
 
 after(() => {
+  if (savedPath === undefined) delete process.env.PATH;
+  else process.env.PATH = savedPath;
+  if (savedSeedEnv.manifest === undefined) delete process.env.KWF_SEED_MANIFEST_PATH;
+  else process.env.KWF_SEED_MANIFEST_PATH = savedSeedEnv.manifest;
+  if (savedSeedEnv.store === undefined) delete process.env.KWF_SEED_STORE_DIR;
+  else process.env.KWF_SEED_STORE_DIR = savedSeedEnv.store;
   if (rootDir) rmSync(rootDir, { recursive: true, force: true });
 });
 
@@ -286,7 +365,9 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     { cwd: '/workspace/repo', runnerTemp: '/tmp' }
   );
   assert.equal(extensionShard.supported, true);
-  assert.deepEqual(extensionShard.steps[0], {
+  assert.equal(extensionShard.steps[0].command, 'pnpm');
+  assert.deepEqual(extensionShard.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
+  assert.deepEqual(extensionShard.steps[1], {
     command: 'pnpm',
     args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
   });
@@ -1089,8 +1170,9 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   const trpcLint = resolveTaskCommand(
     task({ input: { kind: 'lint-group', group: 'trpc', affected } })
   );
+  assert.deepEqual(trpcLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
   assert.deepEqual(
-    trpcLint.steps.slice(0, 2).map(entry => entry.args),
+    trpcLint.steps.slice(1, 3).map(entry => entry.args),
     [
       ['--filter', '@kilocode/trpc', 'run', 'build'],
       ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
@@ -1109,15 +1191,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     task({ input: { kind: 'webhook-execution-callbacks' } }),
     options
   );
-  assert.equal(webhook.steps.length, 1);
-  assert.equal(webhook.steps[0].command, 'timeout');
-  assert.deepEqual(webhook.steps[0].args.slice(0, 3), [
-    '--signal=TERM',
-    '--kill-after=15s',
-    '300s',
-  ]);
-  assert.equal(webhook.steps[0].cwd, 'services/webhook-agent-ingest');
-  assert.equal(webhook.steps[0].env.WRANGLER_SEND_METRICS, 'false');
+  assert.equal(webhook.steps.length, 2);
+  assert.deepEqual(webhook.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
+  const webhookStep = webhook.steps.at(-1);
+  assert.equal(webhookStep.command, 'timeout');
+  assert.deepEqual(webhookStep.args.slice(0, 3), ['--signal=TERM', '--kill-after=15s', '300s']);
+  assert.equal(webhookStep.cwd, 'services/webhook-agent-ingest');
+  assert.equal(webhookStep.env.WRANGLER_SEND_METRICS, 'false');
   for (const snippet of [
     'working-directory: services/webhook-agent-ingest',
     "WRANGLER_SEND_METRICS: 'false'",
@@ -1143,7 +1223,25 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     }));
   const baseUrl = 'postgresql://postgres:postgres@localhost:5432/postgres';
   const labelUrl = 'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
+  const sessionSyncInstall = {
+    command: 'pnpm',
+    args: [
+      'install',
+      '--frozen-lockfile',
+      '--filter',
+      'cloudflare-session-sync...',
+      '--filter',
+      'auto-routing...',
+      '--filter',
+      '@kilocode/db...',
+      '--filter',
+      'kilocode-monorepo',
+      '--prefer-offline',
+    ],
+    env: undefined,
+  };
   assert.deepEqual(describe(both), [
+    sessionSyncInstall,
     {
       command: 'node',
       args: ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'postgres'],
@@ -1195,6 +1293,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     })
   );
   assert.deepEqual(describe(autoOnly), [
+    sessionSyncInstall,
     {
       command: 'node',
       args: ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'manual_request_labels_test'],
@@ -1236,14 +1335,14 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   }
   const drizzle = resolveTaskCommand(task({ input: { kind: 'drizzle-check' } }));
   assert.equal(
-    drizzle.steps[0].env.POSTGRES_URL,
+    drizzle.steps.at(-1).env.POSTGRES_URL,
     'postgresql://unused:unused@localhost:5432/unused'
   );
   assert.ok(ci.includes('POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused'));
   const uts = resolveTaskCommand(
     task({ input: { kind: 'uts-postgres', suite: 'identity-store-2' } })
   );
-  assert.deepEqual(uts.steps[0], {
+  assert.deepEqual(uts.steps.at(-1), {
     command: 'node',
     args: ['--import', 'tsx', 'scripts/ci-postgres.ts', 'identity-store-2'],
     cwd: 'services/uts',
@@ -1256,7 +1355,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     }),
     options
   );
-  const agentEnv = cloudAgent.steps[0].env;
+  const agentEnv = cloudAgent.steps.at(-1).env;
   assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
   assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
   assert.equal(agentEnv.POSTGRES_URL, baseUrl);
@@ -1264,16 +1363,18 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   assert.ok(cloudAgentRunner.includes('$GITHUB_WORKSPACE/services/cloud-agent-next'));
 
   const mobileTypecheck = resolveTaskCommand(task({ input: { kind: 'mobile-typecheck' } }));
+  assert.deepEqual(mobileTypecheck.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
   assert.deepEqual(
-    mobileTypecheck.steps.slice(0, 2).map(entry => entry.args),
+    mobileTypecheck.steps.slice(1, 3).map(entry => entry.args),
     [
       ['--filter', '@kilocode/trpc', 'run', 'build'],
       ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
     ]
   );
   const mobileLint = resolveTaskCommand(task({ input: { kind: 'mobile-lint' } }));
+  assert.deepEqual(mobileLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
   assert.deepEqual(
-    mobileLint.steps.slice(0, 2).map(entry => entry.args),
+    mobileLint.steps.slice(1, 3).map(entry => entry.args),
     [
       ['--filter', '@kilocode/trpc', 'run', 'build'],
       ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
@@ -1292,7 +1393,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     { cwd: '/workspace/repo', runnerTemp: '/tmp' }
   );
   assert.ok(
-    webRelated.steps[0].args.includes('/workspace/repo/apps/web/src/example.test.ts'),
+    webRelated.steps.at(-1).args.includes('/workspace/repo/apps/web/src/example.test.ts'),
     'related web test files resolve against executeTask cwd'
   );
   const trpcOnlyTypecheck = resolveTaskCommand(
@@ -1321,7 +1422,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   const workerUtils = resolveTaskCommand(
     task({ input: { kind: 'test-scripts-db', suite: 'worker-utils' } })
   );
-  assert.deepEqual(workerUtils.steps[1].args, [
+  assert.deepEqual(workerUtils.steps.at(-1).args, [
     '--filter',
     '@kilocode/worker-utils',
     'test:postgres',
@@ -1329,7 +1430,12 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
   );
-  assert.deepEqual(mobileTest.steps[0].args, ['--filter', '@kilocode/harness-sdk', 'run', 'build']);
+  assert.deepEqual(mobileTest.steps.find(entry => entry.args[1] === '@kilocode/harness-sdk').args, [
+    '--filter',
+    '@kilocode/harness-sdk',
+    'run',
+    'build',
+  ]);
   for (const snippet of [
     'uses: ./.github/actions/trpc-declarations',
     'uses: ./.github/actions/harness-sdk-build',
@@ -1449,4 +1555,407 @@ test('kwf-task CLI rejects invalid stdin envelopes', () => {
   });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /version must be 1/);
+});
+
+const affectedFixture = {
+  base: 'a'.repeat(40),
+  base_valid: true,
+  full: false,
+  reasons: ['changed-file'],
+  full_checks: [],
+  dirs: ['apps/web'],
+  deploy_dirs: ['apps/web'],
+  packages: ['web'],
+  test_only_dirs: [],
+  test_only_packages: [],
+  test_only_files: [],
+  own_test_only_dirs: [],
+  config_test_dirs: [],
+};
+
+const installTask = input => ({
+  version: 1,
+  taskKey: 'ci/install-scope',
+  suite: 'ci',
+  profile: 'normal',
+  input,
+});
+
+const filterPairs = step =>
+  step.args.flatMap((arg, index) => (arg === '--filter' ? [step.args[index + 1]] : []));
+
+test('repo-guards stays zero-install while node task kinds install first', () => {
+  for (const kind of ['repo-guards', 'browser-acl', 'vercel-firewall-rules']) {
+    const resolved = resolveTaskCommand(installTask({ kind }));
+    assert.equal(
+      resolved.steps.some(entry => entry.command === 'pnpm' && entry.args[0] === 'install'),
+      false,
+      `${kind} stays zero-install`
+    );
+  }
+  const guards = resolveTaskCommand(installTask({ kind: 'repo-guards' }));
+  assert.ok(guards.steps.length > 0);
+  const browserAcl = resolveTaskCommand(installTask({ kind: 'browser-acl' }));
+  assert.ok(browserAcl.steps.length > 0);
+  const e2e = resolveTaskCommand(installTask({ kind: 'extension-e2e-shard', shard: 1, total: 4 }));
+  assert.equal(e2e.steps.length, 0);
+
+  const cases = [
+    ['format-check', {}],
+    ['lint-group', { group: 'web-1', affected: affectedFixture }],
+    ['typecheck-group', { group: 'web', affected: affectedFixture }],
+    ['web-test-shard', { mode: 'full', shard: 1, shardTotal: 56 }],
+    ['mobile-typecheck', { trpcOnly: false }],
+    ['mobile-lint', {}],
+    ['mobile-test-shard', { shard: 1, total: 16 }],
+    ['mobile-i18n-leftover', {}],
+    ['mobile-i18n-catalogs', {}],
+    ['mobile-check-unused', {}],
+    ['extension-verify', {}],
+    ['catalog-pr', { catalog: true, tooling: true }],
+    [
+      'workspace-packed-bin',
+      {
+        bin: null,
+        members: [
+          { name: 'web', dir: 'apps/web' },
+          { name: 'cloud-agent-next', dir: 'services/cloud-agent-next' },
+        ],
+      },
+    ],
+    ['cloud-agent-row', { row: 'other', targetedFiles: [] }],
+  ];
+  for (const [kind, fields] of cases) {
+    const resolved = resolveTaskCommand(installTask({ kind, ...fields }));
+    assert.ok(resolved.steps.length > 0, `${kind} has steps`);
+    assert.deepEqual(
+      resolved.steps[0].args.slice(0, 2),
+      ['install', '--frozen-lockfile'],
+      `${kind} installs before its task steps`
+    );
+    assert.equal(
+      resolved.steps.filter(entry => entry.command === 'pnpm' && entry.args[0] === 'install')
+        .length,
+      1,
+      `${kind} has exactly one install step`
+    );
+  }
+
+  const webLint = resolveTaskCommand(
+    installTask({ kind: 'lint-group', group: 'web-1', affected: affectedFixture })
+  );
+  assert.deepEqual(
+    filterPairs(webLint.steps[0]),
+    [],
+    'web lint uses a full root install for type-aware sibling imports'
+  );
+  const webTypecheck = resolveTaskCommand(
+    installTask({ kind: 'typecheck-group', group: 'web', affected: affectedFixture })
+  );
+  assert.deepEqual(
+    filterPairs(webTypecheck.steps[0]),
+    [],
+    'web typecheck uses a full root install'
+  );
+  const webBuild = resolveTaskCommand(installTask({ kind: 'web-build' }));
+  assert.deepEqual(filterPairs(webBuild.steps[0]), ['web...', 'kilocode-monorepo']);
+  assert.ok(
+    !webBuild.steps[0].args.includes('--ignore-scripts'),
+    'web build install keeps workspace postinstall scripts'
+  );
+  const mobileLint = resolveTaskCommand(installTask({ kind: 'mobile-lint' }));
+  const mobileTypecheck = resolveTaskCommand(
+    installTask({ kind: 'mobile-typecheck', trpcOnly: false })
+  );
+  for (const mobile of [mobileLint, mobileTypecheck]) {
+    assert.deepEqual(filterPairs(mobile.steps[0]), [
+      'kilo-app...',
+      '@kilocode/trpc...',
+      'web...',
+      'kilocode-monorepo',
+    ]);
+  }
+  const extensionVerify = resolveTaskCommand(installTask({ kind: 'extension-verify' }));
+  assert.ok(filterPairs(extensionVerify.steps[0]).includes('kilo-extension...'));
+  const packed = resolveTaskCommand(
+    installTask({
+      kind: 'workspace-packed-bin',
+      bin: null,
+      members: [
+        { name: 'web', dir: 'apps/web' },
+        { name: 'cloud-agent-next', dir: 'services/cloud-agent-next' },
+      ],
+    })
+  );
+  for (const filter of ['web...', 'cloud-agent-next...', 'kilocode-monorepo']) {
+    assert.ok(filterPairs(packed.steps[0]).includes(filter), `packed install filters ${filter}`);
+  }
+  const catalog = resolveTaskCommand(
+    installTask({ kind: 'catalog-pr', catalog: true, tooling: false })
+  );
+  for (const filter of ['web...', 'cloud-agent-next', 'kilocode-monorepo']) {
+    assert.ok(filterPairs(catalog.steps[0]).includes(filter), `catalog install filters ${filter}`);
+  }
+  for (const kind of ['format-check', 'dependency-cycle-check']) {
+    const resolved = resolveTaskCommand(installTask({ kind }));
+    assert.deepEqual(filterPairs(resolved.steps[0]), ['kilocode-monorepo'], `${kind} root install`);
+  }
+  const ciWiring = resolveTaskCommand(
+    installTask({ kind: 'ci-wiring-shard', shard: 1, total: 12 })
+  );
+  assert.deepEqual(filterPairs(ciWiring.steps[0]), [
+    'cloudflare-usage-ingest',
+    '@kilocode/env-config',
+    'kilocode-monorepo',
+  ]);
+  for (const kind of ['mobile-i18n-leftover', 'mobile-check-unused']) {
+    const resolved = resolveTaskCommand(installTask({ kind }));
+    assert.deepEqual(filterPairs(resolved.steps[0]), ['kilo-app...', 'kilocode-monorepo']);
+  }
+});
+
+test('seed manifest and store layout are validated before selecting the seed', () => {
+  const seedRoot = join(rootDir, 'resolve-seed');
+  const { manifestPath, storeDir, versionDir } = writeValidSeed(seedRoot);
+  const resolveInstall = () => resolveTaskCommand(installTask({ kind: 'format-check' })).steps[0];
+  const expectUnavailable = () => {
+    const step = resolveInstall();
+    assert.deepEqual(step.args, [
+      'install',
+      '--frozen-lockfile',
+      '--ignore-scripts',
+      '--filter',
+      'kilocode-monorepo',
+      '--prefer-offline',
+    ]);
+    assert.equal(step.fallback, undefined);
+  };
+
+  withSeedEnv(manifestPath, storeDir, () => {
+    const step = resolveInstall();
+    assert.deepEqual(step.args, [
+      'install',
+      '--frozen-lockfile',
+      '--ignore-scripts',
+      '--filter',
+      'kilocode-monorepo',
+      `--config.store-dir=${storeDir}`,
+      '--offline',
+      '--prefer-offline',
+    ]);
+    assert.deepEqual(step.fallback, {
+      command: 'pnpm',
+      args: [
+        'install',
+        '--frozen-lockfile',
+        '--ignore-scripts',
+        '--filter',
+        'kilocode-monorepo',
+        '--prefer-offline',
+      ],
+    });
+  });
+
+  writeFileSync(manifestPath, JSON.stringify({ version: 1, storeVersion: 'v11' }));
+  withSeedEnv(manifestPath, storeDir, () => {
+    const step = resolveInstall();
+    assert.ok(step.args.includes('--offline'), 'seed manifest without available flag is usable');
+    assert.ok(step.fallback, 'usable seed has an online fallback');
+  });
+
+  writeFileSync(manifestPath, JSON.stringify({ available: false, storeVersion: 'v11' }));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+
+  writeFileSync(manifestPath, JSON.stringify({ available: true }));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+
+  writeFileSync(manifestPath, JSON.stringify({ available: true, storeVersion: '../escape' }));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+
+  writeFileSync(manifestPath, JSON.stringify({ available: true, storeVersion: 'v11' }));
+  rmSync(join(versionDir, 'index.db'));
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+  writeFileSync(join(versionDir, 'index.db'), '');
+
+  rmSync(join(versionDir, 'files'), { recursive: true, force: true });
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+  mkdirSync(join(versionDir, 'files'), { recursive: true });
+
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    chmodSync(versionDir, 0o500);
+    try {
+      withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+    } finally {
+      chmodSync(versionDir, 0o755);
+    }
+  }
+
+  rmSync(storeDir, { recursive: true, force: true });
+  withSeedEnv(manifestPath, storeDir, () => expectUnavailable());
+});
+
+test('executeTask prepends workspace node_modules/.bin and sets CI env', async () => {
+  const workDir = join(rootDir, 'path-prepend');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      { name: 'path-fixture', private: true, scripts: { 'format:check': 'node env.js' } },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'env.js'),
+    [
+      'console.log(',
+      '  JSON.stringify({',
+      '    path: process.env.PATH,',
+      '    ci: process.env.CI,',
+      '    strict: process.env.COREPACK_ENABLE_STRICT,',
+      '  })',
+      ');',
+      '',
+    ].join('\n')
+  );
+  const savedCi = process.env.CI;
+  const savedStrict = process.env.COREPACK_ENABLE_STRICT;
+  delete process.env.CI;
+  delete process.env.COREPACK_ENABLE_STRICT;
+  let result;
+  try {
+    result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+  } finally {
+    if (savedCi === undefined) delete process.env.CI;
+    else process.env.CI = savedCi;
+    if (savedStrict === undefined) delete process.env.COREPACK_ENABLE_STRICT;
+    else process.env.COREPACK_ENABLE_STRICT = savedStrict;
+  }
+  assert.equal(result.status, 'success');
+  const observed = JSON.parse(result.outputTail.trim().split('\n').at(-1));
+  const binDir = resolve(workDir, 'node_modules', '.bin');
+  assert.ok(
+    observed.path === binDir || observed.path.startsWith(`${binDir}:`),
+    `PATH starts with the workspace bin dir: ${observed.path}`
+  );
+  assert.equal(observed.ci, 'true');
+  assert.equal(observed.strict, '0');
+});
+
+test('executeTask uses seed offline installs, retries online once, and works without a seed', async () => {
+  const runInstallScenario = async ({
+    name,
+    seed,
+    failOffline,
+    signalOffline = false,
+    expectedStatus = 'success',
+  }) => {
+    const workDir = join(rootDir, name);
+    mkdirSync(workDir, { recursive: true });
+    writeFileSync(
+      join(workDir, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: `${name}-fixture`,
+          private: true,
+          scripts: { 'format:check': 'node ok.js' },
+        },
+        null,
+        2
+      )}\n`
+    );
+    writeFileSync(join(workDir, 'ok.js'), "console.log('formatted ok');\n");
+    const logPath = join(workDir, 'install.log');
+    writeExecutable(
+      join(workDir, 'node_modules/.bin/pnpm'),
+      `#!${process.execPath}
+const { appendFileSync, readFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+ if (args[0] === 'install') {
+  appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + '\\n');
+  if (${failOffline ? 'true' : 'false'} && args.includes('--offline')) {
+    ${signalOffline ? "process.kill(process.pid, 'SIGKILL');" : 'process.exit(1);'}
+  }
+  process.exit(0);
+}
+const runIndex = args.indexOf('run');
+if (runIndex !== -1) {
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+  const script = manifest.scripts?.[args[runIndex + 1]];
+  if (!script) process.exit(1);
+  const result = spawnSync(script, { shell: true, stdio: 'inherit' });
+  process.exit(result.status ?? 1);
+}
+process.exit(0);
+`
+    );
+    const execute = () =>
+      executeTask(installTask({ kind: 'format-check' }), { cwd: workDir, stream: false });
+    const result = seed
+      ? await withSeedEnv(seed.manifestPath, seed.storeDir, execute)
+      : await withSeedEnv(
+          join(rootDir, 'absent-seed', 'manifest.json'),
+          join(rootDir, 'absent-seed', 'store'),
+          execute
+        );
+    assert.equal(result.status, expectedStatus, `${name} finishes as ${expectedStatus}`);
+    const invocations = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    return { invocations, result, seed };
+  };
+
+  const { manifestPath, storeDir } = writeValidSeed(join(rootDir, 'execute-seed'));
+
+  const fast = await runInstallScenario({
+    name: 'seed-offline-fast',
+    seed: { manifestPath, storeDir },
+    failOffline: false,
+  });
+  assert.equal(fast.invocations.length, 1, 'offline seed install runs once when it succeeds');
+  assert.ok(fast.invocations[0].includes('--offline'));
+  assert.ok(fast.invocations[0].includes(`--config.store-dir=${storeDir}`));
+  assert.ok(fast.invocations[0].includes('--prefer-offline'));
+
+  const fallback = await runInstallScenario({
+    name: 'seed-offline-fallback',
+    seed: { manifestPath, storeDir },
+    failOffline: true,
+  });
+  assert.equal(fallback.invocations.length, 2, 'offline failure retries online once');
+  assert.ok(fallback.invocations[0].includes('--offline'));
+  assert.ok(!fallback.invocations[1].includes('--offline'));
+  assert.ok(
+    !fallback.invocations[1].some(arg => arg.startsWith('--config.store-dir=')),
+    'online fallback never reuses the seed store view'
+  );
+  assert.ok(fallback.invocations[1].includes('--prefer-offline'));
+
+  const killed = await runInstallScenario({
+    name: 'seed-offline-signal',
+    seed: { manifestPath, storeDir },
+    failOffline: true,
+    signalOffline: true,
+    expectedStatus: 'failure',
+  });
+  assert.equal(killed.invocations.length, 1, 'signal-killed offline install does not retry');
+  assert.ok(killed.invocations[0].includes('--offline'));
+
+  const absent = await runInstallScenario({
+    name: 'seed-absent',
+    seed: null,
+    failOffline: false,
+  });
+  assert.equal(absent.invocations.length, 1);
+  assert.ok(absent.invocations[0].includes('--prefer-offline'));
+  assert.ok(!absent.invocations[0].includes('--offline'));
+  assert.ok(
+    !absent.invocations[0].some(arg => arg.startsWith('--config.store-dir=')),
+    'seed-absent install has no store directory'
+  );
 });

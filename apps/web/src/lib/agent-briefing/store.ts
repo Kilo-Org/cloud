@@ -548,12 +548,15 @@ export type BriefingSnapshotTarget = {
  * selects only the context keys and the caller's direct organization session
  * access role, never snapshot facts, summaries, or source sessions.
  */
-export async function getBriefingSnapshotTarget(
+export async function getBriefingSnapshotTargets(
   userId: string,
-  reportId: string
-): Promise<BriefingSnapshotTarget> {
-  const [row] = await db
+  reportIds: readonly string[]
+): Promise<Map<string, BriefingSnapshotTarget>> {
+  const uniqueIds = [...new Set(reportIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const rows = await db
     .select({
+      id: agent_briefing_snapshots.id,
       contextKey: agent_briefing_snapshots.context_key,
       organizationId: agent_briefing_snapshots.organization_id,
       liveOrganizationId: organizations.id,
@@ -573,21 +576,35 @@ export async function getBriefingSnapshotTarget(
     )
     .where(
       and(
-        eq(agent_briefing_snapshots.id, reportId),
+        inArray(agent_briefing_snapshots.id, uniqueIds),
         eq(agent_briefing_snapshots.kilo_user_id, userId),
         isNotNull(agent_briefing_snapshots.published_at),
         gt(agent_briefing_snapshots.expires_at, new Date().toISOString())
       )
     );
-  if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
-  return {
-    contextKey: row.contextKey,
-    organizationId: row.organizationId,
-    organizationIsLive:
-      row.organizationId === null ||
-      (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
-    membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
-  };
+  return new Map(
+    rows.map((row): [string, BriefingSnapshotTarget] => [
+      row.id.toLowerCase(),
+      {
+        contextKey: row.contextKey,
+        organizationId: row.organizationId,
+        organizationIsLive:
+          row.organizationId === null ||
+          (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
+        membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
+      },
+    ])
+  );
+}
+
+export async function getBriefingSnapshotTarget(
+  userId: string,
+  reportId: string
+): Promise<BriefingSnapshotTarget> {
+  const targets = await getBriefingSnapshotTargets(userId, [reportId]);
+  const target = targets.get(reportId.toLowerCase());
+  if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
+  return target;
 }
 
 export async function getBriefingReport(

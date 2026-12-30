@@ -27,11 +27,12 @@ import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
 import { currentTraceContext, traceLogFields } from '../trace';
 import { postWeb, type WebBrokerProof } from '../web-internal';
-import type {
-  OrgsDirectory,
-  ServiceAccountCreator,
-  SignInOrgAdmission,
-  SsoAuthority,
+import {
+  AUTHORITY_CALL_DEADLINE_MS,
+  type OrgsDirectory,
+  type ServiceAccountCreator,
+  type SignInOrgAdmission,
+  type SsoAuthority,
 } from './ports';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
@@ -177,8 +178,13 @@ async function readWebAnswer(
 export const SSO_DOMAIN_SET_FRESH_MS = 60_000;
 /** Stale-while-revalidate window so a brief Web outage does not 503 non-SSO personal users. */
 export const SSO_DOMAIN_SET_STALE_MS = 5 * 60_000;
-/** Minimum interval between domain-set refresh attempts in one isolate. */
+/** Minimum interval between failed domain-set refresh attempts in one isolate. */
 export const SSO_DOMAIN_SET_REFRESH_BACKOFF_MS = 10_000;
+/**
+ * An isolated refresh can outlast the failure backoff: one authority call may take the STS mint
+ * attempt timeout plus the Web POST timeout. Keep the in-flight dedupe window at least that long.
+ */
+const SSO_DOMAIN_SET_INFLIGHT_TTL_MS = AUTHORITY_CALL_DEADLINE_MS;
 /** Response byte cap sized for `UTS_SSO_MAX_CACHED_DOMAINS` (10,000 × 253-char domains + JSON). */
 const SSO_DOMAIN_SET_RESPONSE_MAX_BYTES = 3 * 1024 * 1024;
 
@@ -233,9 +239,12 @@ async function fetchSsoDomainSet(
     if (domainSetCache === null || startedAt >= domainSetCache.fetchedAt) {
       domainSetCache = { domains, fetchedAt: startedAt };
       lastDomainSetRefreshAttemptAt = 0;
+      succeeded = true;
+      return domains;
     }
+    // A newer refresh already populated the cache; never hand the caller an older snapshot.
     succeeded = true;
-    return domains;
+    return domainSetCache.domains;
   } finally {
     if (domainSetRefreshInFlightAt === startedAt) domainSetRefreshInFlightAt = 0;
     if (!succeeded && (domainSetCache === null || startedAt >= domainSetCache.fetchedAt)) {
@@ -311,7 +320,7 @@ async function lookupCachedSsoDomainSet(
   const now = Date.now();
   const refreshInFlight =
     domainSetRefreshInFlightAt !== 0 &&
-    now - domainSetRefreshInFlightAt < SSO_DOMAIN_SET_REFRESH_BACKOFF_MS;
+    now - domainSetRefreshInFlightAt <= SSO_DOMAIN_SET_INFLIGHT_TTL_MS;
   const canAttemptRefresh =
     !refreshInFlight &&
     (lastDomainSetRefreshAttemptAt === 0 ||

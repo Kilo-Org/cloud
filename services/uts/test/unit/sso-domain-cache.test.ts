@@ -6,6 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { Env, UtsConfig } from '../../src/env';
 import * as webInternal from '../../src/web-internal';
+import { AUTHORITY_CALL_DEADLINE_MS } from '../../src/sso-authority/ports';
 import {
   SSO_DOMAIN_SET_FRESH_MS,
   SSO_DOMAIN_SET_REFRESH_BACKOFF_MS,
@@ -439,5 +440,57 @@ describe('stsSsoAuthority domain-set cache', () => {
     ).toEqual({ outcome: 'not_found' });
     expect(domainsCalls()).toBe(2);
     expect(resolveCalls()).toBe(3);
+  });
+
+  it('keeps deduplicating an in-flight fetch past the failure backoff until the authority deadline', async () => {
+    const slowDomains = Promise.withResolvers<webInternal.WebPost>();
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) return await slowDomains.promise;
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const domainsCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH).length;
+    const resolveCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH).length;
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+
+    const first = sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true, timeoutMs: 500 }
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await first).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(0);
+    expect(waitUntilPromises).toHaveLength(1);
+
+    // Still in flight past the 10s failure backoff but inside the authority call deadline.
+    await vi.advanceTimersByTimeAsync(AUTHORITY_CALL_DEADLINE_MS - 1_000);
+    expect(
+      await sso(
+        { kind: 'domain', domain: 'gmail.com' },
+        { allowCachedDomainMiss: true, timeoutMs: 500 }
+      )
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(1);
+
+    slowDomains.resolve({
+      status: 'sent',
+      response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+    });
+    await Promise.allSettled(waitUntilPromises);
+
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(1);
   });
 });

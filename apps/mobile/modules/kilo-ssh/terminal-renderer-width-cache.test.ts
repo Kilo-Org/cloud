@@ -16,6 +16,15 @@ const viewSource = stripJavaComments(
     'utf8'
   )
 );
+const terminalViewSource = stripJavaComments(
+  readFileSync(
+    new URL(
+      'android/src/main/java/ai/kilo/reactnativessh/terminal/ReactNativeSshTerminalView.kt',
+      import.meta.url
+    ),
+    'utf8'
+  )
+);
 
 function stripJavaComments(source: string): string {
   let result = '';
@@ -146,6 +155,66 @@ function translateInstanceMethod(source: string, name: string): string {
     .join(', ');
   const body = method.slice(method.indexOf('{'));
   return `function ${header[1]}(${params}) ${translateJava(body)}`;
+}
+
+function extractKotlinFunction(source: string, name: string): string {
+  const pattern = new RegExp(`\\bfun\\s+${name}\\s*\\(`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing Kotlin function: ${name}`);
+  const open = source.indexOf('{', match.index);
+  const close = findClosingBrace(source, open);
+  return source.slice(match.index, close + 1);
+}
+
+function extractKotlinDoubleConstant(source: string, name: string): number {
+  const pattern = new RegExp(`const\\s+val\\s+${name}\\s*=\\s*([\\d_.]+)\\s*`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing Kotlin constant: ${name}`);
+  return Number((match[1] ?? '').replaceAll('_', ''));
+}
+
+function translateKotlinFontMethod(source: string, name: string): string {
+  const method = extractKotlinFunction(source, name);
+  const header = /^fun\s+(\w+)\s*\(([^)]*)\)\s*\{/.exec(method);
+  if (!header) throw new Error(`Unsupported Kotlin function header: ${name}`);
+  const params = (header[2] ?? '')
+    .split(',')
+    .map(param => param.trim())
+    .filter(Boolean)
+    .map(param => param.split(':')[0]?.trim())
+    .join(', ');
+  const body = method.slice(method.indexOf('{'));
+  let js = body;
+  js = js.replaceAll(/\bval\s+(\w+)\s*=/g, 'let $1 =');
+  js = js.replaceAll(
+    /fontFamily\?\.takeIf\s*\{\s*it\.isNotEmpty\(\)\s*\}/g,
+    '(fontFamily !== null && fontFamily.length > 0 ? fontFamily : null)'
+  );
+  js = js.replaceAll(/\b([A-Z][A-Z0-9_]*)\.toInt\(\)/g, '__TRUNC_$1__');
+  js = js.replaceAll(/\b([\w.]+)\.toDouble\(\)/g, '$1');
+  js = js.replaceAll(/\(([^()]*)\)\.roundToInt\(\)/g, 'Math.round($1)');
+  js = js.replaceAll(/\(([^()]*\([^()]*\)[^()]*)\)\.roundToInt\(\)/g, 'Math.round($1)');
+  js = js.replaceAll(/\b([\w.]+)\.roundToInt\(\)/g, 'Math.round($1)');
+  js = js.replaceAll(
+    /\(([^()]+)\)\.coerceIn\(([^,]+),\s*([^)]+)\)/g,
+    'Math.min(Math.max($1, $2), $3)'
+  );
+  js = js.replaceAll(
+    /\b([\w.]+)\.coerceIn\(([^,]+),\s*([^)]+)\)/g,
+    'Math.min(Math.max($1, $2), $3)'
+  );
+  js = js.replaceAll(/__TRUNC_([A-Z0-9_]+)__/g, 'Math.trunc($1)');
+  js = js.replaceAll(/\b([\w.]+)\.toInt\(\)/g, 'Math.trunc($1)');
+  js = js.replace(
+    /TerminalViewEvents\.emit\(this,\s*"onFontSizeChange",\s*Bundle\(\)\.apply\s*\{\s*putInt\("fontSize",\s*(\w+)\)\s*\}\)/,
+    'events.push({ name: "onFontSizeChange", fontSize: $1 })'
+  );
+  js = js
+    .replaceAll(/\bappliedFontFamily\b/g, 'state.appliedFontFamily')
+    .replaceAll(/\bfontSizePx\b/g, 'state.fontSizePx')
+    .replaceAll(/\bscaleAccumulator\b/g, 'state.scaleAccumulator')
+    .replaceAll(/\b1f\b/g, '1');
+  return `function ${header[1]}(${params}) ${js}`;
 }
 
 function widthForText(text: string): number {
@@ -321,6 +390,85 @@ function createFakeRenderer(
       events.push('clear');
     },
   };
+}
+
+type TerminalFontHarness = {
+  terminal: {
+    calls: string[];
+    clears: number;
+    reconstructs: number;
+    setTextSize(textSize: number): void;
+    setTypeface(typeface: string): void;
+  };
+  events: { name: string; fontSize?: number }[];
+  state: { fontSizePx: number; appliedFontFamily: string | null; scaleAccumulator: number };
+  applyFontFamily(fontFamily: string | null): void;
+  applyFontSize(fontSizeDp: number): void;
+  changeFontSize(deltaDp: number): void;
+};
+
+function createTerminalFontHarness(density = 2): TerminalFontHarness {
+  const minFontSizeDp = extractKotlinDoubleConstant(terminalViewSource, 'MIN_FONT_SIZE_DP');
+  const maxFontSizeDp = extractKotlinDoubleConstant(terminalViewSource, 'MAX_FONT_SIZE_DP');
+  const defaultFontSizeDp = extractKotlinDoubleConstant(terminalViewSource, 'DEFAULT_FONT_SIZE_DP');
+  const dpSize = (dp: number): number => Math.round(dp * density);
+  const events: TerminalFontHarness['events'] = [];
+  const state: TerminalFontHarness['state'] = {
+    fontSizePx: dpSize(defaultFontSizeDp),
+    appliedFontFamily: null,
+    scaleAccumulator: 1,
+  };
+  const terminal: TerminalFontHarness['terminal'] = {
+    calls: [],
+    clears: 0,
+    reconstructs: 0,
+    setTextSize(textSize: number) {
+      this.calls.push(`setTextSize:${textSize}`);
+      this.clears++;
+      this.reconstructs++;
+    },
+    setTypeface(typeface: string) {
+      this.calls.push(`setTypeface:${typeface}`);
+      this.clears++;
+      this.reconstructs++;
+    },
+  };
+  const program = [
+    translateKotlinFontMethod(terminalViewSource, 'applyFontFamily'),
+    translateKotlinFontMethod(terminalViewSource, 'applyFontSize'),
+    translateKotlinFontMethod(terminalViewSource, 'changeFontSize'),
+  ].join('\n');
+  const factory = new Function(
+    'state',
+    'terminal',
+    'resolveTypeface',
+    'dpSize',
+    'density',
+    'events',
+    'MIN_FONT_SIZE_DP',
+    'MAX_FONT_SIZE_DP',
+    `'use strict';\n${program}\nreturn { applyFontFamily, applyFontSize, changeFontSize };`
+  ) as (
+    stateArg: TerminalFontHarness['state'],
+    terminalArg: TerminalFontHarness['terminal'],
+    resolveTypefaceArg: (fontFamily: string | null) => string,
+    dpSizeArg: (dp: number) => number,
+    densityArg: () => number,
+    eventsArg: TerminalFontHarness['events'],
+    minArg: number,
+    maxArg: number
+  ) => Pick<TerminalFontHarness, 'applyFontFamily' | 'applyFontSize' | 'changeFontSize'>;
+  const methods = factory(
+    state,
+    terminal,
+    fontFamily => (fontFamily === null || fontFamily === '' ? 'monospace' : fontFamily),
+    dpSize,
+    () => density,
+    events,
+    minFontSizeDp,
+    maxFontSizeDp
+  );
+  return { terminal, events, state, ...methods };
 }
 
 function createViewRunner(
@@ -886,5 +1034,95 @@ describe('Android TerminalRenderer row metadata rendering', () => {
       color: 0xff000000 + 258,
     });
     expect(harness.wcWidthCalls.count).toBe(0);
+  });
+});
+
+describe('Android terminal font prop updates', () => {
+  it('skips native setter work for repeated identical font size props', () => {
+    const harness = createTerminalFontHarness();
+    for (let i = 0; i < 100; i++) harness.applyFontSize(13);
+    expect(harness.terminal.calls).toEqual([]);
+    expect(harness.terminal.reconstructs).toBe(0);
+    expect(harness.terminal.clears).toBe(0);
+    expect(harness.state.fontSizePx).toBe(26);
+
+    harness.applyFontSize(13.1);
+    expect(harness.terminal.calls).toEqual([]);
+
+    harness.applyFontSize(18);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36']);
+    expect(harness.terminal.reconstructs).toBe(1);
+    expect(harness.terminal.clears).toBe(1);
+
+    harness.applyFontSize(18);
+    harness.applyFontSize(36);
+    harness.applyFontSize(100);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:72']);
+    expect(harness.state.fontSizePx).toBe(72);
+
+    harness.applyFontSize(0);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:72', 'setTextSize:14']);
+    expect(harness.state.fontSizePx).toBe(14);
+  });
+
+  it('skips native setter work for repeated and default-normalized font family props', () => {
+    const harness = createTerminalFontHarness();
+    harness.applyFontFamily(null);
+    harness.applyFontFamily('');
+    expect(harness.terminal.calls).toEqual([]);
+    expect(harness.terminal.reconstructs).toBe(0);
+    expect(harness.terminal.clears).toBe(0);
+
+    harness.applyFontFamily('FiraCode');
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode']);
+    expect(harness.terminal.reconstructs).toBe(1);
+    expect(harness.terminal.clears).toBe(1);
+
+    for (let i = 0; i < 100; i++) harness.applyFontFamily('FiraCode');
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode']);
+
+    harness.applyFontFamily(null);
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode', 'setTypeface:monospace']);
+    harness.applyFontFamily('');
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode', 'setTypeface:monospace']);
+
+    harness.applyFontFamily('JetBrainsMono');
+    expect(harness.terminal.calls).toEqual([
+      'setTypeface:FiraCode',
+      'setTypeface:monospace',
+      'setTypeface:JetBrainsMono',
+    ]);
+    expect(harness.terminal.reconstructs).toBe(3);
+    expect(harness.terminal.clears).toBe(3);
+  });
+
+  it('emits pinch zoom font changes only for real size changes', () => {
+    const harness = createTerminalFontHarness();
+    harness.changeFontSize(1);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28']);
+    expect(harness.events).toEqual([{ name: 'onFontSizeChange', fontSize: 14 }]);
+    expect(harness.state.fontSizePx).toBe(28);
+    expect(harness.state.scaleAccumulator).toBe(1);
+
+    harness.changeFontSize(0);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28']);
+    expect(harness.events).toHaveLength(1);
+
+    harness.changeFontSize(30);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72']);
+    expect(harness.events).toEqual([
+      { name: 'onFontSizeChange', fontSize: 14 },
+      { name: 'onFontSizeChange', fontSize: 36 },
+    ]);
+    expect(harness.state.fontSizePx).toBe(72);
+
+    harness.changeFontSize(1);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72']);
+    expect(harness.events).toHaveLength(2);
+
+    harness.changeFontSize(-1);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72', 'setTextSize:70']);
+    expect(harness.events).toHaveLength(3);
+    expect(harness.state.fontSizePx).toBe(70);
   });
 });

@@ -19,9 +19,8 @@ import { RepositorySearchField } from '@/components/code-reviewer/repository-sea
 import { EmptyState } from '@/components/empty-state';
 import { RepoToggleRow } from '@/components/repo-toggle-row';
 import { SearchX } from '@/components/ui/icons';
-import { foldForSearch } from '@/i18n/fold-for-search';
 import { SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
-import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
+import { filterRepoPickerOptions, prefoldRepoPickerOptions } from '@/lib/repo-picker-filter';
 import { cn } from '@/lib/utils';
 
 /** A repository as the three providers' cached snapshots describe it. */
@@ -209,14 +208,7 @@ export function RepositoryRowsList({
   // Folding a name is Unicode normalization, diacritic stripping and casing; a
   // snapshot is unchanged while the reader types, so fold each name once and
   // let search updates fold only the query.
-  const foldedRepositories = useMemo(
-    () =>
-      repositories.map(repository => ({
-        ...repository,
-        foldedFullName: foldForSearch(repository.fullName),
-      })),
-    [repositories]
-  );
+  const foldedRepositories = useMemo(() => prefoldRepoPickerOptions(repositories), [repositories]);
   const visibleRows = useMemo(
     () => filterRepoPickerOptions({ repositories: foldedRepositories, search: deferredSearch }),
     [foldedRepositories, deferredSearch]

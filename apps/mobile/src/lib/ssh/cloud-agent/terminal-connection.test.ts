@@ -11,7 +11,8 @@ import { parseTerminalFrame, type TerminalFrame } from './terminal-protocol';
 const SANDBOX_SLEEPING = 'The sandbox is sleeping. Send a message to resume.';
 /** Leading-edge cooldown window for coalescing rapid geometry bursts. */
 const RESIZE_COALESCE_MS = 100;
-const DATA_COALESCE_MS = 16;
+/** Fixed deadline for coalescing terminal output before crossing to native. */
+const OUTPUT_COALESCE_MS = 16;
 
 type FakeSocket = TerminalSocket & {
   url: string;
@@ -121,6 +122,7 @@ function createHarness(overrides: { operations?: Partial<TerminalOperations> } =
     },
     onClosed: notice => {
       closed.push(notice);
+      events.push('closed');
     },
   });
 
@@ -172,8 +174,11 @@ describe('TerminalConnection', () => {
     harness.sockets.at(-1)?.message('ok\n');
 
     expect(harness.data).toEqual([]);
-    await vi.advanceTimersByTimeAsync(DATA_COALESCE_MS);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+
     expect(harness.data).toEqual([new TextEncoder().encode('hiok\n')]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('drops the control frames a socket carries instead of painting them', async () => {
@@ -190,7 +195,39 @@ describe('TerminalConnection', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('coalesces a burst of output frames into one concatenated delivery', async () => {
+  it('coalesces a burst of mixed output into one native feed in arrival order', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+
+    socket?.message(new Uint8Array([0x61, 0x62]).buffer);
+    socket?.message('\u0000{"cursor":4}');
+    socket?.message('78');
+    socket?.message(new Uint8Array([0x79]).buffer);
+    for (let index = 0; index < 60; index += 1) {
+      socket?.message(new Uint8Array([(index % 255) + 1]).buffer);
+    }
+
+    expect(harness.data).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+
+    const expected = new Uint8Array([
+      0x61,
+      0x62,
+      0x37,
+      0x38,
+      0x79,
+      ...Array.from({ length: 60 }, (_, index) => (index % 255) + 1),
+    ]);
+    expect(harness.data).toHaveLength(1);
+    expect(harness.data[0]).toEqual(expected);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('flushes a burst on one fixed deadline without resetting it for later chunks', async () => {
     const harness = createHarness();
     harness.connection.start();
     await flush();
@@ -198,20 +235,13 @@ describe('TerminalConnection', () => {
     socket?.open();
 
     socket?.message('a');
-    socket?.message(new Uint8Array([0x62, 0x63]).buffer);
-    for (let index = 0; index < 98; index += 1) {
-      socket?.message('x');
-    }
-
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS - 1);
+    socket?.message('b');
     expect(harness.data).toEqual([]);
     expect(vi.getTimerCount()).toBe(1);
 
-    await vi.advanceTimersByTimeAsync(DATA_COALESCE_MS);
-
-    expect(harness.data).toHaveLength(1);
-    expect(harness.data[0]).toEqual(
-      new Uint8Array([0x61, 0x62, 0x63, ...Array.from({ length: 98 }, () => 0x78)])
-    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.data).toEqual([new TextEncoder().encode('ab')]);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -224,11 +254,11 @@ describe('TerminalConnection', () => {
 
     socket?.message('one');
     socket?.message('two');
-    await vi.advanceTimersByTimeAsync(DATA_COALESCE_MS);
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
     socket?.message('three');
 
     expect(harness.data).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(DATA_COALESCE_MS);
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
     expect(harness.data).toEqual([
       new TextEncoder().encode('onetwo'),
       new TextEncoder().encode('three'),
@@ -236,19 +266,70 @@ describe('TerminalConnection', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('flushes pending output before handling exit close', async () => {
+  it('flushes immediately at the chunk bound and the byte bound', async () => {
+    const chunks = createHarness();
+    chunks.connection.start();
+    await flush();
+    const chunkSocket = chunks.sockets.at(-1);
+    chunkSocket?.open();
+    for (let index = 0; index < 64; index += 1) {
+      chunkSocket?.message(new Uint8Array([index + 1]).buffer);
+    }
+    expect(chunks.data).toHaveLength(1);
+    expect(chunks.data[0]).toEqual(new Uint8Array(Array.from({ length: 64 }, (_, i) => i + 1)));
+    expect(vi.getTimerCount()).toBe(0);
+
+    const bytes = createHarness();
+    bytes.connection.start();
+    await flush();
+    const byteSocket = bytes.sockets.at(-1);
+    byteSocket?.open();
+    byteSocket?.message(new Uint8Array(32 * 1024).fill(122).buffer);
+    byteSocket?.message(new Uint8Array(32 * 1024).fill(122).buffer);
+    expect(bytes.data).toHaveLength(1);
+    expect(bytes.data[0]?.byteLength).toBe(64 * 1024);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('passes a lone and an oversized chunk through without copying or concatenating', async () => {
+    const lone = createHarness();
+    lone.connection.start();
+    await flush();
+    const loneSocket = lone.sockets.at(-1);
+    loneSocket?.open();
+    const loneBuffer = new Uint8Array([0x68, 0x69]).buffer;
+    loneSocket?.message(loneBuffer);
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+    expect(lone.data).toHaveLength(1);
+    expect(lone.data[0]?.buffer).toBe(loneBuffer);
+    expect(lone.data[0]).toEqual(new Uint8Array([0x68, 0x69]));
+
+    const oversized = createHarness();
+    oversized.connection.start();
+    await flush();
+    const oversizedSocket = oversized.sockets.at(-1);
+    oversizedSocket?.open();
+    const largeBuffer = new Uint8Array(64 * 1024).fill(122).buffer;
+    oversizedSocket?.message(largeBuffer);
+    expect(oversized.data).toHaveLength(1);
+    expect(oversized.data[0]?.buffer).toBe(largeBuffer);
+    expect(oversized.data[0]?.byteLength).toBe(64 * 1024);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('flushes pending output before a final close notification', async () => {
     const harness = createHarness();
     harness.connection.start();
     await flush();
     const socket = harness.sockets.at(-1);
     socket?.open();
-    socket?.message('last words');
 
+    socket?.message('last output\n');
     expect(harness.data).toEqual([]);
     socket?.end(1000, 'PTY session ended');
 
-    expect(harness.data).toEqual([new TextEncoder().encode('last words')]);
-    expect(harness.states.at(-1)).toEqual({ kind: 'exited' });
+    expect(harness.data).toEqual([new TextEncoder().encode('last output\n')]);
+    expect(harness.events.slice(-3)).toEqual(['data', 'state:exited', 'closed']);
     expect(harness.closed).toEqual([{ exitStatus: 0, error: null }]);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -300,21 +381,45 @@ describe('TerminalConnection', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('discards buffered output and cancels its timer when stopped', async () => {
+  it('flushes pending output before stop and cancels the scheduled flush', async () => {
     const harness = createHarness();
     harness.connection.start();
     await flush();
     const socket = harness.sockets.at(-1);
     socket?.open();
-    socket?.message('late output');
-    expect(vi.getTimerCount()).toBe(1);
 
+    socket?.message('before stop');
     harness.connection.stop();
-
-    expect(harness.data).toEqual([]);
+    expect(harness.data).toEqual([new TextEncoder().encode('before stop')]);
     expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(DATA_COALESCE_MS);
-    expect(harness.data).toEqual([]);
+
+    socket?.message('after stop');
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+    expect(harness.data).toEqual([new TextEncoder().encode('before stop')]);
+    expect(harness.closed).toEqual([]);
+  });
+
+  it('does not publish pending output from a stale socket after replacement', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const first = harness.sockets.at(-1);
+    first?.open();
+    first?.message('old');
+    harness.connection.retry();
+    await flush();
+
+    expect(harness.data).toEqual([new TextEncoder().encode('old')]);
+    const second = harness.sockets.at(-1);
+    expect(second).not.toBe(first);
+    second?.open();
+    first?.message('stale');
+    second?.message('new');
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+    expect(harness.data).toEqual([
+      new TextEncoder().encode('old'),
+      new TextEncoder().encode('new'),
+    ]);
   });
 
   it('sends the geometry the view holds when the socket opens and on every later change', async () => {

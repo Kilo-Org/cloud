@@ -255,6 +255,12 @@ export async function handleHomeWidgetRefresh(rawPayload: unknown): Promise<void
   if (!terminal && data === null) {
     return;
   }
+  if (!terminal && data !== null) {
+    // The Home-only refresh is authoritative for this scope: hand its snapshot,
+    // expiry and local redraw boundaries to native storage so an offline device
+    // schedules the refreshed transitions instead of the previous publish's.
+    setWidgetSnapshot(data.snapshot);
+  }
   const widgets = await getWidgetInfo(WIDGET_NAME);
   if (widgets.length === 0) {
     await HomeWidgetRefresh.widgetsChanged();

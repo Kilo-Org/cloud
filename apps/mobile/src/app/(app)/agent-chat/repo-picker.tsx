@@ -19,7 +19,7 @@ import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { toRepositorySelectionKey } from '@/lib/repo-key';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY, useRouteRegistry } from '@/lib/route-registry';
-import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
+import { filterRepoPickerOptions, prefoldRepoPickerOptions } from '@/lib/repo-picker-filter';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
 
 // The picker sheet renders its own scroll container (`scrollable={false}`), so
@@ -99,13 +99,19 @@ export default function RepoPickerScreen() {
 
   // Search flattens the same canonical sections the grouped view renders, so a
   // row visible in the grouped list is searchable once and vice versa.
+  // The flattened bridge snapshot is folded once per bridge identity; a query
+  // update then only folds the query and checks substrings.
+  const foldedRepositories = useMemo(
+    () => prefoldRepoPickerOptions(bridge?.sections.flatMap(section => section.repos) ?? []),
+    [bridge]
+  );
   const filtered = useMemo(
     () =>
       filterRepoPickerOptions({
-        repositories: bridge?.sections.flatMap(section => section.repos) ?? [],
+        repositories: foldedRepositories,
         search: deferredSearch,
       }),
-    [bridge, deferredSearch]
+    [foldedRepositories, deferredSearch]
   );
 
   // When the search box is empty, render grouped sections (Recently used, then

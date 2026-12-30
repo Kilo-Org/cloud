@@ -46,6 +46,27 @@ const ANDROID_STORE_SOURCE = readFileSync(
   ),
   'utf8'
 );
+const ANDROID_WORKER_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetRefreshWorker.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
+const ANDROID_JSON_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetJson.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
+const ANDROID_MODULE_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetRefreshModule.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -64,6 +85,32 @@ function swiftBlock(source: string, declaration: string): string {
     }
   }
   throw new Error(`${declaration} is never closed`);
+}
+
+function uiThreadBlocks(source: string): string[] {
+  const blocks: string[] = [];
+  let remaining = source;
+  let index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  while (index >= 0) {
+    const open = remaining.indexOf('{', index);
+    const block = swiftBlock(remaining.slice(index), 'UiThreadUtil.runOnUiThread');
+    blocks.push(block);
+    remaining = remaining.slice(0, index) + remaining.slice(open + block.length);
+    index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  }
+  return blocks;
+}
+
+function withoutUiThreadBlocks(source: string): string {
+  let remaining = source;
+  let index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  while (index >= 0) {
+    const open = remaining.indexOf('{', index);
+    const block = swiftBlock(remaining.slice(index), 'UiThreadUtil.runOnUiThread');
+    remaining = remaining.slice(0, index) + remaining.slice(open + block.length);
+    index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  }
+  return remaining;
 }
 
 const refreshBody = swiftBlock(STORE_SOURCE, 'static func refresh() async {');
@@ -134,6 +181,51 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   );
   expect(refreshSnapshotBody).toContain('try await widgetToken(config, generation)');
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
+});
+
+it('reuses captured refresh state without duplicate lock or keychain reads', () => {
+  const tokenBody = swiftBlock(STORE_SOURCE, 'static func widgetToken(');
+
+  // refreshSnapshot takes only its initial capture lock and its final write lock,
+  // reading Keychain context once itself; the stale pre-request lock is gone.
+  expect(refreshSnapshotBody.match(/\blocked\b/g) ?? []).toHaveLength(2);
+  expect(refreshSnapshotBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(refreshSnapshotBody).not.toMatch(/\blocked\s*\(\s*\{\s*current\s*\(/);
+
+  // The final timeline write still validates fixture mode, generation, scope and
+  // account epoch under the same lock that persists the snapshot.
+  const finalWrite = refreshSnapshotBody.lastIndexOf('locked {');
+  const lastCapture = refreshSnapshotBody.indexOf('let captured = locked');
+  expect(finalWrite).toBeGreaterThan(lastCapture);
+  expect(refreshSnapshotBody.slice(finalWrite)).toContain(
+    'guard current(defaults, config, generation) else { return }'
+  );
+
+  // widgetToken validates a renewed grant and writes it from one locked context
+  // snapshot instead of reading Keychain context twice.
+  expect(tokenBody.match(/\blocked\b/g) ?? []).toHaveLength(1);
+  expect(tokenBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(tokenBody).toContain('guard !defaults.bool(forKey: "homeWidgetFixture")');
+  expect(tokenBody).toContain('defaults.string(forKey: "homeWidgetGeneration") == generation');
+  expect(tokenBody).toContain('latest["scopeKey"] as? String == config["scopeKey"] as? String');
+  expect(tokenBody).toContain('latest["accountEpoch"] as? Int == config["accountEpoch"] as? Int');
+  const validateIndex = tokenBody.indexOf('var latest = context()');
+  const updateIndex = tokenBody.indexOf('latest["uts"] = renewed');
+  expect(validateIndex).toBeGreaterThanOrEqual(0);
+  expect(updateIndex).toBeGreaterThan(validateIndex);
+
+  // Structural work across both refresh helpers: two locks/reads on the fresh
+  // path and three on the renewal path, rather than the prior duplicate checks.
+  const refreshLocks =
+    (refreshSnapshotBody.match(/\blocked\b/g) ?? []).length +
+    (tokenBody.match(/\blocked\b/g) ?? []).length;
+  const refreshContextReads =
+    (refreshSnapshotBody.match(/\bcontext\s*\(\s*\)/g) ?? []).length +
+    (tokenBody.match(/\bcontext\s*\(\s*\)/g) ?? []).length;
+  const refreshCurrentChecks = refreshSnapshotBody.match(/\bcurrent\s*\(/g) ?? [];
+  expect(refreshLocks).toBe(3);
+  expect(refreshContextReads).toBe(2);
+  expect(refreshCurrentChecks).toHaveLength(1);
 });
 
 it('evaluates the timeline policy from one lock and one keychain read', () => {
@@ -368,6 +460,111 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     'putString("protectedContext", protectConfig(latest.put("uts", renewed)))'
   );
   expect(tokenBody).not.toMatch(/\bprotect\s*\(/);
+});
+
+it('validates and converts the widget payload off the Android UI thread', () => {
+  const renderBody = swiftBlock(ANDROID_WORKER_SOURCE, 'private fun render(');
+  const startTaskBody = swiftBlock(ANDROID_WORKER_SOURCE, 'private fun startTask(');
+  const cleanupBody = swiftBlock(ANDROID_WORKER_SOURCE, 'private fun cleanup()');
+  const onWorkerThread = withoutUiThreadBlocks(renderBody);
+  const uiBlocks = uiThreadBlocks(renderBody).join('\n');
+
+  // Validation and bridge conversion happen on the WorkManager thread after
+  // the ReactContext is available, before any UI-thread task start.
+  expect(onWorkerThread.match(/HomeWidgetStore\.current\(/g) ?? []).toHaveLength(1);
+  expect(onWorkerThread.match(/writableMap\(payload\)/g) ?? []).toHaveLength(1);
+  expect(onWorkerThread.indexOf('ready.await(readyRemaining, TimeUnit.NANOSECONDS)')).toBeLessThan(
+    onWorkerThread.indexOf('writableMap(payload)')
+  );
+  expect(onWorkerThread.indexOf('ready.await(readyRemaining, TimeUnit.NANOSECONDS)')).toBeLessThan(
+    onWorkerThread.indexOf('HomeWidgetStore.current(')
+  );
+  expect(onWorkerThread).toContain('val map = writableMap(payload)');
+  expect(uiBlocks).toContain('startTask(tasks, events, map)');
+
+  // No store, crypto, IPC or JSON conversion runs inside the UI-thread hops.
+  expect(uiBlocks).not.toContain('HomeWidgetStore.current(');
+  expect(uiBlocks).not.toContain('writableMap(');
+  expect(uiBlocks).not.toContain('jsonMap(');
+  expect(uiBlocks).not.toContain('Arguments.makeNativeMap');
+  expect(ANDROID_WORKER_SOURCE).not.toContain('Arguments.makeNativeMap');
+  expect(ANDROID_WORKER_SOURCE).not.toContain('jsonMap(');
+
+  // startTask receives the prebuilt WritableMap and only starts the headless task.
+  expect(ANDROID_WORKER_SOURCE).toContain(
+    'private fun startTask(tasks: HeadlessJsTaskContext, events: HeadlessJsTaskEventListener, payload: WritableMap)'
+  );
+  expect(startTaskBody).toContain(
+    'HeadlessJsTaskConfig("HomeWidgetRefresh", payload, 45_000, true)'
+  );
+  expect(startTaskBody).not.toContain('HomeWidgetStore.current');
+  expect(startTaskBody).not.toContain('writableMap');
+  expect(startTaskBody).not.toContain('jsonMap');
+  expect(startTaskBody).not.toContain('Arguments.makeNativeMap');
+  expect(startTaskBody).not.toContain('JSONObject');
+
+  // One deadline bounds the whole render across the context and task waits.
+  expect(renderBody).toContain('val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)');
+  expect(renderBody).toContain('ready.await(readyRemaining, TimeUnit.NANOSECONDS)');
+  expect(renderBody).toContain('finished.await(taskRemaining, TimeUnit.NANOSECONDS)');
+  expect(renderBody).toContain('if (id == taskId) finished.countDown()');
+  expect(renderBody).toContain('payload.getString("scopeKey")');
+  expect(renderBody).toContain('payload.getLong("accountEpoch")');
+  expect(renderBody).toContain('payload.getString("generation")');
+  expect(cleanupBody).toContain('listener?.let { host?.removeReactInstanceEventListener(it) }');
+  expect(cleanupBody).toContain('taskListener?.let { taskContext?.removeTaskEventListener(it) }');
+  expect(cleanupBody).toContain('contextReady?.countDown()');
+});
+
+it('builds Android writable maps in one direct JSON traversal', () => {
+  const mapBody = swiftBlock(ANDROID_JSON_SOURCE, 'internal fun writableMap(');
+  const arrayBody = swiftBlock(ANDROID_JSON_SOURCE, 'internal fun writableArray(');
+  const objectBody = swiftBlock(ANDROID_JSON_SOURCE, 'private fun writeJsonObject(');
+  const arrayWriterBody = swiftBlock(ANDROID_JSON_SOURCE, 'private fun writeJsonArray(');
+  const conversionSource = [mapBody, arrayBody, objectBody, arrayWriterBody].join('\n');
+
+  // Direct construction from JSONObject/JSONArray without an intermediate
+  // Kotlin Map/List tree or a second traversal.
+  expect(mapBody).toContain('Arguments.createMap()');
+  expect(mapBody).toContain('writeJsonObject(value, map)');
+  expect(arrayBody).toContain('Arguments.createArray()');
+  expect(arrayBody).toContain('writeJsonArray(value, array)');
+  expect(conversionSource).not.toContain('jsonMap');
+  expect(conversionSource).not.toContain('jsonValue');
+  expect(conversionSource).not.toContain('Arguments.makeNativeMap');
+  expect(conversionSource).not.toContain('associateWith');
+  expect(conversionSource).not.toContain('.map {');
+  expect(conversionSource).not.toContain('toMutableList');
+
+  // Every JSON scalar and container maps straight onto a bridge writer call.
+  for (const call of [
+    'target.putNull(key)',
+    'target.putBoolean(key, item)',
+    'target.putInt(key, item)',
+    'target.putDouble(key, item.toDouble())',
+    'target.putString(key, item)',
+    'target.putMap(key, writableMap(item))',
+    'target.putArray(key, writableArray(item))',
+  ]) {
+    expect(objectBody).toContain(call);
+  }
+  for (const call of [
+    'target.pushNull()',
+    'target.pushBoolean(item)',
+    'target.pushInt(item)',
+    'target.pushDouble(item.toDouble())',
+    'target.pushString(item)',
+    'target.pushMap(writableMap(item))',
+    'target.pushArray(writableArray(item))',
+  ]) {
+    expect(arrayWriterBody).toContain(call);
+  }
+
+  // The Expo module keeps using jsonMap so its return type stays unchanged.
+  expect(ANDROID_MODULE_SOURCE).toContain('HomeWidgetStore.data(context)?.let { jsonMap(it) }');
+  expect(ANDROID_JSON_SOURCE).toContain(
+    'internal fun jsonMap(value: JSONObject): Map<String, Any?>'
+  );
 });
 
 it('keeps iOS mutable widget state only in App Group defaults', () => {

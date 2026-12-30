@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildItems } from '@/lib/pr-review/diff/pr-diff-list-builder';
-import { type BuildItemsArgs, type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
+import { buildFileItems, buildItems } from '@/lib/pr-review/diff/pr-diff-list-builder';
+import {
+  type BuildItemsArgs,
+  type DiffFileItemsArgs,
+  type ListItem,
+} from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 
 const work = vi.hoisted(() => ({ language: 0 }));
@@ -301,6 +305,104 @@ describe('buildItems trailing gap totalLines', () => {
       state: 'partial',
       context: { startLine: 9, endLine: 9 },
     });
+  });
+});
+
+describe('buildFileItems trailing items', () => {
+  function fileItemsArgs(files: PrReviewFile[]): DiffFileItemsArgs {
+    return {
+      files,
+      expanded: { 'a.ts': true, 'b.ts': true },
+      changedFiles: files.length,
+      source: { kind: 'session' },
+    };
+  }
+
+  it('appends trailing items after the file rows in input order', () => {
+    const a = makeFile(singleHunkPatch, 'a.ts');
+    const b = makeFile(singleHunkPatch, 'b.ts');
+    const trailing: ListItem[] = [
+      {
+        kind: 'pagination-row',
+        key: 'pagination',
+        state: 'loading',
+        loadedFiles: 2,
+        totalFiles: 5,
+      },
+    ];
+    const items = buildFileItems(fileItemsArgs([a, b]), trailing);
+    const headers = items.filter(i => i.kind === 'file-header');
+    expect(headers.map(h => h.file.path)).toEqual(['a.ts', 'b.ts']);
+    expect(items.at(-1)).toBe(trailing[0]);
+    expect(buildFileItems(fileItemsArgs([a, b]))).toHaveLength(items.length - 1);
+  });
+
+  it('keeps file slice references stable when only trailing items change', () => {
+    const a = makeFile(singleHunkPatch, 'a.ts');
+    const b = makeFile(singleHunkPatch, 'b.ts');
+    const args = fileItemsArgs([a, b]);
+    work.language = 0;
+    const first = buildFileItems(args, [
+      {
+        kind: 'pagination-row',
+        key: 'pagination',
+        state: 'loading',
+        loadedFiles: 0,
+        totalFiles: null,
+      },
+    ]);
+    expect(work.language).toBe(2);
+    work.language = 0;
+    const second = buildFileItems(args, [
+      {
+        kind: 'pagination-row',
+        key: 'pagination',
+        state: 'all-loaded',
+        loadedFiles: 2,
+        totalFiles: 2,
+      },
+    ]);
+    expect(work.language).toBe(0);
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
+    expect(second.at(-1)).toMatchObject({ state: 'all-loaded' });
+  });
+});
+
+describe('buildItems pagination assembly', () => {
+  it('includes the pagination row in the builder allocation instead of pushing it later', () => {
+    const a = makeFile(singleHunkPatch, 'a.ts');
+    const args = baseArgs({
+      files: [a],
+      expanded: { 'a.ts': true },
+      hasNextPage: true,
+    });
+    buildItems(args);
+    const originalPush = Array.prototype.push;
+    const paginationPushes: unknown[] = [];
+    (Array.prototype as { push: typeof Array.prototype.push }).push = function recordPaginationPush(
+      this: unknown[],
+      ...items: unknown[]
+    ) {
+      for (const item of items) {
+        if (
+          item !== null &&
+          typeof item === 'object' &&
+          'kind' in item &&
+          (item as { kind?: unknown }).kind === 'pagination-row'
+        ) {
+          paginationPushes[paginationPushes.length] = item;
+        }
+      }
+      return originalPush.apply(this, items);
+    } as typeof Array.prototype.push;
+    try {
+      const items = buildItems(args);
+      expect(paginationPushes).toHaveLength(0);
+      expect(items.at(-1)?.kind).toBe('pagination-row');
+    } finally {
+      (Array.prototype as { push: typeof Array.prototype.push }).push = originalPush;
+    }
   });
 });
 

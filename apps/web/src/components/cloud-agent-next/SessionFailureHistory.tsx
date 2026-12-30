@@ -9,6 +9,10 @@ import {
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
 } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
 import { summarizeSessionFailureHistory } from './session-failure-summary';
 
 type SessionFailureHistoryProps = {
@@ -21,6 +25,15 @@ export function shouldRetryFailureQuery(failureCount: number, error: unknown): b
   if (failureCount >= 2 || isTerminalAccessError(error)) return false;
   const status = readCloudAgentErrorFields(error).httpStatus;
   return status === undefined || status >= 500;
+}
+
+const SESSION_FAILURE_HISTORY_PREFIXES = [
+  WORKSPACE_SESSION_ID_PREFIX,
+  ...RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+] as const;
+
+export function isSessionFailureHistoryEnabled(cloudAgentSessionId: string): boolean {
+  return SESSION_FAILURE_HISTORY_PREFIXES.some(prefix => cloudAgentSessionId.startsWith(prefix));
 }
 
 function formatTimestamp(value: string): string {
@@ -38,7 +51,7 @@ export function SessionFailureHistory({ cloudAgentSessionId }: SessionFailureHis
   const [downloadingFormat, setDownloadingFormat] = useState<'json' | 'csv' | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  const enabled = /^(agent|workspace)_/.test(cloudAgentSessionId);
+  const enabled = isSessionFailureHistoryEnabled(cloudAgentSessionId);
 
   const historyQuery = useQuery({
     ...trpc.cloudAgentNextFailures.getSessionFailureHistory.queryOptions(

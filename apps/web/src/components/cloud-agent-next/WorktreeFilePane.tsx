@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
 import { useWorktreeFile } from './useWorktreeFile';
 import type { WorktreeFileViewMode } from './workspace-tabs';
-import type { WorktreeReviewCapture } from './worktree-review';
+import { createWorktreeReviewCapture, type WorktreeReviewCapture } from './worktree-review';
 import type { WorktreeFileReviewBindings } from './worktree-review-bindings';
 import type { WorktreeFileQuery } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
@@ -112,7 +112,7 @@ export function WorktreeFilePane({
   review?: WorktreeFileReviewBindings;
   reviewScope?: { userId: string; organizationId?: string; workspaceScope: string };
 }) {
-  const { state, isFetching, reload } = useWorktreeFile({
+  const { state, isFetching, reload, snapshot, selectedEntry } = useWorktreeFile({
     userId,
     cloudAgentSessionId,
     organizationId,
@@ -133,17 +133,19 @@ export function WorktreeFilePane({
     reviewScope &&
     reviewScope.organizationId === organizationId &&
     isControlPlaneSessionId(cloudAgentSessionId) &&
-    'file' in state
-      ? {
-          userId: reviewScope.userId,
-          organizationId: reviewScope.organizationId,
-          workspaceScope: reviewScope.workspaceScope,
+    'file' in state &&
+    snapshot &&
+    selectedEntry
+      ? createWorktreeReviewCapture({
+          scope: {
+            userId: reviewScope.userId,
+            organizationId: reviewScope.organizationId,
+            workspaceScope: reviewScope.workspaceScope,
+          },
           sourceCloudAgentSessionId: cloudAgentSessionId,
-          revision: state.file.revision,
-          scope: state.file.scope,
-          capturedAt: state.capturedAt,
-          comparison: state.comparison,
-        }
+          snapshot,
+          file: selectedEntry,
+        })
       : undefined;
 
   return (

@@ -1799,6 +1799,37 @@
       "description_other": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
       "toast_one": "Ir-Reviżur tal-kodiċi ġie attivat; {{count}} repożitorju ġie mitfi. Irrevedi d-dettalji hawn taħt.",
       "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
+      "rowTitle": "Allokazzjoni",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "L-allokazzjoni ta' komputazzjoni maħżuna mhijiex disponibbli. Agħżel il-default ta' Kilo jew għażla oħra.",
+      "loadFailed": "Ma setgħux jitgħabbu l-għażliet tal-compute.",
+      "reason": {
+        "kiloHosted": "Id-daqsijiet tal-kontainers ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC.",
+        "unsupportedProvider": "Dan il-fornitur tal-compute mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+        "disabled": "L-għażla tal-compute mhijiex attivata għal din l-organizzazzjoni.",
+        "notOffered": "Din l-allokazzjoni tal-compute m'għadhiex offruta."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il-compute magħżul mhux disponibbli",
+      "fallbackDefaultReason": "L-allokazzjoni magħżula tal-compute mhix disponibbli.",
+      "fallbackRunsOnDefault": "Ir-reviżjonijiet tal-kodiċi jaħdmu fuq il-compute default ta' Kilo.",
+      "byocTitle": "Ir-reviżjonijiet tal-kodiċi jużaw il-compute tal-cloud tiegħek",
+      "byocDescription": "Kull reviżjoni tal-kodiċi taħdem fuq {{compute}}. Il-fornitur tal-cloud tiegħek jiffattura dak il-compute lill-kont tiegħek; il-krediti ta' Kilo ikopru biss l-użu tal-mudell.",
+      "errorTitle": "Il-prezzijiet ta' Cloud Agent mhumiex disponibbli",
+      "errorDescription": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents. Ma stajniex nivverifikaw il-fatturazzjoni tal-compute għal dan il-kont.",
+      "policyTitle": "Compute tar-reviżjoni tal-kodiċi",
+      "policyIncluded": "Inkluż",
+      "policyRollout": "Mingħajr ħlas (rollout)",
+      "policyUnavailable": "Mhux disponibbli għar-reviżjonijiet tal-kodiċi",
+      "paidTitle": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents imħallsa",
+      "paidDescription": "Kull reviżjoni tal-kodiċi tuża compute ta' Cloud Agent, riżorsa mħallsa.",
+      "paidUsage": "Użu tal-compute: {{rate}}. L-ispejjeż tal-compute jiġu ċċarġjati mill-krediti ta' Kilo tiegħek, separatament mill-użu tal-mudell.",
+      "priceUnavailable": "Il-prezz mhux disponibbli"
     }
   },
   "securityAgent": {
@@ -5385,7 +5416,8 @@
     "metadataFailureProvider": "żball tal-fornitur",
     "metadataFailureTool": "żball tal-għodda",
     "metadataStopped": "L-aħħar dawra twaqqfet",
-    "metadataFailureOther": "żball mhux speċifikat"
+    "metadataFailureOther": "żball mhux speċifikat",
+    "capped": "Qed jintwerew l-aħħar briefings."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ma stajniex niftħu dan ir-riżultat tat-tfittxija"
@@ -5554,6 +5586,7 @@
     "triggers": {
       "title": "Skattaturi u webhooks",
       "subtitle": "Awtomatizza l-eżekuzzjonijiet tal-Cloud Agent minn sejħa webhook jew skeda.",
+      "capped": "Qed jintwerew l-iskattaturi l-aktar reċenti.",
       "new": "Skattatur ġdid",
       "create": "Oħloq skattatur",
       "emptyTitle": "Għadhom ma hemmx skattaturi",
@@ -5775,7 +5808,24 @@
     "enableNewModels": "Ippermetti l-mudelli l-ġodda b'mod awtomatiku",
     "enableNewModelsNote": "Il-membri jistgħu jużaw mudelli ġodda hekk kif fornitur attiv joffrihom.",
     "disableNewModelsNote": "Il-mudelli l-ġodda jibqgħu mitfija sakemm amministratur jattivahom fit-tab Mudelli. Kull mudell ġdid jiġi elenkat fir-reġistru tal-awditjar.",
-    "newModelsAutoTierRefusal": "Ibdel kwalunkwe livell Auto tal-Organizzazzjoni użat bħala rotta jew fallback qabel ma titfi l-għażla li l-mudelli l-ġodda jkunu attivi b'mod awtomatiku."
+    "newModelsAutoTierRefusal": "Ibdel kwalunkwe livell Auto tal-Organizzazzjoni użat bħala rotta jew fallback qabel ma titfi l-għażla li l-mudelli l-ġodda jkunu attivi b'mod awtomatiku.",
+    "providersFilteredEmpty": "Ebda fornitur ma jaqbel ma' dawn il-filtri.",
+    "providerFiltersTitle": "Filtri tal-fornituri",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Ebda taħriġ",
+    "providerFilterZdr": "Żamma tad-dejta zero (ZDR)",
+    "providerFilterReported": "Irrappurtat",
+    "providerFilterNotGuaranteed": "Mhux garantit",
+    "providerFilterLocation": "Kwartieri ġenerali",
+    "providerFilterLocationEmpty": "M'hemm l-ebda informazzjoni disponibbli dwar il-kwartieri ġenerali.",
+    "providerFilterChipNoTraining": "Ebda taħriġ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokazzjoni: {{value}}",
+    "providerFilterRemove": "Neħħi {{filter}}",
+    "providerMetadataError": "Id-dettalji tal-fornitur ma setgħux jitgħabbew.",
+    "providerMetadataErrorDescription": "Erġa' pprova biex tara t-tikketti tal-politika u l-filtri tal-kwartieri ġenerali.",
+    "providerBadgeSafetyOnly": "Sikurezza biss",
+    "providerBadgeByokRequired": "BYOK meħtieġ"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",
@@ -5808,7 +5858,14 @@
     "billingDateRenewsAt": "Jiġġedded fi",
     "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
     "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
-    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek.",
+    "cancelDialogTitle": "Tikkanċella {{plan}}?",
+    "cancelDialogMessage": "L-abbonament tiegħek {{plan}} jibqa' attiv sa {{date}}. Dakinhar, l-iffatturar jieqaf, Kilo tħassar iċ-ċavetta {{provider}} installata jekk ma tkunx bdiltiha, u tirrevoka l-kredenzjali maħruġa għal dan l-abbonament.",
+    "cancelAtPeriodEnd": "Ikkanċella fl-aħħar tal-perjodu",
+    "keepSubscription": "Żomm l-abbonament",
+    "cancelled": "L-abbonament tal-Pjan ta' Kodifikazzjoni se jiġi kkanċellat fl-aħħar tal-perjodu",
+    "detailEmptyTitle": "Abbonament ma nstabx",
+    "detailEmptyDescription": "Dan l-abbonament tal-Pjan ta' Kodifikazzjoni m'għadux disponibbli."
   },
   "ssh": {
     "title": "SSH",

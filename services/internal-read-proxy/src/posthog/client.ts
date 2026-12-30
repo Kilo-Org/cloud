@@ -1,6 +1,8 @@
-import type {
-  InternalReadProxyPosthogResult,
-  InternalReadProxyServiceError,
+import {
+  POSTHOG_API_BASE,
+  POSTHOG_PROJECT_ID,
+  type InternalReadProxyPosthogResult,
+  type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import type { z } from 'zod';
 import type { Env } from '../env';
@@ -17,9 +19,7 @@ import {
   readRequiredProxySecret,
 } from '../upstream';
 
-/** Server-pinned PostHog host and project; callers never choose either. */
-export const POSTHOG_API_BASE = 'https://us.posthog.com';
-export const POSTHOG_PROJECT_ID = '141915';
+export { POSTHOG_API_BASE, POSTHOG_PROJECT_ID };
 const POSTHOG_MAX_BYTES = 2 * 1024 * 1024;
 const POSTHOG_TIMEOUT_MS = 15_000;
 

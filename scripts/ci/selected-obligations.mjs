@@ -404,18 +404,7 @@ function profile(family, id, row = {}) {
     if (row.fast === true) return 'fast';
     return 'normal';
   })();
-  const result = { lane, needs: LANES.has(lane) && lane === 'postgres' ? ['postgres'] : ['node'] };
-  // The kilo-extension workspace rows run no tests on pull requests and
-  // main pushes (extension-ci.yml's verify job owns them there); on
-  // merge_group the ci.yml "Run kilo-extension tests" step does run them.
-  if (
-    family === 'workspace-tests' &&
-    row.name === 'kilo-extension' &&
-    row.eventName !== 'merge_group'
-  ) {
-    result.executesTests = false;
-  }
-  return result;
+  return { lane, needs: LANES.has(lane) && lane === 'postgres' ? ['postgres'] : ['node'] };
 }
 
 function makeRow(family, id, reason, row = {}, extra = {}) {
@@ -801,7 +790,7 @@ export function buildSelectedObligations(input = {}) {
   // the excludes ci.yml passes are applied here so a broader caller-supplied
   // matrix cannot leak a family another job owns.
   const excludedDirs = new Set(['services/cloud-agent-next', 'apps/web', 'apps/mobile']);
-  if (full) excludedDirs.add('apps/extension');
+  if (full || eventName !== 'merge_group') excludedDirs.add('apps/extension');
   if (truthy(filters.harness_sdk) || ttscPluginMissing) {
     excludedDirs.add('packages/harness-sdk');
   }

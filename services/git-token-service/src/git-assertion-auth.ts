@@ -63,6 +63,89 @@ type Admission =
   | { kind: 'uts'; actor: GitAssertionActor; expiresAt: number; grantId: string | null }
   | { kind: 'refused'; response: Response };
 
+/** The web app is the one workload that mints from `git-forge` workflow grants. */
+const FORGE_WORKLOADS = [UTS_GIT_FORGE_WORKLOAD] as const;
+
+/**
+ * One route's UTS admission policy and legacy-assertion rules. `workflow` rows admit only a token
+ * minted from a durable workflow grant by one of `FORGE_WORKLOADS`; the others only a
+ * browser-session token.
+ */
+type GitAssertionRoutePolicy = {
+  uts: UtsUserRoute;
+  workflow: boolean;
+  /** Require organization-bound interactive SSO and an empty body on this route. */
+  requireEmptyBodyAndInteractiveOrgSso?: boolean;
+};
+
+/**
+ * A workflow route's UTS contract. Refetch the feed so an issuer-side revocation stops the
+ * release within the 30 s revoke bound, not on the verifier's next liveness refresh; this bounds
+ * already-minted bearers until the feed serves a head dated after the revocation (about a second
+ * by design, 30 s at worst; see the verifier's `Route.feed`).
+ */
+function workflowUts(scope: string, org: UtsUserRoute['org']): UtsUserRoute {
+  return { scope, requiresSession: true, org, feed: 'refresh', actorWorkloads: FORGE_WORKLOADS };
+}
+
+/** The Code Reviewer pull-request read, shared with its summary alias so they cannot drift. */
+const BITBUCKET_CODE_REVIEW_PULL_REQUEST_UTS = workflowUts(
+  BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+  'required'
+);
+
+/**
+ * One descriptor per git-token-service route: its STS scope is read from
+ * `STS_GIT_TOKEN_SERVICE_ROUTES`, and this table owns its UTS gate, workflow flag, and any
+ * interactive organization SSO / empty-body requirement. Declaration order drives the UTS
+ * RFC 9728 `scopes_supported` order; the STS receiver preserves `STS_GIT_TOKEN_SERVICE_ROUTES`
+ * order.
+ */
+const GIT_ASSERTION_ROUTES = {
+  '/internal/github-user-authorizations/disconnect': {
+    uts: { scope: GITHUB_USER_DISCONNECT_SCOPE, requiresSession: true, org: 'forbidden' },
+    workflow: false,
+  },
+  '/internal/github-user-authorizations/token': {
+    uts: workflowUts(GITHUB_USER_TOKEN_SCOPE, 'forbidden'),
+    workflow: true,
+  },
+  '/internal/bitbucket/workspace-access-token': {
+    uts: workflowUts(BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE, 'required'),
+    workflow: true,
+  },
+  '/internal/gitlab/credentials': {
+    uts: workflowUts(GITLAB_CREDENTIALS_READ_SCOPE, 'optional'),
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    uts: BITBUCKET_CODE_REVIEW_PULL_REQUEST_UTS,
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/pull-request-summary': {
+    uts: BITBUCKET_CODE_REVIEW_PULL_REQUEST_UTS,
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    uts: workflowUts(BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure, 'required'),
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    uts: workflowUts(BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete, 'required'),
+    workflow: true,
+  },
+  // The interactive Bitbucket repository listing: one organization-bound browser proof.
+  '/internal/bitbucket/repositories': {
+    uts: {
+      scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
+      requiresSession: true,
+      org: 'required',
+    },
+    workflow: false,
+    requireEmptyBodyAndInteractiveOrgSso: true,
+  },
+} satisfies Record<GitTokenRoute, GitAssertionRoutePolicy>;
+
 const routes = new Map(
   Object.entries(STS_GIT_TOKEN_SERVICE_ROUTES).map(([path, { scope }]) => [
     path,
@@ -78,143 +161,16 @@ export const gitServiceReceiver = createInternalServiceReceiver({
   routes: [...routes.values()],
 });
 
-/** The web app is the one workload that mints from `git-forge` workflow grants. */
-const FORGE_WORKLOADS = [UTS_GIT_FORGE_WORKLOAD] as const;
-
-type UtsGateRoute =
-  | 'disconnect'
-  | 'githubUserToken'
-  | 'bitbucketWorkspaceToken'
-  | 'gitlabCredentials'
-  | 'bitbucketCodeReviewPullRequest'
-  | 'bitbucketCodeReviewWebhookEnsure'
-  | 'bitbucketCodeReviewWebhookDelete'
-  | 'bitbucketRepositories';
-
-const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
-  disconnect: {
-    scope: GITHUB_USER_DISCONNECT_SCOPE,
-    requiresSession: true,
-    org: 'forbidden',
-  },
-  githubUserToken: {
-    scope: GITHUB_USER_TOKEN_SCOPE,
-    requiresSession: true,
-    org: 'forbidden',
-    // Refetch the feed so an issuer-side revocation of the workflow grant this bearer was
-    // minted from is seen while the GitHub connection stays live: a released credential must
-    // stop flowing within the 30 s revoke bound, not on the verifier's next liveness refresh.
-    feed: 'refresh',
-    actorWorkloads: FORGE_WORKLOADS,
-  },
-  bitbucketWorkspaceToken: {
-    scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
-    requiresSession: true,
-    org: 'required',
-    // The workspace credential is released for as long as the connection stays live, so a
-    // grant revoked at the issuer must stop the release within the revoke bound: refetch the
-    // feed, and refuse on a held list when no fresh head counts.
-    feed: 'refresh',
-    actorWorkloads: FORGE_WORKLOADS,
-  },
-  // An integration's unattended project-exact read, from the `git-forge` grant its user gave
-  // while enabling the integration's projects. Personal or organization integrations.
-  // `feed: 'refresh'` bounds a revoked grant's already-minted bearer: it can still release
-  // only until the feed serves a head dated after the revocation (about a second by design,
-  // 30 s at worst; see the verifier's `Route.feed`).
-  gitlabCredentials: {
-    scope: GITLAB_CREDENTIALS_READ_SCOPE,
-    requiresSession: true,
-    org: 'optional',
-    feed: 'refresh',
-    actorWorkloads: FORGE_WORKLOADS,
-  },
-  // The Code Reviewer bot's three operations release a provider credential from a workflow-grant
-  // bearer for as long as the integration stays live. Refetch the feed so an issuer-side
-  // revocation stops the release within the 30 s revoke bound, not on the verifier's next
-  // liveness refresh.
-  bitbucketCodeReviewPullRequest: {
-    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
-    requiresSession: true,
-    org: 'required',
-    feed: 'refresh',
-    actorWorkloads: FORGE_WORKLOADS,
-  },
-  bitbucketCodeReviewWebhookEnsure: {
-    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
-    requiresSession: true,
-    org: 'required',
-    feed: 'refresh',
-    actorWorkloads: FORGE_WORKLOADS,
-  },
-  bitbucketCodeReviewWebhookDelete: {
-    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
-    requiresSession: true,
-    org: 'required',
-    feed: 'refresh',
-    actorWorkloads: FORGE_WORKLOADS,
-  },
-  // The interactive Bitbucket repository listing: one organization-bound browser proof.
-  bitbucketRepositories: {
-    scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
-    requiresSession: true,
-    org: 'required',
-  },
-};
-
-const utsGate = createUtsUserGate({ audience: 'git-token-service', routes: UTS_GATE_ROUTES });
+const utsGate = createUtsUserGate({
+  audience: 'git-token-service',
+  routes: Object.fromEntries(
+    Object.entries(GIT_ASSERTION_ROUTES).map(([path, policy]) => [path, policy.uts])
+  ) as Record<GitTokenRoute, UtsUserRoute>,
+});
 
 type UtsDecisionOutcome =
   | { kind: 'decision'; decision: Awaited<ReturnType<typeof utsGate.decide>> }
   | { kind: 'rejected'; error: unknown };
-
-/**
- * The routes that accept a UTS user assertion beside the web app's STS workload token. Every row
- * accepts one. `workflow` rows admit only a token minted from a durable workflow grant by one of
- * `FORGE_WORKLOADS`; the others only a browser-session token.
- */
-const UTS_ASSERTION_ROUTES: Partial<
-  Record<GitTokenRoute, { gate: UtsGateRoute; workflow: boolean }>
-> = {
-  '/internal/github-user-authorizations/disconnect': {
-    gate: 'disconnect',
-    workflow: false,
-  },
-  '/internal/github-user-authorizations/token': {
-    gate: 'githubUserToken',
-    workflow: true,
-  },
-  '/internal/bitbucket/workspace-access-token': {
-    gate: 'bitbucketWorkspaceToken',
-    workflow: true,
-  },
-  '/internal/gitlab/credentials': {
-    gate: 'gitlabCredentials',
-    workflow: true,
-  },
-  '/internal/bitbucket/code-review/pull-request': {
-    gate: 'bitbucketCodeReviewPullRequest',
-    workflow: true,
-  },
-  '/internal/bitbucket/code-review/pull-request-summary': {
-    // The summary read is the same purpose-bound Code Reviewer pull-request
-    // read, so it shares the gate and the existing grant scopes.
-    gate: 'bitbucketCodeReviewPullRequest',
-    workflow: true,
-  },
-  '/internal/bitbucket/code-review/webhooks/ensure': {
-    gate: 'bitbucketCodeReviewWebhookEnsure',
-    workflow: true,
-  },
-  '/internal/bitbucket/code-review/webhooks/delete': {
-    gate: 'bitbucketCodeReviewWebhookDelete',
-    workflow: true,
-  },
-  '/internal/bitbucket/repositories': {
-    gate: 'bitbucketRepositories',
-    workflow: false,
-  },
-};
 
 function utsGateEnv(env: GitAssertionEnv) {
   const environment = env.WORKER_ENV ?? env.ENVIRONMENT;
@@ -259,7 +215,9 @@ export async function admitGitAssertion(
   options: { unenrolledFallback?: boolean } = {}
 ): Promise<Admission> {
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
-  const utsRoute = UTS_ASSERTION_ROUTES[path];
+  const utsRoute = Object.hasOwn(GIT_ASSERTION_ROUTES, path)
+    ? GIT_ASSERTION_ROUTES[path]
+    : undefined;
   if (
     env.WORKER_ENV === 'development' &&
     !request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
@@ -267,7 +225,7 @@ export async function admitGitAssertion(
     return assertion === null ? legacy : refused(401, 'unauthorized');
   }
   const route = routes.get(path);
-  if (!route) return refused(500, 'server_misconfigured');
+  if (!route || utsRoute === undefined) return refused(500, 'server_misconfigured');
   let family: ReturnType<typeof userBearerFamily> | undefined;
   if (assertion) {
     try {
@@ -286,7 +244,7 @@ export async function admitGitAssertion(
   ) {
     try {
       pendingUtsDecision = utsGate
-        .decide(assertion, utsGateEnv(env), utsRoute.gate, promise => ctx?.waitUntil(promise))
+        .decide(assertion, utsGateEnv(env), path, promise => ctx?.waitUntil(promise))
         .then(
           decision => ({ kind: 'decision' as const, decision }),
           (error: unknown) => ({ kind: 'rejected' as const, error })
@@ -318,7 +276,7 @@ export async function admitGitAssertion(
       if (outcome.kind === 'rejected') throw outcome.error;
       decision = outcome.decision;
     } else {
-      decision = await utsGate.decide(assertion, utsGateEnv(env), utsRoute.gate, promise =>
+      decision = await utsGate.decide(assertion, utsGateEnv(env), path, promise =>
         ctx?.waitUntil(promise)
       );
     }
@@ -338,11 +296,14 @@ export async function admitGitAssertion(
     ) {
       return refused(401, 'unauthorized');
     }
-    if (utsRoute.gate === 'bitbucketRepositories') {
+    if (
+      'requireEmptyBodyAndInteractiveOrgSso' in utsRoute &&
+      utsRoute.requireEmptyBodyAndInteractiveOrgSso
+    ) {
       // The proof carries no body digest, so this route admits it only for an empty body.
       if (decision.caller.org === null) return refused(401, 'unauthorized');
       // An interactive user token acting for an organization answers to that organization's live
-      // SSO policy; every workflow-grant route above keeps its grant-based admission.
+      // SSO policy; every workflow-grant route keeps its grant-based admission.
       if (isInteractiveUserUtsGrant(claims)) {
         if (!env.HYPERDRIVE) return refused(503, 'authentication_unavailable');
         let admitted: boolean;
@@ -366,13 +327,6 @@ export async function admitGitAssertion(
           ? new Uint8Array()
           : await readBoundedBytes(request.body, GIT_TOKEN_REQUEST_MAX_BYTES).catch(() => null);
       if (!bytes || bytes.length !== 0) return refused(400, 'invalid_request');
-      observeInternalAuth('git-token-service', route.label, 'sts', workload);
-      return {
-        kind: 'uts',
-        actor: { kiloUserId: decision.caller.userId, organizationId: decision.caller.org },
-        expiresAt: decision.claims.exp,
-        grantId: null,
-      };
     }
     observeInternalAuth('git-token-service', route.label, 'sts', workload);
     return {
@@ -402,11 +356,7 @@ export async function admitGitAssertion(
     proof = null;
   }
   if (!proof) return refused(401, 'unauthorized');
-  if (
-    proof.actor.organizationId !== undefined &&
-    (path === '/internal/github-user-authorizations/disconnect' ||
-      path === '/internal/github-user-authorizations/token')
-  )
+  if (proof.actor.organizationId !== undefined && utsRoute.uts.org === 'forbidden')
     return refused(401, 'unauthorized');
 
   const bytes =

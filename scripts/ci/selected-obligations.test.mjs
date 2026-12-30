@@ -415,14 +415,17 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'workspace step excludes: cloud-agent-next, web and mobile always; extension in full mode; harness-sdk when selected',
+    rule: 'workspace step excludes: cloud-agent-next, web and mobile always; extension outside merge_group (full mode included); harness-sdk when selected',
     check: () => {
       assert.ok(
         CI_TEXT.includes(
           'excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)'
         )
       );
-      assert.ok(CI_TEXT.includes('excludes+=(--exclude apps/extension)'));
+      assert.match(
+        CI_TEXT,
+        /if \[ "\$\{GITHUB_EVENT_NAME:-\}" != "merge_group" \]; then\n\s+excludes\+=\(--exclude apps\/extension\)\n\s+fi/
+      );
       assert.ok(CI_TEXT.includes('excludes+=(--exclude packages/harness-sdk)'));
     },
   },
@@ -877,16 +880,6 @@ function parseExtensionFilterPatterns() {
 
 const EXT_FILTER_PATTERNS = parseExtensionFilterPatterns();
 
-function parseStepExcludes() {
-  const match = CI_TEXT.match(/excludes=\(([^)]*)\)/);
-  assert.ok(match, 'workspace step excludes not found');
-  const dirs = [...match[1].matchAll(/--exclude\s+(\S+)/g)].map(entry => entry[1]);
-  assert.ok(dirs.length > 0, 'workspace step excludes empty');
-  return dirs;
-}
-
-const WORKSPACE_STEP_EXCLUDES = parseStepExcludes();
-
 const stepBlocks = {
   ciAffected: stepRunBlock(CI_TEXT, 'affected'),
   ciWorkspaces: stepRunBlock(CI_TEXT, 'workspaces'),
@@ -920,6 +913,7 @@ function runCase(fixture, scratchDir, caseDef) {
     labels: [],
     ttscMissing: false,
     invalidBase: false,
+    dropCapturedWorkspace: '',
     ...caseDef.opts,
   };
   const event = caseDef.event;
@@ -990,9 +984,10 @@ function runCase(fixture, scratchDir, caseDef) {
   filters.web_test_from_test_only = affectedOut.web_test_from_test_only;
   const affectedJson = affectedOut.affected;
 
-  // Workspace step (oracle matrix) and the raw changed-workspaces.sh rows
-  // (script input), with the excludes/includes the step itself passes. The
-  // step env values and the ttsc output come from the workflows' own
+  // Workspace step: the executed step block's matrix is the oracle, and its
+  // own single changed-workspaces.sh invocation is captured raw (before the
+  // step's jq suite expansion) through the bash shim for the document input.
+  // The step env values and the ttsc output come from the workflows' own
   // expressions, evaluated here.
   const ref = event === 'push' || event === 'merge_group' ? 'refs/heads/main' : 'refs/pull/1/merge';
   const ttscCacheKey = opts.ttscMissing ? '' : 'matched-key';
@@ -1017,6 +1012,8 @@ function runCase(fixture, scratchDir, caseDef) {
       },
     })
   );
+  const rawWorkspacesFile = join(scratchDir, 'raw-workspaces.json');
+  rmSync(rawWorkspacesFile, { force: true });
   const workspacesOut = runStepBlock(stepBlocks.ciWorkspaces, {
     cwd: dir,
     scratchDir,
@@ -1033,25 +1030,21 @@ function runCase(fixture, scratchDir, caseDef) {
       FORCE_FULL: opts.full ? 'true' : 'false',
       GITHUB_EVENT_NAME: event,
       GITHUB_EVENT_PATH: eventPath,
+      PATH: `${workspaceCaptureShimDir}:${process.env.PATH ?? ''}`,
+      RAW_WORKSPACE_CAPTURE: rawWorkspacesFile,
     },
   });
   const oracleMatrix = JSON.parse(workspacesOut.matrix);
   let rawWorkspaceRows = [];
   if (!reuse) {
-    const args = ['bash', 'scripts/changed-workspaces.sh'];
-    if (opts.full) args.push('--all');
-    for (const excluded of WORKSPACE_STEP_EXCLUDES) args.push('--exclude', excluded);
-    if (opts.full) args.push('--exclude', 'apps/extension');
-    if (harnessSdkFlag) args.push('--exclude', 'packages/harness-sdk');
-    for (const included of affected.test_only_dirs) args.push('--include', included);
-    rawWorkspaceRows = JSON.parse(
-      runInRepo(args, {
-        AFFECTED: affectedJson,
-        BASE_SHA: effectiveBase,
-        GITHUB_EVENT_NAME: event,
-        GITHUB_EVENT_PATH: eventPath,
-      })
+    assert.ok(
+      existsSync(rawWorkspacesFile),
+      `${caseDef.name} (${event}): workspaces step must invoke changed-workspaces.sh`
     );
+    rawWorkspaceRows = JSON.parse(readFileSync(rawWorkspacesFile, 'utf8'));
+  }
+  if (opts.dropCapturedWorkspace) {
+    rawWorkspaceRows = rawWorkspaceRows.filter(row => row.name !== opts.dropCapturedWorkspace);
   }
 
   // Cloud Agent plan step.
@@ -1744,6 +1737,14 @@ const CASES = [
     name: 'extension source',
     event: 'pull_request',
     mutate: mutateText('apps/extension/src/index.ts', 'export const ext = 2;\n'),
+    spot: ({ doc }) => {
+      assert.ok(
+        !rowsByFamily(doc, 'workspace-tests').some(id =>
+          id.startsWith('workspace-tests/kilo-extension#')
+        ),
+        'pull_request emits no kilo-extension workspace rows'
+      );
+    },
   },
   {
     name: 'extension source',
@@ -1754,6 +1755,12 @@ const CASES = [
       assert.ok(extension.includes('extension/verify'), 'verify runs on merge_group');
       assert.ok(extension.includes('extension/build-firefox'), 'build-firefox runs on merge_group');
       assert.equal(extension.filter(id => id.startsWith('extension/e2e-chrome-')).length, 4);
+      assert.deepEqual(
+        rowsByFamily(doc, 'workspace-tests')
+          .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
+          .sort(),
+        Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+      );
     },
   },
   {
@@ -2026,11 +2033,43 @@ const CASES = [
 let fixture;
 let fixtureRoot;
 let scratchDir;
+let workspaceCaptureShimDir;
 before(() => {
   fixtureRoot = mkdtempSync(join(tmpdir(), 'selected-obligations-'));
   scratchDir = join(fixtureRoot, 'scratch');
   mkdirSync(scratchDir, { recursive: true });
   fixture = makeFixtureRepo(fixtureRoot);
+  // The workspaces step runs `scripts/changed-workspaces.sh` through its
+  // `/usr/bin/env bash` shebang. A PATH shim copies that single invocation's
+  // stdout into RAW_WORKSPACE_CAPTURE and relays it unchanged, so the step
+  // and the script stay unmodified while the test reads the raw rows.
+  const realBash = execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim();
+  assert.ok(realBash, 'bash must be on PATH');
+  workspaceCaptureShimDir = join(fixtureRoot, 'shim-bin');
+  mkdirSync(workspaceCaptureShimDir, { recursive: true });
+  const bashShim = join(workspaceCaptureShimDir, 'bash');
+  writeFileSync(
+    bashShim,
+    [
+      '#!/bin/sh',
+      `real_bash='${realBash.replaceAll("'", "'\\''")}'`,
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      '    *changed-workspaces.sh)',
+      '      if [ -n "${RAW_WORKSPACE_CAPTURE:-}" ]; then',
+      '        "$real_bash" "$@" > "$RAW_WORKSPACE_CAPTURE"',
+      '        status=$?',
+      '        cat "$RAW_WORKSPACE_CAPTURE"',
+      '        exit "$status"',
+      '      fi',
+      '      ;;',
+      '  esac',
+      'done',
+      'exec "$real_bash" "$@"',
+      '',
+    ].join('\n')
+  );
+  chmodSync(bashShim, 0o755);
 });
 after(() => {
   rmSync(fixtureRoot, { recursive: true, force: true });
@@ -2122,6 +2161,18 @@ test('parity: ai-gateway secure proxy source (pull_request)', () => runParityCas
 
 test('parity corpus size', () => {
   assert.equal(CASES.length, 75, `expected 75 comparisons, defined ${CASES.length}`);
+});
+
+test('parity fails when the captured raw rows drop a workspace', () => {
+  const leafCase = CASES[37];
+  assert.throws(
+    () =>
+      runCase(fixture, scratchDir, {
+        ...leafCase,
+        opts: { ...leafCase.opts, dropCapturedWorkspace: 'leaf' },
+      }),
+    /workspace-tests parity[\s\S]*only in workflow: workspace-tests\/leaf/
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -3207,9 +3258,11 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
   const laneOf = id => doc.obligations.find(row => row.id === id)?.profile;
   assert.equal(laneOf('workspace-tests/cloudflare-latency-ingest').lane, 'fast');
   assert.equal(laneOf('workspace-tests/kilo-mcp').lane, 'isolated');
-  assert.equal(laneOf('workspace-tests/kilo-extension#shard-1').lane, 'isolated');
-  assert.equal(laneOf('workspace-tests/kilo-extension#shard-1').executesTests, false);
   assert.equal(laneOf('workspace-tests/leaf').lane, 'normal');
+  assert.ok(
+    !doc.obligations.some(row => row.id.startsWith('workspace-tests/kilo-extension#')),
+    'a pull_request selects no kilo-extension workspace rows'
+  );
 
   const mg = buildSelectedObligations(
     baseInput({
@@ -3217,8 +3270,47 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
       workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
     })
   );
-  const mgRow = mg.obligations.find(row => row.id === 'workspace-tests/kilo-extension#shard-1');
-  assert.equal(mgRow.profile.executesTests, undefined);
+  const mgRows = mg.obligations.filter(row => row.id.startsWith('workspace-tests/kilo-extension#'));
+  assert.deepEqual(
+    mgRows.map(row => row.id).sort(),
+    Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+  );
+  for (const row of mgRows) {
+    assert.equal(row.profile.lane, 'isolated');
+    assert.equal(row.profile.executesTests, undefined);
+  }
+});
+
+test('pull_request omits kilo-extension workspace rows while merge_group keeps both shards', () => {
+  for (const changedFile of ['apps/extension/src/index.ts', 'apps/web/src/main.ts']) {
+    const doc = buildSelectedObligations(
+      baseInput({
+        eventName: 'pull_request',
+        changedFiles: [changedFile],
+        workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
+      })
+    );
+    assert.ok(
+      !rowsByFamily(doc, 'workspace-tests').some(id =>
+        id.startsWith('workspace-tests/kilo-extension#')
+      ),
+      `${changedFile} pull_request emits no kilo-extension workspace rows`
+    );
+  }
+
+  const mergeGroup = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/extension/src/index.ts'],
+      workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
+    })
+  );
+  assert.deepEqual(
+    rowsByFamily(mergeGroup, 'workspace-tests')
+      .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
+      .sort(),
+    Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+  );
 });
 
 test('validator rejects malformed files and executesTests metadata', () => {

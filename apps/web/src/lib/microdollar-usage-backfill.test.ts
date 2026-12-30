@@ -972,6 +972,30 @@ describe('backfillUsageBatch', () => {
     ]);
   });
 
+  test('exits with budget without probes or copying when the passed budget is zero', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    jest.mocked(collectReplicationHealth).mockClear();
+    jest.mocked(ingestSafety).mockClear();
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      expect(await runUsageBackfill(db, undefined, 0)).toMatchObject({
+        status: 'budget',
+        batches: 0,
+        scanned: 0,
+        inserted: 0,
+      });
+      expect(transactionSpy).not.toHaveBeenCalled();
+      expect(collectReplicationHealth).not.toHaveBeenCalled();
+      expect(ingestSafety).not.toHaveBeenCalled();
+    } finally {
+      transactionSpy.mockRestore();
+    }
+    expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { scanned: 0, inserted: 0 },
+    ]);
+  });
+
   test('exits with budget without waiting when the next paced batch would reach the deadline', async () => {
     await db.execute(sql`
       INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,

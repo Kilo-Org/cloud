@@ -1105,8 +1105,8 @@ export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATION
 /**
  * The one GCP workload that may hold a write `github-app-token` grant, and the only installation
  * it may write through. This cap mirrors the live `kilo-kwf-publisher` App's installed permissions
- * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so a
- * policy cannot widen the grant past the App (any other name, `checks`/`statuses` at write, or
+ * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so
+ * PR grants cannot widen the cap (any other name, `checks`/`statuses` at write, or
  * `administration` at any level, is refused). `metadata: read` is implicit on every GitHub
  * installation token and never listed.
  */
@@ -1131,6 +1131,20 @@ export function isPinnedKwfPublisherIdentity(
     identity.subject === KWF_PUBLISHER_GCP_SUBJECT
   );
 }
+
+function isPublisherChecksGrant(policy: Policy, entry: GithubAppTokenGrant): boolean {
+  return (
+    entry.permissions.checks === 'write' &&
+    entry.installation === 'kwf-publisher' &&
+    isPinnedKwfPublisherIdentity(policy) &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    entry.repositories.length === 1 &&
+    entry.repositories[0] === 'Kilo-Org/cloud' &&
+    Object.keys(entry.permissions).length === 1
+  );
+}
+
 export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<
   Partial<Record<GithubAppPermissionName, GithubAppPermissionLevel>>
 > = {
@@ -1619,7 +1633,7 @@ export type PolicySnapshotEntry = z.input<typeof PolicySnapshotEntrySchema>;
 
 /**
  * Dynamic grants (design 6.3): at most one `cloudflare-deploy` and one `db-migration-lease`
- * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries,
+ * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` `github-app-token` entries,
  * lifetimes within each grant's ceiling, and each grant only for the identity it was built for.
  * `cloudflare-deploy` serves GitHub jobs.
  */
@@ -1638,9 +1652,20 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     );
   }
   const seenAppRepos = new Set<string>();
+  let seenChecks = false;
+  let cloudOnOtherInstallation = false;
   for (const entry of appGrants) {
+    // Only the separate checks token can share cloud with the default PR grant.
+    if (isPublisherChecksGrant(policy, entry)) {
+      if (seenChecks) problems.push('dynamic lists the publisher checks grant twice');
+      seenChecks = true;
+      continue;
+    }
     const entryRepos = new Set(entry.repositories.map(repository => repository.toLowerCase()));
     for (const lower of entryRepos) {
+      if (lower === 'kilo-org/cloud' && entry.installation !== 'kwf-publisher') {
+        cloudOnOtherInstallation = true;
+      }
       if (seenAppRepos.has(lower)) {
         const repository =
           entry.repositories.find(candidate => candidate.toLowerCase() === lower) ?? lower;
@@ -1650,6 +1675,11 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
       }
       seenAppRepos.add(lower);
     }
+  }
+  if (seenChecks && cloudOnOtherInstallation) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository Kilo-Org/cloud appears in more than one grant`
+    );
   }
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {
@@ -1923,7 +1953,13 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
       }
     }
   }
-  if (entry.installation === 'kwf-publisher') {
+  const publisherChecks = isPublisherChecksGrant(policy, entry);
+  if (entry.permissions.checks === 'write' && !publisherChecks) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: checks write requires the isolated production publisher grant on Kilo-Org/cloud`
+    );
+  }
+  if (entry.installation === 'kwf-publisher' && !publisherChecks) {
     for (const [name, level] of Object.entries(entry.permissions)) {
       const cap = KWF_PUBLISHER_PERMISSION_CAPS[name as GithubAppPermissionName];
       if (cap === undefined || (level === 'write' && cap !== 'write')) {
@@ -2004,6 +2040,7 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
     for (const [name, level] of Object.entries(entry.permissions)) {
       if (
         level === 'write' &&
+        !publisherChecks &&
         !(
           isKwfPublisherGrant &&
           KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name as GithubAppPermissionName)

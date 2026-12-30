@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 type TestEntry = { path: string };
 type ShardOptions = { shardIndex: number; shardCount: number };
 
@@ -9,6 +13,27 @@ type SequencerModule = (new (options: unknown) => {
 };
 
 const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
+
+function buildFiftySixShardCorpus(fixtureRoot: string): TestEntry[] {
+  const largeDir = join(fixtureRoot, 'apps', 'web', 'src', 'routers');
+  const kfactoryDir = join(fixtureRoot, 'apps', 'web', 'src', 'lib', 'kfactory');
+  mkdirSync(largeDir, { recursive: true });
+  mkdirSync(kfactoryDir, { recursive: true });
+  const largeRouter = join(largeDir, 'huge-router.test.ts');
+  const largeKfactory = join(kfactoryDir, 'huge-storage.test.ts');
+  writeFileSync(largeRouter, 'x'.repeat(280_000));
+  writeFileSync(largeKfactory, 'x'.repeat(360_000));
+
+  const entries: TestEntry[] = [{ path: largeRouter }, { path: largeKfactory }];
+  for (let i = 0; i < 40; i++) {
+    entries.push({ path: `/repo/apps/web/src/integration/suite-${i}.integration.test.ts` });
+    entries.push({ path: `/repo/apps/web/src/lib/kfactory/suite-${i}.test.ts` });
+    entries.push({ path: `/repo/apps/web/src/routers/router-${i}.test.ts` });
+    entries.push({ path: `/repo/apps/web/src/app/api/route-${i}/route.test.ts` });
+    entries.push({ path: `/repo/apps/web/src/lib/unit-${i}.test.ts` });
+  }
+  return entries;
+}
 
 const testFiles = [
   'apps/web/src/lib/utils.test.ts',
@@ -88,6 +113,95 @@ describe('timing-sequencer', () => {
         .reduce((sum, test) => sum + sequencerModule.testWeight(test.path), 0)
     );
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(8);
+  });
+
+  it('weights only KFactory suites that touch PostgreSQL and leaves pure KFactory suites light', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-kfactory-'));
+    try {
+      const kfactoryDir = join(fixtureRoot, 'apps', 'web', 'src', 'lib', 'kfactory');
+      mkdirSync(kfactoryDir, { recursive: true });
+      const workerDbSuite = join(kfactoryDir, 'storage.test.ts');
+      const ownPostgresSuite = join(kfactoryDir, 'configurations.test.ts');
+      const pureSuite = join(kfactoryDir, 'workflows.test.ts');
+      writeFileSync(
+        workerDbSuite,
+        "import { db } from '@kilocode/web-shared/lib/drizzle';\nexport { db };\n"
+      );
+      writeFileSync(ownPostgresSuite, '// @jest-own-postgres\nexport const x = 1;\n');
+      writeFileSync(pureSuite, 'export const x = 1;\n');
+
+      expect(sequencerModule.testWeight(workerDbSuite)).toBe(8);
+      expect(sequencerModule.testWeight(ownPostgresSuite)).toBe(8);
+      expect(sequencerModule.testWeight(pureSuite)).toBe(1);
+      expect(sequencerModule.testWeight('/repo/apps/web/src/lib/kfactory/pure.test.ts')).toBe(1);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('scales weight by real file size while keeping synthetic and small paths at base weight', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-size-'));
+    try {
+      const routersDir = join(fixtureRoot, 'routers');
+      const kfactoryDir = join(fixtureRoot, 'lib', 'kfactory');
+      mkdirSync(routersDir, { recursive: true });
+      mkdirSync(kfactoryDir, { recursive: true });
+
+      const largeRouter = join(routersDir, 'large-router.test.ts');
+      const largeKfactory = join(kfactoryDir, 'large-kfactory.test.ts');
+      const smallRouter = join(routersDir, 'small-router.test.ts');
+      writeFileSync(largeRouter, 'x'.repeat(240_000));
+      writeFileSync(largeKfactory, 'x'.repeat(360_000));
+      writeFileSync(smallRouter, 'x'.repeat(1_000));
+
+      expect(sequencerModule.testWeight(largeRouter)).toBe(6);
+      expect(sequencerModule.testWeight(largeKfactory)).toBe(9);
+      expect(sequencerModule.testWeight(smallRouter)).toBe(4);
+
+      // Re-reading after a file grows observes the updated size (no stale module-level cache).
+      writeFileSync(smallRouter, 'x'.repeat(280_000));
+      expect(sequencerModule.testWeight(smallRouter)).toBe(7);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+
+    expect(sequencerModule.testWeight('/repo/apps/web/src/routers/does-not-exist.test.ts')).toBe(4);
+    expect(sequencerModule.testWeight('/repo/apps/web/src/app/api/nonexistent/route.test.ts')).toBe(
+      3
+    );
+    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/unit/does-not-exist.test.ts')).toBe(
+      1
+    );
+    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/foo/x.integration.test.ts')).toBe(8);
+  });
+
+  it('keeps 56-shard partitioning deterministic, disjoint, and complete across DB and pure suites', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-56-'));
+    try {
+      const corpus = buildFiftySixShardCorpus(fixtureRoot);
+
+      const partition = (tests: TestEntry[]) => {
+        const seen = new Set<string>();
+        const mapping = new Map<string, number>();
+        for (let shardIndex = 1; shardIndex <= 56; shardIndex++) {
+          const slice = sequencerModule.shardTests(tests, { shardIndex, shardCount: 56 });
+          expect(slice.length).toBeGreaterThan(0);
+          for (const test of slice) {
+            expect(seen.has(test.path)).toBe(false);
+            seen.add(test.path);
+            mapping.set(test.path, shardIndex);
+          }
+        }
+        expect(seen.size).toBe(tests.length);
+        return mapping;
+      };
+
+      const forward = partition(corpus);
+      const reversed = partition([...corpus].reverse());
+      expect([...reversed.entries()].sort()).toEqual([...forward.entries()].sort());
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
   });
 
   it('weights heavy DB lib suites and spreads them onto distinct shards', () => {

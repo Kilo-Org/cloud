@@ -2,6 +2,16 @@ import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-erro
 
 export const OWNERSHIP_TYPES = ['all', 'personal', 'organization'] as const;
 export type OwnershipType = (typeof OWNERSHIP_TYPES)[number];
+export type CodeReviewOwnership = Exclude<OwnershipType, 'all'>;
+
+export type CodeReviewWaitTimeRow = {
+  day: string;
+  ownershipType: CodeReviewOwnership;
+  avgSeconds: number;
+  p50Seconds: number;
+  p95Seconds: number;
+  count: number;
+};
 
 export const RETRY_ACCOUNTING_MODES = ['final_outcome', 'all_attempts'] as const;
 export type RetryAccountingMode = (typeof RETRY_ACCOUNTING_MODES)[number];
@@ -184,6 +194,43 @@ export type CodeReviewExportAttemptFields = {
 };
 
 export type CodeReviewExportRow = CodeReviewExportBaseRow & CodeReviewExportAttemptFields;
+
+export type CodeReviewOutcomeCounts = {
+  completed: number;
+  failed: number;
+  cancelled: number;
+  interrupted: number;
+  billingErrors: number;
+};
+
+export type CodeReviewTerminalRates = {
+  billingRate: number;
+  successRate: number;
+  failureRate: number;
+  cancelledRate: number;
+};
+
+/**
+ * Compute outcome rates over terminal states only
+ * (completed + failed + interrupted + cancelled + billingErrors), excluding in-progress reviews.
+ */
+export function computeCodeReviewTerminalRates(
+  counts: CodeReviewOutcomeCounts
+): CodeReviewTerminalRates {
+  const terminalCount =
+    counts.completed + counts.failed + counts.cancelled + counts.interrupted + counts.billingErrors;
+
+  if (terminalCount === 0) {
+    return { billingRate: 0, successRate: 0, failureRate: 0, cancelledRate: 0 };
+  }
+
+  return {
+    billingRate: (counts.billingErrors / terminalCount) * 100,
+    successRate: (counts.completed / terminalCount) * 100,
+    failureRate: ((counts.failed + counts.interrupted) / terminalCount) * 100,
+    cancelledRate: (counts.cancelled / terminalCount) * 100,
+  };
+}
 
 export type CodeReviewOverviewStats = {
   totalReviews: number;

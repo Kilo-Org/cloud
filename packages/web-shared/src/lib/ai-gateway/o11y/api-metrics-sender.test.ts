@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
+import {
+  API_METRICS_MAX_BATCH_BYTES,
+  API_METRICS_MAX_BATCH_RECORDS,
+} from '@kilocode/app-shared/observability';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import type { ApiMetricsParams } from './api-metrics.server';
 
@@ -111,18 +115,33 @@ async function loadSender(config: {
   return { sender, ServiceTokenError };
 }
 
-/** Runs what the emitters deferred with `after`, as Next.js does once the response is sent. */
-async function runDeferred(): Promise<number> {
+function startDeferred(): { count: number; done: Promise<unknown[]> } {
+  const count = mockAfter.mock.calls.length;
   const tasks = mockAfter.mock.calls.map(([task]) =>
     typeof task === 'function' ? (task as () => Promise<unknown>)() : task
   );
   mockAfter.mockClear();
-  await Promise.all(tasks);
-  return tasks.length;
+  return { count, done: Promise.all(tasks) };
+}
+
+/** Runs what the emitters deferred with `after`, as Next.js does once the response is sent. */
+async function runDeferred(): Promise<number> {
+  const { count, done } = startDeferred();
+  await done;
+  return count;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
 function sentHeaders(call = 0): Headers {
   return new Headers(mockFetch.mock.calls[call]?.[1]?.headers);
+}
+
+function sentBody(call = 0): unknown {
+  const body = mockFetch.mock.calls[call]?.[1]?.body;
+  return typeof body === 'string' ? JSON.parse(body) : undefined;
 }
 
 function sentTarget(): string | undefined {
@@ -366,7 +385,7 @@ describe('api metrics sender, sts', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  test('one token client serves every send of the process', async () => {
+  test('one token client serves every coalesced batch of the process', async () => {
     mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({});
     sender.emitApiMetrics(params);
@@ -375,7 +394,8 @@ describe('api metrics sender, sts', () => {
 
     expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
     expect(mockTokenGetHeld).toHaveBeenCalledTimes(2);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(sentBody()).toHaveLength(2);
   });
 
   test('a cold send does not wait for a mint: it drops the metric and renews in the background', async () => {
@@ -438,7 +458,9 @@ describe('api metrics sender, sts', () => {
     for (let i = 0; i < 3; i++) sender.emitApiMetrics(params);
     await runDeferred();
 
-    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(mockTokenGetHeld).toHaveBeenCalledTimes(3);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(sentBody()).toHaveLength(3);
     expect(consoleInfo).toHaveBeenCalledTimes(1);
     expect(consoleInfo).toHaveBeenCalledWith(
       'o11y api metrics: first STS token held; sending metrics',
@@ -474,7 +496,8 @@ describe('api metrics sender, sts', () => {
     sender.emitApiMetrics(params);
     sender.emitApiMetrics(params);
     await runDeferred();
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(sentBody()).toHaveLength(2);
     expect(consoleInfo).toHaveBeenCalledTimes(1);
     expect(consoleInfo).toHaveBeenCalledWith(
       'o11y api metrics: STS token held again; sending metrics',
@@ -544,6 +567,330 @@ describe('api metrics sender, sts', () => {
       expect(logged).not.toContain(SECRET);
     }
   );
+
+  test('coalesces simultaneously ready metrics and keeps every task alive until the send settles', async () => {
+    const deferred = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(deferred.promise);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-a', inferenceProvider: '  OpenAI  ' });
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-b', statusCode: 404 });
+    sender.emitApiMetrics({
+      ...params,
+      kiloUserId: 'user-c',
+      statusCode: 500,
+      streamOutcome: 'upstream_error',
+    });
+    const { count, done } = startDeferred();
+    let settled = 0;
+    const allSettled = done.then(() => {
+      settled = count;
+    });
+    await flushMicrotasks();
+
+    expect(count).toBe(3);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(0);
+    const body = sentBody() as Record<string, unknown>[];
+    expect(Array.isArray(body)).toBe(true);
+    expect(body).toHaveLength(3);
+    expect(body[0]).toMatchObject({
+      kiloUserId: 'user-a',
+      inferenceProvider: 'openai',
+      statusCode: 200,
+    });
+    expect(body[1]).toMatchObject({
+      kiloUserId: 'user-b',
+      inferenceProvider: '',
+      statusCode: 404,
+    });
+    expect(body[2]).toMatchObject({
+      kiloUserId: 'user-c',
+      statusCode: 500,
+      streamOutcome: 'upstream_error',
+    });
+    expect(sentHeaders().get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(mockFetch.mock.calls[0]?.[1]?.body).not.toContain(SECRET);
+
+    deferred.resolve(new Response(null, { status: 204 }));
+    await allSettled;
+    expect(settled).toBe(3);
+  });
+
+  test('splits batches at the serialized byte boundary', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    const half = 'x'.repeat(Math.floor(API_METRICS_MAX_BATCH_BYTES / 2));
+    const first = { ...params, kiloUserId: 'user-a', toolsAvailable: [half] };
+    const second = { ...params, kiloUserId: 'user-b', toolsUsed: [half] };
+
+    expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(API_METRICS_MAX_BATCH_BYTES);
+    expect(Buffer.byteLength(JSON.stringify([first, second]))).toBeGreaterThan(
+      API_METRICS_MAX_BATCH_BYTES
+    );
+    sender.emitApiMetrics(first);
+    sender.emitApiMetrics(second);
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(Array.isArray(sentBody(0))).toBe(false);
+    expect(Array.isArray(sentBody(1))).toBe(false);
+    expect(sentBody(0)).toMatchObject({ kiloUserId: 'user-a' });
+    expect(sentBody(1)).toMatchObject({ kiloUserId: 'user-b' });
+  });
+
+  test('keeps an individually oversized valid metric on the singleton path', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    const oversized = {
+      ...params,
+      kiloUserId: 'user-big',
+      toolsAvailable: ['function:' + 'x'.repeat(API_METRICS_MAX_BATCH_BYTES)],
+    };
+    sender.emitApiMetrics(oversized);
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-small' });
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(Array.isArray(sentBody(0))).toBe(false);
+    expect(Array.isArray(sentBody(1))).toBe(false);
+    expect(sentBody(0)).toMatchObject({ kiloUserId: 'user-big' });
+    expect(sentBody(1)).toMatchObject({ kiloUserId: 'user-small' });
+  });
+
+  test('splits batches at the record-count boundary', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    for (let i = 0; i < API_METRICS_MAX_BATCH_RECORDS + 1; i++) {
+      sender.emitApiMetrics({ ...params, kiloUserId: `user-${i}` });
+    }
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const first = sentBody(0) as Record<string, unknown>[];
+    expect(Array.isArray(first)).toBe(true);
+    expect(first).toHaveLength(API_METRICS_MAX_BATCH_RECORDS);
+    expect(Array.isArray(sentBody(1))).toBe(false);
+    expect(sentBody(1)).toMatchObject({ kiloUserId: `user-${API_METRICS_MAX_BATCH_RECORDS}` });
+  });
+
+  test('validates each metric individually and sends only the valid ones', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({
+      ...params,
+      kiloUserId: 'private-invalid-a',
+      provider: 'Bad Provider',
+      statusCode: 600,
+    });
+    sender.emitApiMetrics({ ...params, kiloUserId: 'valid-user' });
+    sender.emitApiMetrics({
+      ...params,
+      kiloUserId: 'private-invalid-b',
+      provider: 'Bad Provider',
+      statusCode: 600,
+    });
+    await runDeferred();
+
+    expect(mockTokenGetHeld).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(sentBody(0)).toMatchObject({ kiloUserId: 'valid-user' });
+    expect(Array.isArray(sentBody(0))).toBe(false);
+    expect(consoleError).toHaveBeenCalledTimes(2);
+    for (const [message, details] of consoleError.mock.calls as [string, unknown][]) {
+      expect(message).toBe('o11y api metrics: dropping invalid metric');
+      expect(details).toEqual({
+        issues: [
+          { path: 'provider', code: 'invalid_format' },
+          { path: 'statusCode', code: 'too_big' },
+        ],
+      });
+    }
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).not.toContain('private-invalid-a');
+    expect(logged).not.toContain('private-invalid-b');
+    expect(logged).not.toContain('Bad Provider');
+  });
+
+  test('keeps metrics with different authorization credentials in separate batches', async () => {
+    mockTokenGetHeld
+      .mockReturnValueOnce({ status: 'token', token: 'token-a' })
+      .mockReturnValueOnce({ status: 'token', token: 'token-b' });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-a' });
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-b' });
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(sentHeaders(0).get('authorization')).toBe('Bearer token-a');
+    expect(sentHeaders(1).get('authorization')).toBe('Bearer token-b');
+    expect(sentBody(0)).toMatchObject({ kiloUserId: 'user-a' });
+    expect(sentBody(1)).toMatchObject({ kiloUserId: 'user-b' });
+  });
+
+  test('falls back to legacy singleton sends on a recognizable older-receiver rejection', async () => {
+    const legacyRejection = new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Invalid request body',
+        issues: [
+          {
+            code: 'invalid_type',
+            expected: 'object',
+            path: [],
+            message: 'Invalid input: expected object, received array',
+          },
+        ],
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    );
+    mockFetch
+      .mockResolvedValueOnce(legacyRejection)
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-a' });
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-b' });
+    expect(await runDeferred()).toBe(2);
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(Array.isArray(sentBody(0))).toBe(true);
+    expect(sentBody(0)).toHaveLength(2);
+    expect(Array.isArray(sentBody(1))).toBe(false);
+    expect(Array.isArray(sentBody(2))).toBe(false);
+    expect(sentBody(1)).toMatchObject({ kiloUserId: 'user-a' });
+    expect(sentBody(2)).toMatchObject({ kiloUserId: 'user-b' });
+    for (let call = 0; call < 3; call++) {
+      expect(sentHeaders(call).get('authorization')).toBe(`Bearer ${TOKEN}`);
+    }
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith('o11y api metrics: ingest rejected metric', {
+      status: 400,
+    });
+  });
+
+  test('bounds legacy fallback concurrency when an older receiver rejects a batch', async () => {
+    const legacyRejection = new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Invalid request body',
+        issues: [
+          {
+            code: 'invalid_type',
+            expected: 'object',
+            path: [],
+            message: 'Invalid input: expected object, received array',
+          },
+        ],
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    );
+    const pending: Array<() => void> = [];
+    mockFetch.mockImplementation((_input, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      if (body.startsWith('[')) return Promise.resolve(legacyRejection);
+      return new Promise<Response>(resolve => {
+        pending.push(() => resolve(new Response(null, { status: 204 })));
+      });
+    });
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    for (let i = 0; i < 12; i++) {
+      sender.emitApiMetrics({ ...params, kiloUserId: `user-${i}` });
+    }
+
+    const done = runDeferred();
+    // The sender imports its token module lazily, so let the event loop reach the fallback sends.
+    for (let i = 0; i < 100 && pending.length < 4; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+
+    while (pending.length > 0) {
+      for (const resolve of pending.splice(0)) resolve();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await done;
+    expect(mockFetch).toHaveBeenCalledTimes(13);
+  });
+
+  test.each([
+    [
+      'a non-legacy validation rejection',
+      () =>
+        new Response(
+          JSON.stringify({
+            success: false,
+            error: 'Invalid request body',
+            issues: [{ code: 'invalid_type', expected: 'object', path: ['metrics'] }],
+          }),
+          { status: 400 }
+        ),
+      'o11y api metrics: ingest rejected metric',
+      { status: 400 },
+    ],
+    [
+      'a server rejection',
+      () => new Response('unavailable', { status: 503 }),
+      'o11y api metrics: ingest rejected metric',
+      { status: 503 },
+    ],
+  ] as const)('does not retry %s for a batch', async (_label, makeResponse, message, details) => {
+    mockFetch.mockResolvedValueOnce(makeResponse());
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-a' });
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-b' });
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith(message, details);
+  });
+
+  test('does not retry a batch on a network failure and logs only the error name', async () => {
+    mockFetch.mockRejectedValue(new TypeError('secret network detail'));
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-a' });
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-b' });
+    await runDeferred();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith('o11y api metrics: send failed', {
+      errorName: 'TypeError',
+    });
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret network detail');
+  });
+
+  test('detaches later batches while an earlier send is stalled', async () => {
+    const stalled = Promise.withResolvers<Response>();
+    mockFetch
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({});
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-stalled' });
+    const first = startDeferred();
+    let firstSettled = false;
+    void first.done.then(() => {
+      firstSettled = true;
+    });
+    await flushMicrotasks();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    sender.emitApiMetrics({ ...params, kiloUserId: 'user-later' });
+    expect(await runDeferred()).toBe(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(sentBody(1)).toMatchObject({ kiloUserId: 'user-later' });
+    expect(firstSettled).toBe(false);
+
+    stalled.resolve(new Response(null, { status: 204 }));
+    await first.done;
+    expect(firstSettled).toBe(true);
+  });
 });
 
 describe('api metrics sender, sends nothing', () => {

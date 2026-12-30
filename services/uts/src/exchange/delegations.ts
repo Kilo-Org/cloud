@@ -126,19 +126,19 @@ export function runtimeDelegations(
   options: { personalDomainSsoMode?: PersonalDomainSsoMode } = {}
 ): RuntimeDelegations {
   const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
-  const prefetchedAuthority = async (binding: OrgBinding | null) => {
-    const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
-    const [authority, sessionSso] = await Promise.all([
+  const prefetchedAuthority = async (binding: OrgBinding | null, orgId: string | null) => {
+    // The subject token (or stored lease) selects the organization. The parent grant still
+    // determines whether to check personal domain SSO and its original WorkOS connection.
+    const [personal, authority, sessionSso] = await Promise.all([
+      resolvePersonalGrantSso(ports, binding, personalMode),
       binding === null
         ? Promise.resolve(null)
-        : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId, {
-            requireSsoAuthority: binding.requireSsoAuthority === true,
+        : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId ?? orgId, {
+            requireSsoAuthority: binding.orgId !== null && binding.requireSsoAuthority === true,
           }),
-      binding === null || binding.orgId === null
-        ? Promise.resolve(personal.sessionSso ?? null)
-        : binding.ssoConnectionId == null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+      binding === null || binding.orgId === null || binding.ssoConnectionId == null
+        ? Promise.resolve(null)
+        : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
     ]);
     return { personal, authority, sessionSso };
   };
@@ -160,7 +160,7 @@ export function runtimeDelegations(
       const binding = await withIdentityStore(connectionString, context, store =>
         store.drizzle(db => grantBinding(db, input.grantId))
       );
-      const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
+      const { personal, authority, sessionSso } = await prefetchedAuthority(binding, input.orgId);
       return withIdentityStore(connectionString, context, store =>
         store.transaction(async tx => {
           if (
@@ -244,7 +244,10 @@ export function runtimeDelegations(
       // outbound authority reads. A missing personal binding keeps the connection for the bot
       // store's fallback lookup, and revoke keeps it for both stores' deletes.
       if (sharedStore !== undefined) releaseIdentityStore(sharedStore);
-      const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
+      const { personal, authority, sessionSso } = await prefetchedAuthority(
+        binding,
+        binding.leaseOrgId
+      );
       const runTransaction = <Result>(work: (tx: UtsDb) => Promise<Result>) =>
         sharedStore === undefined
           ? withIdentityStore(connectionString, context, store => store.transaction(work))
@@ -306,7 +309,9 @@ export function runtimeDelegations(
           )
             return null;
           const current = await grantAuthority(tx, lease);
-          return current?.live && current.scopeHeld && selectedOrgCurrent(authority, lease, current)
+          return current?.live &&
+            current.scopeHeld &&
+            selectedOrgCurrent(authority, lease, current, personal)
             ? { outcome: 'pepper_unavailable' }
             : null;
         }

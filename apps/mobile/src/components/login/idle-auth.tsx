@@ -26,6 +26,7 @@ import {
   type SsoRecoveryDraft,
 } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
+import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 /**
@@ -558,6 +559,12 @@ export function IdleAuth({
           autoCorrect={false}
           autoComplete="email"
           textContentType="emailAddress"
+          // An address is written left to right even under a right-to-left
+          // interface: without a pinned base direction the bidi algorithm can
+          // reorder the local and domain parts around the `@`. The value still
+          // sits on the label's right start edge in RTL; only its characters
+          // and cursor keep LTR order.
+          style={ltrValueTextStyle()}
           // Seed from the live ref, not the mount-time draft: the field remounts
           // when an address error (or SSO recovery) returns the view from OTP, and
           // an uncontrolled field reads `defaultValue` only on mount. Using the

@@ -159,24 +159,29 @@ it.each(['access-token revocation', 'access-token expiry', 'PAT revocation'])(
 );
 
 it('pages more output only after the client takes the previous frame', async () => {
-  const readWorkspaceProcessOutput = vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
-    ok: true as const,
-    chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
-    process: process('running'),
-  }));
-  const control = { readWorkspaceProcessOutput };
-  const response = streamExec(control, credentials(Date.now() / 1000 + 30), pid);
-  const reader = response.body?.getReader();
-  if (reader === undefined) throw new Error('expected a stream body');
+  vi.useFakeTimers();
   try {
-    const first = await reader.read();
-    expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
-    // The client reads one frame. The producer may fill the one free slot and page once more,
-    // then it waits instead of buffering the process output without bound.
-    await new Promise(resolve => setTimeout(resolve, 900));
-    expect(readWorkspaceProcessOutput.mock.calls.length).toBeLessThanOrEqual(2);
+    const readWorkspaceProcessOutput = vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
+      ok: true as const,
+      chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
+      process: process('running'),
+    }));
+    const control = { readWorkspaceProcessOutput };
+    const response = streamExec(control, credentials(Date.now() / 1000 + 30), pid);
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      const first = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
+      // The client reads one frame. The producer may fill the one free slot and page once more,
+      // then it waits instead of buffering the process output without bound.
+      await vi.advanceTimersByTimeAsync(900);
+      expect(readWorkspaceProcessOutput.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      await reader.cancel();
+    }
   } finally {
-    await reader.cancel();
+    vi.useRealTimers();
   }
 });
 

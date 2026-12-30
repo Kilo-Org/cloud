@@ -1,14 +1,24 @@
 import { type ElementType } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type BriefingReport } from '@/lib/agent-briefing';
 import { BRIEFING_PREVIEW_MAX_GRAPHEMES } from '@/lib/agent-briefing-format';
 import { formatNumber } from '@/lib/format';
+import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { AdaptiveHomeCardFrame } from '@/components/home/adaptive-home-card-frame';
+import { Text } from '@/components/ui/text';
 
-import { BriefingCard, BriefingScorecard } from './briefing-card';
+import { BriefingCard, BriefingScorecard, useHomeBriefing } from './briefing-card';
+
+const briefingMock = vi.hoisted(() => ({
+  reports: [] as BriefingReport[],
+  organizationId: null as string | null,
+  isLoaded: true,
+  dismissals: [] as { reportId: string }[],
+  dismissalsLoaded: true,
+}));
 
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
@@ -35,19 +45,21 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/lib/agent-briefing', () => ({
   BRIEFING_PATH: '/(app)/agent-briefing',
-  useBriefings: () => ({ reports: [] }),
+  useBriefings: () => ({ reports: briefingMock.reports }),
   useBriefingDismissals: () => ({
-    isSuccess: true,
-    data: [],
+    isSuccess: briefingMock.dismissalsLoaded,
+    data: briefingMock.dismissals,
     save: { isPending: false },
     dismiss: vi.fn<() => void>(),
   }),
 }));
-vi.mock('@/lib/hooks/use-now-ticker', () => ({ useNowTicker: () => Date.now() }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({ useOfflineBannerState: () => false }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
 vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ organizationId: null, isLoaded: true }),
+  useOrganization: () => ({
+    organizationId: briefingMock.organizationId,
+    isLoaded: briefingMock.isLoaded,
+  }),
 }));
 vi.mock('@/lib/utils', () => ({
   cn: (...classes: (string | undefined)[]) => classes.filter(Boolean).join(' '),
@@ -87,6 +99,16 @@ const briefingReport: BriefingReport = {
   },
   expiresAt: '2026-11-09T06:00:00.000Z',
 };
+
+afterEach(() => {
+  vi.useRealTimers();
+  resetNowTickersForTests();
+  briefingMock.reports = [];
+  briefingMock.organizationId = null;
+  briefingMock.isLoaded = true;
+  briefingMock.dismissals = [];
+  briefingMock.dismissalsLoaded = true;
+});
 
 function renderScorecard(scorecard: Scorecard): ReactTestRenderer {
   const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
@@ -131,16 +153,13 @@ describe('BriefingScorecard', () => {
   });
 });
 
-function renderCardInFrame(layer: 'drawn' | 'reserved'): ReactTestRenderer {
+function renderCardInFrame(active: 'live' | 'briefing'): ReactTestRenderer {
   const card = <BriefingCard report={briefingReport} />;
+  const live = <Text>live-card</Text>;
   const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
     ref.current = TestRenderer.create(
-      layer === 'drawn' ? (
-        <AdaptiveHomeCardFrame live={card} showBriefing={false} />
-      ) : (
-        <AdaptiveHomeCardFrame live={null} briefing={card} showBriefing={false} />
-      )
+      <AdaptiveHomeCardFrame live={live} briefing={card} showBriefing={active === 'briefing'} />
     );
   });
   if (!ref.current) {
@@ -159,7 +178,7 @@ function graphemeCount(value: string): number {
 
 describe('BriefingCard in the Home card frame', () => {
   it('names the scorecard control after its action with the three counts', () => {
-    const label = pressablesIn(renderCardInFrame('drawn'))[0]?.props.accessibilityLabel;
+    const label = pressablesIn(renderCardInFrame('briefing'))[0]?.props.accessibilityLabel;
     // The name carries the three counts, each formatted the way the scorecard
     // rows format it (same `formatNumber` call, same locale).
     const { sessions, pullRequests, blockers } = briefingReport.scorecard;
@@ -172,16 +191,21 @@ describe('BriefingCard in the Home card frame', () => {
     );
   });
 
-  it('keeps every control pressable in the layer the frame draws', () => {
-    const pressables = pressablesIn(renderCardInFrame('drawn'));
+  it('keeps every control pressable in the active briefing layer', () => {
+    const pressables = pressablesIn(renderCardInFrame('briefing'));
     expect(pressables).toHaveLength(3);
     for (const pressable of pressables) {
       expect(typeof pressable.props.onPress).toBe('function');
     }
   });
 
-  it('renders no pressable at all in the layer that only reserves height', () => {
-    expect(pressablesIn(renderCardInFrame('reserved'))).toHaveLength(0);
+  it('mounts no live subtree while the briefing is drawn', () => {
+    const renderer = renderCardInFrame('briefing');
+    const texts = renderer.root
+      .findAllByType('Text' as ElementType)
+      .map(node => String(node.props.children));
+    expect(texts).not.toContain('live-card');
+    expect(pressablesIn(renderer)).toHaveLength(3);
   });
 
   it('names the summary control with a bounded excerpt of a long summary', () => {
@@ -260,5 +284,115 @@ describe('BriefingCard layout ownership', () => {
     expect(classes[0]).not.toContain('grow');
     expect(summaryRowClasses(classes)).not.toContain('flex-row items-center gap-2 flex-1');
     expect(renderer.root.findAllByType('Card' as ElementType)).toHaveLength(1);
+  });
+});
+
+describe('useHomeBriefing boundary clock', () => {
+  function renderProbe() {
+    const probe = { renders: 0 };
+    function HomeBriefingProbe() {
+      probe.renders += 1;
+      const { briefing } = useHomeBriefing();
+      return <Text>{briefing?.id ?? 'hidden'}</Text>;
+    }
+    const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(<HomeBriefingProbe />);
+    });
+    if (!ref.current) {
+      throw new Error('useHomeBriefing probe did not mount');
+    }
+    const renderer = ref.current;
+    return {
+      probe,
+      renderer,
+      text: () => String(renderer.root.findByType('Text' as ElementType).props.children ?? ''),
+    };
+  }
+
+  it('wakes only at visibility boundaries and stays idle between them', () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-11-02T05:00:00.000Z');
+    const publishedAt = Date.parse(briefingReport.publishedAt ?? '');
+    const hideAt = Date.parse(briefingReport.morningEndAt);
+    vi.setSystemTime(start);
+    briefingMock.reports = [briefingReport];
+
+    const { probe, renderer, text } = renderProbe();
+    expect(probe.renders).toBe(1);
+    expect(text()).toBe('hidden');
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(probe.renders).toBe(1);
+    expect(text()).toBe('hidden');
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(publishedAt - start - 10_000);
+    });
+    expect(probe.renders).toBe(2);
+    expect(text()).toBe('report-1');
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(probe.renders).toBe(2);
+
+    act(() => {
+      vi.advanceTimersByTime(hideAt - publishedAt - 10_000);
+    });
+    expect(probe.renders).toBe(3);
+    expect(text()).toBe('hidden');
+    expect(vi.getTimerCount()).toBe(0);
+    renderer.unmount();
+  });
+
+  it('clears its pending timeout on unmount', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-11-02T05:00:00.000Z'));
+    briefingMock.reports = [briefingReport];
+
+    const { renderer } = renderProbe();
+    expect(vi.getTimerCount()).toBe(1);
+    renderer.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clamps delays beyond the timer limit and arms the remaining wait', () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-11-02T05:00:00.000Z');
+    const maxDelay = 2_147_483_647;
+    const publishedAt = start + maxDelay + 60_000;
+    vi.setSystemTime(start);
+    briefingMock.reports = [
+      {
+        ...briefingReport,
+        publishedAt: new Date(publishedAt).toISOString(),
+        morningEndAt: new Date(publishedAt + 4 * 60 * 60 * 1000).toISOString(),
+        expiresAt: new Date(publishedAt + 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ];
+
+    const { probe, renderer, text } = renderProbe();
+    expect(probe.renders).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(maxDelay);
+    });
+    expect(probe.renders).toBe(2);
+    expect(text()).toBe('hidden');
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(publishedAt - (start + maxDelay));
+    });
+    expect(probe.renders).toBe(3);
+    expect(text()).toBe('report-1');
+    renderer.unmount();
   });
 });

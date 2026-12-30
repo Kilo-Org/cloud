@@ -43,6 +43,7 @@ import {
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
 
+import { type WidgetButtonProps } from './active-agents-widget';
 import { withGlanceableCopy } from './layout-copy';
 import { withWidgetLogo } from './widget-logo';
 
@@ -86,6 +87,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const QUIET_AFTER_MS = COPY.quietAfterMs ?? 5 * 60 * 1000;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
+  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   const digits = COPY.digits ?? '';
   const kind = props.statusKind ?? 'running';
   const failureKind = props.failure?.kind ?? null;
@@ -839,12 +841,13 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             color: scheme.muted,
           })
         ) : (
-          <Button
+          <WidgetButton
+            openAppWhenRun
             target={approveTarget}
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
-          </Button>
+          </WidgetButton>
         )}
         {open}
       </HStack>
@@ -1095,7 +1098,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           </HStack>
           <Spacer minLength={4} />
           {canApprove && !approving ? (
-            <Button
+            <WidgetButton
+              openAppWhenRun
               target={approveTarget}
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
@@ -1112,7 +1116,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
               >
                 {COPY.approve ?? 'Approve'}
               </Text>
-            </Button>
+            </WidgetButton>
           ) : null}
         </HStack>
         {notice === null ? statusLine(island, true) : text(notice, 12, island.warn, 'semibold')}

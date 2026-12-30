@@ -29,15 +29,16 @@ import { describeCron } from './describe-cron';
 export type TriggerItem = {
   id: string;
   triggerId: string;
-  targetType?: string;
-  activationMode?: TriggerActivationMode | null;
-  cronExpression?: string | null;
-  cronTimezone?: string | null;
+  targetType: string;
+  activationMode: TriggerActivationMode;
+  cronExpression: string | null;
+  cronTimezone: string | null;
   githubRepo: string | null;
   isActive: boolean;
   createdAt: string;
   webhookAuthConfigured?: boolean | null;
   webhookAuthHeader?: string | null;
+  canRun?: boolean | null;
 };
 
 type TriggersTableProps = {
@@ -247,16 +248,22 @@ const TriggerRow = memo(function TriggerRow({
                 size="icon"
                 type="button"
                 onClick={() => onInvoke(trigger.triggerId)}
-                disabled={!trigger.isActive || isInvoking || isInvokeDisabled}
+                disabled={
+                  !trigger.isActive || trigger.canRun !== true || isInvoking || isInvokeDisabled
+                }
                 title={
-                  trigger.isActive
-                    ? `Invoke ${trigger.triggerId} now`
-                    : `Resume ${trigger.triggerId} before invoking it`
+                  trigger.canRun !== true
+                    ? `You do not have permission to invoke ${trigger.triggerId}`
+                    : !trigger.isActive
+                      ? `Resume ${trigger.triggerId} before invoking it`
+                      : `Invoke ${trigger.triggerId} now`
                 }
                 aria-label={
-                  trigger.isActive
-                    ? `Invoke ${trigger.triggerId} now`
-                    : `Resume ${trigger.triggerId} before invoking it`
+                  trigger.canRun !== true
+                    ? `You do not have permission to invoke ${trigger.triggerId}`
+                    : !trigger.isActive
+                      ? `Resume ${trigger.triggerId} before invoking it`
+                      : `Invoke ${trigger.triggerId} now`
                 }
               >
                 {isInvokingThisTrigger ? (

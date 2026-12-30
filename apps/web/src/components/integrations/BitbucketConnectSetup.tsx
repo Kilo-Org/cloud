@@ -2,7 +2,6 @@
 
 import { useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { inferRouterOutputs } from '@trpc/server';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,7 +24,6 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthConnectPath } from '@/lib/integrations/oauth/paths';
 import { getPlatformRoute } from '@/lib/integrations/platform-definitions';
 import { useTRPC } from '@/lib/trpc/utils';
-import type { RootRouter } from '@/routers/root-router';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
   getBitbucketIntegrationQueryKeys,
@@ -40,34 +38,6 @@ type BitbucketConnectSetupProps = {
   canManage: boolean;
   statusRefetchFailed: boolean;
 };
-
-type RouterOutputs = inferRouterOutputs<RootRouter>;
-type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type BitbucketConnectResult = RouterOutputs['organizations']['bitbucket']['connect'];
-
-export function buildConnectedWorkspaceAccessTokenStatus(
-  result: BitbucketConnectResult,
-  canManage: boolean
-): BitbucketStatus {
-  return {
-    status: 'connected',
-    recoveryAction: null,
-    method: 'workspace_access_token',
-    integrationId: result.integrationId,
-    integrationStatus: 'active',
-    workspace: result.workspace,
-    invalidatedAt: null,
-    invalidationReason: null,
-    lastValidatedAt: result.validatedAt,
-    unexpectedScopes: result.unexpectedScopes,
-    repositoryCache: {
-      status: 'uninitialized',
-      repositories: [],
-      syncedAt: null,
-    },
-    canManage,
-  };
-}
 
 function CardHeaderContent() {
   return (
@@ -102,7 +72,6 @@ export function BitbucketConnectSetup({
   const [connectError, setConnectError] = useState<string | null>(null);
   const mutationResetRef = useRef<() => void>(() => undefined);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
-  const statusQueryKey = queryKeys.status;
   const oauthConnectHref = getPlatformOAuthConnectPath(PLATFORM.BITBUCKET, {
     organizationId,
     returnTo: getPlatformRoute(PLATFORM.BITBUCKET, organizationId),
@@ -111,13 +80,9 @@ export function BitbucketConnectSetup({
   const connectMutation = useMutation(
     trpc.organizations.bitbucket.connect.mutationOptions({
       gcTime: 0,
-      onSuccess: result => {
+      onSuccess: () => {
         setAccessToken('');
         setConnectError(null);
-        queryClient.setQueryData(
-          statusQueryKey,
-          buildConnectedWorkspaceAccessTokenStatus(result, canManage)
-        );
         void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
         toast.success('Bitbucket workspace connected');
       },

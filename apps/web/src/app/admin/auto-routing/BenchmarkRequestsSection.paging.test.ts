@@ -503,6 +503,82 @@ describe('case paging retry', () => {
   });
 });
 
+describe('case status badge variants', () => {
+  it('matches the canonical variant for every case status', async () => {
+    const REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+    const [{ badgeVariants }, { CASE_STATUS_BADGE_VARIANT, CASE_STATUS_ORDER }, { cn }] =
+      await Promise.all([
+        import('@/components/ui/badge-variants'),
+        import('@/components/auto-routing/benchmark-display'),
+        import('@/lib/utils'),
+      ]);
+    const cases = CASE_STATUS_ORDER.map(status => ({
+      id: `case-${status}`,
+      model: 'm',
+      variant: null,
+      caseId: `case-${status}`,
+      repetition: 0,
+      status,
+      coveredByKilo: false,
+      billedModelRequests: 0,
+      chargedMicrodollars: 0,
+      reason: null,
+    }));
+    let root: RenderRoot | undefined;
+    mockAdminFetch.mockImplementation(async () =>
+      jsonResponse({
+        status: 'active',
+        request: request({ id: REQUEST_ID }),
+        cases,
+        nextCursor: null,
+      })
+    );
+    try {
+      const modules = await loadModules();
+      const client = new modules.QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      client.setQueryData(
+        ['auto-routing', 'benchmark-request-progress', REQUEST_ID],
+        {
+          pages: [
+            {
+              status: 'active',
+              request: request({ id: REQUEST_ID }),
+              cases,
+              nextCursor: null,
+            },
+          ],
+          pageParams: [null],
+        },
+        { updatedAt: Date.now() }
+      );
+      root = modules.createRoot(dom.container);
+      await act(async () => {
+        root?.render(
+          createElement(
+            modules.QueryClientProvider,
+            { client },
+            createElement(modules.RequestDetail, { request: request({ id: REQUEST_ID }) })
+          )
+        );
+        await Promise.resolve();
+      });
+      for (const status of CASE_STATUS_ORDER) {
+        const badge = [...dom.container.querySelectorAll('tbody tr [data-slot="badge"]')].find(
+          node => node.textContent === status
+        );
+        expect(badge).toBeDefined();
+        expect(badge?.className).toBe(
+          cn(badgeVariants({ variant: CASE_STATUS_BADGE_VARIANT[status] }), 'capitalize')
+        );
+      }
+    } finally {
+      if (root) act(() => root?.unmount());
+    }
+  });
+});
+
 describe('case paging across a request switch', () => {
   it('drops a page that resolves after a different request is shown', async () => {
     let root: RenderRoot | undefined;

@@ -113,4 +113,18 @@ describe('mobile UTS native attestation adapter', () => {
     expect(await buildEmailStartAttestation('B'.repeat(43))).toBeNull();
     expect(native.attestKey).not.toHaveBeenCalled();
   });
+
+  it('maps permanent Android Play Integrity unavailability to attestation_unavailable while preserving transient errors', async () => {
+    native.platform.OS = 'android';
+    native.playIntegrity.mockRejectedValueOnce({
+      code: 'ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND',
+    });
+    await expect(buildEmailStartAttestation('B'.repeat(43))).rejects.toMatchObject({
+      code: 'attestation_unavailable',
+    });
+
+    const transient = { code: 'ERR_APP_INTEGRITY_NETWORK_ERROR' };
+    native.playIntegrity.mockRejectedValueOnce(transient);
+    await expect(buildEmailStartAttestation('B'.repeat(43))).rejects.toBe(transient);
+  });
 });

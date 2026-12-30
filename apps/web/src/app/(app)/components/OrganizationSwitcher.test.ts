@@ -46,7 +46,9 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
+    organizations: {
+      listSidebar: { queryOptions: () => ({ queryKey: ['organizations', 'listSidebar'] }) },
+    },
   }),
   useRawTRPCClient: () => ({ kfactory: { uiAccess: { query: jest.fn() } } }),
 }));
@@ -304,6 +306,21 @@ describe('OrganizationSwitcherView', () => {
     expect(onOrganizationSwitch).toHaveBeenCalledWith(
       organizations[0]?.inheritedChildren?.[0]?.organizationId
     );
+  });
+
+  it('labels an unresolved organization URL as Organization instead of Personal', async () => {
+    await render(
+      createElement(OrganizationSwitcherView, {
+        organizationId: '00000000-0000-4000-8000-000000000099',
+        organizations,
+        onOrganizationSwitch: jest.fn(),
+      })
+    );
+
+    const trigger = container.querySelector<HTMLButtonElement>('button.w-full');
+    expect(trigger?.textContent).toContain('Organization');
+    expect(trigger?.textContent).not.toContain('Personal');
+    expect(trigger?.querySelector('[data-workspace-icon="organization"]')).not.toBeNull();
   });
 
   it('uses the organization icon and role subtitle for an active organization and hides personal when disabled', async () => {

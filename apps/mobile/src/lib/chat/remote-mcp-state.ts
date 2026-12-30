@@ -116,7 +116,7 @@ export function remoteServerStates(
 }
 
 /** The same server, drawn as one whose discovery is running now. */
-export function connectingOf(state: RemoteMcpServerState): RemoteMcpServerState {
+function connectingOf(state: RemoteMcpServerState): RemoteMcpServerState {
   return stateOf(state, { status: 'connecting', toolCount: 0, retryable: false });
 }
 
@@ -242,7 +242,7 @@ export type RemoteMcpPublicationInputs = {
 };
 
 /** Everything a screen and a session read from the current publication. */
-export type RemoteMcpPublication = {
+type RemoteMcpPublication = {
   readonly states: readonly RemoteMcpServerState[];
   readonly tools: readonly Tool[];
   readonly toolNames: readonly string[];
@@ -255,7 +255,7 @@ export type RemoteMcpPublicationSnapshot = RemoteMcpPublication & {
 };
 
 /** The next publication and whether any observable part of it changed. */
-export type RemoteMcpPublicationUpdate = {
+type RemoteMcpPublicationUpdate = {
   readonly snapshot: RemoteMcpPublicationSnapshot;
   readonly changed: boolean;
 };

@@ -559,17 +559,17 @@ export async function ensureRemoteMcp(
   }
   dropStaleAnswers();
   if (request.serverId !== undefined) {
-    const states = await ensureServerPass(scope, request.serverId, request);
+    await ensureServerPass(scope, request.serverId, request);
     if (publication?.inputs.revision !== publicationRevision) {
       publish();
     }
-    return states;
+    return snapshot;
   }
-  const states = await ensurePass(scope, keyFor(place), request);
+  await ensurePass(scope, keyFor(place), request);
   if (publication?.inputs.revision !== publicationRevision) {
     publish();
   }
-  return states;
+  return snapshot;
 }
 
 /** The snapshot a screen draws: one entry per stored server, whether or not it is discovered. */

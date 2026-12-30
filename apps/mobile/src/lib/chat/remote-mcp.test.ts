@@ -368,6 +368,28 @@ describe('the discovered state', () => {
 });
 
 describe('the published identities', () => {
+  it.each([
+    ['scoped', { serverId: 'alpha' }],
+    ['unscoped', {}],
+  ])(
+    'returns the published snapshot when a stale answer is dropped in the %s pass',
+    async (_, request) => {
+      const alpha = server({ id: 'alpha' });
+      world.servers = [alpha];
+      await ensureRemoteMcp(place);
+      expect(remoteServerTools()).toHaveLength(1);
+
+      const disabled = server({ id: 'alpha', enabled: false });
+      world.servers = [disabled];
+      const states = await ensureRemoteMcp(place, request);
+
+      expect(states).toEqual([
+        stateOf(disabled, { status: 'idle', toolCount: 0, retryable: false }),
+      ]);
+      expect(states).toBe(remoteMcpState());
+    }
+  );
+
   it('suppresses listener notifications and reuses identities on duplicate publishes', async () => {
     const alpha = server({ id: 'alpha' });
     world.servers = [alpha];

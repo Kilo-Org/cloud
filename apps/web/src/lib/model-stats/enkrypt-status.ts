@@ -28,6 +28,17 @@ export type EnkryptSyncHealth = {
   baselineMatchedCount: number | null;
 };
 
+export function enkryptCountMetadata(counts: EnkryptSyncCounts | null | undefined) {
+  return {
+    fetched_count: counts?.fetchedCount,
+    rejected_count: counts?.rejectedCount,
+    matched_count: counts?.matchedCount,
+    unmatched_count: counts?.unmatchedCount,
+    ambiguous_count: counts?.ambiguousCount,
+    updated_count: counts?.updatedCount,
+  };
+}
+
 function emptyHealth(
   status: EnkryptSyncHealth['status'],
   reason: EnkryptSyncHealthReason | null

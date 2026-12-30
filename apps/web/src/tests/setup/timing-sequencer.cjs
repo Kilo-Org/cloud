@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 const { isDbTestFile } = require('./db-test-detection.cjs');
@@ -12,21 +13,54 @@ const INTEGRATION_WEIGHT = 8;
 const ROUTER_WEIGHT = 4;
 const API_ROUTE_WEIGHT = 3;
 const UNIT_WEIGHT = 1;
+const FILE_SIZE_WEIGHT_BYTES = 40_000;
 
-function testWeight(testPath) {
-  const normalized = testPath.replace(/\\/g, '/');
+// Real file sizes and DB-test classification cached per path so repeated sort/shard calls
+// only stat or read each suite once. Synthetic/non-existent paths resolve to size 0.
+const fileSizeCache = new Map();
+const dbTestFileCache = new Map();
+
+function isCachedDbTestFile(testPath) {
+  let cached = dbTestFileCache.get(testPath);
+  if (cached === undefined) {
+    cached = isDbTestFile(testPath);
+    dbTestFileCache.set(testPath, cached);
+  }
+  return cached;
+}
+
+function categoryWeight(normalized) {
   if (/\.integration(?:\.test)?\.[cm]?[jt]sx?$/.test(normalized)) return INTEGRATION_WEIGHT;
   // Heavy DB-backed lib suites: at UNIT_WEIGHT several collide on one shard
   // (web-test max 81s vs min 36s). Weight them so LPT spreads each onto its
   // own shard instead of packing multiple heavy suites together.
   if (/(?:^|\/)lib\/stripe\//.test(normalized)) return INTEGRATION_WEIGHT;
   if (/(?:^|\/)lib\/auto-routing-analytics\//.test(normalized)) return INTEGRATION_WEIGHT;
+  if (/(?:^|\/)lib\/kfactory\//.test(normalized)) return INTEGRATION_WEIGHT;
   if (/(?:^|\/)lib\/integrations\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)lib\/kilo-pass\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)deletion-queue\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)routers\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)app\/api\//.test(normalized)) return API_ROUTE_WEIGHT;
   return UNIT_WEIGHT;
+}
+
+function fileSizeWeight(testPath, normalized) {
+  if (!fileSizeCache.has(normalized)) {
+    let size = 0;
+    try {
+      size = fs.statSync(testPath).size;
+    } catch {
+      size = 0;
+    }
+    fileSizeCache.set(normalized, size);
+  }
+  return Math.ceil(fileSizeCache.get(normalized) / FILE_SIZE_WEIGHT_BYTES);
+}
+
+function testWeight(testPath) {
+  const normalized = testPath.replace(/\\/g, '/');
+  return Math.max(categoryWeight(normalized), fileSizeWeight(testPath, normalized));
 }
 
 function compareByWeightThenPath(left, right) {
@@ -83,7 +117,7 @@ function shardTests(tests, { shardIndex, shardCount }) {
     let pureWeight = 0;
     for (const test of tests) {
       const weight = testWeight(test.path);
-      if (isDbTestFile(test.path)) {
+      if (isCachedDbTestFile(test.path)) {
         dbTests.push(test);
         dbWeight += weight;
       } else {

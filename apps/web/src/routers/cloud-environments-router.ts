@@ -57,9 +57,7 @@ const [githubListRepository, gitlabListRepository, bitbucketListRepository] =
 const listRepositorySchema = z.discriminatedUnion('platform', [
   githubListRepository,
   gitlabListRepository,
-  bitbucketListRepository.extend({
-    fullName: bitbucketListRepository.shape.fullName.optional(),
-  }),
+  bitbucketListRepository.omit({ fullName: true }),
 ]);
 
 const DUPLICATE_ENVIRONMENT_MESSAGE = 'This repository already has an environment.';

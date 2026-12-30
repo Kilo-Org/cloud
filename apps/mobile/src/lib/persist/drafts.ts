@@ -2,7 +2,7 @@
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
+import { awaitSaveChain, chainSave, hasInFlightSave } from '@/lib/hooks/save-chain';
 import { utf8ByteLength } from '@/lib/utf8-utils';
 import { forgetShapeMismatch, reportShapeMismatch } from '@/lib/persist/draft-read-report';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
@@ -672,10 +672,18 @@ export async function awaitDraftSettled(userId: string, entityKey: string): Prom
     return;
   }
   const key = fullKey(userId, entityKey);
-  if (pendingSaves.has(key)) {
-    await flushDraft(userId, entityKey);
+  for (;;) {
+    if (pendingSaves.has(key)) {
+      // eslint-disable-next-line no-await-in-loop -- a save scheduled while settling restarts the loop
+      await flushDraft(userId, entityKey);
+    } else {
+      // eslint-disable-next-line no-await-in-loop -- chains can be added while awaiting an earlier one
+      await awaitSaveChain(key);
+      if (!pendingSaves.has(key) && !hasInFlightSave(key)) {
+        return;
+      }
+    }
   }
-  await awaitSaveChain(key);
 }
 
 /**

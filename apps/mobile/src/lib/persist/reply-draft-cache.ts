@@ -113,6 +113,10 @@ function registerToken(token: ReadToken): void {
   activeTokens.set(token.cacheKey, new Set([token]));
 }
 
+function isTokenInvalidated(token: ReadToken): boolean {
+  return token.invalidated;
+}
+
 function unregisterToken(token: ReadToken): void {
   const tokens = activeTokens.get(token.cacheKey);
   if (!tokens) {
@@ -183,6 +187,7 @@ async function flushPendingReads(): Promise<void> {
     }
   }
 
+  const currentEpoch = currentAuthEpoch();
   await Promise.all(
     [...groups.values()].map(async group => {
       const first = group[0];
@@ -190,6 +195,12 @@ async function flushPendingReads(): Promise<void> {
         return;
       }
       const { userId, epoch } = first;
+      if (epoch !== currentEpoch) {
+        for (const read of group) {
+          read.resolve({ kind: 'stale' });
+        }
+        return;
+      }
       const keys = [...new Set(group.map(read => read.entityKey))];
       const result = await loadDraftsChecked(userId, keys, isStringDraft);
       syncAuthEpoch();
@@ -239,41 +250,65 @@ export async function loadReplyDraft(userId: string, entityKey: string): Promise
   }
   ensureDraftChangeSubscription();
   const cacheKey = cacheKeyFor(userId, entityKey);
+  const requestEpoch = currentAuthEpoch();
   for (let attempt = 0; attempt < 3; attempt += 1) {
     syncAuthEpoch();
+    if (currentAuthEpoch() !== requestEpoch) {
+      return null;
+    }
     const cached = readCache(userId, entityKey);
     if (cached !== undefined) {
       return cached;
     }
-    // eslint-disable-next-line no-await-in-loop -- settling writes before the read is retried only after a racing invalidation
-    await awaitDraftSettled(userId, entityKey);
-    syncAuthEpoch();
-    const current = readCache(userId, entityKey);
-    if (current !== undefined) {
-      return current;
-    }
-    const epoch = currentAuthEpoch();
-    const token: ReadToken = { cacheKey, epoch, invalidated: false };
+    const token: ReadToken = { cacheKey, epoch: requestEpoch, invalidated: false };
     registerToken(token);
-    const pending: Omit<PendingRead, 'resolve'> = {
-      userId,
-      entityKey,
-      cacheKey,
-      epoch,
-      token,
-    };
-    // eslint-disable-next-line no-await-in-loop -- the retry loop awaits one coalesced batch read per attempt
-    const outcome = await enqueueRead(pending);
-    const stale = token.invalidated || currentAuthEpoch() !== epoch || outcome.kind === 'stale';
-    unregisterToken(token);
-    if (outcome.kind === 'failed') {
-      return null;
-    }
-    if (outcome.kind === 'ok' && !stale) {
-      return outcome.value;
+    try {
+      // eslint-disable-next-line no-await-in-loop -- settling writes before the read is retried only after a racing invalidation
+      await awaitDraftSettled(userId, entityKey);
+      syncAuthEpoch();
+      if (currentAuthEpoch() !== requestEpoch) {
+        return null;
+      }
+      const current = readCache(userId, entityKey);
+      if (current !== undefined) {
+        return current;
+      }
+      if (!isTokenInvalidated(token)) {
+        const pending: Omit<PendingRead, 'resolve'> = {
+          userId,
+          entityKey,
+          cacheKey,
+          epoch: requestEpoch,
+          token,
+        };
+        // eslint-disable-next-line no-await-in-loop -- the retry loop awaits one coalesced batch read per attempt
+        const outcome = await enqueueRead(pending);
+        const epochChanged = currentAuthEpoch() !== requestEpoch;
+        if (epochChanged) {
+          return null;
+        }
+        const stale = isTokenInvalidated(token) || outcome.kind === 'stale';
+        if (outcome.kind === 'failed') {
+          return null;
+        }
+        if (outcome.kind === 'ok' && !stale) {
+          return outcome.value;
+        }
+      }
+    } finally {
+      unregisterToken(token);
     }
   }
   return null;
+}
+
+/**
+ * Drops every cached decrypted reply draft and invalidates active readers at
+ * an account boundary, so plaintext does not outlive the signed-in account.
+ */
+export function clearReplyDraftCache(): void {
+  syncAuthEpoch();
+  invalidateAll();
 }
 
 // Test-only: empties the reply cache and invalidates active readers.

@@ -9086,6 +9086,14 @@ export const cli_sessions_v2 = pgTable(
         table.session_id
       )
       .concurrently(),
+    // Supports clearing stored briefing excerpts for a user's personal
+    // (`organization_id IS NULL`) and organization scopes without scanning
+    // every session and heap-filtering on `briefing_excerpt`. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_briefing_excerpt')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.briefing_excerpt} IS NOT NULL`)
+      .concurrently(),
     // Mirror of the index above for `orderBy: 'created_at'`. Every list and
     // search query filters on kilo_user_id first, so a bare created_at index
     // makes the planner walk the global created_at order and discard other

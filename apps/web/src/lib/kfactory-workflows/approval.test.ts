@@ -96,21 +96,23 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
       else mockRedisExpiries.set(key, Date.now() + options.px);
       return 'OK';
     },
-    eval: async (
-      script: string,
-      [key]: [string],
-      [revision, fromPhase, expiry, idempotencyKey, toPhase, after, retentionMs]: [
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-      ]
-    ) => {
+    eval: async (script: string, [key]: [string], args: string[]) => {
       mockEvalScripts.push(script);
       const stored = mockRedisEntry(key);
+      if (script.includes('PTTL')) {
+        if (stored === undefined) return null;
+        const current = JSON.parse(stored) as Approval;
+        const now = Date.now();
+        const retentionDeadline = current.expiresAt + Number(args[0]);
+        if (now >= retentionDeadline) {
+          mockRedisData.delete(key);
+          mockRedisExpiries.delete(key);
+          return null;
+        }
+        if (!mockRedisExpiries.has(key)) mockRedisExpiries.set(key, retentionDeadline);
+        return stored;
+      }
+      const [revision, fromPhase, expiry, idempotencyKey, toPhase, after, retentionMs] = args;
       if (stored === undefined) return 0;
       const current = JSON.parse(stored) as Approval;
       if (
@@ -1173,7 +1175,8 @@ it('applies bounded retention on initial writes and every transition, including 
     expect(mockRedisExpiries.get(key)).toBe(deadline);
   }
   expect(mockEvalScripts).not.toHaveLength(0);
-  for (const script of mockEvalScripts) expect(script).toContain("'PX'");
+  for (const script of mockEvalScripts.filter(s => !s.includes('PTTL')))
+    expect(script).toContain("'PX'");
 
   clock.mockReturnValue(deadline - 1);
   await expect(readApproval(key)).resolves.toMatchObject({ phase: 'revoked' });
@@ -1181,17 +1184,49 @@ it('applies bounded retention on initial writes and every transition, including 
   await expect(readApproval(key)).resolves.toBeNull();
 });
 
-it('refuses transitions once the retention deadline is reached', async () => {
+it('refuses transitions and removes legacy records once the retention deadline is reached', async () => {
   const start = Date.now();
   const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
   const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
   const record = await insertApproval(key, binding, null);
   const deadline = record.expiresAt + APPROVAL_RETENTION_MS;
   clock.mockReturnValue(deadline);
-  mockRedisExpiries.set(key, deadline + APPROVAL_WINDOW_MS);
+  mockRedisExpiries.delete(key);
 
   await expect(transitionApproval(key, record, 'revoked')).resolves.toBeNull();
+  await expect(readApproval(key)).resolves.toBeNull();
+  expect(mockRedisData.has(key)).toBe(false);
+});
+
+it('anchors the retention expiry when reading a legacy record without a Redis TTL', async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const record = await insertApproval(key, binding, null);
+  const deadline = record.expiresAt + APPROVAL_RETENTION_MS;
+  mockRedisExpiries.delete(key);
+
+  clock.mockReturnValue(start + 60_000);
   await expect(readApproval(key)).resolves.toMatchObject({ phase: 'revoking' });
+  expect(mockRedisExpiries.get(key)).toBe(deadline);
+
+  clock.mockReturnValue(deadline);
+  await expect(readApproval(key)).resolves.toBeNull();
+  expect(mockRedisData.has(key)).toBe(false);
+});
+
+it('replaces an expired legacy record without a Redis TTL on insert', async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const initial = await insertApproval(key, binding, null);
+  mockRedisExpiries.delete(key);
+
+  const replacedAt = initial.expiresAt + APPROVAL_RETENTION_MS;
+  clock.mockReturnValue(replacedAt);
+  const replacement = await insertApproval(key, binding, null);
+  expect(replacement.expiresAt).toBe(replacedAt + APPROVAL_WINDOW_MS);
+  expect(mockRedisExpiries.get(key)).toBe(replacement.expiresAt + APPROVAL_RETENTION_MS);
 });
 
 it('fails closed outside development or when the development handoff is unavailable', async () => {

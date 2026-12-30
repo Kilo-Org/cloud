@@ -92,7 +92,24 @@ export function sameRepository(expected: ApprovalRepository | null, current: App
 
 export async function readApproval(key: string): Promise<Approval | null> {
   const redis = await getRedisClient();
-  const value = await redis.get<string>(key);
+  const value = await redis.eval<[string], string | null>(
+    `local stored = redis.call('GET', KEYS[1])
+     if not stored then return nil end
+     local current = cjson.decode(stored)
+     local now = redis.call('TIME')
+     local nowMs = tonumber(now[1]) * 1000 + tonumber(now[2]) / 1000
+     local retentionDeadline = current.expiresAt + tonumber(ARGV[1])
+     if nowMs >= retentionDeadline then
+       redis.call('DEL', KEYS[1])
+       return nil
+     end
+     if redis.call('PTTL', KEYS[1]) == -1 then
+       redis.call('PEXPIRE', KEYS[1], tostring(math.ceil(retentionDeadline - nowMs)))
+     end
+     return stored`,
+    [key],
+    [String(APPROVAL_RETENTION_MS)]
+  );
   return value === null ? null : recordSchema.parse(JSON.parse(value));
 }
 
@@ -113,11 +130,18 @@ export async function insertApproval(
   });
   const redis = await getRedisClient();
   const retentionDeadline = expiresAt + APPROVAL_RETENTION_MS;
-  if (await redis.set(key, JSON.stringify(record), { nx: true, px: retentionDeadline - now }))
-    return record;
-  const existing = await readApproval(key);
-  if (existing === null) throw new Error('KFactory approval record disappeared');
-  return existing;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (
+      await redis.set(key, JSON.stringify(record), {
+        nx: true,
+        px: retentionDeadline - Date.now(),
+      })
+    )
+      return record;
+    const existing = await readApproval(key);
+    if (existing !== null) return existing;
+  }
+  throw new Error('KFactory approval record disappeared');
 }
 
 export function transitionApproval(key: string, from: Approval, phase: ApprovalPhase) {

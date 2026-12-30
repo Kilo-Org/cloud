@@ -70,6 +70,7 @@ const workflows = Object.fromEntries(
     'kilo-app-ci.yml',
     'mobile-native-build.yml',
     'explorer-ios-release.yml',
+    'pr-test-flake-gate.yml',
   ].map(file => [
     file,
     loadWorkflow(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')),
@@ -1481,6 +1482,7 @@ const warmCheckoutJobs = {
     ['changes', 2],
     ['verify', 1],
   ],
+  'pr-test-flake-gate.yml': [['flake-gate', 2]],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
@@ -1529,7 +1531,7 @@ test('every warm-runner checkout job runs the warm step before the Blacksmith fa
   }
 });
 
-test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+test('warm checkout steps equal the canonical copy for their depth', () => {
   const ci = workflows['ci.yml'].jobs;
   const canonical = {
     1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),

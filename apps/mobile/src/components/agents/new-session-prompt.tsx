@@ -307,6 +307,15 @@ export function NewSessionPrompt({
   // threshold does not re-render the toolbar, strip, and controls.
   const contentHeightRef = useRef(0);
   const [promptScrolls, setPromptScrolls] = useState(Platform.OS === 'ios');
+  const promptScrollsEnabled =
+    Platform.OS === 'ios' ||
+    shouldEnableComposerInputScroll(contentHeightRef.current, promptHeight);
+  if (promptScrollsEnabled !== promptScrolls) {
+    // A frame or keyboard fit change can move the threshold without another
+    // native content-size event. Sync during render (not in a passive effect) so
+    // the commit that consumes the new height already uses the updated gate.
+    setPromptScrolls(promptScrollsEnabled);
+  }
   const syncPromptScrollGate = useCallback(
     (nextContentHeight: number, nextPromptHeight: number) => {
       const nextScrolls =
@@ -317,11 +326,6 @@ export function NewSessionPrompt({
     },
     []
   );
-  useEffect(() => {
-    // A frame or keyboard fit change can move the threshold without another
-    // native content-size event; recompute the gate against the last report.
-    syncPromptScrollGate(contentHeightRef.current, promptHeight);
-  }, [promptHeight, syncPromptScrollGate]);
   // The fade band over the clipped top line, driven from the field's scroll
   // offset. It lives in a shared value, not React state: a drag reports a frame
   // per few pixels, and this card's toolbar, attachment strip and controls are
@@ -674,7 +678,7 @@ export function NewSessionPrompt({
                 }
               }}
               onScroll={handlePromptScroll}
-              scrollEnabled={promptScrolls}
+              scrollEnabled={promptScrollsEnabled}
               inputAccessoryViewID={Platform.OS === 'ios' ? accessoryId : undefined}
               maxLength={PROMPT_INPUT_MAX_CHARS}
               returnKeyType={returnSendsMessage ? 'send' : 'default'}

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- The scroll gate and both clip-edge fade bands share one native-mock harness and the same mount helpers, so a second file would duplicate that harness. */
-import { useRef } from 'react';
+import { createElement, forwardRef, useRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer } from '@/test/renderer';
@@ -33,6 +33,7 @@ const platform = vi.hoisted(() => ({ OS: 'ios' as 'android' | 'ios' }));
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
 const keyboardDismissMock = vi.hoisted(() => vi.fn());
 const toolbarRenders = vi.hoisted(() => ({ count: 0 }));
+const inputScrollRenders = vi.hoisted(() => ({ values: [] as boolean[] }));
 
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
@@ -54,7 +55,10 @@ function reactNativeMock() {
     Platform: platform,
     Pressable: 'Pressable',
     Text: 'Text',
-    TextInput: 'TextInput',
+    TextInput: forwardRef(function MockTextInput(props: Record<string, unknown>, ref: unknown) {
+      inputScrollRenders.values.push(props.scrollEnabled === true);
+      return createElement('TextInput', { ...props, ref });
+    }),
     View: 'View',
     useWindowDimensions: () => ({ fontScale: 1, height: 891, scale: 2.625, width: 411 }),
   };
@@ -264,6 +268,22 @@ describe('NewSessionPrompt input scroll gate', () => {
 
     expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
     expect(toolbarRenders.count).toBeGreaterThan(0);
+    renderer.unmount();
+  });
+
+  it('applies the Android scroll gate on the same commit as the prompt height change', async () => {
+    platform.OS = 'android';
+    const renderer = await mountPrompt({ keyboardClosedLineCount: 3, lineCount: 3 });
+    reportContentHeight(renderer, 50);
+    inputScrollRenders.values.length = 0;
+
+    act(() => {
+      renderer.update(promptView({ keyboardClosedLineCount: 1, lineCount: 1 }));
+    });
+
+    // The first commit after the height change must already pass the updated
+    // gate, without waiting for a passive effect to trigger a second render.
+    expect(inputScrollRenders.values[0]).toBe(true);
     renderer.unmount();
   });
 });

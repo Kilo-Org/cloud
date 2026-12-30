@@ -1,9 +1,7 @@
 import type { Ghostty } from 'ghostty-web';
-import packageJson from '../../../package.json';
+import { GHOSTTY_WEB_VERSION } from './ghostty-version.generated';
 
-const ghosttyWebVersion = packageJson.dependencies['ghostty-web'];
-
-export const GHOSTTY_WASM_URL = `/cloud-agent/ghostty/${ghosttyWebVersion}/ghostty-vt.wasm`;
+export const GHOSTTY_WASM_URL = `/cloud-agent/ghostty/${GHOSTTY_WEB_VERSION}/ghostty-vt.wasm`;
 
 let loading: Promise<Ghostty> | undefined;
 

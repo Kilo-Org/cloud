@@ -61,14 +61,14 @@ export function useForceUpdate() {
         // A refusal received while this check was in flight supersedes its
         // result: the trailing forced check decides the state, so an older
         // up-to-date response cannot clear a block the refusal established.
-        if (!pendingRefusalRecheckRef.current) {
-          if (state.kind === 'update-required') {
-            setPollRequired(true);
-          } else if (state.kind === 'up-to-date') {
-            setPollRequired(false);
-          }
-          // 'unknown' → fail-open: leave pollRequired unchanged.
+        // An update-required result still raises the block, because a trailing
+        // check that fails open must not lose it.
+        if (state.kind === 'update-required') {
+          setPollRequired(true);
+        } else if (state.kind === 'up-to-date' && !pendingRefusalRecheckRef.current) {
+          setPollRequired(false);
         }
+        // 'unknown' → fail-open: leave pollRequired unchanged.
         setIsChecking(false);
       } catch {
         // Fail open — the client fails open on its own network error; the server

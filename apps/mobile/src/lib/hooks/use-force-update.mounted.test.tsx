@@ -432,6 +432,44 @@ describe('useForceUpdate mounted', () => {
     expect(textChildren(renderer)).toEqual(['true:false']);
   });
 
+  it('keeps an update-required result from a superseded check when the trailing check fails open', async () => {
+    let resolveSecondCheck: ((response: Response) => void) | undefined = undefined;
+    const secondCheck = new Promise<Response>(resolve => {
+      resolveSecondCheck = resolve;
+    });
+    fetchMock
+      .mockImplementationOnce(() => okResponse({ ios: '1.0.0', android: '1.0.0' }))
+      .mockImplementationOnce(() => secondCheck)
+      .mockImplementationOnce(() => Promise.reject(new Error('network down')));
+
+    const renderer = await renderProbe();
+    await flush();
+    expect(textChildren(renderer)).toEqual(['false:false']);
+
+    currentTime = BASE_TIME + 30_000;
+    act(() => {
+      appState.emit('active');
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      reportTrpcError({ data: { upstreamCode: 'app_update_required' } });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveSecondCheck?.(okResponse({ ios: '1.0.5', android: '1.0.5' }));
+      await Promise.resolve();
+    });
+    await flush();
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // The older update-required result raises the block; the trailing check
+    // failing open must leave it raised.
+    expect(textChildren(renderer)).toEqual(['true:false']);
+  });
+
   it('drops a pending refusal recheck on unmount', async () => {
     const signals: (AbortSignal | undefined)[] = [];
     fetchMock.mockImplementation((_url: unknown, init?: { signal?: AbortSignal }) => {

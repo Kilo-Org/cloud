@@ -75,9 +75,6 @@ export const linearRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(optionalOrgInput)
     .mutation(async ({ ctx, input }) => {
-      if (input?.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
-      }
       const owner = await resolveAuthorizedOwner(
         ctx,
         input?.organizationId,

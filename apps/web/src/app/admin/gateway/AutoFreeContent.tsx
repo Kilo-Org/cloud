@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { AutoFreeConfigSchema } from '@kilocode/db/schema-types';
-import { AUTO_FREE_FALLBACK_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
+import { AUTO_FREE_FALLBACK_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 import {
   createJsonConfigParser,
@@ -34,6 +34,10 @@ export function AutoFreeContent() {
   const mutation = useMutation(
     trpc.admin.autoFreeConfig.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.autoFreeConfig.get.queryKey(), {
+          config: result.config,
+          fallback: data?.fallback ?? AUTO_FREE_FALLBACK_CONFIG,
+        });
         reset();
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.autoFreeConfig.get.queryKey(),

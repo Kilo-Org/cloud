@@ -110,6 +110,7 @@ export function PreferredProviderOrderContent() {
   const mutation = useMutation(
     trpc.admin.preferredProviderOrder.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.preferredProviderOrder.get.queryKey(), result);
         reset();
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.preferredProviderOrder.get.queryKey(),

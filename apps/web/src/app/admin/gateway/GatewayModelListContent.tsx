@@ -84,6 +84,7 @@ export function GatewayModelListContent({
   const mutation = useMutation(
     trpc.admin.gatewayModelLists.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.gatewayModelLists.get.queryKey({ list }), result);
         setDraftModels(null);
         setValidationError(null);
         void queryClient.invalidateQueries({

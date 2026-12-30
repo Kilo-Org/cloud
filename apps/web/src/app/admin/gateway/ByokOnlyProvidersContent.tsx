@@ -109,6 +109,7 @@ export function ByokOnlyProvidersContent() {
   const mutation = useMutation(
     trpc.admin.byokOnlyProviders.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.byokOnlyProviders.get.queryKey(), result);
         reset();
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.byokOnlyProviders.get.queryKey(),

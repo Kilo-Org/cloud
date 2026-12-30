@@ -7,6 +7,12 @@ const mockRefetch = jest.fn();
 let mockQueryData: unknown;
 let mockQueryError: Error | null = null;
 let mockCapturedMutation: unknown;
+const mockSetQueryData = jest.fn((_queryKey: unknown, updater: unknown) => {
+  mockQueryData =
+    typeof updater === 'function'
+      ? (updater as (current: unknown) => unknown)(mockQueryData)
+      : updater;
+});
 
 jest.mock('@/components/monaco/monaco-react', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -30,7 +36,7 @@ jest.mock('@tanstack/react-query', () => ({
     error: mockQueryError,
     refetch: mockRefetch,
   }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({ setQueryData: mockSetQueryData, invalidateQueries: jest.fn() }),
   useMutation: (options: unknown) => {
     mockCapturedMutation = options;
     return { isPending: false, mutate: mockMutate };
@@ -261,6 +267,39 @@ describe.each(CASES)('$name', editorCase => {
       await rerender();
 
       expect(field.value).toBe(edited);
+    });
+  });
+
+  it('writes the saved config into the query cache before clearing the draft', async () => {
+    await withComponent(editorCase.load, async (container, rerender) => {
+      const field = container.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${editorCase.label}"]`
+      );
+      if (!field) throw new Error(`Missing editor: ${editorCase.label}`);
+
+      await act(async () => {
+        setTextarea(field, JSON.stringify(editorCase.validConfig));
+      });
+      expect(buttonByText(container, 'Save').disabled).toBe(false);
+
+      await act(async () => {
+        (
+          mockCapturedMutation as { onSuccess?: (result: { config: unknown }) => void } | undefined
+        )?.onSuccess?.({ config: editorCase.validConfig });
+      });
+      await rerender();
+
+      const updatedField = container.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${editorCase.label}"]`
+      );
+      expect(updatedField?.value).toBe(JSON.stringify(editorCase.validConfig, null, 2));
+      expect(buttonByText(container, 'Save').disabled).toBe(true);
+      expect(mockQueryData).toMatchObject({ config: editorCase.validConfig });
+      if (typeof editorCase.queryData === 'object' && editorCase.queryData !== null) {
+        if ('fallback' in editorCase.queryData) {
+          expect(mockQueryData).toMatchObject({ fallback: editorCase.queryData.fallback });
+        }
+      }
     });
   });
 

@@ -30,11 +30,17 @@ const mockCatalogQuery = {
 };
 let mockIsPending = false;
 let mockCapturedMutation: MutationOptions | undefined;
+const mockSetQueryData = jest.fn((_queryKey: unknown, value: unknown) => {
+  mockListQuery.data = value as typeof mockListQuery.data;
+});
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { kind: string }) =>
     options.kind === 'catalog' ? mockCatalogQuery : mockListQuery,
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useQueryClient: () => ({
+    setQueryData: mockSetQueryData,
+    invalidateQueries: mockInvalidateQueries,
+  }),
   useMutation: (options: MutationOptions) => {
     mockCapturedMutation = options;
     return { isPending: mockIsPending, mutate: mockMutate };
@@ -168,7 +174,7 @@ describe('GatewayModelListContent', () => {
     expect(container.textContent).toContain('model-b');
   });
 
-  it('clears draft state after a successful save', () => {
+  it('shows the saved models and disables Save after a successful save', () => {
     render();
     act(() => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Remove model-a"]')?.click();
@@ -176,8 +182,23 @@ describe('GatewayModelListContent', () => {
     expect(container.textContent).toContain('No models. Add one below.');
 
     act(() => {
-      mockCapturedMutation?.onSuccess?.({ config: { models: [] } });
+      mockCapturedMutation?.onSuccess?.({ config: { models: ['model-b'] } });
     });
+    expect(container.textContent).toContain('model-b');
+    expect(container.textContent).not.toContain('model-a');
+    expect(button('Save').disabled).toBe(true);
+  });
+
+  it('does not leave Save enabled after saving a previously empty list', () => {
+    mockListQuery.data = { config: null };
+    render();
+    expect(button('Save').disabled).toBe(false);
+
+    act(() => {
+      mockCapturedMutation?.onSuccess?.({ config: { models: ['model-a'] } });
+    });
+    render();
     expect(container.textContent).toContain('model-a');
+    expect(button('Save').disabled).toBe(true);
   });
 });

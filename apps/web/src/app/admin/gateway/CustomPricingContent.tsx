@@ -32,6 +32,7 @@ export function CustomPricingContent() {
   const mutation = useMutation(
     trpc.admin.customPricing.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.customPricing.get.queryKey(), result);
         reset();
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.customPricing.get.queryKey(),

@@ -154,24 +154,27 @@ it('speaks stale status in the native label without changing the visual status l
   expect(refreshSnapshotBody).toContain('labelInput["statusLine"] = props["statusLine"]');
 });
 
-it('awaits the bounded revocation batch before refresh returns on every path', () => {
-  // No unstructured fire-and-forget task: WidgetKit may suspend the extension
-  // as soon as refresh() returns, cutting an unawaited revocation short.
+it('keeps revocation drains off the widget timeline critical path', () => {
+  // No unstructured task or revocation drain: the timeline refresh awaits only
+  // the snapshot fetch so slow grant revocations cannot delay rendering.
   expect(refreshBody).not.toMatch(/\bTask(?:\s*<[^>]*>)?(?:\s*\.\s*detached)?\s*[({]/);
-
-  // The snapshot fetch and the bounded revocation batch run concurrently under
-  // structured concurrency, and the batch is awaited before refresh() finishes.
-  const startsRevocations = refreshBody.search(
-    /\basync\s+let\s+revocations\s*:\s*Void\s*=\s*revokeRetired\s*\(\s*limit\s*:\s*2\s*\)/
-  );
-  const refreshSnapshot = refreshBody.indexOf('await refreshSnapshot()');
-  const awaitsRevocations = refreshBody.search(/\bawait\s+revocations\b/);
-  expect(startsRevocations).toBeGreaterThanOrEqual(0);
-  expect(refreshSnapshot).toBeGreaterThan(startsRevocations);
-  expect(awaitsRevocations).toBeGreaterThan(refreshSnapshot);
-
-  // Every early exit belongs in refreshSnapshot so no return can skip the await.
+  expect(refreshBody).not.toContain('revokeRetired');
+  expect(refreshBody).not.toMatch(/\basync\s+let\b/);
+  const refreshes = [...refreshBody.matchAll(/\bawait\s+([A-Za-z_]\w*)/g)].map(match => match[1]);
+  expect(refreshes).toEqual(['refreshSnapshot']);
   expect(refreshBody).not.toMatch(/\breturn\b/);
+
+  const terminalBody = swiftBlock(
+    STORE_SOURCE,
+    'static func terminal(_ config: [String: Any], _ generation: String) async {'
+  );
+  expect(terminalBody).not.toContain('revokeRetired');
+  expect(terminalBody).not.toMatch(/\bawait\b/);
+  expect(terminalBody).toContain('try? retireLocked(defaults, config)');
+  expect(terminalBody.indexOf('try? retireLocked(defaults, config)')).toBeLessThan(
+    terminalBody.indexOf('defaults.set([["timestamp"')
+  );
+  expect(terminalBody).toContain('defaults.synchronize()');
 });
 
 it('keeps the snapshot early exits inside refreshSnapshot', () => {
@@ -350,7 +353,7 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   );
 
   // The hold is persisted in the shared revocation queue with a bounded TTL and
-  // skipped by any drain (app configure or widget refresh) while still active.
+  // skipped by any drain while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
   const holdIndex = revokeBody.indexOf('heldUntil');
@@ -404,6 +407,9 @@ it('revokes queued grants concurrently and rewrites the queue once per batch', (
 
   // The batch runs under structured concurrency with a fixed concurrency bound.
   expect(revokeBody).toContain('withTaskGroup');
+  expect(STORE_SOURCE).toContain('static func revokeRetired() async');
+  expect(STORE_SOURCE).not.toContain('static func revokeRetired(limit:');
+  expect(revokeBody).not.toContain('limit');
   expect(revokeBody).toContain('revocationConcurrency');
   expect(STORE_SOURCE).toMatch(/static let revocationConcurrency = [0-9]+/);
 

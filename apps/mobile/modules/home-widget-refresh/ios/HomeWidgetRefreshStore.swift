@@ -144,15 +144,12 @@ enum HomeWidgetRefreshStore {
 
   static let revocationConcurrency = 4
 
-  static func revokeRetired(limit: Int = Int.max) async {
+  static func revokeRetired() async {
     guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
     let now = HomeWidgetUts.now
-    var attempted = 0
     var batch: [(id: String, grant: [String: Any])] = []
     for (id, grant) in queue {
-      if attempted >= limit { break }
       if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
-      attempted += 1
       batch.append((id, grant))
     }
     guard !batch.isEmpty else { return }
@@ -546,7 +543,6 @@ enum HomeWidgetRefreshStore {
       defaults.set([["timestamp": Int(HomeWidgetUts.now), "props": props]], forKey: timelineKey)
       defaults.synchronize()
     }
-    await revokeRetired()
   }
 
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
@@ -580,11 +576,7 @@ enum HomeWidgetRefreshStore {
   }
 
   static func refresh() async {
-    // Drain one bounded revocation batch off the snapshot path and await it before
-    // finishing, so WidgetKit cannot suspend the extension mid-revocation.
-    async let revocations: Void = revokeRetired(limit: 2)
     await refreshSnapshot()
-    await revocations
   }
 
   /// Fetches and stores one snapshot for the active configuration, if any.

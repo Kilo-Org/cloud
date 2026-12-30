@@ -35,8 +35,6 @@ type LiveRowState = {
         last_activity_at?: string | null;
         updated_at?: string | null;
         total_cost_microdollars: number | null;
-        latest_run_status?: string | null;
-        latest_run_terminal_at?: string | null;
       }
     | undefined;
 };
@@ -123,7 +121,7 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getPreviewStatus: {
         queryOptions: (input: { session_id: string }) => ({
           queryKey: ['session-row', input.session_id],
         }),

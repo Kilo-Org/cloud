@@ -209,7 +209,7 @@ export function removeQuietly(storage: GgufStorage, name: string): void {
 const mentionedRecord = z.object({ fileId: z.string().min(1) }).loose();
 
 /** Everything the saved list says, read once from its text. */
-export type ParsedModelIndex = {
+type ParsedModelIndex = {
   readonly readable: boolean;
   readonly fullyParsed: boolean;
   readonly records: readonly GgufModelRecord[];
@@ -358,16 +358,4 @@ export function keepStoredModelsFromIndex(input: {
     input.storage.remove(name);
   }
   return kept;
-}
-
-export function keepStoredModels(input: {
-  readonly storage: GgufStorage;
-  readonly index: string | null;
-  readonly partialNames: readonly string[];
-}): readonly GgufModelRecord[] {
-  return keepStoredModelsFromIndex({
-    storage: input.storage,
-    parsed: parseModelIndex(input.index),
-    partialNames: input.partialNames,
-  });
 }

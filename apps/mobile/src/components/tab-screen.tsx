@@ -105,31 +105,54 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
   // A collapsed frame reports 0, so the first pass over-estimates the room and
   // can only release band; the pass after it measures the real room and settles
   // on the floor.
+  const pendingLayoutHeightRef = useRef<number | null>(null);
+  const measureHeight = useCallback(
+    (layoutHeight: number, keyboardBandHeight: number) => {
+      const keyboardBand = Math.max(keyboardBandHeight, 0);
+      let reservedBand = 0;
+      if (reserveKeyboard) {
+        reservedBand = keyboardBand > 0 ? keyboardBand : tabBarHeight;
+      }
+      const frameMargin = clampFrameMargin(reservedBand, availableHeight);
+      const room = layoutHeight + frameMargin;
+      setAvailableHeight(previous => (room === previous ? previous : room));
+    },
+    [availableHeight, reserveKeyboard, tabBarHeight]
+  );
   const measureFrame = useCallback(
     (event: LayoutChangeEvent) => {
       // A layout event that lands mid-transition reports the geometry of the
       // transient band while the live keyboard height keeps moving. Measuring
       // it would skew the room against the settled height and trigger spurious
-      // re-renders or jitter; wait for the transition to settle.
+      // re-renders or jitter; keep the latest geometry and replay it once the
+      // transition settles instead of relying on another layout event arriving
+      // (a clamped band can leave the frame unchanged at settle).
       if (
         availableHeight !== null &&
         reserveKeyboard &&
         keyboardProgress.value > 0 &&
         keyboardProgress.value < 1
       ) {
+        pendingLayoutHeightRef.current = event.nativeEvent.layout.height;
         return;
       }
-      const keyboardBand = Math.max(keyboardHeight.value, 0);
-      let reservedBand = 0;
-      if (reserveKeyboard) {
-        reservedBand = keyboardBand > 0 ? keyboardBand : tabBarHeight;
-      }
-      const frameMargin = clampFrameMargin(reservedBand, availableHeight);
-      const room = event.nativeEvent.layout.height + frameMargin;
-      setAvailableHeight(previous => (room === previous ? previous : room));
+      pendingLayoutHeightRef.current = null;
+      measureHeight(event.nativeEvent.layout.height, keyboardHeight.value);
     },
-    [availableHeight, keyboardHeight, keyboardProgress, reserveKeyboard, tabBarHeight]
+    [availableHeight, keyboardHeight, keyboardProgress, measureHeight, reserveKeyboard]
   );
+  const handleKeyboardSettled = useCallback(
+    (settledHeight: number) => {
+      const pendingHeight = pendingLayoutHeightRef.current;
+      if (pendingHeight === null) {
+        return;
+      }
+      pendingLayoutHeightRef.current = null;
+      measureHeight(pendingHeight, settledHeight);
+    },
+    [measureHeight]
+  );
+  useKeyboardMotionTransition(handleKeyboardSettled, reserveKeyboard);
   return { frameStyle, measureFrame, keyboardHeight };
 }
 

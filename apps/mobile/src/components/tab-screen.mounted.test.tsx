@@ -732,6 +732,29 @@ describe('TabScreenScrollView keyboard motion', () => {
     unmount();
   });
 
+  it('replays a layout measurement dropped mid-transition when the keyboard settles', async () => {
+    layout.platform = 'ios';
+    layout.bottom = 0;
+    layout.fontScale = 1;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(TabScreenScrollView, null, createElement('Content'))
+    );
+    layoutFrame(renderer, 402, 300);
+    expect(reservedMargin(renderer)).toBe(50);
+    // A mid-transition layout shrinks the frame while the keyboard is still
+    // moving. No further layout event arrives once the keyboard settles, so the
+    // dropped geometry must be replayed against the settled band.
+    animateKeyboard(300, 0.5);
+    layoutFrame(renderer, 402, 100);
+    expect(reservedMargin(renderer)).toBe(50);
+    act(() => {
+      settleKeyboard(500);
+    });
+    expect(liveMargin()).toBe(274);
+    expect(reservedMargin(renderer)).toBe(274);
+    unmount();
+  });
+
   it('measures an initial layout during a transition using the live height', async () => {
     layout.platform = 'ios';
     layout.bottom = 0;

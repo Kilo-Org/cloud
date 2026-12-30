@@ -374,6 +374,59 @@ describe('createGatewayVoiceInputEngine', () => {
     expect(harness.deleteRecording).toHaveBeenCalledWith('file:///recordings/recording.m4a');
   });
 
+  it('terminalizes with a client error when the organization read rejects', async () => {
+    const harness = buildEngine({
+      readOrganizationId: async () => {
+        throw new Error('organization store unavailable');
+      },
+    });
+
+    await startAndStop(harness);
+    await vi.waitFor(() => {
+      expect(harness.events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'error',
+        'end',
+      ]);
+    });
+    const errorPayload = harness.events[2]?.payload as VoiceInputNativeEvent['error'];
+    expect(errorPayload.error).toBe('client');
+    expect(harness.upload).not.toHaveBeenCalled();
+  });
+
+  it('aborts credential resolution without error when the session ends while reads are pending', async () => {
+    const authTokenResolvers: ((token: string | null) => void)[] = [];
+    const readModelId = vi.fn(async () => ({ id: 'whisper-large-v3', name: 'Whisper Large v3' }));
+    const readAuthToken = vi.fn(
+      () =>
+        new Promise<string | null>(resolve => {
+          authTokenResolvers.push(resolve);
+        })
+    );
+    const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-1');
+    const harness = buildEngine({
+      readModelId,
+      readAuthToken,
+      readOrganizationId,
+    });
+
+    await startAndStop(harness);
+    await vi.waitFor(() => {
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
+      expect(harness.events.map(entry => entry.event)).toEqual(['start', 'transcribing']);
+    });
+
+    harness.engine.abort();
+    authTokenResolvers[0]?.('token-1');
+    await vi.waitFor(() => {
+      expect(harness.events.map(entry => entry.event)).toEqual(['start', 'transcribing', 'end']);
+      expect(harness.deleteRecording).toHaveBeenCalledWith('file:///recordings/recording.m4a');
+    });
+    expect(harness.upload).not.toHaveBeenCalled();
+  });
+
   it('emits client error and end when recording prep fails', async () => {
     const { engine, events } = buildEngine({
       setAudioMode: async () => {
@@ -1445,9 +1498,11 @@ describe('progressive segment rotation', () => {
       await settle();
       await vi.advanceTimersByTimeAsync(30);
       await settle();
-      // The first upload is blocked on the shared model read.
+      // The first upload launches all three independent reads together while
+      // the shared model read is still pending.
       expect(readModelId).toHaveBeenCalledTimes(1);
-      expect(readAuthToken).not.toHaveBeenCalled();
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
       expect(pending).toHaveLength(0);
 
       engine.stop();
@@ -1455,7 +1510,8 @@ describe('progressive segment rotation', () => {
       // The second segment joins the same in-flight credential resolution
       // instead of issuing another read.
       expect(readModelId).toHaveBeenCalledTimes(1);
-      expect(readAuthToken).not.toHaveBeenCalled();
+      expect(readAuthToken).toHaveBeenCalledTimes(1);
+      expect(readOrganizationId).toHaveBeenCalledTimes(1);
       expect(pending).toHaveLength(0);
 
       modelRead.resolve?.({ id: 'whisper-large-v3', name: 'Whisper Large v3' });

@@ -504,12 +504,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => {
       storedQuestions.delete(`${scope}:${key}`);
       return true;
     },
-    listEntries: async (scope: string) => {
+    removeKeyPrefix: async (scope: string, prefix: string) => {
       await Promise.resolve();
-      const prefix = `${scope}:`;
-      return [...storedQuestions.keys()]
-        .filter(full => full.startsWith(prefix))
-        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }));
+      const fullPrefix = `${scope}:${prefix}`;
+      for (const key of storedQuestions.keys()) {
+        if (key.startsWith(fullPrefix)) {
+          storedQuestions.delete(key);
+        }
+      }
     },
   };
 });

@@ -594,6 +594,66 @@ describe('concurrent index migrations', () => {
     });
   });
 
+  it('keeps the workspace PR refresh candidate index covering, ordered, partial, and concurrent', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            {
+              name: string;
+              columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
+              isUnique: boolean;
+              where?: string;
+              concurrently?: boolean;
+              method?: string;
+              with?: Record<string, unknown>;
+            }
+          >;
+        }
+      >;
+    };
+
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_worktree_owner_org_pr_refresh'
+      ]
+    ).toEqual({
+      name: 'IDX_cli_sessions_v2_worktree_owner_org_pr_refresh',
+      columns: [
+        {
+          expression: 'cloud_agent_worktree_id',
+          isExpression: false,
+          asc: true,
+          nulls: 'last',
+        },
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+        {
+          expression: '("pr_link_verified_at" IS NOT NULL) DESC',
+          asc: true,
+          isExpression: true,
+          nulls: 'last',
+        },
+        { expression: 'updated_at', asc: false, isExpression: false, nulls: 'first' },
+        { expression: 'session_id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      where:
+        '"cli_sessions_v2"."parent_session_id" IS NULL AND "cli_sessions_v2"."cloud_agent_worktree_id" IS NOT NULL',
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('serves unified session list scopes and timestamp order with non-partial concurrent indexes', () => {
     const latest = readJournalEntries().at(-1);
     if (!latest) throw new Error('migration journal is empty');
@@ -739,11 +799,12 @@ describe('concurrent index migrations', () => {
   });
 
   it('keeps the shared CLI session user/created composite index concurrent and additive', () => {
-    const latest = readJournalEntries().at(-1);
-    if (!latest) throw new Error('migration journal is empty');
+    const migrationTag = '0659_shared_cli_sessions_user_created_index';
+    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
     const snapshotPath = path.join(
       META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
     );
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
       tables: Record<
@@ -779,8 +840,6 @@ describe('concurrent index migrations', () => {
       expect(indexes?.[retained]).toBeDefined();
     }
 
-    const migrationTag = '0658_shared_cli_sessions_user_created_index';
-    expect(latest.tag).toBe(migrationTag);
     const statements = fs
       .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
       .split('--> statement-breakpoint')

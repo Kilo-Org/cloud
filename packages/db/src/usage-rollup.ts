@@ -252,23 +252,22 @@ export function buildUsageDailyLockQuery(day: string): SQL {
   return sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`;
 }
 
-/** Replaces a day's rows; always runs so a missing `usage_daily_days` row cannot duplicate the day. */
-export function buildUsageDailyDeleteQuery(day: string): SQL {
-  return sql`DELETE FROM usage_daily WHERE day = ${day}::date`;
-}
-
 /**
  * Replaces one UTC day of `usage_daily` with the sums of its `usage_hourly`
  * rows and records the day in `usage_daily_days`, from one snapshot of
- * `usage_hourly`. Returns no row when the day does not have all 24 hours
- * recorded, so a caller can roll back the delete.
+ * `usage_hourly`. The delete is folded into the same statement so a missing
+ * `usage_daily_days` row cannot duplicate the day. Returns no row when the day
+ * does not have all 24 hours recorded, so a caller can roll back the delete.
  */
 export function buildUsageDailyRebuildQuery(day: string): SQL {
   const dayStartMs = Date.parse(`${day}T00:00:00.000Z`);
   const start = new Date(dayStartMs).toISOString();
   const dayEnd = new Date(dayStartMs + DAY_MS).toISOString();
   return sql`
-    WITH inserted AS (
+    WITH deleted AS (
+      DELETE FROM usage_daily WHERE day = ${day}::date
+    ),
+    inserted AS (
       INSERT INTO usage_daily (day, ${USAGE_DAILY_DIMENSION_COLUMNS}, ${USAGE_DAILY_MEASURE_COLUMNS})
       SELECT ${day}::date, ${USAGE_DAILY_DIMENSION_COLUMNS}, ${USAGE_DAILY_MEASURE_SUMS}
       FROM usage_hourly
@@ -292,21 +291,20 @@ export function buildUsageDailyRebuildQuery(day: string): SQL {
   `;
 }
 
-/** Removes a day's `leaderboard_usage_daily` rows; run before `buildLeaderboardUsageRebuildQuery`. */
-export function buildLeaderboardUsageDeleteQuery(day: string): SQL {
-  return sql`DELETE FROM leaderboard_usage_daily WHERE day = ${day}::date`;
-}
-
 /**
- * Sums one UTC day of `usage_daily` into `leaderboard_usage_daily` and records
- * the build it was summed from. Run it in the transaction that built the day.
+ * Replaces one UTC day of `leaderboard_usage_daily` with the sums of its
+ * `usage_daily` rows and records the build it was summed from. Run it in the
+ * transaction that built the day.
  */
 export function buildLeaderboardUsageRebuildQuery(day: string): SQL {
   const dimensions = sql.raw(LEADERBOARD_USAGE_DIMENSIONS.join(', '));
   const measures = sql.raw(LEADERBOARD_USAGE_MEASURES.join(', '));
   const sums = sql.raw(LEADERBOARD_USAGE_MEASURES.map(name => `sum(${name})`).join(', '));
   return sql`
-    WITH inserted AS (
+    WITH deleted AS (
+      DELETE FROM leaderboard_usage_daily WHERE day = ${day}::date
+    ),
+    inserted AS (
       INSERT INTO leaderboard_usage_daily (day, ${dimensions}, ${measures})
       SELECT day, ${dimensions}, ${sums}
       FROM usage_daily

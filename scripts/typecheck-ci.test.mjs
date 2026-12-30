@@ -4548,7 +4548,8 @@ test('the extension verify job installs the closure its steps read', () => {
 // The Chrome bundle resolves the extension and the workspace packages it
 // imports, so each shard installs that closure and the root project. Four
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/4` command.
+// the `--shard=$SHARD/4` command and PWTEST_SHARD_WEIGHTS must carry one
+// positive integer weight per shard (Playwright fails closed on a mismatch).
 test('the Chrome e2e shards install the extension closure and run four shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
@@ -4561,6 +4562,13 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
+  assert.equal(run.env.PWTEST_SHARD_WEIGHTS, '9:12:9:11');
+  const weights = run.env.PWTEST_SHARD_WEIGHTS.split(':');
+  assert.equal(weights.length, job.strategy.matrix.shard.length, 'one weight per shard');
+  assert.ok(
+    weights.every(weight => /^[1-9]\d*$/.test(weight)),
+    'every shard weight is a positive integer'
+  );
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 

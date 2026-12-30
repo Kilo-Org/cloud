@@ -152,6 +152,8 @@ export const requestedEnvironmentSchema = z
   })
   .strict();
 
+export type RequestedEnvironment = z.infer<typeof requestedEnvironmentSchema>;
+
 function repositoryPathSchema(pattern: RegExp, message: string) {
   return z
     .string()

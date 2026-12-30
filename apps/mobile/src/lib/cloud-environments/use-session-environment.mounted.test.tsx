@@ -35,10 +35,15 @@ const OTHER_REPOSITORY = {
   isPrivate: true,
 } as const;
 
+type BatchRefetchOnMount =
+  | boolean
+  | 'always'
+  | ((query: { state: { status?: string } }) => boolean | 'always');
+
 type BatchQueryOptions = {
   enabled?: boolean;
   staleTime?: number;
-  refetchOnMount?: boolean;
+  refetchOnMount?: BatchRefetchOnMount;
   refetchInterval?: (query: {
     state: { data?: unknown; dataUpdatedAt?: number };
   }) => number | false;
@@ -368,6 +373,48 @@ describe('useSessionEnvironment build status batching', () => {
 
     expect(batchOptionsFor({ environmentIds: [ENVIRONMENT.id] })?.staleTime).toBeUndefined();
     expect(state.batchStatusCalls).toBe(1);
+  });
+
+  it('refetches a fresh cached snapshot in an error state when remounted', async () => {
+    state.environments = [ENVIRONMENT];
+    state.batchResponse = batchStatuses([[ENVIRONMENT.id, false]]);
+    const queryClient = createTestQueryClient();
+    const snapshotKey = [
+      'cloudEnvironments',
+      'buildStatuses',
+      { environmentIds: [ENVIRONMENT.id] },
+    ];
+
+    mountProbe(queryClient);
+    await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id) !== undefined);
+
+    state.batchResponse = new Error('snapshot unavailable');
+    await TestRenderer.act(async () => {
+      await queryClient.refetchQueries({ queryKey: snapshotKey, exact: true });
+    });
+    const snapshotQuery = queryClient.getQueryCache().find({ queryKey: snapshotKey, exact: true });
+    await waitFor(() => snapshotQuery?.state.status === 'error');
+    // A failed query is marked invalidated by default, which would make the
+    // mount refetch depend on stale-by-time fallback rather than the error state.
+    TestRenderer.act(() => {
+      snapshotQuery?.setState({ ...snapshotQuery.state, isInvalidated: false });
+    });
+
+    TestRenderer.act(() => {
+      renderer?.unmount();
+      renderer = undefined;
+      session = undefined;
+    });
+    state.batchResponse = batchStatuses([[ENVIRONMENT.id, true]]);
+    mountProbe(queryClient);
+
+    await waitFor(
+      () =>
+        state.batchStatusCalls === 3 &&
+        session?.buildStatusFailedFor(ENVIRONMENT.id) === false &&
+        Boolean(session.buildStatusFor(ENVIRONMENT.id)?.activeBuild)
+    );
+    expect(queryClient.getQueryState(snapshotKey)?.status).toBe('success');
   });
 
   it('refetches a cached snapshot on remount once it is stale', async () => {

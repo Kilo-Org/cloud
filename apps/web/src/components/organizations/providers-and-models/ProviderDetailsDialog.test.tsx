@@ -273,7 +273,49 @@ describe('ProviderDetailsDialog virtualization', () => {
         })
       )
     );
-    expect(spacerHeights()).toEqual(['528px']);
+    expect(spacerHeights()).toEqual(['1536px']);
+  });
+
+  it('translates scroll offsets by the table offset inside the dialog scroll body', () => {
+    const rows = makeRows(604);
+    const container = mount(
+      createElement(ProviderDetailsDialog, dialogProps({ infoProviderModels: rows }))
+    );
+    const scrollable = container.querySelector<HTMLElement>('.overflow-y-auto');
+    const tableBody = container.querySelector('tbody');
+    if (!scrollable) throw new Error('Dialog scroll body missing');
+    if (!tableBody) throw new Error('Models table body missing');
+
+    const preambleHeight = 440;
+    let scrollTop = 0;
+    Object.defineProperty(scrollable, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    Object.defineProperty(scrollable, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 0 }),
+    });
+    Object.defineProperty(tableBody, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: preambleHeight - scrollTop }),
+    });
+
+    act(() => {
+      scrollable.scrollTop = preambleHeight;
+      scrollable.dispatchEvent(new Event('scroll'));
+    });
+    expect(dataRows(container)[0]?.getAttribute('aria-rowindex')).toBe('2');
+
+    act(() => {
+      scrollable.scrollTop = preambleHeight + 50 * MODELS_TABLE_ROW_HEIGHT;
+      scrollable.dispatchEvent(new Event('scroll'));
+    });
+    expect(dataRows(container).length).toBeLessThan(40);
+    expect(dataRows(container)[0]?.getAttribute('aria-rowindex')).toBe('44');
   });
 
   it('re-renders only the row whose allowed state changed', () => {

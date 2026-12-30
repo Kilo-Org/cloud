@@ -135,10 +135,12 @@ export function ProviderDetailsDialog({
   footer?: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const tableBodyRef = useRef<HTMLTableSectionElement>(null);
   const heightCacheRef = useRef<{
     key: string;
     entries: ModelsTableRowHeightCache;
-  }>({ key: '', entries: new Map() });
+    estimatedRowHeight: number | null;
+  }>({ key: '', entries: new Map(), estimatedRowHeight: null });
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
   const [rowHeightVersion, setRowHeightVersion] = useState(0);
@@ -154,7 +156,7 @@ export function ProviderDetailsDialog({
   if (heightCacheRef.current.key !== cacheKey) {
     // Row heights depend on the provider's content and rendered columns, so discard
     // measured heights when those change.
-    heightCacheRef.current = { key: cacheKey, entries: new Map() };
+    heightCacheRef.current = { key: cacheKey, entries: new Map(), estimatedRowHeight: null };
   }
 
   const isProviderEnabled = infoProvider
@@ -172,12 +174,13 @@ export function ProviderDetailsDialog({
   );
 
   const rowHeights = useMemo(() => {
-    const entries = heightCacheRef.current.entries;
+    const { entries, estimatedRowHeight } = heightCacheRef.current;
     const now = Date.now();
+    const fallbackHeight = estimatedRowHeight ?? MODELS_TABLE_ROW_HEIGHT;
     return infoProviderModels.map(model => {
       const entry = entries.get(model.variantId);
       if (!entry || now - entry.measuredAt > MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS) {
-        return MODELS_TABLE_ROW_HEIGHT;
+        return fallbackHeight;
       }
       return entry.height;
     });
@@ -194,7 +197,31 @@ export function ProviderDetailsDialog({
     if (!element) return;
     const updateScroll = () => {
       const value = element.scrollTop;
-      setScrollTop(Number.isFinite(value) ? Math.max(0, value) : 0);
+      const rawScrollTop = Number.isFinite(value) ? Math.max(0, value) : 0;
+      // The scroll container also holds the provider preamble and table header, so
+      // translate its scroll offset into coordinates relative to the model rows.
+      const tableBody = tableBodyRef.current;
+      let tableOffset = 0;
+      if (
+        typeof element.getBoundingClientRect === 'function' &&
+        tableBody &&
+        typeof tableBody.getBoundingClientRect === 'function'
+      ) {
+        const containerRect = element.getBoundingClientRect();
+        const tableRect = tableBody.getBoundingClientRect();
+        // Layout-less DOMs report zero-sized rects for every element. Treat their
+        // zero delta as no preamble rather than adding scrollTop to it.
+        const hasNoLayout =
+          containerRect.width === 0 &&
+          containerRect.height === 0 &&
+          tableRect.width === 0 &&
+          tableRect.height === 0;
+        if (!hasNoLayout) {
+          const delta = tableRect.top - containerRect.top;
+          if (Number.isFinite(delta)) tableOffset = Math.max(0, delta + rawScrollTop);
+        }
+      }
+      setScrollTop(Math.max(0, rawScrollTop - tableOffset));
     };
     const updateViewport = () => {
       const height = element.clientHeight;
@@ -225,12 +252,23 @@ export function ProviderDetailsDialog({
         const height = readRenderedRowHeight(element);
         if (height !== null) measurements.push([variantId, height]);
       }
-      const changed = updateModelsTableRowHeights(
-        heightCacheRef.current.entries,
-        measurements,
-        Date.now()
-      );
-      if (changed) setRowHeightVersion(version => version + 1);
+      const cache = heightCacheRef.current;
+      const changed = updateModelsTableRowHeights(cache.entries, measurements, Date.now());
+      let estimateChanged = false;
+      if (cache.estimatedRowHeight === null && cache.entries.size > 0) {
+        const heights = Array.from(cache.entries.values(), entry => entry.height).sort(
+          (a, b) => a - b
+        );
+        const middle = Math.floor(heights.length / 2);
+        const median =
+          heights.length % 2 === 0 ? (heights[middle - 1] + heights[middle]) / 2 : heights[middle];
+        cache.estimatedRowHeight = Math.max(
+          MODELS_TABLE_ROW_HEIGHT,
+          Math.round(median * 100) / 100
+        );
+        estimateChanged = true;
+      }
+      if (changed || estimateChanged) setRowHeightVersion(version => version + 1);
     };
     const rowElements = Array.from(container.querySelectorAll('tbody tr[data-variant-id]'));
     measureRows(rowElements);
@@ -348,7 +386,7 @@ export function ProviderDetailsDialog({
                   ) : null}
                 </TableRow>
               </TableHeader>
-              <TableBody>
+              <TableBody ref={tableBodyRef}>
                 {/* No colSpan on the spacers: the fixed layout would reserve width for hidden columns. */}
                 {layout.topSpacerHeight > 0 && (
                   <TableRow

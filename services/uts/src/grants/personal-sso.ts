@@ -122,7 +122,16 @@ export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_MAX_ENTRIES = 1024;
 const OBSERVE_TIMEOUT = Symbol('observe-personal-domain-sso-timeout');
 
 type ObserveDomainCacheEntry = { authority: OrgAuthority; expiresAt: number };
-type ObserveDomainInflightEntry = { token: object; expiresAt: number };
+type ObserveDomainWaiter = {
+  sessionSso: OrgAuthority | null | undefined;
+  proof: PersonalProof;
+  meta: PersonalGrantSsoMeta;
+};
+type ObserveDomainInflightEntry = {
+  token: object;
+  expiresAt: number;
+  waiters: ObserveDomainWaiter[];
+};
 
 // Observe-mode telemetry state is plain data only: no Promises are retained across requests, so a
 // cancelled Cloudflare Workers request cannot leave a pending Promise blocking later requests.
@@ -204,15 +213,27 @@ export async function observePersonalDomainSso(
 
   const inflight = observeDomainInflight.get(domain);
   if (inflight !== undefined) {
-    if (inflight.expiresAt > now) return;
+    if (inflight.expiresAt > now) {
+      if (inflight.waiters.length < OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_MAX_ENTRIES) {
+        inflight.waiters.push({
+          sessionSso: input.sessionSso,
+          proof: input.proof,
+          meta: input.meta,
+        });
+      }
+      return;
+    }
     observeDomainInflight.delete(domain);
   }
 
   const token = {};
-  setBoundedObserveEntry(observeDomainInflight, domain, {
+  const entry: ObserveDomainInflightEntry = {
     token,
     expiresAt: now + timeoutMs,
-  });
+    waiters: [],
+  };
+  setBoundedObserveEntry(observeDomainInflight, domain, entry);
+  const ownsInFlight = () => observeDomainInflight.get(domain)?.token === token;
 
   try {
     const controller = new AbortController();
@@ -246,12 +267,14 @@ export async function observePersonalDomainSso(
         });
       const raced = await Promise.race([lookup, timedOut.promise]);
       if (raced === OBSERVE_TIMEOUT || didTimeOut) {
-        setBoundedObserveEntry(
-          observeDomainBackoff,
-          domain,
-          Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS
-        );
-        observeDomainCache.delete(domain);
+        if (ownsInFlight()) {
+          setBoundedObserveEntry(
+            observeDomainBackoff,
+            domain,
+            Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS
+          );
+          observeDomainCache.delete(domain);
+        }
         console.warn(
           JSON.stringify({
             event: 'uts.grant.personal_domain_sso_timeout',
@@ -271,21 +294,26 @@ export async function observePersonalDomainSso(
       clearTimeout(timer);
     }
 
-    if (domainSso.kind === 'unavailable') {
-      setBoundedObserveEntry(
-        observeDomainBackoff,
-        domain,
-        Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS
-      );
-      observeDomainCache.delete(domain);
-    } else {
-      setBoundedObserveEntry(observeDomainCache, domain, {
-        authority: domainSso,
-        expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
-      });
-      observeDomainBackoff.delete(domain);
+    if (ownsInFlight()) {
+      if (domainSso.kind === 'unavailable') {
+        setBoundedObserveEntry(
+          observeDomainBackoff,
+          domain,
+          Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS
+        );
+        observeDomainCache.delete(domain);
+      } else {
+        setBoundedObserveEntry(observeDomainCache, domain, {
+          authority: domainSso,
+          expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
+        });
+        observeDomainBackoff.delete(domain);
+      }
+      runObservePersonalDomainSsoCheck(domainSso, input);
+      for (const waiter of entry.waiters) {
+        runObservePersonalDomainSsoCheck(domainSso, waiter);
+      }
     }
-    runObservePersonalDomainSsoCheck(domainSso, input);
   } finally {
     if (observeDomainInflight.get(domain)?.token === token) observeDomainInflight.delete(domain);
   }

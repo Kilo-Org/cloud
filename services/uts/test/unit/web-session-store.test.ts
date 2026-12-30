@@ -863,6 +863,80 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     expect(sso).toHaveBeenCalledTimes(1);
   });
 
+  it('runs per-caller observe telemetry for coalesced callers when the shared lookup resolves', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(async () => gate.promise);
+    const base = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      timeoutMs: 500,
+    };
+
+    const first = observePersonalDomainSso(
+      { sso },
+      { ...base, meta: { flow: 'browser_token', clientKind: 'first_party' } }
+    );
+    const second = observePersonalDomainSso(
+      { sso },
+      { ...base, meta: { flow: 'ticket', clientKind: 'first_party' } }
+    );
+    await second;
+    expect(sso).toHaveBeenCalledTimes(1);
+
+    gate.resolve({ ...ssoAuthority(), enforcement: 'required' });
+    await first;
+
+    const events = warn.mock.calls.map(call => JSON.parse(String(call[0])));
+    expect(events).toHaveLength(2);
+    expect(events.map(event => event.flow).sort()).toEqual(['browser_token', 'ticket']);
+    expect(events.every(event => event.event === 'uts.grant.personal_domain_sso_mismatch')).toBe(
+      true
+    );
+  });
+
+  it('a superseded probe cannot clear a newer cached observe answer or impose backoff', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let now = 3_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const gateA = Promise.withResolvers<UtsSsoResolveResponse>();
+    const ssoAStarted = Promise.withResolvers<void>();
+    const ssoA = vi.fn(async () => {
+      ssoAStarted.resolve();
+      return gateA.promise;
+    });
+    const ssoB = vi.fn(async () => ({ ...ssoAuthority(), enforcement: 'required' as const }));
+    const input = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 5_000,
+    };
+
+    const first = observePersonalDomainSso({ sso: ssoA }, input);
+    await ssoAStarted.promise;
+    now += 5_001;
+    await observePersonalDomainSso({ sso: ssoB }, input);
+    expect(ssoB).toHaveBeenCalledTimes(1);
+
+    gateA.resolve({ outcome: 'retry' });
+    await first;
+
+    const ssoC = vi.fn(async () => ({ ...ssoAuthority(), enforcement: 'off' as const }));
+    await observePersonalDomainSso({ sso: ssoC }, input);
+    expect(ssoC).not.toHaveBeenCalled();
+
+    const events = warn.mock.calls.map(call => JSON.parse(String(call[0])));
+    expect(events.some(event => event.event === 'uts.grant.personal_domain_sso_unavailable')).toBe(
+      false
+    );
+    expect(
+      events.filter(event => event.event === 'uts.grant.personal_domain_sso_mismatch')
+    ).toHaveLength(2);
+  });
+
   it('backs off after observe-mode failures and recovers after the backoff window', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let now = 2_000_000;

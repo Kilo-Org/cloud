@@ -1908,10 +1908,21 @@ const USER_FEEDBACK_PAGE_SIZE = 10;
 const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 
 /**
- * Worktree rows carry a `session_manifest` array that can grow with the workspace's
- * session count, so keep the page bounded to protect the Worker memory budget.
+ * Worktree rows carry an uncapped `session_manifest` array that grows with the
+ * workspace's chat count, plus session-id arrays and 18 emitted records per row. At
+ * roughly 150 bytes per manifest entry, ~28 entries per row is already ~4 KB, so 100
+ * rows stay near ~400 KB for a typical workspace and leave headroom under the 2 MB page
+ * budget (and for the one-page lookahead) when manifests are larger.
  */
-const CLOUD_AGENT_WORKTREES_PAGE_SIZE = 500;
+const CLOUD_AGENT_WORKTREES_PAGE_SIZE = 100;
+
+/**
+ * Folder rows emit nine records each, and `manual_worktree_order` can hold up to 500
+ * worktree IDs (`SMART_FOLDER_WORKTREE_ORDER_LIMIT`). At ~40 bytes per ID that is a
+ * ~20 KB JSON field and a worst-case row of roughly the same size, so 50 rows stay
+ * around ~1 MB rather than pulling thousands of wide rows into one page.
+ */
+const CLOUD_AGENT_WORKSPACE_FOLDERS_PAGE_SIZE = 50;
 
 /**
  * The one source that overrides the default UPWARD rather than down, because it is the
@@ -2797,6 +2808,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     },
     {
       ...sourceAdapterIdentity('cloud_agent_workspace_folders'),
+      pageSize: CLOUD_AGENT_WORKSPACE_FOLDERS_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: CloudAgentFeedbackRow[] = await warehouseQuery(

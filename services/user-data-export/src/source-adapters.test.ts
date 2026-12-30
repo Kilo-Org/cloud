@@ -1150,6 +1150,7 @@ describe('source adapters', () => {
     const { adapters, warehouseCalls } = harness([row]);
     const adapter = requireAdapter(adapters, 'cloud_agent_workspace_folders');
 
+    expect(adapter.pageSize).toBe(50);
     const userPage = await adapter.readPage?.({
       ...READ_PAGE_INPUT,
       cursor: { key: ['00000000-0000-4000-8000-000000000000'] },
@@ -1275,13 +1276,14 @@ describe('source adapters', () => {
       limit: 1,
     });
 
-    expect(adapter.pageSize).toBe(500);
+    expect(adapter.pageSize).toBe(100);
     expect(warehouseCalls[0]).toEqual({
       text: expect.stringContaining('FROM cloud_agent_worktrees'),
       values: ['owner-user', 'wt-a', 1],
     });
     expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
-    expect(warehouseCalls[0]?.text).toContain('worktree_id');
+    expect(warehouseCalls[0]?.text).toContain('($2::text IS NULL OR (worktree_id) > ($2::text))');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY cloud_agent_worktrees.worktree_id');
     expect(warehouseCalls[0]?.text).not.toContain('runtime_locations');
     expect(warehouseCalls[0]?.text).not.toContain('deletion_manifest');
     expect(warehouseCalls[0]?.text).not.toContain('deletion_sole_root_session_id');

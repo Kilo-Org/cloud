@@ -301,6 +301,9 @@ describe('mobile UTS procedure coverage', () => {
     expect(MOBILE_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']).toBe(
       'kilo-api:cloud-agent.org-session-history.hydrate'
     );
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
+      CLOUD_AGENT_SESSIONS_READ_SCOPE
+    );
   });
 
   it('uses only scopes mobile can mint to route its procedures', () => {

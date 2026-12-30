@@ -3,6 +3,7 @@
 // a membership's name into the title. The scope reads are mocked, the same way
 // the organization suite drives its states.
 
+import { InfiniteQueryObserver } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,7 @@ import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { PersonalInvoicesScreen } from './personal-invoices-screen';
 
 const pageQuery = vi.hoisted(() => ({
@@ -184,6 +186,7 @@ beforeEach(() => {
   screenHeaders.rendered = [];
   emptyStates.rendered = [];
   navigation.push.mockClear();
+  vi.mocked(useRouteForegroundRefresh).mockClear();
 });
 
 describe('PersonalInvoicesScreen header', () => {
@@ -292,5 +295,68 @@ describe('PersonalInvoicesScreen retention-limit footer', () => {
     expect(texts).not.toContain(i18n.t('organization.invoices.retentionLimit'));
     expect(texts).toContain(i18n.t('organization.invoices.truncated'));
     expect(texts).toContain(i18n.t('common.loadMore'));
+  });
+});
+
+describe('PersonalInvoicesScreen foreground refresh', () => {
+  it('reconciles page one of the personal invoices list on foreground regain', async () => {
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(PersonalInvoicesScreen)
+    );
+
+    expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
+    const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
+    expect(keys).toEqual([[['user', 'invoicesPage']]]);
+    const onRefresh = options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+
+    const invoicesKey = [
+      ['user', 'invoicesPage'],
+      { input: { period: 'year' }, type: 'query' },
+    ] as const;
+    const calls: number[] = [];
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: invoicesKey,
+      // eslint-disable-next-line require-await -- an async query function is required by InfiniteQueryObserver.
+      queryFn: async ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        if (hold) {
+          await new Promise<void>(resolve => {
+            gate.release = resolve;
+          });
+        }
+        return { entries: [{ id: `p${pageParam}` }], hasMore: true, nextCursor: pageParam + 1 };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+    hold = true;
+
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    gate.release?.();
+    await refresh;
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+
+    unsubscribe();
+    unmount();
   });
 });

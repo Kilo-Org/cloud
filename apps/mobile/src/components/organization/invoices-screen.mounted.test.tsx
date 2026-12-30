@@ -9,6 +9,7 @@
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only theme-token guard, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
 
+import { InfiniteQueryObserver } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +54,12 @@ const boundaryState = vi.hoisted(() => ({
 }));
 
 const useRouteForegroundRefreshMock = vi.hoisted(() =>
-  vi.fn<(queryKeys: readonly (readonly unknown[])[]) => void>()
+  vi.fn<
+    (
+      queryKeys: readonly (readonly unknown[])[],
+      options?: { onRefresh?: () => void | Promise<void> }
+    ) => void
+  >()
 );
 
 // Props each header boundary was rendered with: the boundary's own header and
@@ -288,29 +294,20 @@ beforeEach(() => {
 });
 
 describe('OrganizationInvoicesScreen foreground refresh', () => {
-  it('registers only the organization invoices page key prefix', async () => {
-    await renderScreen();
-
-    expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
-    expect(useRouteForegroundRefreshMock).toHaveBeenCalledWith([
-      [['organizations', 'invoicesPage']],
-    ]);
-  });
-
-  it('does not invalidate sibling organization queries when its keys are invalidated', async () => {
+  it('registers the organization invoices page prefix and reconciles page one', async () => {
     const { queryClient, unmount } = await renderWithProviders(
       createElement(OrganizationInvoicesScreen)
     );
-    const refreshKeys = useRouteForegroundRefreshMock.mock.calls[0]?.[0];
-    if (!refreshKeys) {
-      throw new Error('foreground refresh keys not registered');
+
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
+    const [keys, options] = useRouteForegroundRefreshMock.mock.calls[0] ?? [];
+    expect(keys).toEqual([[['organizations', 'invoicesPage']]]);
+    const onRefresh = options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
     }
 
     const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
-    const invoicesKey = [
-      ['organizations', 'invoicesPage'],
-      { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
-    ] as const;
     const siblingKeys = [
       trpcQueryKey(['organizations', 'list']),
       trpcQueryKey(['organizations', 'withMembers']),
@@ -321,17 +318,58 @@ describe('OrganizationInvoicesScreen foreground refresh', () => {
       trpcQueryKey(['organizations', 'seatSubscription']),
       trpcQueryKey(['organizations', 'autoTopUpConfig']),
     ];
-    queryClient.setQueryData(invoicesKey, { pages: [], pageParams: [] });
     for (const key of siblingKeys) {
       queryClient.setQueryData(key, { marker: key[0].join('.') });
     }
 
-    await Promise.all(refreshKeys.map(queryKey => queryClient.invalidateQueries({ queryKey })));
+    const invoicesKey = [
+      ['organizations', 'invoicesPage'],
+      { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
+    ] as const;
+    const calls: number[] = [];
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: invoicesKey,
+      // eslint-disable-next-line require-await -- an async query function is required by InfiniteQueryObserver.
+      queryFn: async ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        if (hold) {
+          await new Promise<void>(resolve => {
+            gate.release = resolve;
+          });
+        }
+        return { entries: [{ id: `p${pageParam}` }], hasMore: true, nextCursor: pageParam + 1 };
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+    hold = true;
 
-    expect(queryClient.getQueryState(invoicesKey)?.isInvalidated).toBe(true);
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    gate.release?.();
+    await refresh;
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+
     for (const key of siblingKeys) {
       expect(queryClient.getQueryState(key)?.isInvalidated, key[0].join('.')).not.toBe(true);
     }
+    unsubscribe();
     unmount();
   });
 });

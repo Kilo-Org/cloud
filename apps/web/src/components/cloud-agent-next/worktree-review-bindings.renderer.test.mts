@@ -86,6 +86,8 @@ class TestNode {
       node.parentNode = this;
       this.childNodes.push(node);
     }
+    const root = this.getRootNode();
+    if (root instanceof TestRoot) root.notify({ type: 'childList', target: this });
   }
 }
 
@@ -100,13 +102,23 @@ class TestElement extends TestNode {
     for (const [name, value] of Object.entries(attributes)) this.setAttribute(name, value);
   }
   getAttribute(name: string) {
+    const root = this.getRootNode();
+    if (root instanceof TestRoot) root.attributeReadCount += 1;
     return this.attributes.get(name) ?? null;
   }
   setAttribute(name: string, value: string) {
     this.attributes.set(name, value);
+    const root = this.getRootNode();
+    if (root instanceof TestRoot) {
+      root.notify({ type: 'attributes', attributeName: name, target: this });
+    }
   }
   removeAttribute(name: string) {
     this.attributes.delete(name);
+    const root = this.getRootNode();
+    if (root instanceof TestRoot) {
+      root.notify({ type: 'attributes', attributeName: name, target: this });
+    }
   }
   get tabIndex() {
     return Number(this.getAttribute('tabindex') ?? -1);
@@ -131,6 +143,8 @@ class TestElement extends TestNode {
     });
   }
   closest(selector: string): TestElement | null {
+    const root = this.getRootNode();
+    if (root instanceof TestRoot) root.closestCallCount += 1;
     return this.matches(selector) ? this : (this.parentElement?.closest(selector) ?? null);
   }
   focus() {
@@ -161,19 +175,76 @@ class TestListeners {
   }
 }
 
+type TestMutationRecord = {
+  type: 'childList' | 'attributes';
+  target: TestNode;
+  attributeName?: string;
+};
+
+class TestMutationObserver {
+  static active = new Set<TestMutationObserver>();
+  records: TestMutationRecord[] = [];
+  target: TestNode | null = null;
+  observing = false;
+  constructor(
+    readonly callback: (records: TestMutationRecord[], observer: TestMutationObserver) => void
+  ) {}
+  observe(target: TestNode) {
+    this.target = target;
+    this.observing = true;
+    TestMutationObserver.active.add(this);
+  }
+  disconnect() {
+    this.observing = false;
+    this.records = [];
+    TestMutationObserver.active.delete(this);
+  }
+  takeRecords() {
+    const records = this.records;
+    this.records = [];
+    return records;
+  }
+  receive(record: TestMutationRecord) {
+    if (!this.observing || !this.target) return;
+    let node: TestNode | null = record.target;
+    while (node) {
+      if (node === this.target) break;
+      node = node.parentNode;
+    }
+    if (!node) return;
+    this.records.push(record);
+    if (this.records.length === 1) {
+      queueMicrotask(() => {
+        if (!this.observing || this.records.length === 0) return;
+        this.callback(this.takeRecords(), this);
+      });
+    }
+  }
+}
+
 class TestRoot extends TestNode {
   host = { isConnected: true };
   activeElement: TestElement | null = null;
   events = new TestListeners();
   documentEvents = new TestListeners();
+  querySelectorAllCount = 0;
+  attributeReadCount = 0;
+  closestCallCount = 0;
   ownerDocument = {
-    defaultView: { HTMLElement: TestElement },
+    defaultView: {
+      HTMLElement: TestElement,
+      MutationObserver: TestMutationObserver,
+    } as Record<string, unknown>,
     addEventListener: this.documentEvents.addEventListener,
     removeEventListener: this.documentEvents.removeEventListener,
   };
   addEventListener = this.events.addEventListener;
   removeEventListener = this.events.removeEventListener;
+  notify(record: TestMutationRecord) {
+    for (const observer of TestMutationObserver.active) observer.receive(record);
+  }
   querySelectorAll(selector: string): TestElement[] {
+    this.querySelectorAllCount += 1;
     const elements: TestElement[] = [];
     const visit = (node: TestNode) => {
       if (node instanceof TestElement && node.matches(selector)) elements.push(node);
@@ -727,6 +798,82 @@ describe('worktree review rendered selection', () => {
       }).ok,
       false
     );
+  });
+
+  it('reuses the cached row index for repeated selections without rescanning rows', () => {
+    const { root } = renderedRows(
+      Array.from({ length: 40 }, (_, index) => [index + 1, 'context'] as [number, string])
+    );
+    const selection = { side: 'additions' as const, start: 1, end: 40 };
+    assert.equal(validateWorktreeReviewRenderedRange(root.dom, selection).ok, true);
+    assert.equal(root.querySelectorAllCount, 1);
+    const scans = root.querySelectorAllCount;
+    const attributeReads = root.attributeReadCount;
+    const closestCalls = root.closestCallCount;
+    assert.equal(validateWorktreeReviewRenderedRange(root.dom, selection).ok, true);
+    assert.equal(root.querySelectorAllCount, scans);
+    assert.equal(root.attributeReadCount, attributeReads);
+    assert.equal(root.closestCallCount, closestCalls);
+  });
+
+  it('invalidates cached rows on synchronous attribute mutations', () => {
+    const { root, rows } = renderedRows([
+      [4, 'context', '0,0'],
+      [5, 'context', '1,1'],
+    ]);
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 5 }).ok,
+      true
+    );
+    rows[1]?.setAttribute('data-line', '50');
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 5 }).ok,
+      false
+    );
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 50 }).ok,
+      true
+    );
+  });
+
+  it('invalidates cached rows when pending mutation records are delivered', async () => {
+    const { root, content } = renderedRows([
+      [4, 'context', '0,0'],
+      [5, 'context', '1,1'],
+    ]);
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 5 }).ok,
+      true
+    );
+    const row = new TestElement('div', {
+      'data-line': '6',
+      'data-line-type': 'context',
+      'data-line-index': '2,2',
+    });
+    content.append(row);
+    await Promise.resolve();
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 6 }).ok,
+      true
+    );
+  });
+
+  it('scans directly when MutationObserver is unavailable', () => {
+    const { root } = renderedRows([
+      [4, 'context', '0,0'],
+      [5, 'context', '1,1'],
+    ]);
+    root.ownerDocument.defaultView.MutationObserver = undefined;
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 5 }).ok,
+      true
+    );
+    const scans = root.querySelectorAllCount;
+    assert.equal(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 5 }).ok,
+      true
+    );
+    assert.equal(root.querySelectorAllCount, scans + 1);
   });
 });
 

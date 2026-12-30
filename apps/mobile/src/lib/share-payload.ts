@@ -573,6 +573,7 @@ function ensurePersistLoop(): void {
             return;
           }
           if (settled) {
+            retryAccounts.delete(userId);
             clearPendingRemovalRetry(userId);
           } else {
             retryAccounts.add(userId);

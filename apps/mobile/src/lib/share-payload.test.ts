@@ -784,6 +784,54 @@ describe('share payload durable persistence', () => {
     expect(draft?.entries[consumed]).toBeUndefined();
   });
 
+  it('settles a barrier when a re-queued account succeeds after a failed write', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+
+    const baseSetItem = kvMock.setItem.getMockImplementation();
+    let releaseFailure: () => void = () => undefined;
+    const failureGate = new Promise<void>(resolve => {
+      releaseFailure = resolve;
+    });
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        await failureGate;
+        throw new Error('kv down');
+      }
+      await baseSetItem?.(scope, k, v);
+    });
+
+    // The oversized snapshot is skipped, then its removal reconciliation fails.
+    putSharePayload({ text: 'x'.repeat(70_000), files: [], failedFiles: [] });
+    await vi.waitFor(() => {
+      expect(writes).toBe(1);
+    });
+
+    // The barrier re-queues the same account while its failed write awaits;
+    // the next inner-loop pass succeeds and must clear the stale retry entry.
+    let settled = false;
+    const barrier = (async () => {
+      await persistSharePayloadsNow();
+      settled = true;
+    })();
+    releaseFailure();
+    await vi.waitFor(
+      () => {
+        expect(settled).toBe(true);
+      },
+      { timeout: 2000 }
+    );
+    await barrier;
+    expect(writes).toBe(2);
+    const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.entries[consumed]).toBeUndefined();
+  });
+
   it('keeps a pending removal when the stored draft cannot be decoded', async () => {
     armDraftStorage();
     setSharePersistUserId('userA');

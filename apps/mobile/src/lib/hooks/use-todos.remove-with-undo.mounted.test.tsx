@@ -2,15 +2,18 @@ import { createElement, useState } from 'react';
 import type * as ReactQuery from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type TodoItem } from '@/lib/todos/todo-types';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
 import { useTodoItemMutations } from './use-todos';
 
 type MutationOptions = ReactQuery.MutationOptions<unknown, Error, unknown>;
 
-const { queryKeyCalls, trpcMock } = vi.hoisted(() => {
+const { queryKeyCalls, toastMock, trpcMock } = vi.hoisted(() => {
   const calls: { listId: string }[] = [];
   const prefix = [['todos', 'items', 'list']] as const;
+  const toast = Object.assign(vi.fn(), { error: vi.fn() });
   const trpc = {
     todos: {
       pathFilter: () => ({ queryKey: [['todos']] }),
@@ -79,14 +82,14 @@ const { queryKeyCalls, trpcMock } = vi.hoisted(() => {
       },
     },
   };
-  return { queryKeyCalls: calls, trpcMock: trpc };
+  return { queryKeyCalls: calls, toastMock: toast, trpcMock: trpc };
 });
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => trpcMock,
   trpcClient: { todos: { items: { delete: { mutate: vi.fn() } } } },
 }));
-vi.mock('sonner-native', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('sonner-native', () => ({ toast: toastMock }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 type MutationsResult = ReturnType<typeof useTodoItemMutations>;
@@ -95,6 +98,8 @@ const mounted: { unmount: () => void }[] = [];
 
 beforeEach(() => {
   queryKeyCalls.length = 0;
+  toastMock.mockClear();
+  toastMock.error.mockClear();
 });
 
 afterEach(() => {
@@ -126,10 +131,11 @@ async function mountProbe(initialListId: string) {
     });
   }
 
-  const { renderer, unmount } = await renderWithProviders(createElement(Probe));
+  const { queryClient, renderer, unmount } = await renderWithProviders(createElement(Probe));
   mounted.push({ unmount });
 
   return {
+    queryClient,
     renders,
     rerender: () => {
       act(() => {
@@ -194,12 +200,29 @@ describe('useTodoItemMutations callback identity', () => {
     expect(queryKeyCalls).toEqual([{ listId: 'list-1' }, { listId: 'list-2' }]);
   });
 
-  it('uses the same query key structure as the items list query', async () => {
-    await mountProbe('list-1');
+  it('refreshes the cache entry under the items list query key when removeWithUndo runs', async () => {
+    const { queryClient, renders } = await mountProbe('list-1');
+    const item: TodoItem = {
+      id: 'todo-1',
+      listId: 'list-1',
+      title: 'todo-1',
+      notes: null,
+      doneAt: null,
+      position: '',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      sessions: [],
+    };
+    const expectedKey = [['todos', 'items', 'list'], { listId: 'list-1' }];
+    queryClient.setQueryData<TodoItem[]>(expectedKey, [item]);
+    const before = queryClient.getQueryState(expectedKey)?.dataUpdateCount;
 
-    expect(trpcMock.todos.items.list.queryKey({ listId: 'list-1' })).toEqual([
-      ['todos', 'items', 'list'],
-      { listId: 'list-1' },
-    ]);
+    requireRender(renders, 0).removeWithUndo(item);
+
+    expect(queryClient.getQueryState(expectedKey)?.dataUpdateCount).toBeGreaterThan(before ?? 0);
+    expect(queryClient.getQueryData<TodoItem[]>(expectedKey)).toEqual([item]);
+    // Dismiss the undo toast so the held delete timer is cleared.
+    const call = toastMock.mock.calls[0]?.[1] as { action?: { onClick?: () => void } } | undefined;
+    call?.action?.onClick?.();
   });
 });

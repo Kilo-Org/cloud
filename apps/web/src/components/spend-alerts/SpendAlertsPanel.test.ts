@@ -1,7 +1,7 @@
 import React, { act, createElement } from 'react';
-import { createRequire } from 'node:module';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { SpendAlertsPanel as SpendAlertsPanelComponent } from './SpendAlertsPanel';
 import type { SpendAlertsQueryData } from './spendAlertsPanelState';
 import { SPEND_ALERTS_SAVED } from './spendAlertsPanelState';
@@ -135,46 +135,8 @@ jest.mock('@/components/ui/select', () => {
   };
 });
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
 function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule;
-  try {
-    linkedom = requireFromHere('linkedom') as LinkedomModule;
-  } catch {
-    linkedom = requireFromHere(
-      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule;
-  }
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  for (const name of [
-    'window',
-    'document',
-    'navigator',
-    'HTMLElement',
-    'HTMLInputElement',
-    'Node',
-    'Element',
-    'Text',
-    'Event',
-  ]) {
-    previous.set(name, globals[name]);
-    globals[name] = name === 'window' ? window : name === 'document' ? document : window[name];
-  }
-  const container = (document as any).getElementById('root') as HTMLElement;
-  return {
-    container,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
+  return installLinkedom();
 }
 
 function queryData(overrides: Partial<SpendAlertsQueryData> = {}): SpendAlertsQueryData {
@@ -248,8 +210,10 @@ function button(text: string): HTMLButtonElement | undefined {
   );
 }
 
-function resolveSave(saved: SpendAlertsQueryData) {
-  const pending = mockPendingMutation;
+function resolveSave(
+  saved: SpendAlertsQueryData,
+  pending: PendingMutation | undefined = mockPendingMutation
+) {
   if (!pending) throw new Error('no mutation in flight');
   act(() => {
     mockMutationOptions?.onSuccess?.(saved, pending.variables);
@@ -370,6 +334,38 @@ describe('SpendAlertsPanel save cache update', () => {
       '[data-switch-id$="-threshold-push"]'
     ) as HTMLButtonElement;
     expect(pushSwitch.disabled).toBe(true);
+    expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a superseded save response overwrite newer cache data', () => {
+    mount({});
+    const limitInput = () =>
+      mounted!.container.querySelector('input[type="number"]') as HTMLInputElement;
+
+    act(() => {
+      reactProps(limitInput()).onChange({ target: { value: '75' } });
+    });
+    act(() => button('Save')?.click());
+    const firstSave = mockPendingMutation;
+    if (!firstSave) throw new Error('no first mutation in flight');
+
+    act(() => {
+      reactProps(limitInput()).onChange({ target: { value: '125' } });
+    });
+    act(() => button('Save')?.click());
+    const secondSave = mockPendingMutation;
+    if (!secondSave || secondSave === firstSave) {
+      throw new Error('second mutation was not started');
+    }
+
+    resolveSave(queryData({ pushCategoryEnabled: false }), firstSave);
+    expect(mockSetQueryData).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+
+    const latest = queryData({ pushChannelBlocked: true });
+    resolveSave(latest, secondSave);
+    expect(mockSetQueryData).toHaveBeenCalledTimes(1);
+    expect(mockSetQueryData).toHaveBeenCalledWith(['spendAlerts', 'get', {}], latest);
     expect(mockToastSuccess).toHaveBeenCalledTimes(1);
   });
 

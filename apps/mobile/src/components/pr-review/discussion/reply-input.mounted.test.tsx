@@ -80,7 +80,7 @@ vi.mock('@/lib/persist/drafts', () => ({
 }));
 
 vi.mock('@/lib/persist/use-draft-load', () => ({
-  useFencedDraftLoad: () => draftLoad.value,
+  useFencedReplyDraftLoad: () => draftLoad.value,
 }));
 
 vi.mock('@/lib/persist/use-draft-flush', () => ({ useDraftFlushOnBackground: vi.fn() }));

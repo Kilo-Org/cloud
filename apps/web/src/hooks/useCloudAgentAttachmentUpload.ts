@@ -622,7 +622,7 @@ export function useCloudAgentAttachmentUpload(
     clearAttachments,
     replaceAttachments,
     hasUploadingAttachments: attachments.some(attachment =>
-      ['processing', 'pending', 'uploading'].includes(attachment.status)
+      shouldCancelCloudAgentAttachmentUpload(attachment.status)
     ),
     getAttachmentsData,
     finalizeAttachments,

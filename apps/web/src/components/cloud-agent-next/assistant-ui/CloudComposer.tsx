@@ -30,6 +30,7 @@ import { Brain } from 'lucide-react';
 import { MobileToolbarPopover } from '../MobileToolbarPopover';
 import { AttachmentPreviewStrip } from '../AttachmentPreviewStrip';
 import {
+  shouldCancelCloudAgentAttachmentUpload,
   useCloudAgentAttachmentUpload,
   type CloudAgentAttachmentFile,
   type UseCloudAgentAttachmentUploadOptions,
@@ -65,9 +66,7 @@ function normalizeRestoredAttachments(
   attachments: readonly CloudAgentAttachmentFile[]
 ): CloudAgentAttachmentFile[] {
   return attachments.map(attachment =>
-    attachment.status === 'processing' ||
-    attachment.status === 'pending' ||
-    attachment.status === 'uploading'
+    shouldCancelCloudAgentAttachmentUpload(attachment.status)
       ? { ...attachment, status: 'error', error: 'Upload interrupted' }
       : attachment
   );

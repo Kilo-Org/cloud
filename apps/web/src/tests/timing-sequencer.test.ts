@@ -1,4 +1,5 @@
-import { readdirSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 type TestEntry = { path: string };
@@ -14,10 +15,6 @@ type SequencerModule = (new (options: unknown) => {
 const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
 
 const WEB_SRC_DIR = resolve(__dirname, '..');
-const LARGE_ROUTER_TEST = resolve(__dirname, '../routers/kilo-pass-router.test.ts');
-const LARGE_KFACTORY_TEST = resolve(__dirname, '../lib/kfactory/storage.test.ts');
-const SMALL_ROUTER_TEST = resolve(__dirname, '../routers/session-filters.test.ts');
-const SIZE_WEIGHT_BYTES = 40_000;
 
 function listRealWebTests(dir = WEB_SRC_DIR, collected: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -120,22 +117,30 @@ describe('timing-sequencer', () => {
   });
 
   it('scales weight by real file size while keeping synthetic and small paths at base weight', () => {
-    const routerSize = statSync(LARGE_ROUTER_TEST).size;
-    expect(routerSize).toBeGreaterThan(SIZE_WEIGHT_BYTES);
-    expect(sequencerModule.testWeight(LARGE_ROUTER_TEST)).toBe(
-      Math.max(4, Math.ceil(routerSize / SIZE_WEIGHT_BYTES))
-    );
-    expect(sequencerModule.testWeight(LARGE_ROUTER_TEST)).toBeGreaterThan(4);
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-size-'));
+    try {
+      const routersDir = join(fixtureRoot, 'routers');
+      const kfactoryDir = join(fixtureRoot, 'lib', 'kfactory');
+      mkdirSync(routersDir, { recursive: true });
+      mkdirSync(kfactoryDir, { recursive: true });
 
-    const kfactorySize = statSync(LARGE_KFACTORY_TEST).size;
-    expect(kfactorySize).toBeGreaterThan(SIZE_WEIGHT_BYTES);
-    expect(sequencerModule.testWeight(LARGE_KFACTORY_TEST)).toBe(
-      Math.max(8, Math.ceil(kfactorySize / SIZE_WEIGHT_BYTES))
-    );
+      const largeRouter = join(routersDir, 'large-router.test.ts');
+      const largeKfactory = join(kfactoryDir, 'large-kfactory.test.ts');
+      const smallRouter = join(routersDir, 'small-router.test.ts');
+      writeFileSync(largeRouter, 'x'.repeat(240_000));
+      writeFileSync(largeKfactory, 'x'.repeat(360_000));
+      writeFileSync(smallRouter, 'x'.repeat(1_000));
 
-    const smallSize = statSync(SMALL_ROUTER_TEST).size;
-    expect(smallSize).toBeLessThan(SIZE_WEIGHT_BYTES);
-    expect(sequencerModule.testWeight(SMALL_ROUTER_TEST)).toBe(4);
+      expect(sequencerModule.testWeight(largeRouter)).toBe(6);
+      expect(sequencerModule.testWeight(largeKfactory)).toBe(9);
+      expect(sequencerModule.testWeight(smallRouter)).toBe(4);
+
+      // Re-reading after a file grows observes the updated size (no stale module-level cache).
+      writeFileSync(smallRouter, 'x'.repeat(280_000));
+      expect(sequencerModule.testWeight(smallRouter)).toBe(7);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
 
     expect(sequencerModule.testWeight('/repo/apps/web/src/routers/does-not-exist.test.ts')).toBe(4);
     expect(sequencerModule.testWeight('/repo/apps/web/src/app/api/nonexistent/route.test.ts')).toBe(

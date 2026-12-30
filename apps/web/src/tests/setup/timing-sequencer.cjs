@@ -15,18 +15,16 @@ const API_ROUTE_WEIGHT = 3;
 const UNIT_WEIGHT = 1;
 const FILE_SIZE_WEIGHT_BYTES = 40_000;
 
-// Real file sizes and DB-test classification cached per path so repeated sort/shard calls
-// only stat or read each suite once. Synthetic/non-existent paths resolve to size 0.
-const fileSizeCache = new Map();
-const dbTestFileCache = new Map();
-
-function isCachedDbTestFile(testPath) {
-  let cached = dbTestFileCache.get(testPath);
-  if (cached === undefined) {
-    cached = isDbTestFile(testPath);
-    dbTestFileCache.set(testPath, cached);
+function statSizeBytes(testPath, sizeCache) {
+  if (sizeCache?.has(testPath)) return sizeCache.get(testPath);
+  let size = 0;
+  try {
+    size = fs.statSync(testPath).size;
+  } catch {
+    size = 0;
   }
-  return cached;
+  sizeCache?.set(testPath, size);
+  return size;
 }
 
 function categoryWeight(normalized) {
@@ -45,30 +43,10 @@ function categoryWeight(normalized) {
   return UNIT_WEIGHT;
 }
 
-function fileSizeWeight(testPath, normalized) {
-  if (!fileSizeCache.has(normalized)) {
-    let size = 0;
-    try {
-      size = fs.statSync(testPath).size;
-    } catch {
-      size = 0;
-    }
-    fileSizeCache.set(normalized, size);
-  }
-  return Math.ceil(fileSizeCache.get(normalized) / FILE_SIZE_WEIGHT_BYTES);
-}
-
-function testWeight(testPath) {
+function testWeight(testPath, sizeCache) {
   const normalized = testPath.replace(/\\/g, '/');
-  return Math.max(categoryWeight(normalized), fileSizeWeight(testPath, normalized));
-}
-
-function compareByWeightThenPath(left, right) {
-  const weightDelta = testWeight(right.path) - testWeight(left.path);
-  if (weightDelta !== 0) return weightDelta;
-  if (left.path < right.path) return -1;
-  if (left.path > right.path) return 1;
-  return 0;
+  const sizeWeight = Math.ceil(statSizeBytes(testPath, sizeCache) / FILE_SIZE_WEIGHT_BYTES);
+  return Math.max(categoryWeight(normalized), sizeWeight);
 }
 
 /**
@@ -76,8 +54,15 @@ function compareByWeightThenPath(left, right) {
  * to the currently lightest shard. Ties break on lowest shard index and path, so every shard is
  * deterministic, disjoint, and together cover every test file exactly once.
  */
-function packLpt(tests, count) {
-  const ordered = [...tests].sort(compareByWeightThenPath);
+function packLpt(tests, count, sizeCache) {
+  const weightOf = testPath => testWeight(testPath, sizeCache);
+  const ordered = [...tests].sort((left, right) => {
+    const weightDelta = weightOf(right.path) - weightOf(left.path);
+    if (weightDelta !== 0) return weightDelta;
+    if (left.path < right.path) return -1;
+    if (left.path > right.path) return 1;
+    return 0;
+  });
   const shards = Array.from({ length: count }, () => []);
   const loads = new Array(count).fill(0);
   for (const test of ordered) {
@@ -85,7 +70,7 @@ function packLpt(tests, count) {
     for (let index = 1; index < count; index++) {
       if (loads[index] < loads[target]) target = index;
     }
-    loads[target] += testWeight(test.path);
+    loads[target] += weightOf(test.path);
     shards[target].push(test);
   }
   return shards;
@@ -110,14 +95,15 @@ function shardTests(tests, { shardIndex, shardCount }) {
     );
   }
 
+  const sizeCache = new Map();
   if (shardCount >= 6) {
     const dbTests = [];
     const pureTests = [];
     let dbWeight = 0;
     let pureWeight = 0;
     for (const test of tests) {
-      const weight = testWeight(test.path);
-      if (isCachedDbTestFile(test.path)) {
+      const weight = testWeight(test.path, sizeCache);
+      if (isDbTestFile(test.path)) {
         dbTests.push(test);
         dbWeight += weight;
       } else {
@@ -139,14 +125,14 @@ function shardTests(tests, { shardIndex, shardCount }) {
         Math.min(shardCount - 1, Math.min(dbTests.length, proportional))
       );
       const pureShardCount = shardCount - dbShardCount;
-      const dbShards = packLpt(dbTests, dbShardCount);
-      const pureShards = packLpt(pureTests, pureShardCount);
+      const dbShards = packLpt(dbTests, dbShardCount, sizeCache);
+      const pureShards = packLpt(pureTests, pureShardCount, sizeCache);
       const allShards = [...dbShards, ...pureShards];
       return allShards[shardIndex - 1];
     }
   }
 
-  return packLpt(tests, shardCount)[shardIndex - 1];
+  return packLpt(tests, shardCount, sizeCache)[shardIndex - 1];
 }
 
 function resolveJestTestSequencer() {

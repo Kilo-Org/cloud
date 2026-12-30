@@ -39,7 +39,12 @@ import {
   mergeCases,
   startFailureCopy,
 } from './benchmark-display';
-import { aliasTargetsFromModels, customRoutersQueryKey, entryLabel } from './custom-router-display';
+import {
+  EMPTY_ALIAS_TARGETS,
+  aliasTargetsFromModels,
+  customRoutersQueryKey,
+  entryLabel,
+} from './custom-router-display';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 
 type Props = {
@@ -80,8 +85,11 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   // resolved target (an older Worker response).
   const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
   const aliasTargets = useMemo(
-    () => aliasTargetsFromModels(modelsQuery.data?.data),
-    [modelsQuery.data]
+    () =>
+      needsCatalogAliasTargets
+        ? aliasTargetsFromModels(modelsQuery.data?.data)
+        : EMPTY_ALIAS_TARGETS,
+    [needsCatalogAliasTargets, modelsQuery.data]
   );
 
   const progressQuery = useQuery({

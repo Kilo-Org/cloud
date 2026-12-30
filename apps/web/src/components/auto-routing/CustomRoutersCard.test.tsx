@@ -332,7 +332,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       },
     ];
     mockListState.routers = [router];
-    mockModelsState.data = [];
+    mockModelsState.data = [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }];
     mockWarningState.aliasTargets = undefined;
     mockModelSelectorEnabled.length = 0;
     const dom = installDom();

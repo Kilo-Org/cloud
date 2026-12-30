@@ -10,6 +10,7 @@ import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 import {
   BASE_ROUTER_OPTIONS,
+  EMPTY_ALIAS_TARGETS,
   MODE_OPTIONS,
   aliasTargetsFromModels,
   entryLabel,
@@ -57,8 +58,11 @@ export function CustomRouterItem({
   );
   const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
   const aliasTargets = useMemo(
-    () => aliasTargetsFromModels(modelsQuery.data?.data),
-    [modelsQuery.data]
+    () =>
+      needsCatalogAliasTargets
+        ? aliasTargetsFromModels(modelsQuery.data?.data)
+        : EMPTY_ALIAS_TARGETS,
+    [needsCatalogAliasTargets, modelsQuery.data]
   );
 
   return (

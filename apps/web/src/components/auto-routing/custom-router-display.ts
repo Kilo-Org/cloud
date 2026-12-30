@@ -63,6 +63,8 @@ export async function fetchPlatformMeasurements(
 export function entryLabel(entry: CustomRouterEntryRef): string {
   return entry.kind === 'gateway' ? entry.model : `${entry.provider}/${entry.model}`;
 }
+export const EMPTY_ALIAS_TARGETS: ReadonlyMap<string, string> = new Map();
+
 export function aliasTargetsFromModels(
   models: ReadonlyArray<{ id: string; alias_target?: string }> | undefined
 ): Map<string, string> {
@@ -162,6 +164,41 @@ export type EntryRowFacts = {
  */
 function servesNow(entry: CustomRouterListEntry): boolean {
   return entry.variants.some(variant => variant.status === 'ready' || variant.status === 'stale');
+}
+
+function entryIdentityMatchesPausedModels(
+  entry: CustomRouterListEntry,
+  pausedModels: readonly string[]
+): boolean {
+  if (pausedModels.includes(entryLabel(entry.entry))) return true;
+  const pin =
+    entry.servingPin ??
+    (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??
+    null;
+  return pin !== null && pausedModels.includes(pin.model);
+}
+
+function entryMatchesPausedModels(
+  entry: CustomRouterListEntry,
+  pausedModels: readonly string[]
+): boolean {
+  return (
+    entryIdentityMatchesPausedModels(entry, pausedModels) ||
+    entry.variants.some(
+      variant => variant.resolvedModel != null && pausedModels.includes(variant.resolvedModel)
+    )
+  );
+}
+
+function variantMatchesPausedModels(
+  entry: CustomRouterListEntry,
+  variant: EntryVariantStatus,
+  pausedModels: readonly string[]
+): boolean {
+  return (
+    entryIdentityMatchesPausedModels(entry, pausedModels) ||
+    (variant.resolvedModel != null && pausedModels.includes(variant.resolvedModel))
+  );
 }
 
 /**
@@ -274,14 +311,7 @@ export function entryRoutingStatus(
   }
 
   if (inputs.paused != null && inputs.paused.models !== undefined && !serving) {
-    const pausedModels = inputs.paused.models;
-    const pausedModel =
-      pausedModels.includes(label) ||
-      (pin !== null && pausedModels.includes(pin.model)) ||
-      variants.some(
-        variant => variant.resolvedModel != null && pausedModels.includes(variant.resolvedModel)
-      );
-    if (pausedModel) {
+    if (entryMatchesPausedModels(entry, inputs.paused.models)) {
       return {
         kind: 'paused',
         label: 'Paused',
@@ -379,22 +409,30 @@ export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
     // A preparing request has not enrolled its pairs yet, so the entries still
     // look idle while the request advances its staging slices.
     if (router.activeBenchmark != null) return true;
-    // A paused pool stays stable until the owner resumes or the view regains focus; paused
-    // requests can leave pending rows behind that would otherwise keep the poll alive.
-    if (router.pausedBenchmark != null) continue;
+    // Paused requests can leave pending rows behind. Only the rows the paused request names stay
+    // stable; other pending/running rows (e.g. an independent client eval or linked measurement)
+    // can still settle on their own and must keep the poll alive.
+    const pausedModels = router.pausedBenchmark?.pausedModels;
     const entries = router.entries;
     for (let e = 0; e < entries.length; e++) {
-      const variants = entries[e].variants;
+      const entry = entries[e];
+      const variants = entry.variants;
       // Empty variant lists (a failed status fetch or a legacy response) render as "Status
       // unavailable" and recover through focus refetching rather than an endless poll.
       if (variants.length === 0) continue;
       let active = false;
       for (let v = 0; v < variants.length; v++) {
-        const status = variants[v].status;
-        if (status === 'pending' || status === 'running') {
-          active = true;
-          break;
+        const variant = variants[v];
+        const status = variant.status;
+        if (status !== 'pending' && status !== 'running') continue;
+        if (
+          router.pausedBenchmark != null &&
+          (pausedModels === undefined || variantMatchesPausedModels(entry, variant, pausedModels))
+        ) {
+          continue;
         }
+        active = true;
+        break;
       }
       if (!active) continue;
 

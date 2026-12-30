@@ -47,6 +47,12 @@ export type SignupJa4Dependencies = {
   fetchImpl?: typeof fetch;
   /** Test seam for the shared deadline; deployed callers keep the one short default. */
   deadlineMs?: number;
+  /**
+   * Decides whether the caller's transaction write was admitted. The STS mint may start while
+   * the write is pending, but the UTS registration POST never runs unless this resolves `true`;
+   * a refusal aborts the mint and settles this call without waiting for the deadline.
+   */
+  admitted?: Promise<boolean>;
 };
 
 /**
@@ -99,8 +105,11 @@ function signupJa4Body(
 /**
  * Forwards the admitted request's JA4 for the transaction in `location` to UTS, fail-open: it
  * never throws and never answers past the one short deadline, so a failure cannot delay or alter
- * the browser redirect the caller is about to return. Callers invoke it only on the final
- * redirect to UTS, never on a speculative, binding-bootstrap, signed-in or fallback answer.
+ * the browser redirect the caller is about to return. Callers without an `admitted` gate invoke
+ * it only on the final redirect to UTS, never on a speculative, binding-bootstrap, signed-in or
+ * fallback answer. A caller overlapping it with the authority write must pass the write's
+ * admission outcome as `admitted`; only then may it start the mint early, and the UTS POST still
+ * waits for admission so a refused or failed write registers no unbound transaction.
  */
 export async function registerSignupJa4(
   request: Request,
@@ -131,10 +140,28 @@ export async function registerSignupJa4(
   const controller = new AbortController();
   const { promise: expired, reject: rejectExpired } = Promise.withResolvers<never>();
   expired.catch(() => undefined);
+  const { promise: refused, reject: rejectRefused } = Promise.withResolvers<never>();
+  refused.catch(() => undefined);
   const timer = setTimeout(() => {
     controller.abort();
     rejectExpired(new Error('signup-ja4 deadline'));
   }, deadlineMs);
+  const admitted = dependencies.admitted;
+  let admittedOutcome: boolean | undefined;
+  const admission = admitted?.then(
+    result => {
+      admittedOutcome = result;
+      if (!result) {
+        controller.abort();
+        rejectRefused(new Error('signup-ja4 not admitted'));
+      }
+    },
+    () => {
+      admittedOutcome = false;
+      controller.abort();
+      rejectRefused(new Error('signup-ja4 admission failed'));
+    }
+  );
   try {
     const startedAt = Date.now();
     const token = await Promise.race([
@@ -143,8 +170,13 @@ export async function registerSignupJa4(
         signal: controller.signal,
       }),
       expired,
+      refused,
     ]);
     if (token === '' || controller.signal.aborted) return;
+    if (admission !== undefined) {
+      await Promise.race([admission, expired, refused]);
+      if (admittedOutcome !== true) return;
+    }
     const response = await Promise.race([
       fetchImpl(`${target.origin}${UTS_SIGNUP_JA4_PATH}`, {
         method: 'POST',
@@ -157,6 +189,7 @@ export async function registerSignupJa4(
         signal: controller.signal,
       }),
       expired,
+      refused,
     ]);
     // The status is the whole answer this caller needs; a refusal is dropped like every other
     // failure. Cancel the body so its connection frees without waiting on it.

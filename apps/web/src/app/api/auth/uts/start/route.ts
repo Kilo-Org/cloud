@@ -202,6 +202,32 @@ export async function POST(request: NextRequest): Promise<Response> {
   return startSignIn(request, setup);
 }
 
+/**
+ * Runs the JA4 registration alongside an authority write, admitting the UTS POST only when the
+ * write produced a usable transaction. A refused or failed write aborts registration promptly,
+ * so rejection responses do not wait on the JA4 deadline or register an unbound transaction.
+ */
+async function withSignupJa4<T>(
+  request: NextRequest,
+  location: string | URL,
+  setup: BrowserSessionSetup,
+  write: () => Promise<T>,
+  admitted: (result: T) => boolean
+): Promise<T> {
+  const gate = Promise.withResolvers<boolean>();
+  const registration = registerSignupJa4(request, location, setup, { admitted: gate.promise });
+  try {
+    const result = await write();
+    gate.resolve(admitted(result));
+    await registration;
+    return result;
+  } catch (error) {
+    gate.resolve(false);
+    await registration.catch(() => undefined);
+    throw error;
+  }
+}
+
 async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Promise<Response> {
   const params = request.nextUrl.searchParams;
   const reauth = params.getAll('reauth');
@@ -414,10 +440,13 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       const state = pending.state;
       if (recover) {
         operation = 'recover_authority';
-        const [recovered] = await Promise.all([
-          recoverBrowserAuthority(selected, cookieHeader, secure, state),
-          registerSignupJa4(request, pending.location, setup),
-        ]);
+        const recovered = await withSignupJa4(
+          request,
+          pending.location,
+          setup,
+          () => recoverBrowserAuthority(selected, cookieHeader, secure, state),
+          result => result !== undefined
+        );
         if (recovered === undefined) {
           return browserProblemResponse({
             status: 503,
@@ -435,27 +464,34 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         expiryCookies = recovered.setCookies;
       } else if (freshBinding) {
         operation = 'create_binding';
-        const [created] = await Promise.all([
-          createBrowserBindingWithContinuation(secure, state, 600),
-          registerSignupJa4(request, pending.location, setup),
-        ]);
+        const created = await withSignupJa4(
+          request,
+          pending.location,
+          setup,
+          () => createBrowserBindingWithContinuation(secure, state, 600),
+          () => true
+        );
         expiryCookies = [...expiryCookies, created.cookie];
       } else {
         operation = 'store_continuation';
         // Entered only on the established-authority condition above, so the row is present.
         if (authority === undefined) throw new Error('Browser authority is unavailable');
-        const [stored] = await Promise.all([
-          storeBrowserContinuation(
-            state,
-            authority,
-            {
-              kind: 'uts_start',
-              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-            },
-            600
-          ),
-          registerSignupJa4(request, pending.location, setup),
-        ]);
+        const stored = await withSignupJa4(
+          request,
+          pending.location,
+          setup,
+          () =>
+            storeBrowserContinuation(
+              state,
+              authority,
+              {
+                kind: 'uts_start',
+                ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+              },
+              600
+            ),
+          result => result !== false
+        );
         if (stored === false) {
           return rateLimitedResponse();
         }
@@ -481,6 +517,6 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     });
   }
   // The one admitted redirect to UTS (the recovery branch included, its location unchanged):
-  // JA4 registration ran alongside the authority write above and has settled with it.
+  // JA4 registration ran alongside the authority write above and its UTS POST was admitted.
   return succeed(started.location, [started.setCookie, ...expiryCookies]);
 }

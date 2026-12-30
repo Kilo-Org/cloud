@@ -329,9 +329,55 @@ describe('start liveness', () => {
       authority: initialAuthority,
     });
     store.mockResolvedValueOnce(false);
+    let admitted: Promise<boolean> | undefined;
+    registerJa4.mockImplementationOnce(async (_request, _location, _setup, options) => {
+      admitted = options?.admitted;
+    });
     const response = await GET(trustedStart());
     expect(response.status).toBe(429);
     expect(store).toHaveBeenCalledTimes(1);
+    expect(registerJa4).toHaveBeenCalledTimes(1);
+    await expect(admitted).resolves.toBe(false);
+  });
+
+  test('refuses JA4 admission on failed recovery writes and thrown binding writes', async () => {
+    authority.mockResolvedValueOnce({
+      kind: 'recoverable',
+      authority: initialAuthority,
+      retirement: 'expired',
+    });
+    recovery.mockResolvedValueOnce({
+      state: 's'.repeat(43),
+      location: `https://issuer.example.test/authorize?state=${'s'.repeat(43)}`,
+      setCookie: 'kilo-web-tx-test=transaction-cookie; Path=/; HttpOnly; SameSite=Lax',
+    });
+    recoverWrite.mockResolvedValueOnce(undefined);
+    let admitted: Promise<boolean> | undefined;
+    registerJa4.mockImplementationOnce(async (_request, _location, _setup, options) => {
+      admitted = options?.admitted;
+    });
+    const recovered = await POST(
+      new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          origin: APP,
+          'sec-fetch-site': 'same-origin',
+        },
+      })
+    );
+    expect(recovered.status).toBe(503);
+    await expect(admitted).resolves.toBe(false);
+
+    authority.mockResolvedValueOnce({ kind: 'unbound' });
+    createBinding.mockRejectedValueOnce(new Error('db unavailable'));
+    let failedAdmitted: Promise<boolean> | undefined;
+    registerJa4.mockImplementationOnce(async (_request, _location, _setup, options) => {
+      failedAdmitted = options?.admitted;
+    });
+    const failed = await GET(trustedStart());
+    expect(failed.status).toBe(503);
+    await expect(failedAdmitted).resolves.toBe(false);
   });
 
   function deferred<T>() {
@@ -388,6 +434,12 @@ describe('start liveness', () => {
     // The response must wait for the JA4 registration to settle as well.
     expect(settled).toBe(false);
 
+    expect(registerJa4).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ admitted: expect.any(Promise) })
+    );
     registerDeferred.resolve(undefined);
     const response = await responsePromise;
     expect(response.status).toBe(options.expectedStatus ?? 303);

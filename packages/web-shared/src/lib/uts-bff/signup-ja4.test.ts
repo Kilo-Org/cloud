@@ -320,6 +320,65 @@ describe('registerSignupJa4', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  test('waits for admission to register while minting early', async () => {
+    const setup = setupFor('production');
+    const { mint, fetchImpl } = standIns();
+    const gate = Promise.withResolvers<boolean>();
+    const registration = registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl, admitted: gate.promise }
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    gate.resolve(true);
+    await registration;
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test('aborts a pending mint and does not register when admission is refused', async () => {
+    const setup = setupFor('production');
+    const mint = jest.fn<Promise<string>, []>(() => new Promise<string>(() => undefined));
+    const fetchImpl = jest.fn<Promise<Response>, Parameters<typeof fetch>>(
+      async () => new Response(null, { status: 204 })
+    );
+    const gate = Promise.withResolvers<boolean>();
+    const registration = registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      {
+        runtime: PRODUCTION_RUNTIME,
+        mint,
+        fetchImpl,
+        admitted: gate.promise,
+        deadlineMs: 60_000,
+      }
+    );
+    gate.resolve(false);
+    await registration;
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('does not register a minted token when admission is refused', async () => {
+    const setup = setupFor('production');
+    const { mint, fetchImpl } = standIns();
+    const gate = Promise.withResolvers<boolean>();
+    const registration = registerSignupJa4(
+      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+      authorizeUrl(setup),
+      setup,
+      { runtime: PRODUCTION_RUNTIME, mint, fetchImpl, admitted: gate.promise }
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mint).toHaveBeenCalledTimes(1);
+    gate.resolve(false);
+    await registration;
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   test('skips nondefault development loopback callbacks that UTS registration does not bind', async () => {
     const setup = {
       ...setupFor('development'),

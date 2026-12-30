@@ -178,9 +178,10 @@ export async function enqueueDeviceSessionRealtimeCloses(
 
 /**
  * Claims due `pending` rows in a bounded batch: transitions them to `sending`
- * with `claimed_at`, ordered oldest-first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when
- * `next_attempt_at` is null or in the past.
+ * with `claimed_at`, ordered by due time then oldest-first, `FOR UPDATE SKIP
+ * LOCKED` so concurrent drainers never double-claim. A row is due when
+ * `next_attempt_at` is null or in the past. The order matches the leading
+ * prefix of IDX_device_session_realtime_closes_pending_due.
  */
 export async function claimDueDeviceSessionRealtimeCloses(
   database: LedgerDatabase,
@@ -197,7 +198,7 @@ export async function claimDueDeviceSessionRealtimeCloses(
       FROM ${device_session_realtime_closes}
       WHERE ${device_session_realtime_closes.status} = 'pending'
         AND coalesce(${device_session_realtime_closes.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${device_session_realtime_closes.created_at} ASC, ${device_session_realtime_closes.id} ASC
+      ORDER BY coalesce(${device_session_realtime_closes.next_attempt_at}, '-infinity'::timestamptz) ASC, ${device_session_realtime_closes.created_at} ASC, ${device_session_realtime_closes.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)

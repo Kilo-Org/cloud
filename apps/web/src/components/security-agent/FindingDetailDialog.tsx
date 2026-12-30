@@ -2810,21 +2810,12 @@ function FindingRemediation({
   );
 }
 
-function getAttemptTone(attempt: RemediationAttempt): Tone {
-  if (attempt.status === 'pr_opened') return 'success';
-  if (attempt.status === 'failed') return 'destructive';
-  if (
-    attempt.status === 'queued' ||
-    attempt.status === 'launching' ||
-    attempt.status === 'running' ||
-    attempt.status === 'blocked'
-  )
-    return 'warning';
-  return 'neutral';
-}
-
 export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
-  const tone = getAttemptTone(attempt);
+  const presentation = getRemediationStatusPresentation(attempt.status, {
+    cancellationRequestedAt: attempt.cancellationRequestedAt,
+    prDraft: attempt.prDraft,
+  });
+  const tone = toWebTone(presentation.tone);
   const requestedBy = attempt.origin === 'manual' ? 'Kilo user' : 'Security Agent';
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
   const validation =
@@ -2843,12 +2834,7 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
           <span
             className={cn('type-label px-status rounded-full border py-1', toneStyles[tone].status)}
           >
-            {
-              getRemediationStatusPresentation(attempt.status, {
-                cancellationRequestedAt: attempt.cancellationRequestedAt,
-                prDraft: attempt.prDraft,
-              }).label
-            }
+            {presentation.label}
           </span>
           <span className="text-muted-foreground type-label">
             {formatRemediationOrigin(attempt.origin)}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq, inArray } from 'drizzle-orm';
-import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { ai_gateway_metadata_cache, modelsByProvider } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   openRouterModelsMetadataSource,
@@ -17,7 +17,11 @@ import {
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
-import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import {
+  getExistingProviderSlugs,
+  invalidateProviderSlugsCache,
+  openRouterProvidersSource,
+} from '@/lib/providers/openrouter/sync-providers';
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import {
@@ -219,7 +223,9 @@ function interceptUpdateBeforeExecution(runBeforeUpdate: () => Promise<void>) {
 }
 
 beforeEach(async () => {
+  invalidateProviderSlugsCache();
   await db.delete(ai_gateway_metadata_cache).where(sql`true`);
+  await db.delete(modelsByProvider).where(sql`true`);
   mockRedisStore.clear();
   mockRedisShouldFail = false;
   mockRedis.get.mockClear();
@@ -310,6 +316,29 @@ describe('refreshMetadataCache', () => {
       stale_count: 0,
     });
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('invalidates cached provider slugs when the OpenRouter provider list is refreshed', async () => {
+    await db.insert(modelsByProvider).values({
+      data: {
+        providers: [],
+        total_providers: 0,
+        total_models: 0,
+        generated_at: '2026-12-24T00:00:00.000Z',
+      },
+    });
+    await storeRow(openRouterProvidersSource.url, { data: providers(10) }, hoursAgo(1));
+    const initial = await getExistingProviderSlugs();
+    expect(initial).toEqual(Array.from({ length: 10 }, (_, index) => `provider ${index}`));
+
+    respond(openRouterProvidersSource.url, () =>
+      Response.json({ data: providers(10, 'Refreshed') })
+    );
+
+    await refreshMetadataCache({ skipFresh: true });
+
+    const refreshed = await getExistingProviderSlugs();
+    expect(refreshed).toEqual(Array.from({ length: 10 }, (_, index) => `refreshed ${index}`));
   });
 
   it('stores the refreshed OpenRouter embedding inventory, including additions and removals', async () => {

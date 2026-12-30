@@ -53,7 +53,7 @@ type ShareIdentityRead = Readonly<{
 }>;
 
 /**
- * The `cliSessionsV2.get` read, narrowed to the fields that judge a link: the
+ * The `cliSessionsV2.getShareIdentity` read, narrowed to the fields that judge a link: the
  * read's own state, when it answered, and the identity it reported.
  */
 type ShareRead = ShareIdentityRead &

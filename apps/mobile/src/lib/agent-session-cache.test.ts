@@ -217,6 +217,38 @@ describe('session mutations refresh active search results', () => {
     }
   });
 
+  it('reconciles only search results in the search scope', async () => {
+    const client = makeClient();
+    const key = [...searchPrefix, { account: 'primary', searchQuery: 'session' }];
+    const listKey = ['cliSessionsV2', 'list'];
+    const listData = { pages: [makeSearchPage(null, 'cursor-1')], pageParams: [null] };
+    client.setQueryData(listKey, listData);
+    const calls: (string | null)[] = [];
+    const { observer, unsubscribe } = mountSearchObserver(client, key, pageParam => {
+      calls.push(pageParam);
+      return Promise.resolve(makeSearchPage(pageParam, null));
+    });
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+    try {
+      await observer.refetch();
+      calls.length = 0;
+      invalidateSpy.mockClear();
+
+      await invalidateAgentSessionQueries(client, createTrpcStub(), { scope: 'search' });
+
+      await vi.waitFor(() => {
+        expect(calls).toEqual([null]);
+      });
+      expect(invalidateSpy.mock.calls.map(([filters]) => filters)).toEqual([
+        { queryKey: searchPrefix, refetchType: 'none' },
+      ]);
+      expect(client.getQueryData(listKey)).toEqual(listData);
+    } finally {
+      invalidateSpy.mockRestore();
+      unsubscribe();
+    }
+  });
+
   it('swallows background refresh rejections', async () => {
     const client = makeClient();
     const realInvalidate = client.invalidateQueries.bind(client);

@@ -3,7 +3,9 @@ import React, { act, createElement, type ComponentType } from 'react';
 import type { EditorProps, OnChange } from '@monaco-editor/react';
 
 const mockMutate = jest.fn();
+const mockRefetch = jest.fn();
 let mockQueryData: unknown;
+let mockQueryError: Error | null = null;
 let mockCapturedMutation: unknown;
 
 jest.mock('@/components/monaco/monaco-react', () => {
@@ -22,7 +24,12 @@ jest.mock('@/components/monaco/monaco-react', () => {
 });
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: mockQueryData, isLoading: false }),
+  useQuery: () => ({
+    data: mockQueryData,
+    isLoading: false,
+    error: mockQueryError,
+    refetch: mockRefetch,
+  }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
   useMutation: (options: unknown) => {
     mockCapturedMutation = options;
@@ -114,7 +121,7 @@ const CASES: EditorCase[] = [
 
 async function withComponent(
   load: EditorCase['load'],
-  run: (container: HTMLElement) => Promise<void>
+  run: (container: HTMLElement, rerender: () => Promise<void>) => Promise<void>
 ) {
   const requireHere = createRequire(__filename);
   const requireNext = createRequire(requireHere.resolve('next/package.json'));
@@ -147,7 +154,11 @@ async function withComponent(
       await act(async () => {
         root.render(createElement(Component));
       });
-      await run(container);
+      await run(container, async () => {
+        await act(async () => {
+          root.render(createElement(Component));
+        });
+      });
     } finally {
       await act(async () => root.unmount());
     }
@@ -176,7 +187,9 @@ function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
 
 beforeEach(() => {
   mockMutate.mockReset();
+  mockRefetch.mockReset();
   mockCapturedMutation = undefined;
+  mockQueryError = null;
 });
 
 describe.each(CASES)('$name', editorCase => {
@@ -229,6 +242,40 @@ describe.each(CASES)('$name', editorCase => {
       expect(mockMutate).toHaveBeenCalledTimes(1);
       expect(mockMutate).toHaveBeenCalledWith({ config: editorCase.validConfig });
       expect(mockCapturedMutation).toBeDefined();
+    });
+  });
+
+  it('keeps active edits when background query refetches replace server data', async () => {
+    await withComponent(editorCase.load, async (container, rerender) => {
+      const field = container.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${editorCase.label}"]`
+      );
+      if (!field) throw new Error(`Missing editor: ${editorCase.label}`);
+
+      const edited = JSON.stringify(editorCase.validConfig);
+      await act(async () => {
+        setTextarea(field, edited);
+      });
+
+      mockQueryData = { config: { ...(editorCase.validConfig as object) }, fallback: {} };
+      await rerender();
+
+      expect(field.value).toBe(edited);
+    });
+  });
+
+  it('blocks saving when config failed to load and retries on request', async () => {
+    mockQueryData = undefined;
+    mockQueryError = new Error('load failed');
+    await withComponent(editorCase.load, async container => {
+      expect(container.querySelector('textarea')).toBeNull();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not load');
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('load failed');
+
+      await act(async () => {
+        buttonByText(container, 'Try again').click();
+      });
+      expect(mockRefetch).toHaveBeenCalledTimes(1);
     });
   });
 });

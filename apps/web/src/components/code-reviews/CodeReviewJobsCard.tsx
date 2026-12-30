@@ -48,7 +48,6 @@ import { CodeReviewStreamView } from './CodeReviewStreamView';
 import { useOrganizationModels } from '@/components/cloud-agent/hooks/useOrganizationModels';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { Switch } from '@/components/ui/switch';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
@@ -66,7 +65,6 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
-import { CODE_REVIEW_COUNCIL_FLAG } from '@kilocode/app-shared/feature-flags';
 import {
   getModelVariants,
   resolveThinkingEffort,
@@ -105,8 +103,8 @@ type CodeReviewJobsCardProps = {
   localCodeReviewDevelopmentEnabled?: boolean;
   defaultModelSlug?: string | null;
   defaultThinkingEffort?: string | null;
-  /** Whether this owner is entitled to council (enterprise + active). */
-  councilEntitled?: boolean;
+  /** Whether the council UI availability gate is enabled for this owner. */
+  councilUiEnabled?: boolean;
 };
 
 const PAGE_SIZE = 10;
@@ -155,7 +153,7 @@ export function CodeReviewJobsCard({
   localCodeReviewDevelopmentEnabled = false,
   defaultModelSlug,
   defaultThinkingEffort,
-  councilEntitled = false,
+  councilUiEnabled = false,
 }: CodeReviewJobsCardProps) {
   const [expandedReviewId, setExpandedReviewId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -178,11 +176,7 @@ export function CodeReviewJobsCard({
   const [manualJobSubmitError, setManualJobSubmitError] = useState<string | null>(null);
 
   const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
-  // Council UI shows in local dev, or for entitled enterprise orgs with the rollout flag.
-  const councilFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_COUNCIL_FLAG);
-  const councilUiEnabled =
-    capabilities.council &&
-    (localCodeReviewDevelopmentEnabled || (councilEntitled && !!councilFlagEnabled));
+  const councilControlsEnabled = capabilities.council && councilUiEnabled;
   const manualJobCouncilEnabledCount = countEnabledSelections(manualJobCouncilSelections);
   const manualJobCouncilBelowMin =
     manualJobCouncilEnabled && manualJobCouncilEnabledCount < COUNCIL_MIN_SPECIALISTS;
@@ -412,7 +406,7 @@ export function CodeReviewJobsCard({
     }
 
     const council =
-      councilUiEnabled && manualJobCouncilEnabled
+      councilControlsEnabled && manualJobCouncilEnabled
         ? {
             enabled: true,
             aggregation_strategy: manualJobCouncilAggregation,
@@ -582,7 +576,7 @@ export function CodeReviewJobsCard({
               </p>
             </div>
 
-            {councilUiEnabled && (
+            {councilControlsEnabled && (
               <div className="space-y-3 rounded-md border p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="grid gap-1 leading-none">

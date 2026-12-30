@@ -388,7 +388,7 @@ export function ReviewAgentPageClient({
                   localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
                   defaultModelSlug={selectedConfigData?.modelSlug}
                   defaultThinkingEffort={selectedConfigData?.thinkingEffort}
-                  councilEntitled={councilEntitled}
+                  councilUiEnabled={councilUiEnabled}
                 />
               ) : (
                 <Alert>
@@ -497,7 +497,7 @@ export function ReviewAgentPageClient({
                   localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
                   defaultModelSlug={selectedConfigData?.modelSlug}
                   defaultThinkingEffort={selectedConfigData?.thinkingEffort}
-                  councilEntitled={councilEntitled}
+                  councilUiEnabled={councilUiEnabled}
                 />
               ) : (
                 <Alert>
@@ -593,7 +593,11 @@ export function ReviewAgentPageClient({
             </TabsContent>
 
             <TabsContent value="jobs" className="mt-6 space-y-4">
-              <CodeReviewJobsCard organizationId={organizationId} platform="bitbucket" />
+              <CodeReviewJobsCard
+                organizationId={organizationId}
+                platform="bitbucket"
+                councilUiEnabled={councilUiEnabled}
+              />
             </TabsContent>
           </Tabs>
         </TabsContent>

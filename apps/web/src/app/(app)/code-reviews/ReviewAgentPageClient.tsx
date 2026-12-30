@@ -495,6 +495,7 @@ export function ReviewAgentPageClient({
                   <CodeReviewJobsCard
                     platform="github"
                     localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                    councilUiEnabled={localCodeReviewDevelopmentEnabled}
                     defaultModelSlug={selectedConfigData?.modelSlug}
                     defaultThinkingEffort={selectedConfigData?.thinkingEffort}
                   />
@@ -598,6 +599,7 @@ export function ReviewAgentPageClient({
                   <CodeReviewJobsCard
                     platform="gitlab"
                     localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                    councilUiEnabled={localCodeReviewDevelopmentEnabled}
                     defaultModelSlug={selectedConfigData?.modelSlug}
                     defaultThinkingEffort={selectedConfigData?.thinkingEffort}
                   />

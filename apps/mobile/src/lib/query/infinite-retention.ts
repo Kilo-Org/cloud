@@ -1,16 +1,10 @@
 import { type Query, type QueryClient } from '@tanstack/react-query';
-import * as z from 'zod';
 
 /** The query-client surface the page-one reconcile relies on. */
 export type ReconcileQueryClient = Pick<
   QueryClient,
   'getQueryCache' | 'invalidateQueries' | 'removeQueries'
 >;
-
-const infiniteQueryDataSchema = z.looseObject({
-  pages: z.array(z.unknown()),
-  pageParams: z.array(z.unknown()),
-});
 
 /**
  * The default number of pages an infinite query keeps in memory.
@@ -150,9 +144,6 @@ export function isLaterInfinitePageError(error: unknown, firstPageParam: unknown
   );
 }
 
-/** The options of an infinite query, as much as the reconcile reads back. */
-const infiniteQueryOptionsSchema = z.looseObject({ initialPageParam: z.unknown() });
-
 /**
  * Whether a cached entry is an infinite query at all, and the start cursor it
  * carries. Only infinite queries have `initialPageParam`; the shared
@@ -163,11 +154,11 @@ const infiniteQueryOptionsSchema = z.looseObject({ initialPageParam: z.unknown()
 type InitialPageParamProbe = { present: false } | { present: true; value: unknown };
 
 function readInitialPageParam(query: Query): InitialPageParamProbe {
-  const options = infiniteQueryOptionsSchema.safeParse(query.options);
-  if (!options.success || !('initialPageParam' in options.data)) {
+  const options: unknown = query.options;
+  if (!(options instanceof Object) || Array.isArray(options) || !('initialPageParam' in options)) {
     return { present: false };
   }
-  return { present: true, value: options.data.initialPageParam };
+  return { present: true, value: (options as { initialPageParam?: unknown }).initialPageParam };
 }
 
 type ReconcilableInfiniteQuery = {
@@ -182,12 +173,27 @@ type ReconcilableInfiniteQuery = {
  * reconcile uses.
  */
 function readReconcilableInfiniteQuery(query: Query): ReconcilableInfiniteQuery | null {
-  const data = infiniteQueryDataSchema.safeParse(query.state.data);
-  const initialPageParam = readInitialPageParam(query);
-  if (!data.success || !initialPageParam.present) {
+  const data: unknown = query.state.data;
+  if (
+    !(data instanceof Object) ||
+    Array.isArray(data) ||
+    !('pages' in data) ||
+    !('pageParams' in data)
+  ) {
     return null;
   }
-  return { data: data.data, initialPageParam };
+  const { pages, pageParams } = data as { pages?: unknown; pageParams?: unknown };
+  if (!Array.isArray(pages) || !Array.isArray(pageParams)) {
+    return null;
+  }
+  const initialPageParam = readInitialPageParam(query);
+  if (!initialPageParam.present) {
+    return null;
+  }
+  return {
+    data: { pages, pageParams },
+    initialPageParam,
+  };
 }
 
 /**

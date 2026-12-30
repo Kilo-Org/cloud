@@ -1,14 +1,49 @@
-import { FileText, Folder } from 'lucide-react';
+import { FileImage, FileText, Folder } from 'lucide-react';
 import Link from 'next/link';
+import { isKFactoryImageMediaType } from '@/lib/kfactory/documents';
 import type { KFactoryDocumentSummary } from '@/lib/kfactory/documents';
 import type { KFactoryViewerDocumentSelection } from './viewer-data';
 import { DocumentMenu } from './viewer-document-menu';
-import { ViewerMarkdown } from './viewer-markdown';
-import { documentHref, folderHref, type KFactoryViewerQuery } from './viewer-query';
+import { ViewerMarkdown, type ViewerMarkdownLinks } from './viewer-markdown';
+import {
+  buildKFactoryViewerHref,
+  documentHref,
+  folderHref,
+  type KFactoryViewerQuery,
+} from './viewer-query';
 import { Notice, ViewerLink, ViewerTimestamp } from './viewer-ui';
 
-const firstCrumbShape =
-  'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%)';
+function documentRevisionUrl(
+  taskId: string,
+  documentId: string,
+  revisionId: string,
+  inline = false
+) {
+  const path = `/api/kfactory/tasks/${encodeURIComponent(taskId)}/documents/${encodeURIComponent(documentId)}/revisions/${encodeURIComponent(revisionId)}/download`;
+  return inline ? `${path}?inline=1` : path;
+}
+
+function UpOneLevelIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className="shrink-0"
+    >
+      <path d="M5 9l5-5 5 5" />
+      <path d="M21 20h-8a3 3 0 0 1-3-3V4" />
+    </svg>
+  );
+}
+
+const firstCrumbShape = 'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%)';
 const nextCrumbShape =
   'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%)';
 const crumbSegment =
@@ -27,41 +62,43 @@ function FilePath({
   basePath: string;
 }) {
   const parts = path ? path.split('/') : [];
+  if (parts.length === 0 && !file) return null;
+  const backFolder = file ? path : parts.slice(0, -1).join('/');
   return (
-    <nav
-      aria-label="Document path"
-      className="flex max-w-full items-center overflow-x-auto py-0.5 text-sm"
-    >
-      <div className="flex shrink-0 items-center">
-        <Link
-          prefetch={false}
-          href={folderHref(query, '', basePath)}
-          className={crumbLink}
-          style={{ clipPath: firstCrumbShape }}
-        >
-          /
-        </Link>
-        {parts.map((part, index) => (
-          <Link
-            key={index}
-            prefetch={false}
-            href={folderHref(query, parts.slice(0, index + 1).join('/'), basePath)}
-            className={`${crumbLink} -ml-[7px]`}
-            style={{ clipPath: nextCrumbShape }}
-          >
-            {part}
-          </Link>
-        ))}
-        {file ? (
-          <span
-            className={`${crumbSegment} bg-surface-selected -ml-[7px] font-semibold text-foreground`}
-            style={{ clipPath: nextCrumbShape }}
-          >
-            {file}
-          </span>
-        ) : null}
-      </div>
-    </nav>
+    <div className="flex max-w-full min-w-0 items-center gap-2 py-0.5 text-sm">
+      <Link
+        prefetch={false}
+        href={folderHref(query, backFolder, basePath)}
+        aria-label="Up"
+        title="Up"
+        className="bg-surface-raised text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:ring-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none"
+      >
+        <UpOneLevelIcon />
+      </Link>
+      <nav aria-label="Document path" className="flex min-w-0 items-center overflow-x-auto">
+        <div className="flex shrink-0 items-center">
+          {parts.map((part, index) => (
+            <Link
+              key={index}
+              prefetch={false}
+              href={folderHref(query, parts.slice(0, index + 1).join('/'), basePath)}
+              className={`${crumbLink} ${index === 0 ? '' : '-ml-[7px]'}`}
+              style={{ clipPath: index === 0 ? firstCrumbShape : nextCrumbShape }}
+            >
+              {part}
+            </Link>
+          ))}
+          {file ? (
+            <span
+              className={`${crumbSegment} bg-surface-selected font-semibold text-foreground ${parts.length === 0 ? '' : '-ml-[7px]'}`}
+              style={{ clipPath: parts.length === 0 ? firstCrumbShape : nextCrumbShape }}
+            >
+              {file}
+            </span>
+          ) : null}
+        </div>
+      </nav>
+    </div>
   );
 }
 
@@ -77,6 +114,32 @@ function FilePreview({
   const { document, revision } = selection;
   const path = document.name.split('/');
   const file = path.pop();
+  const markdownLinks: ViewerMarkdownLinks = {};
+  for (const [raw, target] of Object.entries(selection.links)) {
+    const href =
+      buildKFactoryViewerHref(
+        {
+          task: document.taskId,
+          milestone: target.milestoneId ?? undefined,
+          document: target.documentId,
+        },
+        {},
+        basePath
+      ) + target.fragment;
+    markdownLinks[raw] = {
+      href,
+      ...(isKFactoryImageMediaType(target.mediaType)
+        ? {
+            imageSrc: documentRevisionUrl(
+              document.taskId,
+              target.documentId,
+              target.revisionId,
+              true
+            ),
+          }
+        : {}),
+    };
+  }
   const revisionEntries = document.revisions.toReversed().map(entry => ({
     id: entry.id,
     version: entry.version,
@@ -112,7 +175,15 @@ function FilePreview({
           </Notice>
         ) : revision.revision.mediaType === 'text/markdown' ? (
           <div aria-label="Document content" className="min-h-0 flex-1 overflow-auto">
-            <ViewerMarkdown content={revision.revision.content} />
+            <ViewerMarkdown content={revision.revision.content} links={markdownLinks} />
+          </div>
+        ) : isKFactoryImageMediaType(revision.revision.mediaType) ? (
+          <div aria-label="Document content" className="min-h-0 flex-1 overflow-auto">
+            <img
+              src={documentRevisionUrl(document.taskId, document.id, revision.revision.id, true)}
+              alt={file ?? document.name}
+              className="max-w-full rounded-md border border-border bg-surface-raised"
+            />
           </div>
         ) : (
           <pre
@@ -205,7 +276,11 @@ export function FileBrowser({
                 href={documentHref(query, document.id, undefined, basePath)}
                 aria-label={`Open file ${name}`}
               >
-                <FileText size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+                {isKFactoryImageMediaType(document.currentRevision.mediaType) ? (
+                  <FileImage size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+                ) : (
+                  <FileText size={16} aria-hidden className="shrink-0 text-muted-foreground" />
+                )}
                 <span className="min-w-0 flex-1 break-all group-hover:text-link group-hover:underline">
                   {name}
                 </span>

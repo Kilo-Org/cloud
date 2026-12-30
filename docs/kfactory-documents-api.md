@@ -21,9 +21,9 @@ and unavailable admission refusals are empty `404` or `503` responses. Browser-s
 writes additionally require the app-origin proof and `Content-Type: application/json`; device-session
 bearer tokens are exempt from that browser-only check.
 
-A document is a named private UTF-8 text file in task, milestone or unit scope with immutable content
-revisions. Bodies live in KFactory private Blob through workspace-owned `content_versions`; KFactory
-PostgreSQL stores owners, scope, logical names, roles, media types, current pointers,
+A document is a named private UTF-8 text or supported raster image file in task, milestone or unit
+scope with immutable content revisions. Bodies live in KFactory private Blob through workspace-owned
+`content_versions`; KFactory PostgreSQL stores owners, scope, logical names, roles, media types, current pointers,
 retirement state, immutable revision references and metadata-only journal attribution. Logical
 names are identifiers, never storage keys or filesystem instructions. Saving a document never
 writes repository files, executes content, creates a fixed PRD schema or permits cross-task access.
@@ -155,7 +155,7 @@ List page (`GET /tasks/{taskId}/documents`) returns metadata-only summaries:
 Creates the first revision of a document. Requires an `Idempotency-Key` header. Body fields:
 `name` (required logical path), `milestoneId` or `unitId` (optional stable ID, at most one non-null),
 `role` (optional declared workflow role or `null`), `mediaType` (optional, default
-`text/plain`) and `content` (required UTF-8 text). The task must be owned by the caller
+`text/plain`) and `content` (required UTF-8 text, or base64 image bytes for image media types). The task must be owned by the caller
 (`404 not_found` otherwise, including invalid IDs). A non-null scope ID must name a milestone or
 unit in the task's current revision, and a non-null `role` must appear in the task's
 current pinned configuration revision workflow `documentRoles`; otherwise
@@ -239,7 +239,7 @@ and retained revisions remain available.
 
 Creates a new immutable content revision and advances the current pointer. Requires an
 `Idempotency-Key` header. Body fields: `expectedVersion` (document row version from the latest
-summary), `content` (required new UTF-8 text), `mediaType` (optional; omitted retains the previous
+summary), `content` (required new UTF-8 text, or base64 image bytes for image media types), `mediaType` (optional; omitted retains the previous
 revision's media type) and `role` (optional; omitted retains the previous revision's role, `null`
 clears it). The resulting role must be declared in the task's current pinned workflow
 `documentRoles` when non-null; otherwise `400 invalid_request`.
@@ -273,21 +273,22 @@ them).
 
 ### `GET /api/kfactory/tasks/{taskId}/documents/{documentId}/revisions/{revisionId}`
 
-Returns the exact immutable revision with metadata and text. Earlier revisions, revisions after
-retirement, and retired documents remain readable. Any invalid ID, foreign owner, wrong task,
+Returns the exact immutable revision with metadata and content (UTF-8 text or base64 image bytes).
+Earlier revisions, revisions after retirement, and retired documents remain readable. Any invalid ID, foreign owner, wrong task,
 wrong document or right document with another document's revision returns `404 not_found`.
 
 ### `GET /api/kfactory/tasks/{taskId}/documents/{documentId}/revisions/{revisionId}/download`
 
 Streams the exact revision bytes through KFactory authorization with `Cache-Control: private,
-no-store`, `Content-Type: <mediaType>; charset=utf-8`, `Content-Disposition: attachment;
-filename="<logical basename>"` and `X-Content-Type-Options: nosniff`. `HEAD` returns the same
-status and headers without a body. Old revisions and retained retired revisions download normally;
-foreign owners, wrong tasks/documents/revisions and invalid IDs return `404`. Download bytes are
-the exact UTF-8 text saved for that revision. Its own resource `404 not_found` and storage `503
-unavailable` responses use empty bodies with `Cache-Control: private, no-store` and
-`X-Content-Type-Options: nosniff`; shared authentication and disabled/denied admission refusals
-preserve their own response bodies and headers.
+no-store`, `Content-Type: <mediaType>; charset=utf-8` (or `<mediaType>` for images),
+`Content-Disposition: attachment; filename="<logical basename>"` (or `inline` when
+`?inline=1`) and `X-Content-Type-Options: nosniff`. `HEAD` returns the same status and headers
+without a body. Old revisions and retained retired revisions download normally; foreign owners,
+wrong tasks/documents/revisions and invalid IDs return `404`. Download bytes are the exact UTF-8
+text saved for text revisions and the decoded binary bytes saved for image revisions. Its own
+resource `404 not_found` and storage `503 unavailable` responses use empty bodies with
+`Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`; shared authentication and
+disabled/denied admission refusals preserve their own response bodies and headers.
 
 ## Names, scopes, roles and media types
 
@@ -310,12 +311,14 @@ preserve their own response bodies and headers.
   Legacy or default workflows with no declared roles still accept unauthored documents without a
   role. Task repinning can change declared roles; existing documents keep stored roles, but new
   revisions must use a declared role or clear it with `role: null`.
-- `mediaType` defaults to `text/plain` and must be a lowercase supported UTF-8 text type:
+- `mediaType` defaults to `text/plain` and must be a lowercase supported UTF-8 text type or image type:
   `text/<token>`, `application/json`, `application/xml`, `application/toml`, `application/yaml`,
-  `application/x-yaml`, or an `application/*+json` / `application/*+xml` structured type. Binary
-  types (`image/*`, `application/octet-stream`, `application/pdf`, archives, etc.) and media-type
-  parameters are rejected with `400 invalid_request`. Content must be well-formed UTF-8 text of 1
-  to `1,000,000` characters without NUL bytes; binary input is rejected.
+  `application/x-yaml`, an `application/*+json` / `application/*+xml` structured type, or
+  `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/avif`. Unsupported binary types
+  (`application/octet-stream`, `application/pdf`, archives, etc.) and media-type parameters are
+  rejected with `400 invalid_request`. Text content must be well-formed UTF-8 text of 1 to
+  `1,000,000` characters without NUL bytes; image content must be valid base64 within the image
+  size limit.
 
 ## Pagination, idempotency and concurrency
 
@@ -347,11 +350,11 @@ preserve their own response bodies and headers.
 | Limit | Value |
 |---|---|
 | Request body | 2 MiB (`2,097,152` bytes), enforced before JSON parsing; larger returns `413` |
-| Document `content` | 1 to `1,000,000` characters of well-formed UTF-8 text without NUL |
+| Document `content` | 1 to `1,000,000` characters; well-formed UTF-8 text without NUL, or valid base64 image data up to `750,000` decoded bytes |
 | `name` | 1 to `200` characters, 1 to `10` `/`-separated segments of 1 to `100` characters each |
-| `mediaType` | 1 to `100` characters; supported UTF-8 text media types only |
+| `mediaType` | 1 to `100` characters; supported UTF-8 text and image media types only |
 | `role` | Optional, 1 to `64` characters matching `^[a-z0-9][a-z0-9-]*$`; declared in the pinned workflow |
-| Documents per task | 0 to `200`, including milestone-scoped, unit-scoped and retired documents |
+| Documents per task | 0 to `1000`, including milestone-scoped, unit-scoped and retired documents |
 | Documents per unit | 0 to `50`, including retired documents |
 | Revisions per document | Unbounded history retained while the owner exists; every revision is immutable and pinned |
 | List page | `limit` 1 to 100, default 20 |

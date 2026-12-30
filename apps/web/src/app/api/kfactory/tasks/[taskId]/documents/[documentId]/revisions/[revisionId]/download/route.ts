@@ -10,11 +10,12 @@ const noStore = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-function downloadHeaders(mediaType: string, fileName: string) {
+function downloadHeaders(mediaType: string, fileName: string, inline: boolean) {
+  const contentType = mediaType.startsWith('image/') ? mediaType : `${mediaType}; charset=utf-8`;
   return {
     ...noStore,
-    'Content-Type': `${mediaType}; charset=utf-8`,
-    'Content-Disposition': `attachment; filename="${fileName}"`,
+    'Content-Type': contentType,
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${fileName}"`,
   };
 }
 
@@ -49,7 +50,11 @@ export async function HEAD(
     await download.stream.cancel();
     return new Response(null, {
       status: 200,
-      headers: downloadHeaders(download.mediaType, download.fileName),
+      headers: downloadHeaders(
+        download.mediaType,
+        download.fileName,
+        new URL(request.url).searchParams.get('inline') === '1'
+      ),
     });
   } catch {
     console.warn('KFactory document download unavailable');
@@ -81,7 +86,11 @@ export async function GET(
     );
     if (!download) return new Response(null, { status: 404, headers: noStore });
     return new Response(download.stream, {
-      headers: downloadHeaders(download.mediaType, download.fileName),
+      headers: downloadHeaders(
+        download.mediaType,
+        download.fileName,
+        new URL(request.url).searchParams.get('inline') === '1'
+      ),
     });
   } catch {
     console.warn('KFactory document download unavailable');

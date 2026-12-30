@@ -76,6 +76,8 @@ export function ViewerTabs({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const hrefByTab = { documents: documentsHref, tasks: tasksHref, diagram: diagramHref };
+  const tabTriggerClassName =
+    'text-muted-foreground hover:text-foreground data-[state=active]:border-foreground flex flex-1 items-center justify-center gap-2 rounded-none border-0 border-b-2 border-transparent bg-transparent px-0 py-0 pb-1 shadow-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none data-[state=active]:border-0 data-[state=active]:border-b-2 data-[state=active]:border-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none';
   return (
     <Tabs
       className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -87,17 +89,14 @@ export function ViewerTabs({
         )
       }
     >
-      <TabsList aria-label="Task views" className="h-11 w-full sm:h-9 sm:w-auto sm:self-start">
-        <TabsTrigger
-          value="documents"
-          className="h-full flex-1 border border-transparent data-[state=active]:border-border"
-        >
+      <TabsList
+        aria-label="Task views"
+        className="h-auto w-full justify-start gap-5 rounded-none bg-transparent p-0 sm:w-auto sm:self-start"
+      >
+        <TabsTrigger value="documents" className={tabTriggerClassName}>
           Documents
         </TabsTrigger>
-        <TabsTrigger
-          value="tasks"
-          className="h-full flex-1 gap-2 border border-transparent data-[state=active]:border-border"
-        >
+        <TabsTrigger value="tasks" className={tabTriggerClassName}>
           Tasks
           <TaskProgressRange progress={tasksProgress} widthClassName="w-10" />
           {tasksProgress.total > 0 && tasksProgress.done === tasksProgress.total ? (
@@ -114,10 +113,7 @@ export function ViewerTabs({
             </span>
           )}
         </TabsTrigger>
-        <TabsTrigger
-          value="diagram"
-          className="h-full flex-1 border border-transparent data-[state=active]:border-border"
-        >
+        <TabsTrigger value="diagram" className={tabTriggerClassName}>
           Diagram
         </TabsTrigger>
       </TabsList>

@@ -38,16 +38,18 @@ describe('stuck-job invariant', () => {
       completions({
         'web.sync_providers': NOW - 3 * HOUR,
         'web.prune_sign_in_contexts': NOW - 4 * HOUR,
+        'web.reap_abandoned_kfactory_uploads': NOW - 5 * HOUR,
       }),
       NOW
     );
     if (result.kind !== 'ok') throw new Error('expected ok');
     expect(result.findings.map(finding => finding.mechanism).sort()).toEqual([
       'invariant:stuck_job:web.prune_sign_in_contexts',
+      'invariant:stuck_job:web.reap_abandoned_kfactory_uploads',
       'invariant:stuck_job:web.sync_providers',
     ]);
     const fingerprints = new Set(result.findings.map(finding => finding.fingerprint));
-    expect(fingerprints.size).toBe(2);
+    expect(fingerprints.size).toBe(3);
     expect(fingerprints.has(stuckJobFingerprint('web.sync_providers'))).toBe(true);
   });
 

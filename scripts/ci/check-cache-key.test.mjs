@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ROOT_FILES_BY_KIND } from './check-cache-key.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
+const AFFECTED = fileURLToPath(new URL('../affected-workspaces.mjs', import.meta.url));
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 'check-cache-key-test',
   GIT_AUTHOR_EMAIL: 'check-cache-key-test@example.com',
@@ -992,6 +993,73 @@ console.log(JSON.stringify(out));
   );
   assert.notEqual(after['reader#'].alone.key, before['reader#'].alone.key);
   assert.deepEqual(after['reader#'].shared, after['reader#'].alone);
+});
+
+test('a lazy shared scan matches standalone and eager scans across targets and literal dirs', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write(
+    'apps/[id]/package.json',
+    JSON.stringify({ name: '@t/glob', scripts: { test: 'true' } }) + '\n'
+  );
+  repo.write(
+    'apps/[id]/src/index.ts',
+    "import '../../../packages/peer/src/shared';\nexport const glob = 1;\n"
+  );
+  repo.commit('initial');
+  repo.write(
+    'parity-lazy.mjs',
+    `import { computeCheckCacheKey, createCheckCacheKeyScan } from ${JSON.stringify(SCRIPT)};
+import { relativeReferences } from ${JSON.stringify(AFFECTED)};
+const lazyScan = createCheckCacheKeyScan(process.cwd());
+if (!lazyScan) throw new Error('lazy scan failed to build on the fixture repo');
+const allRefs = relativeReferences(lazyScan.workspaces.allDirs);
+const eagerScan = {
+  workspaces: lazyScan.workspaces,
+  hashes: new Map(),
+  referencesFor: dirs =>
+    allRefs.filter(([reader]) => dirs.some(dir => reader === dir || reader.startsWith(dir + '/'))),
+};
+const cases = [
+  ['test', '@t/b'],
+  ['test', '@t/unrelated'],
+  ['test', 'reader'],
+  ['test', 'web'],
+  ['test', '@t/glob'],
+  ['typecheck', 'web'],
+];
+const out = {};
+for (const [kind, target] of cases) {
+  const base = { kind, target, shard: '', os: 'Linux', arch: 'X64', cwd: process.cwd() };
+  out[kind + ':' + target] = {
+    alone: computeCheckCacheKey(base),
+    lazy: computeCheckCacheKey({ ...base, scan: lazyScan }),
+    eager: computeCheckCacheKey({ ...base, scan: eagerScan }),
+  };
+}
+const dotRefsLazy = lazyScan.referencesFor(['.']);
+const dotRefsStandalone = relativeReferences(['.']);
+if (JSON.stringify(dotRefsLazy) !== JSON.stringify(dotRefsStandalone)) {
+  throw new Error('lazy referencesFor(["."]) diverged from relativeReferences(["."])');
+}
+if (dotRefsLazy.length === 0) {
+  throw new Error('expected non-empty references for "."');
+}
+console.log(JSON.stringify(out));
+`
+  );
+  const result = spawnSync(process.execPath, ['parity-lazy.mjs'], {
+    cwd: repo.root,
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  assert.equal(result.status, 0, `parity script failed: ${result.stderr}`);
+  const parsed = JSON.parse(result.stdout.trim().split('\n').at(-1));
+  for (const [id, pair] of Object.entries(parsed)) {
+    assert.equal(pair.alone.cacheable, true, `${id} is cacheable in the fixture`);
+    assert.deepEqual(pair.lazy, pair.alone, `${id} lazy scan matches standalone`);
+    assert.deepEqual(pair.eager, pair.alone, `${id} eager scan matches standalone`);
+  }
 });
 
 test('an untracked duplicate workspace manifest cannot move or disable keys', t => {

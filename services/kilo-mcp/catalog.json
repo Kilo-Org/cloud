@@ -15045,7 +15045,7 @@
             },
             "githubRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "githubIntegrationId": {
               "type": "string",
@@ -15067,7 +15067,7 @@
               "properties": {
                 "fullName": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "workspaceUuid": {
                   "type": "string",
@@ -15736,7 +15736,7 @@
             },
             "githubRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "githubIntegrationId": {
               "type": "string",
@@ -15758,7 +15758,7 @@
               "properties": {
                 "fullName": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "workspaceUuid": {
                   "type": "string",
@@ -29479,7 +29479,7 @@
             },
             "primaryRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "page": {
               "type": "integer",
@@ -30057,7 +30057,7 @@
                 },
                 "githubRepo": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "githubIntegrationId": {
                   "type": "string",
@@ -30079,7 +30079,7 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
-                      "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                      "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                     },
                     "workspaceUuid": {
                       "type": "string",
@@ -30754,7 +30754,7 @@
                 },
                 "githubRepo": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "githubIntegrationId": {
                   "type": "string",
@@ -30776,7 +30776,7 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
-                      "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                      "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                     },
                     "workspaceUuid": {
                       "type": "string",

@@ -20,9 +20,10 @@
  * failed rows after 30 days), deletes expired terminal ledger rows across all
  * domains in bounded oldest-expired batches per terminal status (except
  * generation-pinned session teardown rows), and deletes expired `sandbox_v1`
- * receipts without a live claim. The ledger backstop settles other non-terminal
- * ledger rows past `expires_at` as `failed` with `outcome_code:
- * 'expired_unsettled'` (operational residue, never a user outcome event).
+ * receipts without a live claim in bounded oldest-expired batches. The ledger
+ * backstop settles other non-terminal ledger rows past `expires_at` as
+ * `failed` with `outcome_code: 'expired_unsettled'` (operational residue,
+ * never a user outcome event).
  *
  * Delivery is at-least-once; duplicates are possible only in the crash window
  * between send and mark, deduplicated by PostHog on the deterministic
@@ -326,7 +327,8 @@ export async function reclaimStaleSendingEvents(
  * Enforces DEC-01 retention and runs the `expired_unsettled` ledger backstop:
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
- * - deletes expired `sandbox_v1` receipts without a live claim;
+ * - deletes up to `limit` expired `sandbox_v1` receipts without a live claim,
+ *   oldest-expired first;
  * - deletes up to `limit` expired terminal ledger rows per terminal status
  *   across all domains, oldest-expired first, excluding generation-pinned
  *   session teardown rows;
@@ -346,17 +348,21 @@ export async function purgeExpired(
       limit: boundedLimit,
     });
 
-  await database.delete(operation_ledgers).where(
-    and(
-      // Keep the domain predicate literal so prepared plans can use the partial index.
-      sql`${operation_ledgers.domain} = 'sandbox_v1'`,
-      sql`${operation_ledgers.expires_at} < now()`,
-      or(
+  // Expired sandbox receipts are bounded and oldest-expired first. The literal
+  // domain predicate lets the existing partial index supply the order so the
+  // scan stops at the limit.
+  await database.delete(operation_ledgers).where(sql`${operation_ledgers.id} IN (
+    SELECT ${operation_ledgers.id}
+    FROM ${operation_ledgers}
+    WHERE ${operation_ledgers.domain} = 'sandbox_v1'
+      AND ${operation_ledgers.expires_at} < now()
+      AND ${or(
         not(inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)),
         sql`${operation_ledgers.lease_expires_at} < now()`
-      )
-    )
-  );
+      )}
+    ORDER BY ${operation_ledgers.expires_at} ASC
+    LIMIT ${boundedLimit}
+  )`);
 
   // Expired terminal rows in every domain are bounded and oldest-expired first.
   // Literal per-status predicates let the (status, expires_at) index supply the

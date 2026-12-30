@@ -9,6 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 STACK_NAME="${STACK_NAME:-github-egress}"
 TEMPLATE_PATH="${TEMPLATE_PATH:-${SCRIPT_DIR}/template.egress.json}"
+BOOTSTRAP_TEMPLATE_PATH="${BOOTSTRAP_TEMPLATE_PATH:-}"
 STACK_POLICY_PATH="${STACK_POLICY_PATH:-${SCRIPT_DIR}/stack-policy.json}"
 AMI_ID="${AMI_ID:?AMI_ID is required}"
 KEEP_AMIS="${KEEP_AMIS:-5}"
@@ -46,15 +47,68 @@ if [[ -z "$EVENT_PREFIX" ]]; then
   EVENT_PREFIX="github_egress_"
 fi
 
-# The published AMI Purpose tag lives in the template metadata so pruning cannot drift from
-# baking and the CI bootstrap IAM condition. Legacy templates without the metadata keep the old
-# value.
+REPO_ROOT="${SCRIPT_DIR}/../../../.."
+NODE_METADATA_GIT_DIR=""
+if [[ -d "${REPO_ROOT}/.git" || -f "${REPO_ROOT}/.git" ]]; then
+  NODE_METADATA_GIT_DIR="$REPO_ROOT"
+elif [[ -d ".git" || -f ".git" ]]; then
+  NODE_METADATA_GIT_DIR="."
+fi
+
+BOOTSTRAP_TEMPLATE_SOURCE=""
+if [[ -n "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
+  if [[ ! -f "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
+    die "CI bootstrap template not found at ${BOOTSTRAP_TEMPLATE_PATH}"
+  fi
+  BOOTSTRAP_TEMPLATE_SOURCE="$BOOTSTRAP_TEMPLATE_PATH"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_PATH")"
+elif [[ -f "${SCRIPT_DIR}/template.ci-bootstrap.json" ]]; then
+  BOOTSTRAP_TEMPLATE_SOURCE="${SCRIPT_DIR}/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
+elif [[ -f "services/github-egress/deploy/aws/template.ci-bootstrap.json" ]]; then
+  BOOTSTRAP_TEMPLATE_SOURCE="services/github-egress/deploy/aws/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
+elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json" >/dev/null 2>&1; then
+  BOOTSTRAP_TEMPLATE_SOURCE="git HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json")"
+else
+  die "CI bootstrap template not found at ${SCRIPT_DIR}/template.ci-bootstrap.json"
+fi
+
+if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$BOOTSTRAP_TEMPLATE_JSON"; then
+  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+
+if ! PRUNE_OLD_EGRESS_AMIS_PURPOSE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "PruneOldEgressAmis")
+      | .Condition? | select(type == "object")
+      | .StringEquals? | select(type == "object")
+      | .["ec2:ResourceTag/Purpose"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid image Purpose in CiDeployRole PruneOldEgressAmis: ${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
+fi
+
+# The published AMI Purpose tag lives in the template metadata and must match the CI bootstrap
+# pruning condition so deploy cannot drift from baking. Legacy templates without the metadata
+# derive the value from the validated bootstrap condition.
 IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
 if [[ -z "$IMAGE_PURPOSE" ]]; then
-  IMAGE_PURPOSE="github-egress"
-fi
-if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  IMAGE_PURPOSE="$PRUNE_OLD_EGRESS_AMIS_PURPOSE"
+elif [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+elif [[ "$IMAGE_PURPOSE" != "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" ]]; then
+  die "AMI Purpose mismatch in ${TEMPLATE_PATH}: Metadata.KiloImagePurpose=${IMAGE_PURPOSE} PruneOldEgressAmis=${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
 fi
 
 if [[ ! -f "$STACK_POLICY_PATH" ]]; then
@@ -69,6 +123,33 @@ trap cleanup EXIT
 
 # 1. Fail closed unless the checked-in stack policy is active on the stack.
 EXPECTED_POLICY="$(jq -cS . "$STACK_POLICY_PATH")"
+# Derive the modifiable resource allow-list from the stack policy so change-set inspection cannot
+# drift from the checked-in policy. Fail closed before calling AWS on malformed or empty Allow rules.
+ALLOWED_MODIFY_IDS="$(
+  printf '%s' "$EXPECTED_POLICY" | jq -ce '
+    if (.Statement | type) != "array" then
+      error("stack policy .Statement must be an array")
+    end
+    | [
+        .Statement[]
+        | select(.Effect == "Allow")
+        | if .Action != "Update:Modify" then
+            error("Allow statement must use Action Update:Modify")
+          else
+            (if (.Resource | type) == "string" then [.Resource]
+             elif (.Resource | type) == "array" then .Resource
+             else error("Allow statement Resource must be a string or array of strings")
+             end)
+            | if length == 0 then error("Allow statement must name at least one resource") else .[] end
+            | if (type != "string") or (test("^LogicalResourceId/[^/]+$") | not) then
+                error("Allow statement Resource must be LogicalResourceId/<id>")
+              else sub("^LogicalResourceId/"; "") end
+          end
+      ]
+    | unique
+    | if length == 0 then error("stack policy allows no modifiable resources") else . end
+  '
+)" || die "failed to derive allowed modify resources from ${STACK_POLICY_PATH}"
 LIVE_POLICY_RAW="$(
   aws cloudformation get-stack-policy \
     --region "$AWS_REGION" \
@@ -221,7 +302,7 @@ create_and_inspect_changeset() {
   # sole conditional recreation cause (stack-policy.json also denies Update:Replace at execution time).
   local violations
   violations="$(
-    printf '%s' "$cs_json" | jq -r '
+    printf '%s' "$cs_json" | jq -r --argjson allowed_modify "$ALLOWED_MODIFY_IDS" '
       def allowed_asg_conditional:
         (.LogicalResourceId == "EgressGroupA" or .LogicalResourceId == "EgressGroupB")
         and (.Replacement == "Conditional")
@@ -234,7 +315,7 @@ create_and_inspect_changeset() {
       .Changes[]?.ResourceChange
       | select(
           (.Action != "Modify")
-          or ((.LogicalResourceId != "LaunchTemplate") and (.LogicalResourceId != "EgressGroupA") and (.LogicalResourceId != "EgressGroupB"))
+          or ((.LogicalResourceId as $id | $allowed_modify | index($id)) == null)
           or (((.Replacement // "False") != "False") and (allowed_asg_conditional | not))
         )
       | "\(.Action) \(.LogicalResourceId) (Replacement=\(.Replacement // "None"))"

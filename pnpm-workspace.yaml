@@ -345,7 +345,7 @@ overrides:
   '@opentelemetry/core': 2.8.0
   body-parser: 2.4.0
   js-yaml: 'catalog:'
-  linkify-it: 5.0.2
+  linkify-it: 6.1.0
   protobufjs: 7.6.5
   sharp: 0.35.5
   # 7.5.24 fixes GHSA-ph3c-p786-j4rp. The other open tar advisories are fixed

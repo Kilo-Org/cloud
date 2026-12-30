@@ -1,4 +1,12 @@
-import { buildInstallStateBlockedHref, parseGitHubAppReturnOutcome } from './github-app-outcome';
+import {
+  buildAppReturnOutcomeView,
+  buildInstallStateBlockedHref,
+  GITHUB_APP_INSTALLATION_ERROR_MESSAGES,
+  getGitHubAppInstallationErrorMessage,
+  INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
+  INSTALLATION_UNAVAILABLE_MESSAGE,
+  parseGitHubAppReturnOutcome,
+} from './github-app-outcome';
 
 describe('parseGitHubAppReturnOutcome', () => {
   test('accepts the canonical and legacy success aliases', () => {
@@ -85,5 +93,64 @@ describe('buildInstallStateBlockedHref', () => {
         organizationId: 'query-org',
       })
     ).toBe('/');
+  });
+});
+
+describe('GitHub App installation error copy', () => {
+  test('resolves each canonical code to one shared message', () => {
+    for (const [code, message] of Object.entries(GITHUB_APP_INSTALLATION_ERROR_MESSAGES)) {
+      expect(getGitHubAppInstallationErrorMessage(code)).toBe(message);
+    }
+    expect(getGitHubAppInstallationErrorMessage(undefined)).toBeUndefined();
+    expect(getGitHubAppInstallationErrorMessage('unknown_error')).toBeUndefined();
+  });
+
+  test('ignores inherited object prototype keys', () => {
+    for (const code of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(getGitHubAppInstallationErrorMessage(code)).toBeUndefined();
+    }
+  });
+
+  test('pins the canonical copy for installation errors', () => {
+    expect(getGitHubAppInstallationErrorMessage('pending_installation_exists')).toBe(
+      'You already have a pending GitHub installation in another organization. Please complete or cancel that installation first.'
+    );
+    expect(getGitHubAppInstallationErrorMessage('installation_already_claimed')).toBe(
+      'That GitHub installation is already connected to another Kilo account. Disconnect it there first.'
+    );
+    expect(getGitHubAppInstallationErrorMessage('shared_installation_disabled')).toBe(
+      'That GitHub installation is connected elsewhere, and shared access is not approved for this organization.'
+    );
+    expect(getGitHubAppInstallationErrorMessage('incompatible_workflow')).toBe(
+      'That GitHub installation has an existing workflow that is not yet compatible with shared access.'
+    );
+  });
+
+  test('resolves claimed aliases and shared message constants consistently', () => {
+    expect(getGitHubAppInstallationErrorMessage('claimed_by_other_owner')).toBe(
+      getGitHubAppInstallationErrorMessage('installation_already_claimed')
+    );
+    expect(getGitHubAppInstallationErrorMessage('installation_unavailable')).toBe(
+      INSTALLATION_UNAVAILABLE_MESSAGE
+    );
+    expect(getGitHubAppInstallationErrorMessage('installation_listing_too_large')).toBe(
+      INSTALLATION_LISTING_TOO_LARGE_MESSAGE
+    );
+  });
+
+  test('uses the canonical map for app return outcome descriptions', () => {
+    for (const code of [
+      'not_installation_admin',
+      'installation_already_claimed',
+      'shared_installation_disabled',
+      'incompatible_workflow',
+      'multiple_installations_disabled',
+      'installation_unavailable',
+      'installation_listing_too_large',
+    ]) {
+      expect(buildAppReturnOutcomeView({ error: code }).description).toBe(
+        getGitHubAppInstallationErrorMessage(code)
+      );
+    }
   });
 });

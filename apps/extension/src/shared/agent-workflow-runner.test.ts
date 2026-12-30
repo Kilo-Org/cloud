@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildWorkflowPageCode,
+  NAVIGATION_RECOVERY_FALLBACK_MS,
   runWorkflow,
   scriptEnvelopeSchema,
   workflowScriptResultSchema,
@@ -199,6 +200,10 @@ describe('runWorkflow function', () => {
     expect(evals).toBe(1);
   });
 
+  it('pins the production navigation recovery fallback at 1500 ms', () => {
+    expect(NAVIGATION_RECOVERY_FALLBACK_MS).toBe(1500);
+  });
+
   it('recovers when a real click navigates mid-eval and destroys the context', async () => {
     const workflow = await buildApprovedWorkflow();
     const deps = createDeps({
@@ -209,7 +214,10 @@ describe('runWorkflow function', () => {
       tabUrls: ['https://shop.example.com/search', 'https://shop.example.com/results'],
     });
 
-    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    const result = await runWorkflow(
+      { ...deps, navigationRecoveryFallbackMs: 25 },
+      { tabId: 1, workflow }
+    );
     expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
   }, 10_000);
 

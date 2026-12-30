@@ -207,6 +207,7 @@ describe('useCloudAgentTerminal sandbox observation', () => {
   let queryClient: QueryClient;
   let latest: ReturnType<typeof UseCloudAgentTerminal> | undefined;
   let currentActive = false;
+  const onPtyIdChange = jest.fn<(ptyId: string | null) => void>();
   const connect = jest.fn();
   const disconnect = jest.fn();
   const createManager = jest.mocked(createWebSocketManager);
@@ -216,6 +217,7 @@ describe('useCloudAgentTerminal sandbox observation', () => {
       cloudAgentSessionId: 'workspace_test',
       enabled: true,
       active: currentActive,
+      onPtyIdChange,
     });
     return createElement('div', { ref: latest.terminalRef });
   }
@@ -494,5 +496,22 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     await settle();
 
     expect(createTerminal).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the persisted terminal pty id after closing the server pty on unmount', async () => {
+    const closeTerminal = jest.fn();
+    mutations.set('closeTerminal', closeTerminal);
+    await connectTerminal();
+    expect(onPtyIdChange).toHaveBeenLastCalledWith('pty-1');
+
+    onPtyIdChange.mockClear();
+    act(() => root.unmount());
+    root = createRoot(dom.container);
+
+    expect(closeTerminal).toHaveBeenCalledWith({
+      cloudAgentSessionId: 'workspace_test',
+      ptyId: 'pty-1',
+    });
+    expect(onPtyIdChange).toHaveBeenCalledWith(null);
   });
 });

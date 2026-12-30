@@ -23,10 +23,11 @@ import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { KILO_PASS_ENDED_SUBSCRIPTION_STATUSES } from '@kilocode/app-shared/commerce';
 import { and, asc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { isScriptDryRun } from '@/scripts/lib/dry-run';
 
 const BATCH_SIZE = 100;
 
-const isDryRun = !process.argv.includes('--apply');
+const isDryRun = isScriptDryRun();
 const resumeArg = process.argv.find(arg => arg.startsWith('--resume='));
 const resumeAfterId = resumeArg ? resumeArg.slice('--resume='.length) || null : null;
 

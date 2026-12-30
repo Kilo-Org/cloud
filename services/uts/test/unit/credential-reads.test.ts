@@ -257,6 +257,23 @@ describe('readBotKeys', () => {
     expect(sql).toContain('"uts"."org_bot_keys"."status" in (\'active\', \'kept\')');
   });
 
+  it('filters bot keys by bot_user_id when supplied and stays unfiltered otherwise', async () => {
+    const ORG = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const botUserId = 'bot-sa-11111111-1111-4111-8111-111111111111';
+
+    state.rows = [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1', keys: [] }];
+    await readBotKeys(db, { ...INPUT, orgId: ORG }, null, LIVE_AUTHORITY, undefined, botUserId);
+    const filtered = compiled(state.selected[state.selected.length - 1]?.keys);
+    expect(filtered.sql).toContain('"uts"."org_bot_keys"."bot_user_id" = $');
+    expect(filtered.params).toContain(botUserId);
+
+    state.rows = [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1', keys: [] }];
+    await readBotKeys(db, { ...INPUT, orgId: ORG }, null, LIVE_AUTHORITY);
+    const unfiltered = compiled(state.selected[state.selected.length - 1]?.keys);
+    expect(unfiltered.sql).not.toContain('"uts"."org_bot_keys"."bot_user_id" = $');
+    expect(unfiltered.params).not.toContain(botUserId);
+  });
+
   it('refuses a missing holder session without reading keys', async () => {
     const result = await readBotKeys(
       db,

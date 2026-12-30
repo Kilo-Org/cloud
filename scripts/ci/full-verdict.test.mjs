@@ -1611,12 +1611,14 @@ test('the real inventory expects every wiring leg to run its suites', () => {
   );
   assert.deepEqual(
     legs.map(({ identity, jobName, kind, steps }) => ({ identity, jobName, kind, steps })),
-    [1, 2, 3, 4, 5, 6, 7, 8].map(shard => ({
-      identity: `ci-wiring (${shard}/8)`,
-      jobName: `ci-wiring (${shard}/8)`,
-      kind: 'steps',
-      steps: ['Test workflow wiring'],
-    }))
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      .map(shard => ({
+        identity: `ci-wiring (${shard}/12)`,
+        jobName: `ci-wiring (${shard}/12)`,
+        kind: 'steps',
+        steps: ['Test workflow wiring'],
+      }))
+      .sort((a, b) => (a.jobName < b.jobName ? -1 : a.jobName > b.jobName ? 1 : 0))
   );
 });
 
@@ -1718,6 +1720,8 @@ test('a setup-step failure is inconclusive for the review-listed step names', ()
     'Populate auto-routing Python venv',
     'Build the SSH test server',
     'Create the manual request label test database',
+    'Prepare the session-sync account database',
+    'Clone the manual request label test database',
     'Probe warm oxfmt cache',
   ]) {
     const verdict = observe({

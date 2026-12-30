@@ -22,7 +22,9 @@ import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
+import { type AuthErrorMessageKey, nativeRefusalKey } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { readPendingLinkOffer, setPendingLinkOffer } from '@/lib/auth/pending-link-state';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
@@ -36,7 +38,10 @@ import {
 import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
-type SignInPhase = 'idle' | 'starting' | 'failed';
+type SignInPhase =
+  | { kind: 'idle' }
+  | { kind: 'starting' }
+  | { kind: 'failed'; messageKey: AuthErrorMessageKey | 'login.couldNotCompleteSignIn' };
 
 export function LoginScreen() {
   const { isLoading, sessionEnded, signInWithUts, utsUserId } = useAuth();
@@ -56,7 +61,7 @@ export function LoginScreen() {
     ssoRecovery: SsoRecoveryDraft | null;
   } | null>(null);
   const [pendingLink, setPendingLink] = useState<PendingLinkOffer | null>(readPendingLinkOffer);
-  const [phase, setPhase] = useState<SignInPhase>('idle');
+  const [phase, setPhase] = useState<SignInPhase>({ kind: 'idle' });
   const signedInRef = useRef(false);
   const signingIn = useRef(false);
 
@@ -91,7 +96,7 @@ export function LoginScreen() {
         return;
       }
       signingIn.current = true;
-      setPhase('starting');
+      setPhase({ kind: 'starting' });
       // The browser handoff supersedes any native sheet still open.
       const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
       abortPendingNativeSignIn();
@@ -101,11 +106,14 @@ export function LoginScreen() {
         await signInWithUts(controller.signal, hint);
         if (!controller.signal.aborted) {
           signedInRef.current = true;
-          setPhase('idle');
+          setPhase({ kind: 'idle' });
         }
-      } catch {
+      } catch (error) {
         if (!controller.signal.aborted) {
-          setPhase('failed');
+          const messageKey =
+            (error instanceof MobileUtsError ? nativeRefusalKey(error.code) : undefined) ??
+            'login.couldNotCompleteSignIn';
+          setPhase({ kind: 'failed', messageKey });
         }
       } finally {
         signingIn.current = false;
@@ -151,7 +159,7 @@ export function LoginScreen() {
     };
   }, []);
 
-  if (phase === 'starting') {
+  if (phase.kind === 'starting') {
     return <BootstrapLoadingSurface />;
   }
 
@@ -230,12 +238,12 @@ export function LoginScreen() {
                     {t('login.subtitle')}
                   </Text>
                 </View>
-                {phase === 'failed' && (
+                {phase.kind === 'failed' && (
                   <Text
                     className="text-center text-sm text-destructive"
                     accessibilityLiveRegion="polite"
                   >
-                    {t('login.couldNotCompleteSignIn')}
+                    {t(phase.messageKey)}
                   </Text>
                 )}
               </>
@@ -246,7 +254,7 @@ export function LoginScreen() {
             onBusyChange={setAuthFormBusy}
             onBelowFieldHeightChange={setBelowFieldHeight}
             onSignInStart={() => {
-              setPhase('idle');
+              setPhase({ kind: 'idle' });
             }}
             pendingLink={pendingLink}
             pendingLinkRefused={false}

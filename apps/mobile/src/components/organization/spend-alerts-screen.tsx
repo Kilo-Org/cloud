@@ -3,7 +3,8 @@ load states, and two rule cards with their channel rows in one surface; splittin
 the pieces would re-encode the same draft state across files. */
 
 import {
-  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  normalizeSpendAlertMultiplierBasisPoints,
+  normalizeSpendAlertThresholdUsd,
   SPEND_ALERT_WINDOW_HOURS,
   type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
@@ -22,8 +23,6 @@ import { PermissionDenied } from '@/components/organization/permission-denied';
 import {
   DEFAULT_MULTIPLIER,
   DEFAULT_WINDOW_HOURS,
-  DISABLED_MULTIPLIER,
-  DISABLED_THRESHOLD_USD,
   multiplierBasisPoints,
   multiplierError,
   multiplierErrorMessages,
@@ -489,17 +488,11 @@ function SpendAlertsForm({
     }));
 
   // What a hidden rule field falls back to when its draft is unusable: the last
-  // saved value, kept rather than clobbered by the stand-in. The server's schema
-  // already bounded both, so the checks only guard a legacy zero limit.
-  const storedThresholdUsd =
-    threshold?.threshold != null && threshold.threshold > 0
-      ? threshold.threshold
-      : DISABLED_THRESHOLD_USD;
+  // saved value, kept rather than clobbered by the stand-in. Normalize against
+  // the shared bounds so a legacy out-of-range value falls back safely.
+  const storedThresholdUsd = normalizeSpendAlertThresholdUsd(threshold?.threshold);
   const storedMultiplierTimes =
-    anomaly?.multiplierBasisPoints != null &&
-    anomaly.multiplierBasisPoints >= SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS
-      ? anomaly.multiplierBasisPoints / 100
-      : DISABLED_MULTIPLIER;
+    normalizeSpendAlertMultiplierBasisPoints(anomaly?.multiplierBasisPoints) / 100;
 
   const buildInput = (pushOverride?: PushOverride): SpendAlertSaveInput | null => {
     const limit = parseThreshold(thresholdRef.current);

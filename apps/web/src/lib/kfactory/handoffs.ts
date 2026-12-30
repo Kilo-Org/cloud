@@ -6,7 +6,7 @@ import type { KFactoryBlobStore } from './blob-store';
 import {
   discardPendingKFactoryContent,
   publishKFactoryContent,
-  readKFactoryContent,
+  readKFactoryContents,
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryDatabase } from './database';
@@ -248,6 +248,8 @@ type HandoffCurrentRow = HandoffRow & {
   currentRevisionImplementationRefs: unknown;
   currentRevisionCreatedBy: string;
   currentRevisionCreatedAt: Date;
+  currentRevisionSummaryContentId: string;
+  currentRevisionNotesContentId: string;
 };
 
 const handoffRevisionJoin = and(
@@ -271,6 +273,8 @@ const handoffSelection = {
   currentRevisionImplementationRefs: handoffRevisions.implementationRefs,
   currentRevisionCreatedBy: handoffRevisions.createdBy,
   currentRevisionCreatedAt: handoffRevisions.createdAt,
+  currentRevisionSummaryContentId: handoffRevisions.summaryContentId,
+  currentRevisionNotesContentId: handoffRevisions.notesContentId,
 };
 
 function parseKind(value: string): KFactoryHandoffKind {
@@ -421,16 +425,20 @@ async function loadOutputPublications(
     .filter((value): value is KFactoryArtifactPublicationSummary => value !== undefined);
 }
 
-async function readHandoffText(
+async function readHandoffTexts(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
-  contentId: string
+  contentIds: readonly string[]
 ) {
-  const stream = await readKFactoryContent(db, store, ownerId, contentId);
-  if (!stream) throw new Error('KFactory handoff content is unavailable');
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  return utf8Decoder.decode(bytes);
+  const streams = await readKFactoryContents(db, store, ownerId, contentIds);
+  return Promise.all(
+    streams.map(async stream => {
+      if (!stream) throw new Error('KFactory handoff content is unavailable');
+      const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      return utf8Decoder.decode(bytes);
+    })
+  );
 }
 
 export async function publishKFactoryHandoff(
@@ -800,35 +808,23 @@ export async function getKFactoryHandoff(
 ): Promise<KFactoryHandoff | null> {
   const current = await loadHandoffCurrentRow(db, { ownerId, taskId, handoffId });
   if (!current) return null;
-  const [currentRevisionDetails] = await db
-    .select({
-      summaryContentId: handoffRevisions.summaryContentId,
-      notesContentId: handoffRevisions.notesContentId,
-    })
-    .from(handoffRevisions)
-    .where(
-      and(
-        eq(handoffRevisions.id, current.currentRevisionRowId),
-        eq(handoffRevisions.handoffId, current.id),
-        eq(handoffRevisions.taskId, taskId)
-      )
-    )
-    .limit(1);
-  if (!currentRevisionDetails) throw new Error('KFactory handoff revision is unavailable');
-  const revisionRows = await loadRevisionRows(db, { ownerId, taskId, handoffId });
-  const outputIds = await loadOutputPublicationIds(
-    db,
-    revisionRows.map(row => row.id)
-  );
+  const [revisionData, [summary, notes]] = await Promise.all([
+    loadRevisionRows(db, { ownerId, taskId, handoffId }).then(async revisionRows => ({
+      revisionRows,
+      outputIds: await loadOutputPublicationIds(
+        db,
+        revisionRows.map(row => row.id)
+      ),
+    })),
+    readHandoffTexts(db, store, ownerId, [
+      current.currentRevisionSummaryContentId,
+      current.currentRevisionNotesContentId,
+    ]),
+  ]);
+  const { revisionRows, outputIds } = revisionData;
   const revisions = revisionRows.map(row => toRevisionSummary(row, outputIds.get(row.id) ?? []));
   const currentOutputIds = outputIds.get(current.currentRevisionRowId) ?? [];
-  const summary = await readHandoffText(
-    db,
-    store,
-    ownerId,
-    currentRevisionDetails.summaryContentId
-  );
-  const notes = await readHandoffText(db, store, ownerId, currentRevisionDetails.notesContentId);
+  const outputs = await loadOutputPublications(db, ownerId, taskId, currentOutputIds);
   return {
     id: current.id,
     taskId: current.taskId,
@@ -852,7 +848,7 @@ export async function getKFactoryHandoff(
       ),
       summary,
       notes,
-      outputs: await loadOutputPublications(db, ownerId, taskId, currentOutputIds),
+      outputs,
     },
     revisions,
     createdAt: current.createdAt.toISOString(),
@@ -898,15 +894,17 @@ export async function getKFactoryHandoffRevision(
     )
     .limit(1);
   if (!row) return null;
-  const outputIds = await loadOutputPublicationIds(db, [row.id]);
+  const [outputIds, [summary, notes]] = await Promise.all([
+    loadOutputPublicationIds(db, [row.id]),
+    readHandoffTexts(db, store, ownerId, [row.summaryContentId, row.notesContentId]),
+  ]);
   const currentOutputIds = outputIds.get(row.id) ?? [];
-  const summary = await readHandoffText(db, store, ownerId, row.summaryContentId);
-  const notes = await readHandoffText(db, store, ownerId, row.notesContentId);
+  const outputs = await loadOutputPublications(db, ownerId, taskId, currentOutputIds);
   return {
     ...toRevisionSummary(row, currentOutputIds),
     summary,
     notes,
-    outputs: await loadOutputPublications(db, ownerId, taskId, currentOutputIds),
+    outputs,
   };
 }
 

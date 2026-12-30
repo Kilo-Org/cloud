@@ -40,11 +40,25 @@ vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 
 const state = vi.hoisted(() => ({
   report: undefined as BriefingReport | undefined,
+  summaryStatus: undefined as { status: string } | undefined,
   dataUpdatedAt: 1,
+  error: undefined as unknown,
+  offline: false,
+  accessEnabled: true,
+  getRefetch: vi.fn(),
   options: undefined as
     | undefined
     | {
-        refetchInterval: (query: { state: { data?: BriefingReport } }) => number | false;
+        queryKey?: unknown;
+        enabled?: boolean;
+        refetchInterval?: unknown;
+      },
+  summaryStatusOptions: undefined as
+    | undefined
+    | {
+        queryKey?: unknown;
+        enabled?: boolean;
+        refetchInterval?: () => number | false;
       },
   timestamp: vi.fn(() => ({ text: 'formatted source time', timeZone: 'Europe/Berlin' })),
 }));
@@ -70,13 +84,24 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: typeof state.options) => {
-    state.options = options;
+  useQuery: (options: { queryKey?: unknown } & Record<string, unknown>) => {
+    if (options.queryKey === 'summaryStatus') {
+      state.summaryStatusOptions = options as typeof state.summaryStatusOptions;
+      return {
+        data: state.summaryStatus,
+        isPending: false,
+        isError: false,
+        refetch: vi.fn(),
+        dataUpdatedAt: 2,
+      };
+    }
+    state.options = options as typeof state.options;
     return {
       data: state.report,
       isPending: false,
       isError: false,
-      refetch: vi.fn(),
+      error: state.error,
+      refetch: state.getRefetch,
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
@@ -92,19 +117,25 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
 vi.mock('sonner-native', () => ({ toast: sonner }));
 vi.mock('@/lib/agent-briefing', () => ({
   BRIEFING_PATH: '/(app)/agent-briefing',
-  useBriefingAccess: () => ({ enabled: true, canRead: () => true }),
+  useBriefingAccess: () => ({ enabled: state.accessEnabled, canRead: () => true }),
   useBriefingDismissals: () => ({ dismiss: vi.fn(), isSuccess: true }),
   useBriefingInvalidation: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
-      get: { queryOptions: () => ({}), queryKey: () => [] },
+      get: { queryOptions: () => ({ queryKey: 'get' }), queryKey: () => ['get'] },
+      summaryStatus: {
+        queryOptions: () => ({ queryKey: 'summaryStatus' }),
+        queryKey: () => ['summaryStatus'],
+      },
       read: { mutationOptions: (options: unknown) => options },
     },
   }),
 }));
-vi.mock('@/lib/hooks/use-offline-banner-state', () => ({ useOfflineBannerState: () => false }));
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  useOfflineBannerState: () => state.offline,
+}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => organization }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -161,14 +192,23 @@ const report: BriefingReport = {
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 beforeEach(() => {
   state.report = report;
+  state.summaryStatus = undefined;
   state.dataUpdatedAt = 1;
+  state.error = undefined;
+  state.offline = false;
+  state.accessEnabled = true;
   state.options = undefined;
+  state.summaryStatusOptions = undefined;
   readMark.options = undefined;
   flashListState.props = undefined;
   flashListState.renderedIds = [];
   vi.clearAllMocks();
 });
 afterEach(() => act(() => renderer?.unmount()));
+function summaryStatusOptions() {
+  return state.summaryStatusOptions;
+}
+
 function mount() {
   act(() => {
     renderer = TestRenderer.create(createElement(BriefingDetailScreen));
@@ -195,18 +235,80 @@ it('explains a quiet snapshot without rendering an AI error or empty evidence se
   expect(flashListState.props?.data).toEqual([]);
 });
 
-it('polls only until the captured snapshot summary reaches a terminal status', () => {
-  mount();
-  const interval = state.options?.refetchInterval;
-  if (!interval) {
-    throw new Error('Query interval was not configured');
+it('polls only the narrow summary status while the loaded report summary is generating', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  const mounted = mount();
+  expect(state.options).toBeDefined();
+  expect(state.options).not.toHaveProperty('refetchInterval');
+  for (const status of ['pending', 'running'] as const) {
+    state.report = { ...report, summary: { ...report.summary, status } };
+    state.summaryStatusOptions = undefined;
+    act(() => {
+      mounted.update(createElement(BriefingDetailScreen));
+    });
+    expect(summaryStatusOptions()?.enabled).toBe(true);
+    expect(summaryStatusOptions()?.refetchInterval?.()).toBe(15_000);
   }
-  const statuses = ['pending', 'running', 'ready', 'failed', 'unavailable', 'disabled'] as const;
-  for (const status of statuses) {
-    const data = { ...report, summary: { ...report.summary, status } };
-    const expected = status === 'pending' || status === 'running' ? 15_000 : false;
-    expect(interval({ state: { data } })).toBe(expected);
+  for (const status of ['ready', 'failed', 'unavailable', 'disabled'] as const) {
+    state.report = { ...report, summary: { ...report.summary, status } };
+    state.summaryStatusOptions = undefined;
+    act(() => {
+      mounted.update(createElement(BriefingDetailScreen));
+    });
+    expect(summaryStatusOptions()?.enabled).toBe(false);
+    expect(summaryStatusOptions()?.refetchInterval?.()).toBe(false);
   }
+});
+
+it('pauses summary status polling while offline, disabled, or after the report is gone', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'running' } };
+  state.offline = true;
+  const mounted = mount();
+  expect(state.summaryStatusOptions?.enabled).toBe(false);
+  expect(state.summaryStatusOptions?.refetchInterval?.()).toBe(false);
+
+  state.offline = false;
+  state.accessEnabled = false;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.summaryStatusOptions?.enabled).toBe(false);
+  expect(state.summaryStatusOptions?.refetchInterval?.()).toBe(false);
+
+  state.accessEnabled = true;
+  state.error = { data: { code: 'NOT_FOUND' } };
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.summaryStatusOptions?.enabled).toBe(false);
+  expect(state.summaryStatusOptions?.refetchInterval?.()).toBe(false);
+});
+
+it('refetches the full report once per report and payload generation when the summary completes', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'running' } };
+  state.summaryStatus = { status: 'running' };
+  const mounted = mount();
+  expect(state.getRefetch).not.toHaveBeenCalled();
+
+  state.summaryStatus = { status: 'ready' };
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.getRefetch).toHaveBeenCalledTimes(1);
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.getRefetch).toHaveBeenCalledTimes(1);
+
+  state.dataUpdatedAt = 2;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.getRefetch).toHaveBeenCalledTimes(2);
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.getRefetch).toHaveBeenCalledTimes(2);
 });
 
 it('uses the frozen report timezone and a localized artifact heading for readable metadata', () => {

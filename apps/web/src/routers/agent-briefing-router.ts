@@ -13,6 +13,7 @@ import {
 import {
   briefingMaxDurationSecondsSchema,
   briefingPreferencesSchema,
+  briefingSummarySchema,
   briefingTimezoneSchema,
   briefingWallClockSchema,
   DEFAULT_BRIEFING_SCHEDULE,
@@ -26,6 +27,7 @@ import {
   getBriefingPreferences,
   getBriefingReport,
   getBriefingSnapshotTarget,
+  getBriefingSummaryStatus,
   listBriefings,
   loadBriefingOrganizationContext,
   loadBriefingPreferencesState,
@@ -33,6 +35,7 @@ import {
   saveBriefingPreferences,
   type BriefingContextPreferenceRow,
   type BriefingPreferencesRow,
+  type BriefingSnapshotTarget,
   type BriefingTenantScope,
 } from '@/lib/agent-briefing/store';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -79,8 +82,10 @@ async function assertBriefingTenant(
   await ensureOrganizationAccess(ctx, organizationId);
 }
 
-async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Promise<void> {
-  const target = await getBriefingSnapshotTarget(ctx.user.id, reportId);
+async function assertBriefingTargetAccess(
+  ctx: TRPCContext,
+  target: BriefingSnapshotTarget
+): Promise<void> {
   const expectedContextKey = target.organizationId ?? 'personal';
   if (
     target.contextKey !== expectedContextKey ||
@@ -95,6 +100,10 @@ async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Pr
   await assertBriefingTenant(ctx, target.organizationId, {
     membershipRole: target.membershipRole,
   });
+}
+
+async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Promise<void> {
+  await assertBriefingTargetAccess(ctx, await getBriefingSnapshotTarget(ctx.user.id, reportId));
 }
 
 /** The preferences tenant a credential may see, from its signed scope. */
@@ -393,6 +402,15 @@ export const agentBriefingRouter = createTRPCRouter({
           assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
       })
     ),
+  summaryStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
+    .input(reportInput)
+    .output(z.object({ status: briefingSummarySchema.shape.status }))
+    .query(async ({ ctx, input }) => {
+      const target = await getBriefingSummaryStatus(ctx.user.id, input.reportId);
+      await assertBriefingTargetAccess(ctx, target);
+      return { status: target.status };
+    }),
   read: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)

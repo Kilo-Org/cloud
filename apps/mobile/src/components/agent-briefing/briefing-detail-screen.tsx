@@ -90,13 +90,37 @@ export function BriefingDetailScreen() {
   const query = useQuery({
     ...trpc.agentBriefing.get.queryOptions({ reportId }),
     enabled: access.enabled && Boolean(reportId) && !gone,
-    refetchInterval: state =>
-      state.state.data?.summary.status === 'pending' ||
-      state.state.data?.summary.status === 'running'
-        ? 15_000
-        : false,
     retry: (failureCount, error) => !briefingReportMissing(error) && failureCount < 3,
   });
+  const reportStatus = query.data?.summary.status;
+  const reportPending = reportStatus === 'pending' || reportStatus === 'running';
+  const summaryStatusQuery = useQuery({
+    ...trpc.agentBriefing.summaryStatus.queryOptions({ reportId }),
+    enabled: access.enabled && Boolean(reportId) && !gone && !offline && reportPending,
+    refetchInterval: () =>
+      access.enabled && Boolean(reportId) && !gone && !offline && reportPending ? 15_000 : false,
+  });
+  const reportDataUpdatedAt = query.dataUpdatedAt;
+  const refetchReport = query.refetch;
+  const completedSummaryRefetch = useRef<string | null>(null);
+  useEffect(() => {
+    const status = summaryStatusQuery.data?.status;
+    if (!reportPending || !status || status === 'pending' || status === 'running') {
+      return;
+    }
+    const generation = `${reportId}:${reportDataUpdatedAt}`;
+    if (completedSummaryRefetch.current === generation) {
+      return;
+    }
+    completedSummaryRefetch.current = generation;
+    void refetchReport();
+  }, [
+    reportDataUpdatedAt,
+    refetchReport,
+    reportId,
+    reportPending,
+    summaryStatusQuery.data?.status,
+  ]);
   useBriefingInvalidation(query.error);
   const missing = gone || reportId === '' || briefingReportMissing(query.error);
   useEffect(() => {

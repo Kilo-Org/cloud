@@ -354,6 +354,88 @@ it('reads and dismisses organization reports without loading facts or source ses
   expect(stored?.dismissed_at).not.toBeNull();
 });
 
+it('polls summary status through a narrow projection with full ownership and tenant authorization', async () => {
+  const user = await insertTestUser();
+  const org = await createTestOrganization('Summary status scope', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-day',
+  });
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ summary: { ...emptySummary, status: 'running', text: null } })
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  const select = jest.spyOn(db, 'select');
+  const reportParse = jest.spyOn(briefingReportSchema, 'parse');
+  const factsParse = jest.spyOn(briefingFactsSchema, 'parse');
+  try {
+    select.mockClear();
+    reportParse.mockClear();
+    factsParse.mockClear();
+    const status = await agentBriefingRouter
+      .createCaller({ user })
+      .summaryStatus({ reportId: report.id });
+    expect(status).toEqual({ status: 'running' });
+    expect(select).toHaveBeenCalledTimes(1);
+    const selection = select.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    expect(selection).toBeDefined();
+    expect(Object.keys(selection ?? {})).not.toContain('facts');
+    expect(Object.keys(selection ?? {})).not.toContain('summary');
+    expect(Object.keys(selection ?? {})).toContain('status');
+    expect(reportParse).not.toHaveBeenCalled();
+    expect(factsParse).not.toHaveBeenCalled();
+  } finally {
+    select.mockRestore();
+    reportParse.mockRestore();
+    factsParse.mockRestore();
+  }
+
+  const other = await insertTestUser();
+  await expect(
+    agentBriefingRouter.createCaller({ user: other }).summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+  const otherOrg = await createTestOrganization('Other summary scope', user.id, 0);
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, signedOrganizationId: otherOrg.id })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ context_key: 'personal' })
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  await expect(
+    agentBriefingRouter.createCaller({ user }).summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ context_key: org.id })
+    .where(eq(agent_briefing_snapshots.id, report.id));
+
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ expires_at: new Date(Date.now() - 1).toISOString() })
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  await expect(
+    agentBriefingRouter.createCaller({ user }).summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ expires_at: new Date(Date.now() + 86_400_000).toISOString() })
+    .where(eq(agent_briefing_snapshots.id, report.id));
+
+  await db
+    .delete(organization_memberships)
+    .where(eq(organization_memberships.organization_id, org.id));
+  await expect(
+    agentBriefingRouter.createCaller({ user }).summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+});
+
 it('rejects suspended and deleted service accounts for organization briefing reads and mutations', async () => {
   const user = await insertTestUser({ is_bot: true });
   const org = await createTestOrganization('Service account briefing scope', user.id, 0);

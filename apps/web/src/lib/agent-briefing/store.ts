@@ -12,7 +12,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   briefingReportSchema,
-  type briefingSummarySchema,
+  briefingSummarySchema,
   DEFAULT_BRIEFING_SCHEDULE,
   DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
   DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
@@ -586,6 +586,58 @@ export async function getBriefingSnapshotTarget(
       row.organizationId === null ||
       (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
     membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
+  };
+}
+
+export type BriefingSummaryStatus = BriefingSnapshotTarget & {
+  status: z.infer<typeof briefingSummarySchema>['status'];
+};
+
+/**
+ * Narrow polling projection: ownership and authorization columns plus only
+ * `summary->>'status'`, never facts JSONB or source session verification.
+ */
+export async function getBriefingSummaryStatus(
+  userId: string,
+  reportId: string
+): Promise<BriefingSummaryStatus> {
+  const [row] = await db
+    .select({
+      contextKey: agent_briefing_snapshots.context_key,
+      organizationId: agent_briefing_snapshots.organization_id,
+      liveOrganizationId: organizations.id,
+      organizationDeletedAt: organizations.deleted_at,
+      membershipRole: organization_memberships.role,
+      status: sql<string>`${agent_briefing_snapshots.summary}->>'status'`,
+    })
+    .from(agent_briefing_snapshots)
+    .leftJoin(organizations, eq(organizations.id, agent_briefing_snapshots.organization_id))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, agent_briefing_snapshots.organization_id),
+        eq(organization_memberships.kilo_user_id, userId),
+        activeMembershipAccountCondition(organization_memberships),
+        inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
+      )
+    )
+    .where(
+      and(
+        eq(agent_briefing_snapshots.id, reportId),
+        eq(agent_briefing_snapshots.kilo_user_id, userId),
+        isNotNull(agent_briefing_snapshots.published_at),
+        gt(agent_briefing_snapshots.expires_at, new Date().toISOString())
+      )
+    );
+  if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
+  return {
+    contextKey: row.contextKey,
+    organizationId: row.organizationId,
+    organizationIsLive:
+      row.organizationId === null ||
+      (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
+    membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
+    status: briefingSummarySchema.shape.status.parse(row.status),
   };
 }
 

@@ -40,6 +40,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'agentBriefing.get',
       'agentBriefing.list',
       'agentBriefing.preferences',
+      'agentBriefing.summaryStatus',
     ],
     'kilo-api:agent-briefing.write': [
       'agentBriefing.dismiss',

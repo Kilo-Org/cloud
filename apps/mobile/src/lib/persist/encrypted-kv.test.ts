@@ -537,6 +537,11 @@ describe('single-flight open contract', () => {
     expect(createSql).toContain('`scope` text NOT NULL');
     expect(createSql).toContain('`k` text NOT NULL');
     expect(createSql).toContain('`v` text NOT NULL');
+    const columns = currentHandle()
+      .prepare('PRAGMA table_info(kv)')
+      .all()
+      .map(row => String((row as { name: unknown }).name));
+    expect(columns).toContain('is_blank');
   });
 
   it('reopens the file without re-running the schema migration', async () => {
@@ -2131,6 +2136,61 @@ describe('kv behavior', () => {
     await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
+  });
+
+  it('classifies blank drafts at write time and keeps legacy rows indexed', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'known-blank', JSON.stringify('é'), { isBlank: true });
+      vi.setSystemTime(1100);
+      await setItem('s', 'known-visible-ascii', '"hello"', { isBlank: false });
+      vi.setSystemTime(1200);
+      await setItem('s', 'known-visible-non-ascii', '"日本語 é"', { isBlank: false });
+      vi.setSystemTime(1300);
+      await setItem('s', 'known-structured', '{"title":""}', { isBlank: false });
+      vi.setSystemTime(1400);
+      await setItem('s', 'legacy-visible-non-ascii', '"é"');
+      vi.setSystemTime(1500);
+      await setItemWithSignal('s', 'signal-visible-non-ascii', {
+        value: '"привет"',
+        isBlank: false,
+      });
+
+      await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([
+        { k: 'known-blank', v: JSON.stringify('é'), updatedAt: 1000 },
+        { k: 'legacy-visible-non-ascii', v: '"é"', updatedAt: 1400 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('atomically updates the blank classification on overwrite', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'draft', '""', { isBlank: true });
+      await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([
+        { k: 'draft', v: '""', updatedAt: 1000 },
+      ]);
+
+      vi.setSystemTime(1100);
+      await setItem('s', 'draft', '"é"', { isBlank: false });
+      await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
+
+      vi.setSystemTime(1200);
+      await setItem('s', 'draft', '"  "', { isBlank: true });
+      await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([
+        { k: 'draft', v: '"  "', updatedAt: 1200 },
+      ]);
+
+      vi.setSystemTime(1300);
+      await setItemWithSignal('s', 'draft', { value: '"é"', isBlank: false });
+      await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('listEntryValues orders entries sharing an updated_at by key', async () => {

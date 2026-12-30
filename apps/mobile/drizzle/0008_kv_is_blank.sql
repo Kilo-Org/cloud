@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS `kv_scope_blank_candidate_updated_at` ON `kv` (`scope`,`updated_at`,`k`) WHERE (`is_blank` = 1 OR (`is_blank` IS NULL AND (CASE WHEN json_valid(`v`) THEN json_type(`v`) = 'text' AND json_extract(`v`, '$') NOT GLOB '*[!-~]*' ELSE 0 END)));

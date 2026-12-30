@@ -418,7 +418,28 @@ async function migrateSchema(db: KVDatabase): Promise<void> {
   // `__drizzle_migrations` table, so the migrations run again on it. Every
   // rejection is tagged below, and the open classifies the tagged cause.
   try {
-    await migrate(db, migrations);
+    // The index migration references `is_blank`, and SQLite index migrations
+    // are additive only: add the nullable column and replace the legacy
+    // partial index here, between the schema migrations that created `kv` and
+    // the migration that creates the new index. Both steps are idempotent so
+    // a file that already has the column/new index opens unchanged.
+    const beforeIndex = {
+      ...migrations,
+      journal: {
+        ...migrations.journal,
+        entries: migrations.journal.entries.filter(entry => entry.idx < 8),
+      },
+    };
+    const indexMigrations = {
+      ...migrations,
+      journal: {
+        ...migrations.journal,
+        entries: migrations.journal.entries.filter(entry => entry.idx >= 8),
+      },
+    };
+    await migrate(db, beforeIndex);
+    prepareBlankCandidateIndex(db.$client);
+    await migrate(db, indexMigrations);
   } catch (error) {
     // Tag every rejection, including a non-Error throw: the open must route
     // each one through the migration branch, never into the destructive reset.
@@ -426,6 +447,29 @@ async function migrateSchema(db: KVDatabase): Promise<void> {
   }
   // After the migrator, for the reason `enableForeignKeys` records.
   enableForeignKeys(db.$client);
+}
+
+const KV_BLANK_INDEX = 'kv_scope_blank_candidate_updated_at';
+
+/**
+ * Adds `kv.is_blank` when it is missing and drops the legacy blank-candidate
+ * index so the additive index migration can create the replacement under the
+ * same name. Runs on the raw handle because the Drizzle schema already
+ * includes the new column and cannot prepare a statement against an older file.
+ */
+function prepareBlankCandidateIndex(client: SQLite.SQLiteDatabase): void {
+  const column = client.getFirstSync<{ present?: number }>(
+    "SELECT 1 AS present FROM pragma_table_info('kv') WHERE name = 'is_blank' LIMIT 1"
+  );
+  if (!column?.present) {
+    client.execSync('ALTER TABLE `kv` ADD `is_blank` integer');
+  }
+  const existing = client.getFirstSync<{ sql?: string }>(
+    `SELECT sql FROM sqlite_master WHERE type = 'index' AND name = '${KV_BLANK_INDEX}' LIMIT 1`
+  );
+  if (existing?.sql && !existing.sql.includes('is_blank')) {
+    client.execSync(`DROP INDEX \`${KV_BLANK_INDEX}\``);
+  }
 }
 
 /**
@@ -858,17 +902,31 @@ export async function getItems(
   return found;
 }
 
-type KvWrite = { readonly value: string; readonly signal?: AbortSignal };
+type KvWriteOptions = { readonly isBlank?: boolean };
+type KvWrite = { readonly value: string; readonly signal?: AbortSignal } & KvWriteOptions;
+
+function blankFlag(isBlank: boolean | undefined): number | null {
+  if (isBlank === undefined) {
+    return null;
+  }
+  return isBlank ? 1 : 0;
+}
 
 /** Writes or overwrites one value, recording `Date.now()`. */
-export async function setItem(scope: string, k: string, value: string): Promise<void> {
-  await setItemWithSignal(scope, k, { value });
+// oxlint-disable-next-line eslint/max-params -- the public API takes the value plus optional write options
+export async function setItem(
+  scope: string,
+  k: string,
+  value: string,
+  options?: KvWriteOptions
+): Promise<void> {
+  await setItemWithSignal(scope, k, { value, ...options });
 }
 
 export async function setItemWithSignal(
   scope: string,
   k: string,
-  { value: v, signal }: KvWrite
+  { value: v, signal, isBlank }: KvWrite
 ): Promise<void> {
   validateItemKey(scope, k);
   validateValue(v);
@@ -877,9 +935,10 @@ export async function setItemWithSignal(
     throw new Error('The storage operation was cancelled');
   }
   const updatedAt = Date.now();
+  const blank = blankFlag(isBlank);
   db.insert(kv)
-    .values({ scope, k, v, updatedAt })
-    .onConflictDoUpdate({ target: [kv.scope, kv.k], set: { v, updatedAt } })
+    .values({ scope, k, v, updatedAt, isBlank: blank })
+    .onConflictDoUpdate({ target: [kv.scope, kv.k], set: { v, updatedAt, isBlank: blank } })
     .run();
 }
 
@@ -1089,14 +1148,16 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
 }
 
 /**
- * The partial-index predicate for string drafts with no visible ASCII text.
- * It is a sound superset of the draft layer's blank-text check: every JSON
- * string that holds no visible text also holds no printable ASCII character,
- * while structured objects/arrays, corrupt JSON, and ordinary text drafts are
- * excluded so eviction never reads or decrypts them.
+ * The partial-index predicate for blank-string draft candidates. Rows written
+ * with a known blank classification (`is_blank = 1`) match regardless of text
+ * content, while rows written before the column existed (`is_blank IS NULL`)
+ * fall back to the legacy JSON-string check that is a sound superset of the
+ * draft layer's blank-text check. Known non-blank rows (`is_blank = 0`) and
+ * structured/corrupt legacy values are excluded so eviction never reads or
+ * decrypts them.
  */
 function blankStringCandidatePredicate() {
-  return sql`(CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)`;
+  return sql`(${kv.isBlank} = 1 OR (${kv.isBlank} IS NULL AND (CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)))`;
 }
 
 /**

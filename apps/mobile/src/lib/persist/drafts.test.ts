@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The drafts module imports the native encrypted-kv chain; the fake below is
 // an in-memory Map-backed KV that mirrors the real upsert/list semantics so
 // eviction and scope behavior behave like the SQLCipher store.
-const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
+const kvStore = new Map<
+  string,
+  { scope: string; k: string; v: string; updatedAt: number; isBlank?: boolean }
+>();
 let nextUpdatedAt = 1;
 
 function isMockStorageEnvironmentError(value: unknown): boolean {
@@ -47,7 +50,15 @@ function compareDraftRows(
 const kvMock = vi.hoisted(() => ({
   isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
-  setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
+  setItem: vi.fn(
+    // oxlint-disable-next-line eslint/max-params -- mirrors the KV module's public four-argument setItem
+    async (
+      _scope: string,
+      _k: string,
+      _v: string,
+      _options?: { isBlank?: boolean }
+    ): Promise<void> => undefined
+  ),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
@@ -158,8 +169,15 @@ beforeEach(() => {
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
-  kvMock.setItem.mockImplementation(async (scope, k, v) => {
-    kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+  // oxlint-disable-next-line eslint/max-params -- mirrors the KV module's public four-argument setItem
+  kvMock.setItem.mockImplementation(async (scope, k, v, options) => {
+    kvStore.set(storageKey(scope, k), {
+      scope,
+      k,
+      v,
+      updatedAt: nextUpdatedAt,
+      isBlank: options?.isBlank,
+    });
     nextUpdatedAt += 1;
   });
   kvMock.removeItem.mockImplementation(async (scope, k) => {
@@ -183,7 +201,10 @@ beforeEach(() => {
   );
   kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
     rowsForScope(scope)
-      .filter(entry => isBlankCandidateValue(entry.v))
+      .filter(
+        entry =>
+          entry.isBlank === true || (entry.isBlank === undefined && isBlankCandidateValue(entry.v))
+      )
       .filter(
         entry =>
           after === null ||
@@ -477,7 +498,7 @@ describe('debounce', () => {
     expect(kvMock.setItem).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"second"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"second"', { isBlank: false });
   });
 
   it('debounces per full storage key so a key switch never retargets an older timer', async () => {
@@ -485,25 +506,35 @@ describe('debounce', () => {
     saveDraft('u1', 'A', 'va');
     saveDraft('u1', 'B', 'vb');
     await flushDraft('u1', 'A');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
-    expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'B', expect.anything());
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"', { isBlank: false });
+    expect(kvMock.setItem).not.toHaveBeenCalledWith(
+      'draft:u1',
+      'B',
+      expect.anything(),
+      expect.anything()
+    );
     await flushDraft('u1', 'B');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"', { isBlank: false });
   });
 
   it('keeps the same entity key pending writes scoped to their own user', async () => {
     saveDraft('u1', 'k', 'a');
     saveDraft('u2', 'k', 'b');
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"a"');
-    expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u2', 'k', expect.anything());
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"a"', { isBlank: false });
+    expect(kvMock.setItem).not.toHaveBeenCalledWith(
+      'draft:u2',
+      'k',
+      expect.anything(),
+      expect.anything()
+    );
   });
 
   it('flushDraft forces the pending write immediately and leaves no timer', async () => {
     vi.useFakeTimers();
     saveDraft('u1', 'k', 'forced');
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"', { isBlank: false });
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS * 2);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
   });
@@ -518,8 +549,10 @@ describe('flushAllDrafts', () => {
     await expect(flushAllDrafts()).resolves.toBeUndefined();
 
     expect(kvMock.setItem).toHaveBeenCalledTimes(2);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"', { isBlank: false });
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}', {
+      isBlank: false,
+    });
 
     // The map was drained, so no debounced timer fires the same write again and
     // a second flush has nothing left to force.
@@ -538,8 +571,13 @@ describe('flushAllDrafts', () => {
     await flushAllDrafts();
 
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
-    expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'A', expect.anything());
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"', { isBlank: false });
+    expect(kvMock.setItem).not.toHaveBeenCalledWith(
+      'draft:u1',
+      'A',
+      expect.anything(),
+      expect.anything()
+    );
 
     await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS * 2);
     await expect(loadDraft('u1', 'A', isStringDraft)).resolves.toBeNull();
@@ -625,7 +663,9 @@ describe('size cap', () => {
     const exact = 'x'.repeat(DRAFT_MAX_BYTES - 2);
     saveDraft('u1', 'k', exact);
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', expect.any(String));
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', expect.any(String), {
+      isBlank: false,
+    });
   });
 
   it('loads null and reports Sentry for a stored value over the cap', async () => {
@@ -1047,8 +1087,9 @@ describe('eviction at the entry cap', () => {
   });
 
   it('paginates blank candidates with a cursor and evicts the blank on a later page first', async () => {
-    // Non-blank candidates (visible non-ASCII text) fill the first candidate
-    // page, so only cursor pagination reaches the blank draft behind them.
+    // Legacy rows (is_blank IS NULL) with visible non-ASCII text remain in the
+    // fallback candidate index, so cursor pagination reaches the blank draft
+    // behind them and skips the visible ones.
     for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
       seedStoredValue('draft:u1', `visible-${index}`, '"é"');
     }
@@ -1063,5 +1104,30 @@ describe('eviction at the entry cap', () => {
     expect(evicted).toContain('empty-late');
     expect(evicted).toHaveLength(2);
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('excludes visible non-ASCII drafts written via saveDraft from eviction candidates', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      saveDraft('u1', `visible-${index}`, '日本語 é привет');
+      // eslint-disable-next-line no-await-in-loop -- each draft must flush before the next save
+      await flushDraft('u1', `visible-${index}`);
+    }
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'overflow', '"v"', {
+      isBlank: false,
+    });
+    expect(kvMock.listBlankStringCandidates).toHaveBeenCalledTimes(1);
+    expect(kvMock.listBlankStringCandidates.mock.calls[0]?.[1]).toBeNull();
+    const evicted = kvMock.removeItems.mock.calls[0]?.[1] ?? [];
+    expect(evicted).toEqual(['visible-0']);
+  });
+
+  it('classifies blank text drafts as blank candidates at write time', async () => {
+    saveDraft('u1', 'blank', '   ');
+    await flushDraft('u1', 'blank');
+
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'blank', '"   "', { isBlank: true });
   });
 });

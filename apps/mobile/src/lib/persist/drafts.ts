@@ -366,6 +366,11 @@ async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload
   if (serialized === null) {
     return;
   }
+  // Classify from the in-memory value before serialization: only a plain
+  // string with no visible composer text is a blank draft candidate, so
+  // visible non-ASCII drafts never enter the eviction index.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the draft payload value is untyped across serializer callers
+  const isBlank = typeof value === 'string' && !hasVisibleComposerText(value);
   const key = fullKey(userId, entityKey);
   await chainSave(key, async () => {
     // The authoritative fence lives inside the chained run: a write queued
@@ -373,7 +378,7 @@ async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload
     if (!isCurrentAuthEpoch(epoch)) {
       return;
     }
-    await encryptedKv.setItem(draftScope(userId), entityKey, serialized);
+    await encryptedKv.setItem(draftScope(userId), entityKey, serialized, { isBlank });
     // A write replaces whatever could not be read, so the next mismatch on
     // this key is a new value rather than a repeat.
     forgetShapeMismatch(draftScope(userId), entityKey);

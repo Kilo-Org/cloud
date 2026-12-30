@@ -66,6 +66,11 @@ vars:
     production: 'shadow'
     targets:
       - github:repo
+  CI_PACK_AGENT_LANES:
+    description: Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential).
+    production: 'on'
+    targets:
+      - github:repo
   CI_PACK_TESTS:
     description: Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row).
     production: 'on'
@@ -152,7 +157,7 @@ vars:
       - github:repo
   KWF_BAKED_TOOLS:
     description: Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup).
-    production: 'off'
+    production: 'on'
     targets:
       - github:repo
   KWF_CI_SEED_PUBLISH:

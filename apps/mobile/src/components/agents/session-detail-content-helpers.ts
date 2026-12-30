@@ -4,27 +4,94 @@ import { type MessageFailure, selectMessageFailure } from './message-failure-sta
 import { firstHumanText } from './part-types';
 import { type SessionTranscriptItem, transcriptRendersMessage } from './session-transcript';
 
+type MissingCanceledMessage = {
+  id: string;
+  message: StoredMessage;
+  boundary: number;
+};
+
 export function restoreCanceledQueuedMessages(
   messages: StoredMessage[],
   canceled: ReadonlyMap<string, StoredMessage>
 ): StoredMessage[] {
-  const ids = new Set(messages.map(message => message.info.id));
-  let result = messages;
+  if (canceled.size === 0) {
+    return messages;
+  }
+
+  const missingById = new Map<string, MissingCanceledMessage>();
   for (const message of canceled.values()) {
-    if (!ids.has(message.info.id)) {
-      if (result === messages) {
-        result = [...messages];
-      }
-      const index = result.findIndex(
-        candidate =>
-          candidate.info.id > message.info.id ||
-          (candidate.info.role === 'assistant' &&
-            candidate.info.parentID === message.info.id &&
-            candidate.info.sessionID === message.info.sessionID)
-      );
-      result.splice(index === -1 ? result.length : index, 0, message);
-      ids.add(message.info.id);
+    const id = message.info.id;
+    if (!missingById.has(id)) {
+      missingById.set(id, { id, message, boundary: -1 });
     }
+  }
+  if (missingById.size === 0) {
+    return messages;
+  }
+
+  for (const message of messages) {
+    missingById.delete(message.info.id);
+  }
+  if (missingById.size === 0) {
+    return messages;
+  }
+
+  const missing = [...missingById.values()].sort((a, b) => {
+    if (a.id < b.id) {
+      return -1;
+    }
+    if (a.id > b.id) {
+      return 1;
+    }
+    return 0;
+  });
+  let firstByOrder = 0;
+  for (const [index, candidate] of messages.entries()) {
+    const candidateId = candidate.info.id;
+    while (firstByOrder < missing.length) {
+      const entry = missing[firstByOrder];
+      if (entry === undefined || entry.id >= candidateId) {
+        break;
+      }
+      if (entry.boundary === -1) {
+        entry.boundary = index;
+      }
+      firstByOrder += 1;
+    }
+    if (candidate.info.role === 'assistant') {
+      const parent = missingById.get(candidate.info.parentID);
+      if (parent?.boundary === -1 && parent.message.info.sessionID === candidate.info.sessionID) {
+        parent.boundary = index;
+      }
+    }
+  }
+  for (const entry of missing) {
+    if (entry.boundary === -1) {
+      entry.boundary = messages.length;
+    }
+  }
+
+  const byBoundary = new Map<number, StoredMessage[]>();
+  for (const entry of missing) {
+    const bucket = byBoundary.get(entry.boundary);
+    if (bucket === undefined) {
+      byBoundary.set(entry.boundary, [entry.message]);
+    } else {
+      bucket.push(entry.message);
+    }
+  }
+
+  const result: StoredMessage[] = [];
+  for (const [index, message] of messages.entries()) {
+    const before = byBoundary.get(index);
+    if (before !== undefined) {
+      result.push(...before);
+    }
+    result.push(message);
+  }
+  const trailing = byBoundary.get(messages.length);
+  if (trailing !== undefined) {
+    result.push(...trailing);
   }
   return result;
 }

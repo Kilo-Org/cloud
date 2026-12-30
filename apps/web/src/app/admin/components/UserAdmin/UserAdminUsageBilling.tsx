@@ -61,9 +61,6 @@ const credit_accounting_invariants = (
 );
 export function UserAdminUsageBilling({
   id,
-  microdollars_used,
-  total_microdollars_acquired,
-  next_credit_expiration_at,
   auto_top_up_enabled,
   creditInfo,
   autoTopUpConfig,
@@ -186,7 +183,9 @@ export function UserAdminUsageBilling({
           </div>
           <div>
             <h4 className="text-muted-foreground text-sm font-medium">Total Usage</h4>
-            <p className="font-mono text-2xl font-bold">{formatMicrodollars(microdollars_used)}</p>
+            <p className="font-mono text-2xl font-bold">
+              {formatMicrodollars(creditInfo.microdollars_used)}
+            </p>
           </div>
           <div>
             <h4 className="text-muted-foreground text-sm font-medium">Auto Top-Up</h4>
@@ -218,7 +217,7 @@ export function UserAdminUsageBilling({
                   <div>
                     <h4 className="text-muted-foreground text-sm font-medium">Total Acquired</h4>
                     <p className="font-mono text-2xl font-bold">
-                      {formatMicrodollars(total_microdollars_acquired)}
+                      {formatMicrodollars(creditInfo.total_microdollars_acquired)}
                     </p>
                   </div>
                   <div>
@@ -226,8 +225,8 @@ export function UserAdminUsageBilling({
                       Next Credit Expiration
                     </h4>
                     <p>
-                      {next_credit_expiration_at
-                        ? formatRelativeTime(next_credit_expiration_at)
+                      {creditInfo.next_credit_expiration_at
+                        ? formatRelativeTime(creditInfo.next_credit_expiration_at)
                         : 'None'}
                     </p>
                     <Button

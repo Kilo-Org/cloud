@@ -62,6 +62,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         id: entry
@@ -316,12 +322,12 @@ jobs:
           # can be such a commit while the app change being released is older,
           # so the shard job is the proof that this run executed the suite.
           if ! SHARD=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/jobs?per_page=100&filter=latest" \
-              --jq '[.jobs[] | select(.name == "mobile-test (1/6)") | .conclusion // ""] | .[0] // ""'); then
+              --jq '[.jobs[] | select(.name == "mobile-test (1/16)") | .conclusion // ""] | .[0] // ""'); then
             echo "::warning::could not read the jobs of kilo-app CI run $ID — the suite runs in this workflow"
             exit 0
           fi
           if [ "$SHARD" != "success" ]; then
-            echo "kilo-app CI run $ID did not execute the mobile suite for this commit (mobile-test 1/6: ${SHARD:-absent}) — the suite runs in this workflow instead."
+            echo "kilo-app CI run $ID did not execute the mobile suite for this commit (mobile-test 1/16: ${SHARD:-absent}) — the suite runs in this workflow instead."
             exit 0
           fi
 
@@ -505,6 +511,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -631,6 +643,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -789,6 +807,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -1000,6 +1024,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}

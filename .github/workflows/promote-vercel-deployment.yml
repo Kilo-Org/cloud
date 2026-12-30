@@ -3,8 +3,12 @@ name: Promote Vercel Deployment
 on:
   workflow_call:
     inputs:
+      manual_release:
+        description: 'Validate the manual entry admission instead of the production selector'
+        type: boolean
+        default: false
       admission:
-        description: 'Unmodified production selector admission for this release attempt'
+        description: 'Unmodified selector admission for this release attempt'
         type: string
         required: false
         default: ''
@@ -56,7 +60,7 @@ jobs:
     # their own jobs, because a job-level `if:` turns an unguarded call on a fork
     # into a silently skipped promotion rather than an obvious failure.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     # The Vercel OIDC policy names this environment; its branch policy keeps it
     # to main.
@@ -94,11 +98,18 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          select: ${{ inputs.manual_release && 'validate' || 'require' }}
           admission: ${{ inputs.admission }}
           bound-sha: ${{ inputs.staged_sha }}
           checkout-path: .deploy-gate-trusted

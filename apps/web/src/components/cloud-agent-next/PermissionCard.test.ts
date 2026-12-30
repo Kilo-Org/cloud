@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import type * as PermissionCardModule from './PermissionCard';
+import type * as QuestionContextModule from './QuestionContext';
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({}),
@@ -65,10 +66,11 @@ function installLinkedomDom(): {
 // jest.mock call is not hoisted above the imports, so a static import of the
 // card would bind the real tRPC context hook.
 let PermissionCard: typeof PermissionCardModule.PermissionCard;
-let PermissionContextProvider: typeof PermissionCardModule.PermissionContextProvider;
+let InteractionContextProvider: typeof QuestionContextModule.InteractionContextProvider;
 
 beforeAll(async () => {
-  ({ PermissionCard, PermissionContextProvider } = await import('./PermissionCard'));
+  ({ PermissionCard } = await import('./PermissionCard'));
+  ({ InteractionContextProvider } = await import('./QuestionContext'));
 });
 
 describe('PermissionCard display text', () => {
@@ -167,7 +169,7 @@ describe('PermissionCard display text', () => {
     root = createRoot(dom.container);
     act(() => {
       root?.render(
-        createElement(PermissionContextProvider, {
+        createElement(InteractionContextProvider, {
           cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
           organizationId: null,
           respondToPermission,

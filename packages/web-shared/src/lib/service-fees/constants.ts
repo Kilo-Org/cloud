@@ -6,6 +6,31 @@ export const SERVICE_FEE_METADATA_TYPE = 'kilo-service-fee';
 export const SERVICE_FEE_VERSION = '2026-11-01-v1';
 export const SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE = 50;
 
+export const SERVICE_FEE_ROLLBACK_ROW_STATUSES = [
+  'refunded',
+  'already_refunded',
+  'skipped',
+  'failed',
+  'outcome_unknown',
+  'claimed_elsewhere',
+] as const;
+
+export type ServiceFeeRollbackRowStatus = (typeof SERVICE_FEE_ROLLBACK_ROW_STATUSES)[number];
+
+export const SERVICE_FEE_ROLLBACK_RECONCILE_STATUSES = [
+  'succeeded',
+  'failed',
+  'pending',
+  'error',
+] as const;
+
+export type ServiceFeeRollbackReconcileStatus =
+  (typeof SERVICE_FEE_ROLLBACK_RECONCILE_STATUSES)[number];
+
+export type ServiceFeeRollbackStatus =
+  | ServiceFeeRollbackRowStatus
+  | ServiceFeeRollbackReconcileStatus;
+
 export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH = 3;
 export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH = 500;
 

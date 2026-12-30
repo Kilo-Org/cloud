@@ -15,8 +15,6 @@ const RUNNING_ROW = {
   last_activity_at: '2026-07-01T00:00:00.000Z',
   updated_at: '2026-07-01T00:00:00.000Z',
   total_cost_microdollars: 1000,
-  latest_run_status: 'running',
-  latest_run_terminal_at: null,
 };
 
 describe('session preview polling', () => {
@@ -65,6 +63,47 @@ describe('session preview polling', () => {
     expect(liveRowActivityKey({ ...RUNNING_ROW, status: 'question' })).not.toBe(
       liveRowActivityKey(RUNNING_ROW)
     );
+  });
+
+  it('keeps the activity key stable across cost-only row changes', () => {
+    const baseKey = liveRowActivityKey(RUNNING_ROW);
+    expect(liveRowActivityKey({ ...RUNNING_ROW, total_cost_microdollars: 2000 })).toBe(baseKey);
+    expect(liveRowActivityKey({ ...RUNNING_ROW, total_cost_microdollars: null })).toBe(baseKey);
+    expect(liveRowActivityKey({ ...RUNNING_ROW, total_cost_microdollars: undefined })).toBe(
+      baseKey
+    );
+
+    const nextKey = liveRowActivityKey({ ...RUNNING_ROW, total_cost_microdollars: 2000 });
+    expect(
+      liveRowActivityRefetch({
+        previousKey: baseKey,
+        nextKey,
+        live: true,
+        visible: true,
+      })
+    ).toEqual({ nextKey: baseKey, refetch: false });
+  });
+
+  it('changes the activity key for transcript activity and terminal transitions', () => {
+    const baseKey = liveRowActivityKey(RUNNING_ROW);
+    for (const [field, value] of [
+      ['status', 'question'],
+      ['status', 'completed'],
+      ['status_updated_at', '2026-07-01T00:00:03.000Z'],
+      ['last_activity_at', '2026-07-01T00:00:03.000Z'],
+      ['updated_at', '2026-07-01T00:00:03.000Z'],
+    ] as const) {
+      const nextKey = liveRowActivityKey({ ...RUNNING_ROW, [field]: value });
+      expect(nextKey).not.toBe(baseKey);
+      expect(
+        liveRowActivityRefetch({
+          previousKey: baseKey,
+          nextKey,
+          live: true,
+          visible: true,
+        })
+      ).toEqual({ nextKey, refetch: true });
+    }
   });
 
   it('refetches on the first visible row and later changes, only when visible', () => {
@@ -125,6 +164,15 @@ describe('session preview polling', () => {
     // A cached transcript can be older than the row, and a terminal row stops
     // polling immediately, so the first visible observation still refetches.
     const terminalKey = liveRowActivityKey({ ...RUNNING_ROW, status: 'completed' });
+    const runningKey = liveRowActivityKey(RUNNING_ROW);
+    expect(
+      liveRowActivityRefetch({
+        previousKey: runningKey,
+        nextKey: terminalKey,
+        live: true,
+        visible: true,
+      })
+    ).toEqual({ nextKey: terminalKey, refetch: true });
     expect(
       liveRowActivityRefetch({
         previousKey: null,

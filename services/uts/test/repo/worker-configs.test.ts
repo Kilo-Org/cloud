@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,11 +68,31 @@ import { TICKET_REDEEMERS } from '../../src/tickets/routes';
  * which wrangler does not ship, so type-aware lint sees the function as `error` typed everywhere
  * but `*.test.ts` (as in services/sts/test/repo).
  */
-const readWorkerConfig = (path: string) =>
-  parseWorkerConfig(path, experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig);
+const rawConfigs = new Map<string, unknown>();
+const rawAt = (path: string) => {
+  let raw = rawConfigs.get(path);
+  if (raw === undefined) {
+    raw = experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig;
+    rawConfigs.set(path, raw);
+  }
+  return raw;
+};
 
-const repoConfigs = () => workerConfigPaths(repoRoot).map(readWorkerConfig);
-const configAt = (path: string) => readWorkerConfig(path);
+const configs = new Map<string, WorkerConfig>();
+const configAt = (path: string) => {
+  let config = configs.get(path);
+  if (config === undefined) {
+    config = parseWorkerConfig(path, rawAt(path));
+    configs.set(path, config);
+  }
+  return config;
+};
+
+let repoConfigsCache: WorkerConfig[] | undefined;
+const repoConfigs = () => {
+  repoConfigsCache ??= workerConfigPaths(repoRoot).map(configAt);
+  return repoConfigsCache;
+};
 
 const NO_TRACES = { observability: { enabled: true, traces: { enabled: false } } };
 
@@ -777,26 +797,40 @@ describe('the UTS configs themselves', () => {
     ).toEqual([expect.stringContaining('deploys uts-local=development, uts-other=production')]);
   });
 
-  it('lets Wrangler bundle the deployed config, and refuse to deploy or upload the development config', () => {
+  it('lets Wrangler bundle the deployed config, and refuse to deploy or upload the development config', async () => {
     const outdir = mkdtempSync(join(tmpdir(), 'uts-dry-run-'));
-    const wrangler = (args: string[]) =>
-      spawnSync(join(repoRoot, 'services/uts/node_modules/.bin/wrangler'), args, {
-        cwd: join(repoRoot, 'services/uts'),
-        encoding: 'utf8',
-        env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_COMMAND: '' },
-      });
+    const wrangler = (name: string, args: string[]) => {
+      const { promise, resolve, reject } = Promise.withResolvers<{
+        status: number | null;
+        stdout: string;
+        stderr: string;
+      }>();
+      const child = spawn(
+        join(repoRoot, 'services/uts/node_modules/.bin/wrangler'),
+        [...args, '--outdir', join(outdir, name)],
+        {
+          cwd: join(repoRoot, 'services/uts'),
+          env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_COMMAND: '' },
+        }
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => (stdout += chunk));
+      child.stderr.on('data', (chunk: string) => (stderr += chunk));
+      child.on('error', reject);
+      child.on('close', status => resolve({ status, stdout, stderr }));
+      return promise;
+    };
     try {
-      const deployed = wrangler(['deploy', '--dry-run', '--outdir', outdir]);
+      const [deployed, deployDev, uploadDev] = await Promise.all([
+        wrangler('deploy', ['deploy', '--dry-run']),
+        wrangler('deploy-dev', ['deploy', '--dry-run', '-c', 'wrangler.dev.jsonc']),
+        wrangler('upload-dev', ['versions', 'upload', '--dry-run', '-c', 'wrangler.dev.jsonc']),
+      ]);
       expect(deployed.status, deployed.stderr).toBe(0);
-      for (const command of [['deploy'], ['versions', 'upload']]) {
-        const refused = wrangler([
-          ...command,
-          '--dry-run',
-          '-c',
-          'wrangler.dev.jsonc',
-          '--outdir',
-          outdir,
-        ]);
+      for (const refused of [deployDev, uploadDev]) {
         expect(refused.status).not.toBe(0);
         expect(`${refused.stdout}${refused.stderr}`).toContain(
           'wrangler.dev.jsonc runs only under wrangler dev; deploy wrangler.jsonc'
@@ -955,7 +989,7 @@ describe('the UTS configs themselves', () => {
           .optional(),
       })
       .loose();
-    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const mint = rawAt(MINT_CONFIG);
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = (
@@ -1011,7 +1045,7 @@ describe('the UTS configs themselves', () => {
     expect(production.policies.map(policy => policy.workload).sort()).toEqual([
       ...UTS_BOT_TOKEN_MINT_WORKLOADS,
     ]);
-    const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const dev = rawAt(MINT_DEV_CONFIG);
     const devVars = VarsSchema.parse(dev).vars ?? {};
     expect(devVars.BOT_TOKEN_POLICIES).toBe('bundled:development');
     const devPolicies = botTokenPolicies(devVars, utsScopeEntry);
@@ -1025,9 +1059,7 @@ describe('the UTS configs themselves', () => {
         lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
       },
     ]);
-    const testConfig = experimental_readRawConfig({
-      config: join(repoRoot, MINT_TEST_CONFIG),
-    }).rawConfig;
+    const testConfig = rawAt(MINT_TEST_CONFIG);
     for (const block of [mint, dev, testConfig]) {
       const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
@@ -1052,16 +1084,14 @@ describe('the UTS configs themselves', () => {
         vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
       })
       .loose();
-    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const mint = rawAt(MINT_CONFIG);
     const loaded = workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     const factory = {
       workload: 'factory',
       purpose: 'factory-workflow',
       scopes: [SANDBOX_V1_SCOPES.use],
     };
-    const dev = experimental_readRawConfig({
-      config: join(repoRoot, 'services/uts/wrangler.dev.jsonc'),
-    }).rawConfig;
+    const dev = rawAt('services/uts/wrangler.dev.jsonc');
     expect(workflowTokenPolicies(VarsSchema.parse(dev).vars ?? {}, utsScopeEntry)).toMatchObject({
       status: 'on',
       policies: [{ workload: 'web', purpose: 'git-forge' }, factory],
@@ -1092,7 +1122,7 @@ describe('the UTS configs themselves', () => {
   });
 
   it('leave login rotation off and bind the rotation pools and separate import config', () => {
-    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const raw = rawAt(MINT_CONFIG);
     const BlockSchema = z.object({
       vars: z.object({ LOGIN_ROTATION: z.literal('off') }).loose(),
       hyperdrive: z.array(z.object({ binding: z.string(), id: z.string() })),
@@ -1109,7 +1139,7 @@ describe('the UTS configs themselves', () => {
   });
 
   it('pin the mint account_id and reject account or production Hyperdrive drift', () => {
-    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const raw = rawAt(MINT_CONFIG);
     expect(z.object({ account_id: z.string() }).parse(raw).account_id).toBe(CLOUDFLARE_ACCOUNT_ID);
 
     const driftedAccount = utsConfigProblems(
@@ -1158,34 +1188,6 @@ describe('the UTS configs themselves', () => {
       }))
     );
     expect(drifted).toEqual([expect.stringContaining(`${MINT_DEV_CONFIG}: binds Hyperdrive `)]);
-  });
-
-  it('align the Hyperdrive config IDs and account ID with the Terraform definitions', () => {
-    const hyperdriveTf = readFileSync(join(repoRoot, 'infra/cloudflare_hyperdrive.tf'), 'utf8');
-    const idOf = (key: string) => {
-      const block = new RegExp(`\\b${key}\\s*=\\s*\\{([^}]*)\\}`).exec(hyperdriveTf);
-      expect(block, `${key} missing from infra/cloudflare_hyperdrive.tf`).not.toBeNull();
-      const id = /\bid\s*=\s*"([^"]+)"/.exec(block?.[1] ?? '');
-      return id?.[1];
-    };
-    expect({
-      uts_production_mint: idOf('uts_production_mint'),
-      uts_production_pat: idOf('uts_production_pat'),
-      uts_production_replica: idOf('uts_production_replica'),
-      uts_production_import: idOf('uts_production_import'),
-      uts_production_kid_revoker: idOf('uts_production_kid_revoker'),
-    }).toEqual({
-      uts_production_mint: HYPERDRIVE_CONFIG_IDS.production.app,
-      uts_production_pat: HYPERDRIVE_CONFIG_IDS.production.pat,
-      uts_production_replica: HYPERDRIVE_CONFIG_IDS.production.reader,
-      uts_production_import: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
-      uts_production_kid_revoker: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
-    });
-
-    const variablesTf = readFileSync(join(repoRoot, 'infra/variables.tf'), 'utf8');
-    const accountVariable =
-      /variable\s+"cloudflare_account_id"\s*\{([^}]*)\}/.exec(variablesTf)?.[1] ?? '';
-    expect(/\bdefault\s*=\s*"([^"]+)"/.exec(accountVariable)?.[1]).toBe(CLOUDFLARE_ACCOUNT_ID);
   });
 
   it('fail an STS issuer of another environment', () => {

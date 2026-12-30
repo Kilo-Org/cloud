@@ -16,6 +16,7 @@ import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
 import {
   admitsSsoPolicy,
   personalUtsBearerSsoContext,
+  resolveEffectiveOrganizationSsoPoliciesFromRows,
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -24,7 +25,10 @@ import {
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
   ssoProofFromContext,
 } from '@/lib/organizations/organization-sso-admission';
-import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -45,6 +49,7 @@ import {
   connectedInstancesResponseSchema,
   interruptTicketResponseSchema,
   rosterSelectionSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
   webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -136,7 +141,7 @@ const listInputSchema = z
      * older deployments, which keep returning the full roster for the caller
      * to filter.
      */
-    sessionId: z.string().trim().min(1).max(200).optional(),
+    sessionId: z.string().trim().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
   })
   .optional();
 
@@ -496,18 +501,32 @@ async function assertAccountWideOrganizationSso(
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
   const accountWide = await withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
-    let memberships: { organizationId: string }[];
+    let memberships: Awaited<ReturnType<typeof loadEffectiveMembershipSsoRows>>;
     try {
-      memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
+      memberships = await loadEffectiveMembershipSsoRows(ctx.user.id);
     } catch {
       throw organizationSsoUnavailable();
     }
-    const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
+    // Direct and inherited memberships can both name the same organization, so
+    // keep one row per lowercased organization id before deciding its policy.
+    const { organizationIds: canonicalIds, policyRows } =
+      projectMembershipSsoPolicyRows(memberships);
     // A caller with no organization membership needs no policy read at all.
-    if (organizationIds.length === 0) {
-      return { organizationIds, policies: new Map<string, EffectiveOrganizationSsoPolicy>() };
+    if (canonicalIds.length === 0) {
+      return {
+        organizationIds: canonicalIds,
+        policies: new Map<string, EffectiveOrganizationSsoPolicy>(),
+      };
     }
-    return { organizationIds, policies: await resolveSsoPolicies(organizationIds) };
+    try {
+      const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+        policyRows,
+        canonicalIds
+      );
+      return { organizationIds: canonicalIds, policies };
+    } catch {
+      throw organizationSsoUnavailable();
+    }
   });
   const proof = organizationSsoProof(ctx);
   // Iterate the membership ids, not the policy map's keys: an organization

@@ -13,6 +13,32 @@ export type KFactoryTaskContext = {
 
 type TaskContextReader = Pick<KFactoryDatabase, 'select'>;
 
+export type KFactoryTaskRevisionContext = {
+  taskId: string;
+  currentRevisionId: string;
+};
+
+export async function loadKFactoryTaskRevisionContext(
+  db: TaskContextReader,
+  ownerId: string,
+  taskId: string
+): Promise<KFactoryTaskRevisionContext | null> {
+  const [row] = await db
+    .select({
+      id: tasks.id,
+      currentRevisionId: tasks.currentRevisionId,
+    })
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!row) return null;
+  return { taskId: row.id, currentRevisionId: row.currentRevisionId };
+}
+
 export async function loadKFactoryTaskContext(
   db: TaskContextReader,
   ownerId: string,

@@ -95,6 +95,7 @@ export default async function AppShellPersonalAccessTokensPage() {
         sessionRef={sessionRef}
         canSignIn={false}
         sandboxAccess={sandboxAccess}
+        personalAccountDisabled={auth.user.personal_account_disabled}
         initialKeys={initialKeys?.keys}
         initialKeysFetchedAt={initialKeys?.fetchedAt}
       />

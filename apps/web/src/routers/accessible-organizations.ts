@@ -1,12 +1,19 @@
 import 'server-only';
 import { inArray, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import {
-  callerRoleFields,
-  selectCallerRoleRows,
-} from '@kilocode/web-shared/lib/organizations/effective-membership';
-import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+  admitsSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import {
-  filterOrganizationIdsBySso,
+  loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { TRPCError } from '@trpc/server';
+import {
+  ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+  ssoProofFromContext,
   type OrganizationSsoProofContext,
 } from '@/lib/organizations/organization-sso-admission';
 
@@ -23,12 +30,30 @@ export type AccessibleOrganizationsContext = Parameters<typeof ensureOrganizatio
 export async function resolveAccessibleOrganizationIds(
   ctx: AccessibleOrganizationsContext
 ): Promise<string[]> {
-  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
-  const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
+  // One UNION ALL read returns both the effective memberships and the inline
+  // organization/parent SSO policy inputs, so policy admission needs no second
+  // database round trip.
+  const rows = await loadEffectiveMembershipSsoRows(ctx.user.id);
+  const { organizationIds: candidateIds, policyRows } = projectMembershipSsoPolicyRows(rows);
   if (candidateIds.length === 0) {
     return [];
   }
-  return filterOrganizationIdsBySso(ctx, candidateIds);
+
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(policyRows, candidateIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+    });
+  }
+
+  const proof = ssoProofFromContext(ctx);
+  return candidateIds.filter(organizationId => {
+    const policy = policies.get(organizationId);
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
 }
 
 /** Matches rows of the named tenants, where `null` is the personal tenant. */

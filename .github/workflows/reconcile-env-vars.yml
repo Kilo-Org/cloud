@@ -24,7 +24,7 @@ on:
   workflow_call:
     inputs:
       admission:
-        description: 'Unmodified production selector admission for this release attempt'
+        description: 'Unmodified selector admission for this release attempt'
         type: string
         required: false
         default: ''
@@ -143,16 +143,20 @@ jobs:
           VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
         run: |
           set -euo pipefail
-          if [[ -z "$GITHUB_WORKFLOW_REF" || ( -n "$ADMISSION" && "$GITHUB_WORKFLOW_REF" != Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ) ]]; then
-            echo '::error::Invalid production admission caller' >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
-            case "$CI_DEPLOY_GATE" in
-              ''|off|shadow) [[ -z "$ADMISSION" ]] || exit 1 ;;
-              *) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
-            esac
-          fi
+          case "$GITHUB_WORKFLOW_REF" in
+            Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main|Kilo-Org/cloud/.github/workflows/deploy-ai-gateway-secure-proxy.yml@refs/heads/main)
+              case "$CI_DEPLOY_GATE" in
+                ''|off|shadow) [[ -z "$ADMISSION" ]] || exit 1 ;;
+                *) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+              esac
+              ;;
+            *)
+              if [[ -z "$GITHUB_WORKFLOW_REF" || -n "$ADMISSION" ]]; then
+                echo '::error::Invalid production admission caller' >&2
+                exit 1
+              fi
+              ;;
+          esac
           if [[ "$MODE" != "plan" && "$MODE" != "apply" ]]; then
             echo "::error::Invalid mode '$MODE' (expected plan or apply)" >&2
             exit 1
@@ -209,7 +213,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-          sparse-checkout: .github/actions/require-deploy-gate
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -226,7 +235,11 @@ jobs:
              "$(git -C "$trusted_root" rev-parse --show-toplevel)" == "$trusted_root" &&
              "$(git -C "$trusted_root" rev-parse HEAD)" == "$GITHUB_SHA" ]]
           trap 'rm -rf -- "$trusted_root"' EXIT
-          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh"
+          args=()
+          if [[ "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-ai-gateway-secure-proxy.yml@refs/heads/main ]]; then
+            args=(validate)
+          fi
+          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh" "${args[@]}"
 
       - name: Checkout engine at pinned SHA
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -314,16 +327,20 @@ jobs:
           ENGINE_REF: ${{ inputs.engine_ref }}
         run: |
           set -euo pipefail
-          if [[ -z "$GITHUB_WORKFLOW_REF" || ( -n "$ADMISSION" && "$GITHUB_WORKFLOW_REF" != Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ) ]]; then
-            echo '::error::Invalid production admission caller' >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
-            case "$CI_DEPLOY_GATE" in
-              ''|off|shadow) [[ -z "$ADMISSION" ]] || exit 1 ;;
-              *) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
-            esac
-          fi
+          case "$GITHUB_WORKFLOW_REF" in
+            Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main|Kilo-Org/cloud/.github/workflows/deploy-ai-gateway-secure-proxy.yml@refs/heads/main)
+              case "$CI_DEPLOY_GATE" in
+                ''|off|shadow) [[ -z "$ADMISSION" ]] || exit 1 ;;
+                *) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+              esac
+              ;;
+            *)
+              if [[ -z "$GITHUB_WORKFLOW_REF" || -n "$ADMISSION" ]]; then
+                echo '::error::Invalid production admission caller' >&2
+                exit 1
+              fi
+              ;;
+          esac
           if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::engine_ref must be a 40-hex commit SHA" >&2
             exit 1
@@ -345,7 +362,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-          sparse-checkout: .github/actions/require-deploy-gate
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -362,7 +384,11 @@ jobs:
              "$(git -C "$trusted_root" rev-parse --show-toplevel)" == "$trusted_root" &&
              "$(git -C "$trusted_root" rev-parse HEAD)" == "$GITHUB_SHA" ]]
           trap 'rm -rf -- "$trusted_root"' EXIT
-          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh"
+          args=()
+          if [[ "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/deploy-ai-gateway-secure-proxy.yml@refs/heads/main ]]; then
+            args=(validate)
+          fi
+          bash "$trusted_root/.github/actions/require-deploy-gate/validate-release.sh" "${args[@]}"
 
       - name: Checkout target repo manifest (read-only)
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -407,6 +433,7 @@ jobs:
           fi
 
       - name: Enforce manifest freshness for automatic push apply
+        id: freshness
         if: inputs.mode == 'apply' && github.event_name == 'push'
         env:
           TARGET_SHA: ${{ inputs.source_sha || github.sha }}
@@ -424,12 +451,23 @@ jobs:
           if [[ "$SYNC_EAS_BUILD_SECRETS" == "true" ]]; then
             paths+=(scripts/sync-eas-secrets.mjs)
           fi
-          if ! git -C target-repo diff --no-renames --quiet "$TARGET_SHA" "$live_main" -- "${paths[@]}"; then
-            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main ($live_main) modified the env manifest or reconciliation code. Use manual workflow_dispatch for explicit rollback." >&2
+          status=0
+          git -C target-repo diff --no-renames --quiet "$TARGET_SHA" "$live_main" -- "${paths[@]}" || status=$?
+          if [[ "$status" == 1 ]]; then
+            # Normal supersession: a newer main commit already owns the manifest. The stale apply
+            # must not run, but the merge that superseded it is not a failure. The conditional
+            # steps below skip every OIDC mint and reconciliation step.
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping superseded automatic push apply for $TARGET_SHA: a newer commit on main ($live_main) modified the env manifest or reconciliation code."
+            exit 0
+          fi
+          if [[ "$status" != 0 ]]; then
+            echo "::error::Could not verify manifest freshness for $TARGET_SHA (git diff exited $status); refusing automatic apply." >&2
             exit 1
           fi
 
       - name: Checkout trusted OIDC action helpers at verified engine_ref
+        if: steps.freshness.outputs.superseded != 'true'
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -443,17 +481,20 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
+        if: steps.freshness.outputs.superseded != 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: engine-actions/.nvmrc
 
       - name: Download verified engine artifact
+        if: steps.freshness.outputs.superseded != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.0
         with:
           name: ${{ needs.prepare-engine.outputs.artifact_name }}
           path: ${{ runner.temp }}/engine-pkg
 
       - name: Verify engine artifact SHA-256 and unpack
+        if: steps.freshness.outputs.superseded != 'true'
         env:
           EXPECTED_SHA256: ${{ needs.prepare-engine.outputs.sha256 }}
         run: |
@@ -468,6 +509,7 @@ jobs:
 
       - name: Check whether manifest declares matching targets
         id: targets
+        if: steps.freshness.outputs.superseded != 'true'
         env:
           MANIFEST_PATH: ${{ inputs.manifest_path }}
           VISIBILITY: ${{ inputs.visibility }}
@@ -493,7 +535,7 @@ jobs:
           fi
 
       - name: Mint GitHub App token (actions_variables) via STS
-        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'github-repo'
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'github-repo' && steps.freshness.outputs.superseded != 'true'
         id: gh-token
         uses: ./engine-actions/.github/actions/sts-github-app-token
         with:
@@ -502,7 +544,7 @@ jobs:
           sts-url: ${{ inputs.sts_url }}
 
       - name: Mint Vercel OIDC token
-        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'vercel'
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'vercel' && steps.freshness.outputs.superseded != 'true'
         id: vercel-token
         uses: ./engine-actions/.github/actions/vercel-oidc-token
         with:
@@ -510,7 +552,7 @@ jobs:
           team-id: ${{ inputs.vercel_team_id }}
 
       - name: Mint EAS bundle via STS
-        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'eas'
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'eas' && steps.freshness.outputs.superseded != 'true'
         id: eas-bundle
         uses: ./engine-actions/.github/actions/sts-bundle
         with:
@@ -522,7 +564,7 @@ jobs:
 
       - name: Run remote env reconciliation
         id: plaintext
-        if: steps.targets.outputs.has_targets == 'true'
+        if: steps.targets.outputs.has_targets == 'true' && steps.freshness.outputs.superseded != 'true'
         env:
           MODE: ${{ inputs.mode }}
           MANIFEST_PATH: ${{ inputs.manifest_path }}
@@ -566,7 +608,7 @@ jobs:
           fi
 
       - name: Reconcile EAS build secrets
-        if: steps.targets.outputs.has_targets == 'true' && env.SYNC_EAS_BUILD_SECRETS == 'true'
+        if: steps.targets.outputs.has_targets == 'true' && env.SYNC_EAS_BUILD_SECRETS == 'true' && steps.freshness.outputs.superseded != 'true'
         env:
           MODE: ${{ inputs.mode }}
           FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}

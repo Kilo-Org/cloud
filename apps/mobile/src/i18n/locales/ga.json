@@ -1780,6 +1780,56 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Níorbh fhéidir an webhook bainistithe a bhaint go huathoibríoch; scrios in GitLab é nó athshioncronaigh na webhookanna.",
+      "followUp": "Ceartaigh rochtain nó socruithe tionscadail in GitLab, ansin roghnaigh iad arís agus sábháil.",
+      "toast_two": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "toast_few": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "toast_many": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "toast_other": "Cumasaíodh an tAthbhreithneoir cóid; cuireadh {{count}} stór as. Féach ar na sonraí thíos.",
+      "title_two": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "title_few": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "title_many": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "title_other": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "description_one": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir an stór thíos a shocrú agus baineadh den roghnú é:",
+      "description_two": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "description_few": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "description_many": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "description_other": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
+      "toast_one": "Tá an tAthbhreithneoir cóid cumasaithe; múchadh {{count}} stór. Féach ar na sonraí thíos.",
+      "title_one": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú"
+    },
+    "compute": {
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
+      "kiloDefaultDescription": "Ríomhaireacht athbhreithnithe thiomnaithe",
+      "rowTitle": "Leithdháileadh",
+      "rowLabel": "Ríomhaireacht: {{value}}",
+      "savedUnavailable": "Níl an leithdháileadh ríomhaireachta a sábháladh ar fáil. Roghnaigh réamhshocrú Kilo nó rogha eile.",
+      "loadFailed": "Níorbh fhéidir na roghanna ríomhaireachta a lódáil.",
+      "reason": {
+        "kiloHosted": "Níl méideanna coimeádán arna óstáil ag Kilo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
+        "unsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+        "disabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo.",
+        "notOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Níl an ríomhaireacht roghnaithe ar fáil",
+      "fallbackDefaultReason": "Níl an leithdháileadh ríomhaireachta roghnaithe ar fáil.",
+      "fallbackRunsOnDefault": "Ritheann athbhreithnithe cóid ar ríomhaireacht réamhshocraithe Kilo.",
+      "byocTitle": "Úsáideann athbhreithnithe cóid do ríomhaireacht scamall",
+      "byocDescription": "Ritheann gach athbhreithniú cóid ar {{compute}}. Déanann do sholáthraí scamall an ríomhaireacht sin a bhilleáil chuig do chuntas; ní chlúdaíonn creidmheasanna Kilo ach úsáid mhúnla.",
+      "errorTitle": "Níl praghsáil Cloud Agent ar fáil",
+      "errorDescription": "Úsáideann athbhreithnithe cóid Cloud Agents. Níorbh fhéidir linn billeáil ríomhaireachta a fhíorú don chuntas seo.",
+      "policyTitle": "Ríomhaireacht athbhreithnithe cóid",
+      "policyIncluded": "San áireamh",
+      "policyRollout": "Gan táille (scaoileadh)",
+      "policyUnavailable": "Níl ar fáil le haghaidh athbhreithnithe cóid",
+      "paidTitle": "Úsáideann athbhreithnithe cóid Cloud Agents íoctha",
+      "paidDescription": "Úsáideann gach athbhreithniú cóid ríomhaireacht Cloud Agent, acmhainn íoctha.",
+      "paidUsage": "Úsáid ríomhaireachta: {{rate}}. Gearrtar costais ríomhaireachta ar do chreidmheasanna Kilo, ar leithligh ó úsáid mhúnla.",
+      "priceUnavailable": "Níl an praghas ar fáil"
     }
   },
   "securityAgent": {
@@ -3348,6 +3398,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "runtimeContinuation": {
+      "title": "Leanadh ar aghaidh go huathoibríoch",
+      "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+      "restarted": "D'atosaigh an freastalaí fad a bhí an gníomhaire ag obair.",
+      "output-limit": "Shroich an freagra teorainn na gcomharthaí aschuir."
     }
   },
   "bootstrap": {
@@ -3570,7 +3626,51 @@
     "productsUnavailablePlay": "Táirgí Google Play gan fáil",
     "purchaseDifferentAccountPlay": "Níl an ceannach Google Play seo nasctha le do chuntas Kilo. Sínigh isteach leis an Google account a úsáideadh don cheannach, ansin bain triail as arís.",
     "purchaseMissingPurchaseToken": "Ní raibh comhartha ceannaigh san áireamh i gceannach Google Play.",
-    "shareReferral": "Comhroinn atreorú"
+    "shareReferral": "Comhroinn atreorú",
+    "referrals": {
+      "appliedBonusValue": "Luach bónais curtha i bhfeidhm",
+      "appliedRewards": "Luaíochtaí curtha i bhfeidhm",
+      "eligibilityActiveDescription": "Is féidir leat roinnt anois. Fanfaidh luaíochtaí tuillte ar feitheamh go dtí an chéad eisiúint bhunúsach mhíosúil phearsanta eile de chuid Kilo Pass atá incháilithe, ansin cuirfear an luaíocht is sine atá ar feitheamh i bhfeidhm go huathoibríoch.",
+      "eligibilityActiveTitle": "Réidh don chéad eisiúint mhíosúil incháilithe eile agat.",
+      "eligibilityInactiveDescription": "Is féidir leat leanúint ar roinnt. Fanfaidh luaíochtaí tuillte ar feitheamh go dtí go gcruthófar eisiúint bhunúsach mhíosúil phearsanta incháilithe de chuid Kilo Pass, ansin cuirfear an luaíocht is sine atá ar feitheamh i bhfeidhm go huathoibríoch.",
+      "eligibilityInactiveTitle": "Fanfaidh luaíochtaí ar feitheamh go dtí go mbeidh do phas míosúil gníomhach.",
+      "eligibilityLabel": "Incháilitheacht",
+      "eligibilityNoPassDescription": "Cuirfear gach luaíocht i bhfeidhm go huathoibríoch ar do chéad bhónas creidmheasa mhíosúil incháilithe eile nuair a bheidh Kilo Pass míosúil gníomhach agat.",
+      "eligibilityNoPassTitle": "Is féidir le haon úsáideoir Kilo tagairt a dhéanamh — teastaíonn Kilo Pass gníomhach chun luaíocht a fháil.",
+      "eligibilityPausedDescription": "Coinníonn pleananna atá cealaithe nó ar sos luaíochtaí tuillte ar feitheamh go dtí go n-atosófar nó go n-athnuafar an pas míosúil le heisiúint bhunúsach incháilithe, ansin cuirfear an luaíocht is sine atá ar feitheamh i bhfeidhm go huathoibríoch.",
+      "eligibilityPausedTitle": "Fanann luaíochtaí le haghaidh do chéad eisiúint mhíosúil incháilithe eile.",
+      "eligibilityYearlyDescription": "Is féidir leat leanúint ar roinnt agus ar thuilleamh. Ní chuirfear luaíochtaí atá ar feitheamh i bhfeidhm go huathoibríoch ach amháin ar eisiúint mhíosúil incháilithe de chuid Kilo Pass amach anseo.",
+      "eligibilityYearlyTitle": "Ní féidir le pleananna bliantúla luaíochtaí tagartha a chur i bhfeidhm fós.",
+      "errorTitle": "Níorbh fhéidir luaíochtaí tagartha a lódáil",
+      "historyLabel": "Stair luaíochtaí",
+      "loadingLabel": "Ag lódáil luaíochtaí tagartha Kilo Pass",
+      "noRewardsDescription": "Roinn do nasc tagartha Kilo Pass chun bónas míosúil amach anseo a thuilleamh a fhanfaidh ar feitheamh go dtí go gcuirfear i bhfeidhm go huathoibríoch é.",
+      "noRewardsTitle": "Níl aon luaíochtaí tagartha ann fós",
+      "pendingBonusValue": "Luach an bhónais atá ar feitheamh",
+      "pendingRewards": "Luaíochtaí ar feitheamh",
+      "referrerCapReachedDescription": "Bronnadh {{granted}} as {{limit}} luaíocht tagartha. Is féidir leat leanúint ar roinnt — is féidir le tagairtithe incháilithe a luaíocht a thuilleamh fós, ach ní gheobhaidh tú luaíocht tagartha eile.",
+      "referrerCapReachedTitle": "Baineadh an uasteorainn luaíochta tagartha amach",
+      "referrerRewardsGranted": "Luaíochtaí tagartha bronnta",
+      "referrerRewardsGrantedValue": "{{granted}} as {{limit}}",
+      "rewardApplied": "Cuireadh i bhfeidhm {{date}}",
+      "rewardEarned": "Tuilleadh {{date}}",
+      "rewardExpires": "Tagann sé in éag {{date}}",
+      "rewardReviewRequired": "Teastaíonn athbhreithniú tacaíochta sula n-athraíonn an luaíocht seo.",
+      "roleReferee": "Tagairt a d'úsáid tú",
+      "roleReferrer": "Tagairt a roinn tú",
+      "rowTitle": "Luaíochtaí tagartha",
+      "statusApplied": "Curtha i bhfeidhm",
+      "statusCanceled": "Cealaíodh an luaíocht",
+      "statusExpired": "Luaíocht éagtha",
+      "statusPending": "Ag fanacht le heisiúint",
+      "statusReviewRequired": "Teastaíonn athbhreithniú",
+      "statusReversed": "Aisiompaithe",
+      "summaryLabel": "Achoimre luaíochta",
+      "tierUnknown": "Plean Kilo Pass",
+      "title": "Tagairtí Kilo Pass",
+      "totalBonusValue": "Luach iomlán an bhónais",
+      "totalRewards": "Luaíochtaí iomlána"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5316,7 +5416,8 @@
     "metadataFailureProvider": "earráid soláthraí",
     "metadataFailureTool": "earráid uirlise",
     "metadataStopped": "Stopadh an babhta deireanach",
-    "metadataFailureOther": "earráid neamhshonraithe"
+    "metadataFailureOther": "earráid neamhshonraithe",
+    "capped": "Taispeántar na tuarascálacha is déanaí."
   },
   "systemSearch": {
     "couldNotOpenResult": "Níorbh fhéidir an toradh cuardaigh seo a oscailt"
@@ -5485,6 +5586,7 @@
     "triggers": {
       "title": "Truicir agus crúcaí gréasáin",
       "subtitle": "Uathoibrigh ritheanna Cloud Agent ó ghlao crúca gréasáin nó ó sceideal.",
+      "capped": "Taispeántar na truicir is déanaí.",
       "new": "Truicear nua",
       "create": "Cruthaigh truicear",
       "emptyTitle": "Níl truicir ar bith ann fós",
@@ -5565,7 +5667,15 @@
       },
       "skipIfRunning": "Scipeáil má tá rith roimhe seo fós ar siúl",
       "skipIfRunningDescriptionWebhook": "Admhaítear iarratais chrúca gréasáin agus scipeáiltear iad fad is atá rith ar siúl.",
-      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha."
+      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha.",
+      "sandboxHelp": "Úsáideann Uathoibríoch stór Cloud Agent agus réamhshocruithe d'eagraíochta. D'fhéadfadh roghnú bosca gainimh dul i bhfeidhm ar tháillí ríomhaireachta.",
+      "sandboxLoading": "Ag lódáil roghanna bosca gainimh...",
+      "sandboxLoadFailed": "Níorbh fhéidir roghanna bosca gainimh a lódáil. Bain triail eile as chun an bosca gainimh a athrú, nó roghnaigh Uathoibríoch.",
+      "sandboxUnavailableSaved": "Níl an bosca gainimh sábháilte á thairiscint a thuilleadh. Coinneofar é mura roghnaíonn tú bosca gainimh eile nó Uathoibríoch.",
+      "sandboxUnavailableSelected": "Níl an bosca gainimh roghnaithe ar fáil. Roghnaigh bosca gainimh eile nó Uathoibríoch.",
+      "sandboxRetry": "Bain triail eile as roghanna bosca gainimh",
+      "sandboxDedicatedLegacy": "Caighdeánach Tiomnaithe (oidhreachta)",
+      "sandboxUnavailableSuffix": "(níl ar fáil)"
     }
   },
   "sessionShare": {
@@ -5694,7 +5804,28 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "enableNewModels": "Cumasaigh samhlacha nua de réir réamhshocraithe",
+    "enableNewModelsNote": "Is féidir le comhaltaí samhlacha nua a úsáid chomh luath agus a chuireann soláthraí ceadaithe ar fáil iad.",
+    "disableNewModelsNote": "Fanann samhlacha nua múchta go dtí go gcuireann riarthóir ar siúl iad ar an gcluaisín Samhlacha. Tá gach samhail nua liostaithe sa log iniúchóireachta.",
+    "newModelsAutoTierRefusal": "Athchuir aon leibhéal Organization Auto atá in úsáid mar ród nó mar chúltaca sula múchfar samhlacha nua de réir réamhshocraithe.",
+    "providersFilteredEmpty": "Níl aon soláthraithe ag teacht leis na scagairí seo.",
+    "providerFiltersTitle": "Scagairí soláthraithe",
+    "providerFiltersOpen": "Scagairí",
+    "providerFilterNoTraining": "Gan oiliúint",
+    "providerFilterZdr": "Gan coinneáil sonraí (ZDR)",
+    "providerFilterReported": "Tuairiscithe",
+    "providerFilterNotGuaranteed": "Ní ráthaítear",
+    "providerFilterLocation": "Ceanncheathrú",
+    "providerFilterLocationEmpty": "Níl eolas ar cheanncheathrú ar fáil.",
+    "providerFilterChipNoTraining": "Gan oiliúint: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Suíomh: {{value}}",
+    "providerFilterRemove": "Bain {{filter}}",
+    "providerMetadataError": "Níorbh fhéidir sonraí an tsoláthraí a lódáil.",
+    "providerMetadataErrorDescription": "Bain triail eile as chun suaitheantais bheartais agus scagairí ceanncheathrú a fheiceáil.",
+    "providerBadgeSafetyOnly": "Sábháilteacht amháin",
+    "providerBadgeByokRequired": "Teastaíonn BYOK"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",
@@ -5727,7 +5858,14 @@
     "billingDateRenewsAt": "Athnuaitear ar",
     "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
     "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
-    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
+    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan.",
+    "cancelDialogTitle": "Cealaigh {{plan}}?",
+    "cancelDialogMessage": "Fanfaidh do shíntiús {{plan}} gníomhach go dtí {{date}}. Ag an bpointe sin, stopann billeáil, scriosann Kilo an eochair {{provider}} atá suiteáilte mura bhfuil tú tar éis í a ionadú, agus aisghairtear an dintiúr a eisíodh don síntiús seo.",
+    "cancelAtPeriodEnd": "Cealaigh ag deireadh na tréimhse",
+    "keepSubscription": "Coinnigh an síntiús",
+    "cancelled": "Cealófar síntiús Plean Códaithe ag deireadh na tréimhse",
+    "detailEmptyTitle": "Níor aimsíodh an síntiús",
+    "detailEmptyDescription": "Níl an síntiús Plean Códaithe seo ar fáil a thuilleadh."
   },
   "ssh": {
     "title": "SSH",

@@ -18,6 +18,7 @@ const database = vi.hoisted(() => ({
   updates: [] as Array<Record<string, unknown>>,
   returnedCredential: undefined as Record<string, unknown> | undefined,
   locks: 0,
+  selects: 0,
   depth: 0,
   leaseDenied: false,
   releaseDenied: false,
@@ -46,6 +47,7 @@ vi.mock('@kilocode/db/client', async importOriginal => {
           query.leftJoin = () => query;
           query.where = () => query;
           query.limit = async () => {
+            database.selects += 1;
             const row = database.rows ? database.rows.shift() : database.row;
             return row ? [row] : [];
           };
@@ -298,6 +300,7 @@ describe('BitbucketAuthorizationService', () => {
     database.updates = [];
     database.returnedCredential = undefined;
     database.locks = 0;
+    database.selects = 0;
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
@@ -866,6 +869,7 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     database.updates = [];
     database.returnedCredential = undefined;
     database.locks = 0;
+    database.selects = 0;
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
@@ -1027,6 +1031,36 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     vi.stubGlobal('fetch', fetchMock);
     return fetchMock;
   }
+
+  it('reuses the freshly refreshed KMS access token without a second decrypt or fence select', async () => {
+    const kms = fakeKmsBinding();
+    const row = await kmsRow(kms, { expiresInMs: -1 });
+    database.row = row;
+    database.returnedCredential = {
+      ...credential(2 * 60 * 60 * 1000),
+      credential_version: 2,
+      last_used_at: new Date().toISOString(),
+      access_token_encrypted: await kms.seal('stored-access-token', aad('access')),
+      refresh_token_encrypted: await kms.seal('stored-refresh-token', aad('refresh')),
+    };
+    stubBitbucketRefresh();
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    await expect(
+      kmsService({
+        ...noRsaWriterKey,
+        KMS_GCP: kms.binding,
+        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toMatchObject({
+      status: 'available',
+      token: 'next-access-token',
+      credentialId: 'credential-1',
+      workspace: { slug: 'acme' },
+    });
+    expect(decrypts()).toBe(1);
+    expect(database.selects).toBe(4);
+  });
 
   it('seals a refreshed credential under scm-oauth that the KMS reader opens with no RSA key', async () => {
     const kms = fakeKmsBinding();

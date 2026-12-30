@@ -71,6 +71,28 @@ export function useWorkspaceSummaries(
   };
 }
 
+function matchesPathFilter(
+  queryKey: readonly unknown[],
+  filter: { queryKey: readonly unknown[] }
+): boolean {
+  if (queryKey.length < filter.queryKey.length) return false;
+  return filter.queryKey.every((part, index) => {
+    const actual = queryKey[index];
+    if (Array.isArray(part) && Array.isArray(actual))
+      return part.length === actual.length && part.every((value, i) => value === actual[i]);
+    return part === actual;
+  });
+}
+
+function isDataAffectingCacheAction(action: unknown): boolean {
+  if (!action || typeof action !== 'object' || !('type' in action)) return false;
+  if (action.type === 'success') return true;
+  if (action.type !== 'setState' || !('state' in action)) return false;
+  const state = action.state;
+  if (!state || typeof state !== 'object') return false;
+  return 'data' in state || 'dataUpdatedAt' in state || 'dataUpdateCount' in state;
+}
+
 export function useCachedWorkspaceSummaries(
   organizationId: string | null,
   userId?: string
@@ -78,47 +100,65 @@ export function useCachedWorkspaceSummaries(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const cache = queryClient.getQueryCache();
-  const listFilter = trpc.cliSessionsV2.listWorkspaces.pathFilter();
-  const summaryFilter = trpc.cliSessionsV2.workspaceSummaries.pathFilter();
+  const listFilter = useMemo(() => trpc.cliSessionsV2.listWorkspaces.pathFilter(), [trpc]);
+  const summaryFilter = useMemo(() => trpc.cliSessionsV2.workspaceSummaries.pathFilter(), [trpc]);
   const subscribe = useCallback(
-    (notify: () => void) => cache.subscribe(notifyManager.batchCalls(notify)),
-    [cache]
+    (notify: () => void) => {
+      const batchedNotify = notifyManager.batchCalls(notify);
+      return cache.subscribe(event => {
+        if (event.type !== 'added' && event.type !== 'removed' && event.type !== 'updated') return;
+        const { query } = event;
+        if (
+          !matchesPathFilter(query.queryKey, listFilter) &&
+          !matchesPathFilter(query.queryKey, summaryFilter)
+        )
+          return;
+        if (!sidebarQueryMatchesScope(query.queryKey, organizationId, userId)) return;
+        if (event.type === 'updated') {
+          if (!isDataAffectingCacheAction(event.action)) return;
+        } else if (query.state.data === undefined) return;
+        batchedNotify();
+      });
+    },
+    [cache, listFilter, organizationId, summaryFilter, userId]
   );
-  const snapshot = () =>
-    [...cache.findAll(listFilter), ...cache.findAll(summaryFilter)]
-      .filter(
-        query =>
-          query.state.data !== undefined &&
-          sidebarQueryMatchesScope(query.queryKey, organizationId, userId)
-      )
-      .map(query => `${query.queryHash}:${query.state.dataUpdateCount}`)
-      .join('|');
+  const snapshot = useCallback(
+    () =>
+      [...cache.findAll(listFilter), ...cache.findAll(summaryFilter)]
+        .filter(
+          query =>
+            query.state.data !== undefined &&
+            sidebarQueryMatchesScope(query.queryKey, organizationId, userId)
+        )
+        .map(
+          query => `${query.queryHash}:${query.state.dataUpdateCount}:${query.state.dataUpdatedAt}`
+        )
+        .join('|'),
+    [cache, listFilter, organizationId, summaryFilter, userId]
+  );
   const version = useSyncExternalStore(subscribe, snapshot, snapshot);
   return useMemo(() => {
-    const lists = queryClient
-      .getQueriesData<InfiniteData<WorkspaceListData>>(listFilter)
-      .flatMap(([key, data]) =>
-        data && sidebarQueryMatchesScope(key, organizationId, userId)
-          ? [{ key, workspaces: data.pages.flatMap(page => page.workspaces) }]
-          : []
-      );
-    const summaries = queryClient
-      .getQueriesData<WorkspaceSummariesData>(summaryFilter)
-      .flatMap(([key, data]) =>
-        data && sidebarQueryMatchesScope(key, organizationId, userId)
-          ? [{ key, workspaces: data.workspaces }]
-          : []
-      );
-    const sources = [...lists, ...summaries].sort(
-      (a, b) =>
-        (queryClient.getQueryState(a.key)?.dataUpdatedAt ?? 0) -
-        (queryClient.getQueryState(b.key)?.dataUpdatedAt ?? 0)
-    );
+    const lists = cache.findAll(listFilter).flatMap(query => {
+      const data = query.state.data as InfiniteData<WorkspaceListData> | undefined;
+      if (!data || !sidebarQueryMatchesScope(query.queryKey, organizationId, userId)) return [];
+      return [
+        {
+          updatedAt: query.state.dataUpdatedAt,
+          workspaces: data.pages.flatMap(page => page.workspaces),
+        },
+      ];
+    });
+    const summaries = cache.findAll(summaryFilter).flatMap(query => {
+      const data = query.state.data as WorkspaceSummariesData | undefined;
+      if (!data || !sidebarQueryMatchesScope(query.queryKey, organizationId, userId)) return [];
+      return [{ updatedAt: query.state.dataUpdatedAt, workspaces: data.workspaces }];
+    });
+    const sources = [...lists, ...summaries].sort((a, b) => a.updatedAt - b.updatedAt);
     const byId = new Map<string, WorkspaceSummary>();
     for (const source of sources)
       for (const workspace of source.workspaces) byId.set(workspace.worktreeId, workspace);
     return [...byId.values()];
-  }, [organizationId, queryClient, trpc, userId, version]);
+  }, [cache, listFilter, organizationId, summaryFilter, userId, version]);
 }
 
 export function getMissingWorkspaceAncestorIds(

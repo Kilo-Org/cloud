@@ -33,9 +33,14 @@ describe('UserAdminReferrals', () => {
       code: null,
       referrers: [],
       referredUsers: [],
+      nextCursor: null,
+      hasMore: false,
     });
 
     expect(html).toContain('This user has no referral code.');
+    expect(html).toContain('User referred 0 other users');
+    expect(html).not.toContain('Next');
+    expect(html).not.toContain('Previous');
     expect(html).not.toContain('Max redemptions');
     expect(html).not.toContain('Copy referral code');
     expect(html).not.toContain('undefined');
@@ -47,9 +52,27 @@ describe('UserAdminReferrals', () => {
       code: { code: 'REFERRAL-CODE', maxRedemptions: 5 },
       referrers: [],
       referredUsers: [],
+      nextCursor: null,
+      hasMore: false,
     });
 
     expect(html).toContain('REFERRAL-CODE');
     expect(html).toContain('Max redemptions: 5');
+  });
+
+  it('renders pagination controls and avoids a misleading total when more pages exist', () => {
+    const html = render({
+      userId: 'user-1',
+      code: null,
+      referrers: [],
+      referredUsers: [],
+      nextCursor: 'cursor-2',
+      hasMore: true,
+    });
+
+    expect(html).toContain('Referred users (page 1)');
+    expect(html).not.toContain('User referred 0 other users');
+    expect(html).toContain('Previous');
+    expect(html).toContain('Next');
   });
 });

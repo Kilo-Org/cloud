@@ -20,6 +20,7 @@ import {
 import {
   findConnectedIntegrationByInstallationId,
   findIntegrationByInstallationId,
+  findIntegrationRoutabilityByInstallationId,
   getIntegrationForOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -172,7 +173,6 @@ function createDeferredGitHubDispatchAvailabilityResolver(): DeferredDispatchAva
 }
 
 const GITHUB_RUNTIME_AUTHORIZED_EVENTS: ReadonlySet<string> = new Set([
-  GITHUB_EVENT.PUSH,
   GITHUB_EVENT.PULL_REQUEST,
   GITHUB_EVENT.PULL_REQUEST_REVIEW,
   GITHUB_EVENT.PULL_REQUEST_REVIEW_COMMENT,
@@ -855,6 +855,32 @@ async function processGitHubWebhook(
     scheduleAfter(async () => {
       await Promise.all([runObserveWatchPr(), runObservePr()]);
     });
+    const pushParseResult =
+      eventType === GITHUB_EVENT.PUSH ? PushEventPayloadSchema.safeParse(payload) : null;
+    const isAcknowledgeOnlyEvent =
+      !GITHUB_RUNTIME_AUTHORIZED_EVENTS.has(eventType) &&
+      (eventType !== GITHUB_EVENT.PUSH || pushParseResult?.success === true);
+
+    if (isAcknowledgeOnlyEvent) {
+      const integration = await findIntegrationRoutabilityByInstallationId(
+        PLATFORM.GITHUB,
+        installationId,
+        appType
+      );
+
+      if (!integration) {
+        console.warn(`Integration not found for installation${logSuffix}:`, installationId);
+        return NextResponse.json({ message: 'Integration not found' }, { status: 404 });
+      }
+
+      if (!isRoutableGitHubIntegration(integration)) {
+        logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
+        return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
+      }
+
+      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    }
+
     const integration = await findIntegrationByInstallationId(
       PLATFORM.GITHUB,
       installationId,
@@ -869,10 +895,6 @@ async function processGitHubWebhook(
     if (!isRoutableGitHubIntegration(integration)) {
       logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
       return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
-    }
-
-    if (!GITHUB_RUNTIME_AUTHORIZED_EVENTS.has(eventType)) {
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
     // Review events always need the organization's primary integration after
@@ -898,11 +920,10 @@ async function processGitHubWebhook(
       | Extract<ReturnType<typeof PushEventPayloadSchema.safeParse>, { success: false }>['error']
       | null = null;
     if (eventType === GITHUB_EVENT.PUSH) {
-      const parseResult = PushEventPayloadSchema.safeParse(payload);
-      if (parseResult.success) {
+      if (!pushParseResult || pushParseResult.success) {
         return NextResponse.json({ message: 'Event received' }, { status: 200 });
       }
-      rejectedPushError = parseResult.error;
+      rejectedPushError = pushParseResult.error;
     } else if (
       eventType !== GITHUB_EVENT.PULL_REQUEST &&
       eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW &&

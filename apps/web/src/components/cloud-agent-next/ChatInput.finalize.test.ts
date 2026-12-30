@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
+import type * as CloudAgentAttachmentUploadModule from '@/hooks/useCloudAgentAttachmentUpload';
 import type {
   CloudAgentAttachmentFile,
   UseCloudAgentAttachmentUploadReturn,
@@ -17,9 +18,15 @@ jest.mock('sonner', () => ({
   },
 }));
 
-jest.mock('@/hooks/useCloudAgentAttachmentUpload', () => ({
-  useCloudAgentAttachmentUpload: jest.fn(),
-}));
+jest.mock('@/hooks/useCloudAgentAttachmentUpload', () => {
+  const actual = jest.requireActual<typeof CloudAgentAttachmentUploadModule>(
+    '@/hooks/useCloudAgentAttachmentUpload'
+  );
+  return {
+    shouldCancelCloudAgentAttachmentUpload: actual.shouldCancelCloudAgentAttachmentUpload,
+    useCloudAgentAttachmentUpload: jest.fn(),
+  };
+});
 
 // Presentational children pull heavy provider/alias dependencies that the
 // jest module map does not resolve; this test only drives the composer's own
@@ -1039,6 +1046,63 @@ describe('ChatInput finalize failure', () => {
         });
         dom.cleanup();
         revokePreview.mockRestore();
+      }
+    }
+  );
+
+  it.each(['processing', 'pending', 'uploading'] as const)(
+    'normalizes restored %s attachments as interrupted errors until they finish',
+    async status => {
+      const inFlight: CloudAgentAttachmentFile = {
+        id: 'in-flight',
+        file: new File(['notes'], 'notes.txt', { type: 'text/plain' }),
+        contentType: 'text/plain',
+        kind: 'document',
+        status,
+        progress: 50,
+      };
+      const complete: CloudAgentAttachmentFile = {
+        ...inFlight,
+        id: 'complete',
+        status: 'complete',
+        progress: 100,
+        r2Key: 'owner/cloud-agent/message/notes.txt',
+      };
+      const upload = buildMockUpload({ attachments: [inFlight, complete] });
+      mockedUseCloudAgentAttachmentUpload.mockReturnValue(upload);
+      const dom = installLinkedomDom();
+      let root!: Root;
+      const render = (conversationKey: string) => {
+        act(() => {
+          root.render(
+            createElement(ChatInput, {
+              onSend: jest.fn(async () => true),
+              conversationKey,
+              attachmentUploadOptions: { messageUuid: 'test-message-uuid' },
+            })
+          );
+        });
+      };
+      try {
+        act(() => {
+          root = createRoot(dom.container);
+        });
+        render('chat-a');
+        render('chat-b');
+        render('chat-a');
+
+        const restored = (upload.replaceAttachments as jest.Mock).mock.calls.at(-1)?.[0] as
+          | CloudAgentAttachmentFile[]
+          | undefined;
+        expect(restored).toEqual([
+          { ...inFlight, status: 'error', error: 'Upload interrupted' },
+          complete,
+        ]);
+      } finally {
+        act(() => {
+          root.unmount();
+        });
+        dom.cleanup();
       }
     }
   );

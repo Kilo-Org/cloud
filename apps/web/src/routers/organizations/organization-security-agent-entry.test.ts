@@ -31,7 +31,19 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { githubAppsRouter } from '@/routers/github-apps-router';
+import { securityAgentRouter } from '@/routers/security-agent-router';
+import { organizationSecurityAgentRouter } from './organization-security-agent-router';
+
+const testRouter = createTRPCRouter({
+  githubApps: githubAppsRouter,
+  organizations: createTRPCRouter({ securityAgent: organizationSecurityAgentRouter }),
+  securityAgent: securityAgentRouter,
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 const BACKFILL_MIGRATION = '0322_github_connection_role_org_backfill.sql';
 

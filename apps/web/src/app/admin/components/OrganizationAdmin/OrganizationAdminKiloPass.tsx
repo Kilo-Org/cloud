@@ -15,6 +15,10 @@ import { Label } from '@/components/ui/label';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { formatOrgPassDate } from '@/components/subscriptions/org-kilo-pass/formatters';
+import {
+  classifyKiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingCondition,
+} from '@kilocode/app-shared/commerce';
 
 export function OrganizationAdminKiloPass({ organizationId }: { organizationId: string }) {
   const summaryQuery = useAdminOrganizationKiloPassSummary(organizationId);
@@ -43,6 +47,9 @@ export function OrganizationAdminKiloPass({ organizationId }: { organizationId: 
 
   const { agreement, managedByOrganization } = summaryQuery.data;
   const isManagedByParent = managedByOrganization.id !== organizationId;
+  const processingCondition =
+    agreement?.processingCondition ?? KiloPassOrgProcessingCondition.Ready;
+  const processingConditionKind = classifyKiloPassOrgProcessingCondition(processingCondition);
 
   return (
     <Card>
@@ -60,15 +67,7 @@ export function OrganizationAdminKiloPass({ organizationId }: { organizationId: 
             </CardDescription>
           </div>
           {agreement ? (
-            <Badge
-              variant={
-                agreement.processingCondition === 'blocked' ||
-                agreement.processingCondition === 'failed' ||
-                agreement.processingCondition === 'overallocated'
-                  ? 'destructive'
-                  : 'secondary-outline'
-              }
-            >
+            <Badge variant={processingConditionKind ? 'destructive' : 'secondary-outline'}>
               {agreement.state.replace(/_/g, ' ')}
             </Badge>
           ) : null}
@@ -107,7 +106,7 @@ export function OrganizationAdminKiloPass({ organizationId }: { organizationId: 
               <SummaryValue label="Pass capacity" value={String(agreement.purchasedPassCapacity)} />
               <SummaryValue label="Paid through" value={formatOrgPassDate(agreement.paidUntil)} />
             </dl>
-            {agreement.processingCondition === 'suspended_for_review' ? (
+            {processingConditionKind === 'payment_review' ? (
               <form
                 className="space-y-3 rounded-lg border border-status-warning/40 p-3"
                 onSubmit={event => {
@@ -145,12 +144,8 @@ export function OrganizationAdminKiloPass({ organizationId }: { organizationId: 
               </form>
             ) : null}
             <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-              <Badge
-                variant={
-                  agreement.processingCondition === 'ready' ? 'secondary-outline' : 'destructive'
-                }
-              >
-                Processing: {agreement.processingCondition.replace(/_/g, ' ')}
+              <Badge variant={processingConditionKind ? 'destructive' : 'secondary-outline'}>
+                Processing: {processingCondition.replace(/_/g, ' ')}
               </Badge>
               {agreement.providerSubscriptionId ? (
                 <span className="text-muted-foreground font-mono text-xs break-all">

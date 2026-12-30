@@ -40,6 +40,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { SubscriptionStatusBadge } from '@/components/subscriptions/SubscriptionStatusBadge';
 import {
+  CODING_PLAN_MUTATION_REFRESH_TARGETS,
+  CODING_PLAN_OPERATIONS_QUERY_KEYS,
+  type CodingPlanOperationsQueryKey,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   formatCurrencyValue,
@@ -50,6 +53,7 @@ import {
   getExtendSubscriptionDialogCopy,
   getInventoryReplacementCompleteToast,
   getInventoryReplacementDialogCopy,
+  getInventoryStatusColumns,
   getPlanPerformanceRows,
   getReduceInventoryCompleteToast,
   getReduceInventoryDialogCopy,
@@ -81,6 +85,7 @@ import {
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
 } from '@/components/subscriptions/helpers';
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CodingPlanId } from '@/lib/coding-plans/pricing';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -237,14 +242,17 @@ export function CodingPlansOperationsContent() {
   );
   const catalogQuery = useQuery(trpc.codingPlans.catalog.queryOptions());
 
-  const refreshOperations = async () => {
-    await Promise.all([
-      countsQuery.refetch(),
-      queueQuery.refetch(),
-      subscriptionsQuery.refetch(),
-      subscriptionOverviewQuery.refetch(),
-      insightsQuery.refetch(),
-    ]);
+  const refreshOperations = async (
+    targets: readonly CodingPlanOperationsQueryKey[] = CODING_PLAN_OPERATIONS_QUERY_KEYS
+  ) => {
+    const queries: Record<CodingPlanOperationsQueryKey, { refetch: () => Promise<unknown> }> = {
+      inventoryCounts: countsQuery,
+      revocationQueue: queueQuery,
+      subscriptions: subscriptionsQuery,
+      subscriptionOverview: subscriptionOverviewQuery,
+      insights: insightsQuery,
+    };
+    await Promise.all(targets.map(target => queries[target].refetch()));
   };
 
   const uploadMutation = useMutation(
@@ -254,7 +262,7 @@ export function CodingPlansOperationsContent() {
         toast.success(
           `${result.inserted} validated credential${result.inserted === 1 ? '' : 's'} added to inventory.`
         );
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.uploadKeys);
       },
       onError: error => toast.error(error.message || 'Credential validation or upload failed.'),
     })
@@ -265,7 +273,7 @@ export function CodingPlansOperationsContent() {
         const providerDisplayName = completeSelection?.providerDisplayName ?? null;
         setCompleteSelection(null);
         toast.success(getRevocationCompleteToast(providerDisplayName));
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.markRevocationComplete);
       },
       onError: error => toast.error(error.message || 'Unable to mark credential revoked.'),
     })
@@ -277,7 +285,7 @@ export function CodingPlansOperationsContent() {
         setReplacementSelection(null);
         setReplacementApiKey('');
         toast.success(getReplacementCompleteToast(providerDisplayName));
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.replaceRevocationCredential);
       },
       onError: error => toast.error(error.message || 'Unable to replace credential.'),
     })
@@ -289,7 +297,7 @@ export function CodingPlansOperationsContent() {
         setInventoryReplacementApiKey('');
         setInventoryReplacementConfirmOpen(false);
         toast.success(getInventoryReplacementCompleteToast());
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.replaceInventoryCredential);
       },
       onError: error => toast.error(error.message || 'Unable to replace inventory credential.'),
     })
@@ -299,7 +307,7 @@ export function CodingPlansOperationsContent() {
       onSuccess: async () => {
         setCancelSelection(null);
         toast.success('Subscription cancellation scheduled at period end.');
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.cancelSubscription);
       },
       onError: error => toast.error(error.message || 'Unable to cancel subscription.'),
     })
@@ -309,7 +317,7 @@ export function CodingPlansOperationsContent() {
       onSuccess: async () => {
         setTerminateSelection(null);
         toast.success(getTerminateSubscriptionCompleteToast());
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.terminateSubscription);
       },
       onError: error => toast.error(error.message || 'Unable to terminate subscription.'),
     })
@@ -322,7 +330,7 @@ export function CodingPlansOperationsContent() {
         toast.success(
           `Current period extended to ${formatDateLabel(result.currentPeriodEnd)}. Renewal now ${formatDateLabel(result.creditRenewalAt)}.`
         );
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.extendSubscriptionPeriod);
       },
       onError: error => toast.error(error.message || 'Unable to extend subscription.'),
     })
@@ -332,7 +340,9 @@ export function CodingPlansOperationsContent() {
       onSuccess: async () => {
         setSwapSelection(null);
         toast.success(getSwapCredentialCompleteToast());
-        await refreshOperations();
+        await refreshOperations(
+          CODING_PLAN_MUTATION_REFRESH_TARGETS.reassignSubscriptionCredential
+        );
       },
       onError: error => toast.error(error.message || 'Unable to swap the subscription credential.'),
     })
@@ -349,7 +359,7 @@ export function CodingPlansOperationsContent() {
             result.queued.map(item => item.upstreamPlanId)
           )
         );
-        await refreshOperations();
+        await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.reduceInventory);
       },
       onError: error => toast.error(error.message || 'Unable to queue inventory for removal.'),
     })
@@ -400,10 +410,10 @@ export function CodingPlansOperationsContent() {
   const selectedPlan = planOptions.find(plan => plan.planId === planId) ?? planOptions[0] ?? null;
   const selectedPlanId = selectedPlan?.planId ?? planId;
   const totalCredentialCount = inventoryCounts.reduce((total, item) => total + item.count, 0);
-  const countCredentialsByStatus = (status: string) =>
+  const countCredentialsByStatus = (status: CodingPlanCredentialStatus) =>
     inventoryCounts.reduce((total, item) => total + (item.status === status ? item.count : 0), 0);
   const availableCountsByPlan = inventoryCounts.reduce<Record<string, number>>((totals, item) => {
-    if (item.status !== 'available') return totals;
+    if (item.status !== CodingPlanCredentialStatus.Available) return totals;
     totals[item.planId] = (totals[item.planId] ?? 0) + item.count;
     return totals;
   }, {});
@@ -414,15 +424,15 @@ export function CodingPlansOperationsContent() {
     },
     {
       label: 'Available credentials in system',
-      count: countCredentialsByStatus('available'),
+      count: countCredentialsByStatus(CodingPlanCredentialStatus.Available),
     },
     {
       label: 'Assigned credentials',
-      count: countCredentialsByStatus('assigned'),
+      count: countCredentialsByStatus(CodingPlanCredentialStatus.Assigned),
     },
     {
       label: 'Pending revocation credentials',
-      count: countCredentialsByStatus('revocation_pending'),
+      count: countCredentialsByStatus(CodingPlanCredentialStatus.RevocationPending),
     },
   ];
   const subscriptionSummary = getSubscriptionSummaryItems(
@@ -743,14 +753,6 @@ type AdminCodingPlanSubscriptionItem = {
   upstreamPlanId: string | null;
 };
 
-const INVENTORY_STATUS_ORDER = [
-  'assigned',
-  'available',
-  'revocation_pending',
-  'revocation_failed',
-  'revoked',
-];
-
 const INSIGHTS_RANGE_OPTIONS = CODING_PLAN_INSIGHTS_RANGE_DAYS;
 
 type RevocationWorkItem = {
@@ -987,7 +989,7 @@ function InventoryCountsTable({
   isError: boolean;
   onReduce: (row: InventoryCountRow) => void;
 }) {
-  const statusColumns = getInventoryStatusColumns(items);
+  const statusColumns = getInventoryStatusColumns(items.map(item => item.status));
   const rows = getInventoryCountRows(items);
   const columnCount = 4 + statusColumns.length;
   const metricColumnKeys = ['loaded', ...statusColumns];
@@ -1077,16 +1079,6 @@ function InventoryCountsTable({
       </CardContent>
     </Card>
   );
-}
-
-function getInventoryStatusColumns(items: InventoryCountItem[]) {
-  const statuses = new Set(items.map(item => item.status));
-  const knownStatuses = INVENTORY_STATUS_ORDER.filter(status => statuses.has(status));
-  const unknownStatuses = Array.from(statuses)
-    .filter(status => !INVENTORY_STATUS_ORDER.includes(status))
-    .sort();
-
-  return [...knownStatuses, ...unknownStatuses];
 }
 
 function getInventoryCountRows(items: InventoryCountItem[]): InventoryCountRow[] {
@@ -1608,7 +1600,7 @@ function OperationsTabs({
                           <Badge
                             variant="secondary"
                             className={
-                              item.status === 'revocation_failed'
+                              item.status === CodingPlanCredentialStatus.RevocationFailed
                                 ? 'bg-red-500/20 text-red-400 ring-1 ring-red-500/20'
                                 : 'bg-yellow-500/20 text-yellow-400 ring-1 ring-yellow-500/20'
                             }

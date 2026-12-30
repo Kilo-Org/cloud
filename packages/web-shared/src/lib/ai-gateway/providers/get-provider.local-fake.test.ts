@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   getProvider,

@@ -116,6 +116,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.handoff.outputs.artifact_id != '' }}
@@ -125,6 +131,7 @@ jobs:
           bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
+          select: ${{ inputs.manual && 'validate' || 'require' }}
           sha: ${{ inputs.source_sha || github.sha }}
 
       - name: Checkout the STS action, hand-off check and lockfile

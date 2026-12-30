@@ -1,3 +1,4 @@
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import {
   CODING_PLAN_EXTENSION_DAYS_MAX,
   CODING_PLAN_EXTENSION_DAYS_MIN,
@@ -8,6 +9,45 @@ import {
 } from '@/lib/coding-plans/admin-contract';
 
 export type { InsightsRangeDays } from '@/lib/coding-plans/admin-contract';
+
+export const CODING_PLAN_OPERATIONS_QUERY_KEYS = [
+  'inventoryCounts',
+  'revocationQueue',
+  'subscriptions',
+  'subscriptionOverview',
+  'insights',
+] as const;
+
+export type CodingPlanOperationsQueryKey = (typeof CODING_PLAN_OPERATIONS_QUERY_KEYS)[number];
+
+export type CodingPlanAdminMutationName =
+  | 'uploadKeys'
+  | 'markRevocationComplete'
+  | 'replaceRevocationCredential'
+  | 'replaceInventoryCredential'
+  | 'cancelSubscription'
+  | 'terminateSubscription'
+  | 'extendSubscriptionPeriod'
+  | 'reassignSubscriptionCredential'
+  | 'reduceInventory';
+
+// Each admin mutation only refetches the queries whose underlying tables or
+// displayed columns it can change.
+export const CODING_PLAN_MUTATION_REFRESH_TARGETS: Readonly<
+  Record<CodingPlanAdminMutationName, readonly CodingPlanOperationsQueryKey[]>
+> = {
+  uploadKeys: ['inventoryCounts'],
+  markRevocationComplete: ['inventoryCounts', 'revocationQueue'],
+  replaceRevocationCredential: ['inventoryCounts', 'revocationQueue'],
+  // Inventory credential replacement enforces unchanged plan_id, provider_id,
+  // upstream_plan_id, and status, so no displayed query data changes.
+  replaceInventoryCredential: [],
+  cancelSubscription: ['subscriptions', 'subscriptionOverview', 'insights'],
+  terminateSubscription: [...CODING_PLAN_OPERATIONS_QUERY_KEYS],
+  extendSubscriptionPeriod: ['subscriptions'],
+  reassignSubscriptionCredential: ['inventoryCounts', 'revocationQueue', 'subscriptions'],
+  reduceInventory: ['inventoryCounts', 'revocationQueue'],
+};
 
 // Provider-aware copy helpers for the Coding Plans admin operations page.
 // Provider names resolve from the Coding Plan catalog; historical or unknown
@@ -325,7 +365,9 @@ export function getPlanPerformanceRows({
   return catalog.map(plan => {
     const insight = planInsights.find(item => item.planId === plan.planId);
     const availableCredentials = inventoryCounts
-      .filter(item => item.planId === plan.planId && item.status === 'available')
+      .filter(
+        item => item.planId === plan.planId && item.status === CodingPlanCredentialStatus.Available
+      )
       .reduce((total, item) => total + item.count, 0);
 
     return {
@@ -341,6 +383,30 @@ export function getPlanPerformanceRows({
       currentWaitersJoinedInRange: insight?.currentWaitersJoinedInRange ?? 0,
     };
   });
+}
+
+export const CODING_PLAN_INVENTORY_STATUS_ORDER: readonly CodingPlanCredentialStatus[] = [
+  CodingPlanCredentialStatus.Assigned,
+  CodingPlanCredentialStatus.Available,
+  CodingPlanCredentialStatus.RevocationPending,
+  CodingPlanCredentialStatus.RevocationFailed,
+  CodingPlanCredentialStatus.Revoked,
+];
+
+const CODING_PLAN_INVENTORY_STATUS_SET: ReadonlySet<string> = new Set(
+  CODING_PLAN_INVENTORY_STATUS_ORDER
+);
+
+export function getInventoryStatusColumns(statuses: Iterable<string>): string[] {
+  const presentStatuses = new Set(statuses);
+  const knownStatuses = CODING_PLAN_INVENTORY_STATUS_ORDER.filter(status =>
+    presentStatuses.has(status)
+  );
+  const unknownStatuses = Array.from(presentStatuses)
+    .filter(status => !CODING_PLAN_INVENTORY_STATUS_SET.has(status))
+    .sort();
+
+  return [...knownStatuses, ...unknownStatuses];
 }
 
 function calculateRate(numerator: number, denominator: number): number | null {

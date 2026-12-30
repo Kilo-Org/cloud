@@ -1687,6 +1687,47 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "İdarə olunan webhook avtomatik olaraq silinə bilmədi; onu GitLab-da sil və ya webhook-ları yenidən sinxronlaşdır.",
+      "followUp": "GitLab-da giriş və ya layihə ayarlarını düzəlt, sonra onları yenidən seç və yadda saxla.",
+      "toast_other": "Kod yoxlayıcısı aktivləşdirildi; {{count}} repozitoriya deaktiv edildi. Təfərrüatları aşağıda yoxla.",
+      "title_other": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü",
+      "description_one": "Seçdiyin digər repozitoriyalar üçün Kod yoxlayıcısı aktivləşdirilib. Aşağıdakı repozitoriya quraşdırıla bilmədi və seçimindən çıxarıldı:",
+      "description_other": "Seçdiyin digər repozitoriyalar üçün Kod yoxlayıcısı aktivləşdirilib. Aşağıdakı repozitoriyalar quraşdırıla bilmədi və seçimindən çıxarıldı:",
+      "toast_one": "Kod yoxlayıcısı aktivləşdirildi; {{count}} repozitoriya söndürüldü. Təfərrüatlara aşağıda bax.",
+      "title_one": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü"
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. Kilo default yoxlama üçün ayrılmış hesablamadan istifadə edir.",
+      "kiloDefaultDescription": "Yoxlama üçün ayrılmış hesablama",
+      "rowTitle": "Ayrılma",
+      "rowLabel": "Hesablama: {{value}}",
+      "savedUnavailable": "Saxlanılmış hesablama ayrılması əlçatan deyil. Kilo standartını və ya digər seçimi seç.",
+      "loadFailed": "Hesablama variantlarını yükləmək mümkün olmadı.",
+      "reason": {
+        "kiloHosted": "Kilo-da yerləşdirilmiş konteyner ölçüləri kod yoxlamaları üçün əlçatan deyil. Kilo default və ya BYOC ayrılması seç.",
+        "unsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün əlçatan deyil. Kilo default və ya dəstəklənən BYOC ayrılması seç.",
+        "disabled": "Bu təşkilat üçün hesablama seçimi aktiv deyil.",
+        "notOffered": "Bu hesablama ayrılması artıq təklif edilmir."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilmiş hesablama mövcud deyil",
+      "fallbackDefaultReason": "Seçilmiş hesablama ayrılması mövcud deyil.",
+      "fallbackRunsOnDefault": "Kod yoxlamaları Kilo standart hesablamasında işləyir.",
+      "byocTitle": "Kod yoxlamaları sizin bulud hesablamanızdan istifadə edir",
+      "byocDescription": "Hər kod yoxlaması {{compute}} üzərində işləyir. Bulud provayderiniz həmin hesablamanı hesabınıza fakturalaşdırır; Kilo kreditləri yalnız model istifadəsini əhatə edir.",
+      "errorTitle": "Cloud Agent qiymətləri mövcud deyil",
+      "errorDescription": "Kod yoxlamaları Cloud Agents-dən istifadə edir. Bu hesab üçün hesablama fakturalaşdırmasını yoxlaya bilmədik.",
+      "policyTitle": "Kod yoxlaması hesablaması",
+      "policyIncluded": "Daxildir",
+      "policyRollout": "Ödənişsiz (istifadəyə verilmə)",
+      "policyUnavailable": "Kod yoxlamaları üçün əlçatan deyil",
+      "paidTitle": "Kod yoxlamaları ödənişli Cloud Agents-dən istifadə edir",
+      "paidDescription": "Hər kod yoxlaması ödənişli resurs olan Cloud Agent hesablamasından istifadə edir.",
+      "paidUsage": "Hesablama istifadəsi: {{rate}}. Hesablama xərcləri model istifadəsindən ayrı olaraq Kilo kreditlərinizdən tutulur.",
+      "priceUnavailable": "Qiymət əlçatan deyil"
     }
   },
   "securityAgent": {
@@ -3162,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Avtomatik davam etdirildi",
+      "interrupted": "Əvvəlki cavab yarıda kəsildi.",
+      "restarted": "Agent işləyərkən server yenidən işə salındı.",
+      "output-limit": "Cavab çıxış token limitinə çatdı."
     }
   },
   "bootstrap": {
@@ -3378,7 +3425,51 @@
     "productsUnavailablePlay": "Google Play məhsulları mövcud deyil",
     "purchaseDifferentAccountPlay": "Bu Google Play alışı Kilo hesabınızla əlaqələndirilməyib. Alış üçün istifadə olunan Google hesabına daxil olun və yenidən cəhd edin.",
     "purchaseMissingPurchaseToken": "Google Play alışına alış tokeni daxil edilməyib.",
-    "shareReferral": "Referalı paylaş"
+    "shareReferral": "Referalı paylaş",
+    "referrals": {
+      "appliedBonusValue": "Tətbiq edilmiş bonus dəyəri",
+      "appliedRewards": "Tətbiq edilmiş mükafatlar",
+      "eligibilityActiveDescription": "İndi paylaşa bilərsən. Qazanılmış mükafatlar növbəti uyğun şəxsi aylıq Kilo Pass əsas buraxılışına qədər gözləmədə qalır, sonra ən köhnə gözləyən mükafat avtomatik tətbiq olunur.",
+      "eligibilityActiveTitle": "Növbəti uyğun aylıq buraxılış üçün hazırsan.",
+      "eligibilityInactiveDescription": "Paylaşmağa davam edə bilərsən. Qazanılmış mükafatlar uyğun şəxsi aylıq Kilo Pass əsas buraxılışı yaradılana qədər gözləmədə qalır, sonra ən köhnə gözləyən mükafat avtomatik tətbiq olunur.",
+      "eligibilityInactiveTitle": "Mükafatlar aylıq Kilo Pass aktivləşənə qədər gözləmədə qalır.",
+      "eligibilityLabel": "Uyğunluq",
+      "eligibilityNoPassDescription": "Hər mükafat, aktiv aylıq Kilo Pass olduqda növbəti uyğun aylıq kredit bonusuna avtomatik tətbiq olunur.",
+      "eligibilityNoPassTitle": "İstənilən Kilo istifadəçisi referal edə bilər — mükafat üçün aktiv Kilo Pass lazımdır.",
+      "eligibilityPausedDescription": "Ləğv edilən və ya fasiləyə salınmış planlar qazanılmış mükafatları aylıq Kilo Pass bərpa olunana və ya uyğun əsas buraxılışla yenilənənə qədər gözləmədə saxlayır, sonra ən köhnə gözləyən mükafat avtomatik tətbiq olunur.",
+      "eligibilityPausedTitle": "Mükafatlar növbəti uyğun aylıq buraxılışını gözləyir.",
+      "eligibilityYearlyDescription": "Paylaşmağa və qazanmağa davam edə bilərsən. Gözləyən mükafatlar yalnız gələcəkdə uyğun aylıq Kilo Pass buraxılışına avtomatik tətbiq olunur.",
+      "eligibilityYearlyTitle": "İllik planlar hələ referal mükafatlarını tətbiq edə bilmir.",
+      "errorTitle": "Referal mükafatları yüklənə bilmədi",
+      "historyLabel": "Mükafat tarixçəsi",
+      "loadingLabel": "Kilo Pass referal mükafatları yüklənir",
+      "noRewardsDescription": "Gələcək aylıq bonus qazanmaq üçün Kilo Pass referal linkini paylaş; bonus avtomatik tətbiq olunana qədər gözləmədə qalır.",
+      "noRewardsTitle": "Hələ referal mükafatı yoxdur",
+      "pendingBonusValue": "Gözləyən bonus dəyəri",
+      "pendingRewards": "Gözləyən mükafatlar",
+      "referrerCapReachedDescription": "{{limit}} referal edən mükafatından {{granted}} verildi. Paylaşmağa davam edə bilərsən — uyğun referal olunanlar hələ də öz mükafatlarını qazana bilər, amma sən başqa referal edən mükafatı qazanmayacaqsan.",
+      "referrerCapReachedTitle": "Referal mükafatı limitinə çatıldı",
+      "referrerRewardsGranted": "Referal edənə verilən mükafatlar",
+      "referrerRewardsGrantedValue": "{{limit}}-dən {{granted}}",
+      "rewardApplied": "{{date}} tarixində tətbiq edildi",
+      "rewardEarned": "{{date}} tarixində qazanıldı",
+      "rewardExpires": "{{date}} tarixində bitir",
+      "rewardReviewRequired": "Bu mükafat dəyişməzdən əvvəl dəstək yoxlaması tələb olunur.",
+      "roleReferee": "İstifadə etdiyin referal",
+      "roleReferrer": "Paylaşdığın referal",
+      "rowTitle": "Referal mükafatları",
+      "statusApplied": "Tətbiq edildi",
+      "statusCanceled": "Mükafat ləğv edildi",
+      "statusExpired": "Müddəti bitmiş mükafat",
+      "statusPending": "Buraxılış gözlənilir",
+      "statusReviewRequired": "Yoxlama tələb olunur",
+      "statusReversed": "Geri qaytarıldı",
+      "summaryLabel": "Mükafat xülasəsi",
+      "tierUnknown": "Kilo Pass planı",
+      "title": "Kilo Pass referalları",
+      "totalBonusValue": "Ümumi bonus dəyəri",
+      "totalRewards": "Ümumi mükafatlar"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5031,7 +5122,8 @@
     "metadataFailureProvider": "provayder xətası",
     "metadataFailureTool": "alət xətası",
     "metadataStopped": "Son tur dayandırıldı",
-    "metadataFailureOther": "müəyyən edilməmiş xəta"
+    "metadataFailureOther": "müəyyən edilməmiş xəta",
+    "capped": "Ən son hesabatlar göstərilir."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu axtarış nəticəsi açılmadı"
@@ -5197,6 +5289,7 @@
     "triggers": {
       "title": "Tətikləyicilər və vebhuklar",
       "subtitle": "Cloud Agent icralarını vebhuk çağırışı və ya cədvəl vasitəsilə avtomatlaşdırın.",
+      "capped": "Ən son tətikləyicilər göstərilir.",
       "new": "Yeni tətikləyici",
       "create": "Tətikləyici yaradın",
       "emptyTitle": "Hələ tətikləyici yoxdur",
@@ -5277,7 +5370,15 @@
       },
       "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
       "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
-      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır.",
+      "sandboxHelp": "Avtomatik sizin Cloud Agent repozitoriyanızı və təşkilat standartlarını istifadə edir. Sandbox seçimi compute ödənişlərinə təsir edə bilər.",
+      "sandboxLoading": "Sandbox seçimləri yüklənir...",
+      "sandboxLoadFailed": "Sandbox seçimləri yüklənə bilmədi. Sandbox seçimini dəyişmək üçün yenidən cəhd edin və ya Avtomatik seçin.",
+      "sandboxUnavailableSaved": "Yadda saxlanılan sandbox artıq təklif edilmir. Başqa sandbox və ya Avtomatik seçmədikcə o saxlanılır.",
+      "sandboxUnavailableSelected": "Seçilmiş sandbox mövcud deyil. Başqa sandbox və ya Avtomatik seçin.",
+      "sandboxRetry": "Sandbox seçimləri üçün yenidən cəhd et",
+      "sandboxDedicatedLegacy": "Fərdi Standart (köhnə)",
+      "sandboxUnavailableSuffix": "(mövcud deyil)"
     }
   },
   "sessionShare": {
@@ -5406,7 +5507,28 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "enableNewModels": "Yeni modelləri standart olaraq aktivləşdir",
+    "enableNewModelsNote": "Üzvlər yeni modelləri aktivləşdirilmiş provayder onları təqdim edən kimi istifadə edə bilər.",
+    "disableNewModelsNote": "Yeni modellər inzibatçı onları Modellər nişanında aktivləşdirənə qədər deaktiv qalır. Hər yeni model audit jurnalında qeyd olunur.",
+    "newModelsAutoTierRefusal": "Yeni modelləri standart olaraq söndürməzdən əvvəl marşrut və ya ehtiyat kimi istifadə olunan hər hansı Organization Auto səviyyəsini əvəz edin.",
+    "providersFilteredEmpty": "Bu filtrlərə uyğun provayder yoxdur.",
+    "providerFiltersTitle": "Provayder filtrləri",
+    "providerFiltersOpen": "Filtrlər",
+    "providerFilterNoTraining": "Təlim yoxdur",
+    "providerFilterZdr": "Sıfır məlumat saxlanması (ZDR)",
+    "providerFilterReported": "Bildirilib",
+    "providerFilterNotGuaranteed": "Zəmanət verilmir",
+    "providerFilterLocation": "Baş qərargah",
+    "providerFilterLocationEmpty": "Baş qərargah haqqında məlumat mövcud deyil.",
+    "providerFilterChipNoTraining": "Təlim yoxdur: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Yerləşmə: {{value}}",
+    "providerFilterRemove": "{{filter}} filtrini çıxar",
+    "providerMetadataError": "Provayder təfərrüatları yüklənmədi.",
+    "providerMetadataErrorDescription": "Siyasət nişanlarını və baş qərargah filtrlərini görmək üçün yenidən cəhd edin.",
+    "providerBadgeSafetyOnly": "Yalnız təhlükəsizlik",
+    "providerBadgeByokRequired": "BYOK tələb olunur"
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",
@@ -5439,7 +5561,14 @@
     "billingDateRenewsAt": "Yenilənir",
     "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
     "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
-    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı.",
+    "cancelDialogTitle": "{{plan}} ləğv edilsin?",
+    "cancelDialogMessage": "{{plan}} abunəliyiniz {{date}} tarixinə qədər aktiv qalır. Həmin vaxt ödəniş dayanır, Kilo əvəzləməsəniz quraşdırılmış {{provider}} açarını silir və bu abunəlik üçün verilmiş etimadnaməni ləğv edir.",
+    "cancelAtPeriodEnd": "Dövrün sonunda ləğv et",
+    "keepSubscription": "Abunəliyi saxla",
+    "cancelled": "Kodlaşdırma Planı abunəliyi dövrün sonunda ləğv ediləcək",
+    "detailEmptyTitle": "Abunəlik tapılmadı",
+    "detailEmptyDescription": "Bu Kodlaşdırma Planı abunəliyi artıq əlçatan deyil."
   },
   "ssh": {
     "title": "SSH",

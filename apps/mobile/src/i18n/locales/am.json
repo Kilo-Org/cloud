@@ -1687,6 +1687,47 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "የሚተዳደር ዌብሁክ በራስ-ሰር ሊወገድ አልቻለም፤ በGitLab ውስጥ ይሰርዙት ወይም ዌብሁኮችን እንደገና ያመሳስሉ።",
+      "followUp": "በGitLab ውስጥ የመዳረሻ ወይም የፕሮጀክት ቅንብሮችን ያስተካክሉ፣ ከዚያም እንደገና ይምሯቸው እና ያስቀምጡ።",
+      "toast_other": "የኮድ ገምጋሚ በርቷል፤ {{count}} ማከማቻዎች ተሰናክለዋል። ከታች ያሉትን ዝርዝሮች ይመልከቱ።",
+      "title_other": "{{count}} ማከማቻዎች የኮድ ገምጋሚን በማንቃት ጊዜ ተሰናክለዋል",
+      "description_one": "የኮድ ገምጋሚ ለሌሎች የመረጧቸው ማከማቻዎች ተንቅቷል። ከዚህ በታች ያለው ማከማቻ ሊዋቀር አልቻለም እና ከመረጡት ውስጥ ተወግዷል፦",
+      "description_other": "የኮድ ገምጋሚ ለሌሎች የመረጧቸው ማከማቻዎች ተንቅቷል። ከዚህ በታች ያሉት ማከማቻዎች ሊዋቀሩ አልቻሉም እና ከመረጡት ውስጥ ተወግደዋል፦",
+      "toast_one": "የኮድ ገምጋሚ ተነቅቷል፤ {{count}} ማከማቻ ተዘግቷል። ከታች ያሉትን ዝርዝሮች ይመልከቱ።",
+      "title_one": "የኮድ ገምጋሚን በማንቃት ላይ {{count}} ማከማቻ ተዘግቷል"
+    },
+    "compute": {
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "kiloDefaultDescription": "የተወሰነ የግምገማ ኮምፒውት",
+      "rowTitle": "ምደባ",
+      "rowLabel": "ኮምፒውት: {{value}}",
+      "savedUnavailable": "የተቀመጠው የኮምፒውቲንግ ምደባ አይገኝም። የKilo ነባሪን ወይም ሌላ አማራጭ ይምረጡ።",
+      "loadFailed": "የኮምፒውት አማራጮችን መጫን አልተቻለም።",
+      "reason": {
+        "kiloHosted": "በKilo የሚስተናገዱ የኮንቴነር መጠኖች ለኮድ ግምገማዎች አይገኙም። የKilo ነባሪን ወይም የBYOC ምድብ ይምረጡ።",
+        "unsupportedProvider": "ይህ የኮምፒውት አቅራቢ ለኮድ ግምገማዎች አይገኝም። የKilo ነባሪን ወይም የሚደገፍ የBYOC ምድብ ይምረጡ።",
+        "disabled": "ለዚህ ድርጅት የኮምፒውት ምርጫ አልነቃም።",
+        "notOffered": "ይህ የኮምፒውት ምድብ ከእንግዲህ አይቀርብም።"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "የተመረጠው ኮምፒውት አይገኝም",
+      "fallbackDefaultReason": "የተመረጠው የኮምፒውት መመደብ አይገኝም።",
+      "fallbackRunsOnDefault": "የኮድ ግምገማዎች በKilo ነባሪ ኮምፒውት ላይ ይሠራሉ።",
+      "byocTitle": "የኮድ ግምገማዎች የእርስዎን የክላውድ ኮምፒውት ይጠቀማሉ",
+      "byocDescription": "እያንዳንዱ የኮድ ግምገማ በ{{compute}} ላይ ይሠራል። የክላውድ አቅራቢዎ ያንን ኮምፒውት ለመለያዎ ይከፍላል፤ የKilo ክሬዲቶች የሞዴል አጠቃቀምን ብቻ ይሸፍናሉ።",
+      "errorTitle": "የCloud Agent ዋጋ አይገኝም",
+      "errorDescription": "የኮድ ግምገማዎች Cloud Agentsን ይጠቀማሉ። የዚህን መለያ የኮምፒውት ክፍያ ማረጋገጥ አልቻልንም።",
+      "policyTitle": "የኮድ ግምገማ ኮምፒውት",
+      "policyIncluded": "ተካትቷል",
+      "policyRollout": "ክፍያ የለም (ማስጀመሪያ)",
+      "policyUnavailable": "ለኮድ ግምገማዎች አይገኝም",
+      "paidTitle": "የኮድ ግምገማዎች የሚከፈሉትን Cloud Agents ይጠቀማሉ",
+      "paidDescription": "እያንዳንዱ የኮድ ግምገማ የCloud Agent ኮምፒውትን ይጠቀማል፤ ይህም የሚከፈልበት ሀብት ነው።",
+      "paidUsage": "የኮምፒውት አጠቃቀም፦ {{rate}}። የኮምፒውት ወጪዎች ከሞዴል አጠቃቀም ራሳቸውን ችለው በKilo ክሬዲቶችዎ ይከፈላሉ።",
+      "priceUnavailable": "ዋጋ አይገኝም"
     }
   },
   "securityAgent": {
@@ -3162,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "runtimeContinuation": {
+      "title": "በራስ-ሰር ቀጥሏል",
+      "interrupted": "ያለፈው ምላሽ ተቋርጧል።",
+      "restarted": "ኤጀንቱ እየሰራ ሳለ አገልጋዩ እንደገና ተጀምሯል።",
+      "output-limit": "ምላሹ የውጤት ቶከን ገደቡ ላይ ደርሷል።"
     }
   },
   "bootstrap": {
@@ -3378,7 +3425,51 @@
     "productsUnavailablePlay": "የGoogle Play ምርቶች የማይገኙ ናቸው",
     "purchaseDifferentAccountPlay": "ይህ የGoogle Play ግዢ ከKilo መለያዎ ጋር የተገናኘ አይደለም። ለግዢው ጥቅም ላይ የዋለውን የGoogle መለያ ይግቡ፣ ከዚያ እንደገና ይሞክሩ።",
     "purchaseMissingPurchaseToken": "የGoogle Play ግዢ የግዢ ቶከን አላካተተም።",
-    "shareReferral": "ሪፈራልን አጋራ"
+    "shareReferral": "ሪፈራልን አጋራ",
+    "referrals": {
+      "appliedBonusValue": "የተተገበረ ጉርሻ ዋጋ",
+      "appliedRewards": "የተተገበሩ ሽልማቶች",
+      "eligibilityActiveDescription": "አሁን ማጋራት ይችላሉ። የተገኙ ሽልማቶች እስከ ቀጣዩ ብቁ የግል ወርሃዊ የKilo Pass መሠረታዊ ልቀት ድረስ በመጠባበቅ ላይ ይቆያሉ፣ ከዚያም በጣም ያረጀው በመጠባበቅ ላይ ያለ ሽልማት በራስ-ሰር ይተገበራል።",
+      "eligibilityActiveTitle": "ለሚቀጥለው ብቁ ወርሃዊ ልቀትዎ ተዘጋጅተዋል።",
+      "eligibilityInactiveDescription": "ማጋራትዎን መቀጠል ይችላሉ። የተገኙ ሽልማቶች ብቁ የግል ወርሃዊ የKilo Pass መሠረታዊ ልቀት እስኪፈጠር ድረስ በመጠባበቅ ላይ ይቆያሉ፣ ከዚያም በጣም ያረጀው በመጠባበቅ ላይ ያለ ሽልማት በራስ-ሰር ይተገበራል።",
+      "eligibilityInactiveTitle": "ሽልማቶች ወርሃዊ Kilo Passዎ እስኪነቃ ድረስ በመጠባበቅ ላይ ይቆያሉ።",
+      "eligibilityLabel": "ብቁነት",
+      "eligibilityNoPassDescription": "እያንዳንዱ ሽልማት ንቁ ወርሃዊ Kilo Pass ሲኖርዎት በሚቀጥለው ብቁ ወርሃዊ የክሬዲት ጉርሻ ላይ በራስ-ሰር ይተገበራል።",
+      "eligibilityNoPassTitle": "ማንኛውም የKilo ተጠቃሚ ሊያስተዋውቅ ይችላል — ሽልማት ግን ንቁ Kilo Pass ይፈልጋል።",
+      "eligibilityPausedDescription": "የሚሰረዙ ወይም የቆሙ እቅዶች የተገኙ ሽልማቶችን ወርሃዊ ፓስ በብቁ መሠረታዊ ልቀት እስኪቀጥል ወይም እስኪታደስ ድረስ በመጠባበቅ ላይ ያቆያሉ፣ ከዚያም በጣም ያረጀው በመጠባበቅ ላይ ያለ ሽልማት በራስ-ሰር ይተገበራል።",
+      "eligibilityPausedTitle": "ሽልማቶች ለሚቀጥለው ብቁ ወርሃዊ ልቀትዎ ይጠብቃሉ።",
+      "eligibilityYearlyDescription": "ማጋራትና ማግኘትዎን መቀጠል ይችላሉ። በመጠባበቅ ላይ ያሉ ሽልማቶች በወደፊት ብቁ ወርሃዊ የKilo Pass ልቀት ላይ ብቻ በራስ-ሰር ይተገበራሉ።",
+      "eligibilityYearlyTitle": "የዓመታዊ እቅዶች የሪፈራል ሽልማቶችን እስካሁን ማተገበር አይችሉም።",
+      "errorTitle": "የሪፈራል ሽልማቶችን መጫን አልተቻለም",
+      "historyLabel": "የሽልማት ታሪክ",
+      "loadingLabel": "የKilo Pass ሪፈራል ሽልማቶችን በመጫን ላይ",
+      "noRewardsDescription": "ወደፊት በራስ-ሰር እስኪተገበር ድረስ በመጠባበቅ ላይ የሚቆይ ወርሃዊ ጉርሻ ለማግኘት የKilo Pass ሪፈራል አገናኝዎን ያጋሩ።",
+      "noRewardsTitle": "እስካሁን የሪፈራል ሽልማቶች የሉም",
+      "pendingBonusValue": "በመጠባበቅ ላይ ያለ የጉርሻ ዋጋ",
+      "pendingRewards": "በመጠባበቅ ላይ ያሉ ሽልማቶች",
+      "referrerCapReachedDescription": "{{granted}} ከ{{limit}} የአስተዋዋቂ ሽልማቶች ተሰጥተዋል። ማጋራትዎን መቀጠል ይችላሉ — ብቁ የተዋወቁ ተጠቃሚዎች አሁንም ሽልማታቸውን ማግኘት ይችላሉ፣ ነገር ግን ሌላ የአስተዋዋቂ ሽልማት አያገኙም።",
+      "referrerCapReachedTitle": "የሪፈራል ሽልማት ገደብ ደርሷል",
+      "referrerRewardsGranted": "የተሰጡ የአስተዋዋቂ ሽልማቶች",
+      "referrerRewardsGrantedValue": "{{granted}} ከ{{limit}}",
+      "rewardApplied": "በ{{date}} ተተግብሯል",
+      "rewardEarned": "በ{{date}} ተገኝቷል",
+      "rewardExpires": "በ{{date}} ያበቃል",
+      "rewardReviewRequired": "ይህ ሽልማት ከመቀየሩ በፊት የድጋፍ ግምገማ ያስፈልጋል።",
+      "roleReferee": "የተጠቀሙበት ሪፈራል",
+      "roleReferrer": "ያጋሩት ሪፈራል",
+      "rowTitle": "የሪፈራል ሽልማቶች",
+      "statusApplied": "ተተግብሯል",
+      "statusCanceled": "ሽልማት ተሰርዟል",
+      "statusExpired": "ጊዜው ያለፈበት ሽልማት",
+      "statusPending": "ልቀትን በመጠበቅ ላይ",
+      "statusReviewRequired": "ግምገማ ያስፈልጋል",
+      "statusReversed": "ተመላሽ ተደርጓል",
+      "summaryLabel": "የሽልማት ማጠቃለያ",
+      "tierUnknown": "የKilo Pass እቅድ",
+      "title": "የKilo Pass ሪፈራሎች",
+      "totalBonusValue": "አጠቃላይ የጉርሻ ዋጋ",
+      "totalRewards": "አጠቃላይ ሽልማቶች"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5031,7 +5122,8 @@
     "metadataFailureProvider": "የአቅራቢ ስህተት",
     "metadataFailureTool": "የመሣሪያ ስህተት",
     "metadataStopped": "የመጨረሻው ዙር ተቆመ",
-    "metadataFailureOther": "ያልተገለጸ ስህተት"
+    "metadataFailureOther": "ያልተገለጸ ስህተት",
+    "capped": "የቅርብ ጊዜ ሪፖርቶችን በማሳየት ላይ።"
   },
   "systemSearch": {
     "couldNotOpenResult": "ይህን የፍለጋ ውጤት መክፈት አልተቻለም"
@@ -5197,6 +5289,7 @@
     "triggers": {
       "title": "ቀስቅሴዎች እና ዌብሁኮች",
       "subtitle": "የCloud Agent ሩጫዎችን ከዌብሁክ ጥሪ ወይም ከመርሐ ግብር በራስ-ሰር ያድርጉ።",
+      "capped": "የቅርብ ጊዜ ቀስቅሴዎችን በማሳየት ላይ።",
       "new": "አዲስ ቀስቅሴ",
       "create": "ቀስቅሴ ፍጠር",
       "emptyTitle": "እስካሁን ቀስቅሴዎች የሉም",
@@ -5277,7 +5370,15 @@
       },
       "skipIfRunning": "ቀዳሚ ሩጫ አሁንም በሂደት ላይ ከሆነ ዝለል",
       "skipIfRunningDescriptionWebhook": "ሩጫ በሂደት ላይ ሳለ የዌብሁክ ጥያቄዎች እውቅና ተሰጥቷቸው ይዘለላሉ።",
-      "skipIfRunningDescriptionScheduled": "በመርሐ ግብር የሚሠሩ ሩጫዎች የአሁኑ ሩጫ እስኪጠናቀቅ ድረስ ይዘለላሉ።"
+      "skipIfRunningDescriptionScheduled": "በመርሐ ግብር የሚሠሩ ሩጫዎች የአሁኑ ሩጫ እስኪጠናቀቅ ድረስ ይዘለላሉ።",
+      "sandboxHelp": "በራስ-ሰር የCloud Agent ማከማቻዎን እና የድርጅት ነባሪዎችን ይጠቀማል። የsandbox ምርጫ የCompute ክፍያዎችን ሊነክ ይችላል።",
+      "sandboxLoading": "የsandbox አማራጮች በመጫን ላይ...",
+      "sandboxLoadFailed": "የsandbox አማራጮች ሊጫኑ አልቻሉም። sandbox ለመቀየር እንደገና ይሞክሩ፣ ወይም በራስ-ሰር ይምረጡ።",
+      "sandboxUnavailableSaved": "የተቀመጠው sandbox ከእንግዲህ አይቀርብም። ሌላ sandbox ወይም በራስ-ሰር እስካልመረጡ ድረስ ይቀመጣል።",
+      "sandboxUnavailableSelected": "የተመረጠው sandbox አይገኝም። ሌላ sandbox ወይም በራስ-ሰር ይምረጡ።",
+      "sandboxRetry": "የsandbox አማራጮችን እንደገና ይሞክሩ",
+      "sandboxDedicatedLegacy": "የተወሰነ መደበኛ (አሮጌ)",
+      "sandboxUnavailableSuffix": "(አይገኝም)"
     }
   },
   "sessionShare": {
@@ -5406,7 +5507,28 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "enableNewModels": "አዲስ ሞዴሎችን በነባሪ አንቃ",
+    "enableNewModelsNote": "የነቃ አቅራቢ አዲስ ሞዴል እንደቀረበላቸው አባላት ወዲያውኑ መጠቀም ይችላሉ።",
+    "disableNewModelsNote": "አስተዳዳሪው በሞዴሎች ትር ላይ እስኪያበሩላቸው ድረስ አዲስ ሞዴሎች ተሰናክለው ይቆያሉ። እያንዳንዱ አዲስ ሞዴል በኦዲት መዝገብ ውስጥ ይዘረዘራል።",
+    "newModelsAutoTierRefusal": "አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት እንደ መንገድ ወይም እንደ አማራጭ የሚያገለግል ማንኛውንም የድርጅት ራስ-ሰር ደረጃ ይተኩ።",
+    "providersFilteredEmpty": "ከእነዚህ ማጣሪያዎች ጋር የሚዛመዱ አቅራቢዎች የሉም።",
+    "providerFiltersTitle": "የአቅራቢ ማጣሪያዎች",
+    "providerFiltersOpen": "ማጣሪያዎች",
+    "providerFilterNoTraining": "ስልጠና የለም",
+    "providerFilterZdr": "ዜሮ የውሂብ ማቆያ (ZDR)",
+    "providerFilterReported": "የተገለጸ",
+    "providerFilterNotGuaranteed": "ዋስትና የለውም",
+    "providerFilterLocation": "ዋና መሥሪያ ቤት",
+    "providerFilterLocationEmpty": "የዋና መሥሪያ ቤት መረጃ አልተገኘም።",
+    "providerFilterChipNoTraining": "ስልጠና የለም፦ {{value}}",
+    "providerFilterChipZdr": "ZDR፦ {{value}}",
+    "providerFilterChipLocation": "ቦታ፦ {{value}}",
+    "providerFilterRemove": "{{filter}}ን ያስወግዱ",
+    "providerMetadataError": "የአቅራቢ ዝርዝሮችን መጫን አልተቻለም።",
+    "providerMetadataErrorDescription": "የፖሊሲ ባጅዎችን እና የዋና መሥሪያ ቤት ማጣሪያዎችን ለማየት እንደገና ይሞክሩ።",
+    "providerBadgeSafetyOnly": "ደህንነት ብቻ",
+    "providerBadgeByokRequired": "BYOK ያስፈልጋል"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",
@@ -5439,7 +5561,14 @@
     "billingDateRenewsAt": "የሚታደስበት ቀን",
     "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
     "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
-    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።",
+    "cancelDialogTitle": "{{plan}} ይሰረዝ?",
+    "cancelDialogMessage": "የ{{plan}} ምዝገባዎ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል። በዚያን ጊዜ ክፍያ ይቆማል፣ ኪሎ የተጫነውን የ{{provider}} ቁልፍ ካልተተኩት ይሰርዘዋል፣ እና ለዚህ ምዝገባ የተሰጠውን ምስክር ወረቀት ይሽራል።",
+    "cancelAtPeriodEnd": "በወቅቱ መጨረሻ ላይ ይሰርዙ",
+    "keepSubscription": "ምዝገባውን ይያዙ",
+    "cancelled": "የኮድ እቅድ ምዝገባ በወቅቱ መጨረሻ ይሰረዛል",
+    "detailEmptyTitle": "ምዝገባ አልተገኘም",
+    "detailEmptyDescription": "ይህ የኮድ እቅድ ምዝገባ ከእንግዲህ አይገኝም።"
   },
   "ssh": {
     "title": "SSH",

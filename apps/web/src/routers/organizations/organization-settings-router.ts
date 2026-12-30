@@ -736,6 +736,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateNewModelsPolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateNewModelsPolicyInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {

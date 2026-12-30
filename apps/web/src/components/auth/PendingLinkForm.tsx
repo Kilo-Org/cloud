@@ -14,6 +14,7 @@ import {
   type PendingLinkClientSummary,
 } from '@kilocode/app-shared/auth';
 import { getProviderById } from '@/lib/auth/provider-metadata';
+import { SHARED_AUTH_ERRORS } from '@/components/auth/auth-error-classification';
 import { SignInButton } from '@/components/auth/SigninButton';
 import {
   CHATGPT_LINK_NOTICE,
@@ -59,6 +60,13 @@ function isTerminalError(error: string | undefined): error is TerminalError {
   return TERMINAL_ERRORS.some(code => code === error);
 }
 
+function sharedAuthErrorText(
+  code: typeof linkingFailed | typeof accountAlreadyLinked | typeof providerAlreadyLinked
+): string {
+  const { body } = SHARED_AUTH_ERRORS[code];
+  return body.kind === 'text' ? body.text : '';
+}
+
 /** The message shown for each error code the pending-link routes return. */
 export function pendingLinkErrorMessage(error: string): string {
   switch (error) {
@@ -69,11 +77,9 @@ export function pendingLinkErrorMessage(error: string): string {
     case wrongAccount:
       return 'You signed in with a different account.';
     case linkingFailed:
-      return 'The sign-in method could not be added. Try again.';
     case accountAlreadyLinked:
-      return 'This account is or was linked to another Kilo account.';
     case providerAlreadyLinked:
-      return 'This account already has this type of sign-in method linked.';
+      return sharedAuthErrorText(error);
     case expired:
       return 'This request has expired. Start again from sign-in.';
     case codeNotRequested:

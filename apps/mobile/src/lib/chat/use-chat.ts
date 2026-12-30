@@ -27,7 +27,7 @@ import {
   watchChats,
 } from './state';
 import { forgetQuestions, titledByAsked } from './pending';
-import { type ChatSummary, deleteChat, listChats, renameChat } from './store';
+import { type ChatSummary, deleteChat, listChats, renameChat, summaryOfChat } from './store';
 
 /**
  * The chat surface, as React sees it.
@@ -53,6 +53,8 @@ export function useChatPlace(): ChatPlace | null {
 }
 
 const listKey = (scope: string) => ['chats', scope] as const;
+const summaryKey = (scope: string, sessionId: string) =>
+  ['chat-summary', scope, sessionId] as const;
 
 /** The chat list, as a screen reads it. */
 export type ChatList = {
@@ -98,18 +100,24 @@ export function useChatList(place: ChatPlace | null): ChatList {
 
   const remove = useCallback(
     async (sessionId: string) => {
+      const db = await encryptedDatabase();
       const current = snapshotOf(sessionId).sessionId;
       await releaseChat(current);
       await forgetQuestions(current);
-      deleteChat(await encryptedDatabase(), current);
+      deleteChat(db, current);
       await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
     },
     [client, scope]
   );
   const rename = useCallback(
     async (sessionId: string, title: string) => {
-      renameChat(await encryptedDatabase(), snapshotOf(sessionId).sessionId, title);
-      await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
+      const db = await encryptedDatabase();
+      const current = snapshotOf(sessionId).sessionId;
+      renameChat(db, current, title);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
+        client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
+      ]);
     },
     [client, scope]
   );
@@ -122,6 +130,70 @@ export function useChatList(place: ChatPlace | null): ChatList {
       void query.refetch();
     },
     remove,
+    rename,
+  };
+}
+
+/** One chat's row, as the chat screen reads it. */
+export type ChatSummaryState = {
+  readonly summary: ChatSummary | null;
+  readonly rename: (sessionId: string, title: string) => Promise<void>;
+};
+
+/**
+ * One chat's summary, keyed by scope and session id.
+ *
+ * A chat screen needs only the row of the chat it is showing. Reading it
+ * through the session lookup keeps a turn transition from rereading every chat
+ * in the scope and rebuilding a map of them. The pending first question still
+ * stands in for the title when the stored row has no name yet.
+ */
+export function useChatSummary(place: ChatPlace | null, sessionId: string): ChatSummaryState {
+  const scope = place?.chatScope ?? null;
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: summaryKey(scope ?? '', sessionId),
+    enabled: place !== null && sessionId !== '',
+    // The summary is read from the device's database, so no connection is needed.
+    networkMode: 'always',
+    queryFn: async () => {
+      if (place === null || sessionId === '') {
+        return null;
+      }
+      await prepareChats(place);
+      const summary = summaryOfChat(await encryptedDatabase(), place.chatScope, sessionId);
+      if (summary === null) {
+        return null;
+      }
+      const [titled] = await titledByAsked([summary]);
+      return titled ?? null;
+    },
+  });
+  // The chat's rows and derived title move with the same transitions that tell
+  // the chat list: a new chat, a working/idle turn, a failed first question, a
+  // model-switch session move, or a rename.
+  useEffect(
+    () =>
+      watchChats(() => {
+        void client.invalidateQueries({ queryKey: summaryKey(scope ?? '', sessionId) });
+      }),
+    [client, scope, sessionId]
+  );
+
+  const rename = useCallback(
+    async (targetSessionId: string, title: string) => {
+      const db = await encryptedDatabase();
+      const current = snapshotOf(targetSessionId).sessionId;
+      renameChat(db, current, title);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: summaryKey(scope ?? '', current) }),
+        client.invalidateQueries({ queryKey: listKey(scope ?? '') }),
+      ]);
+    },
+    [client, scope]
+  );
+  return {
+    summary: query.data ?? null,
     rename,
   };
 }

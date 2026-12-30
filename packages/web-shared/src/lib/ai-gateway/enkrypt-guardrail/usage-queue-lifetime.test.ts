@@ -1,3 +1,4 @@
+// @jest-needs-db
 import type * as NextServer from 'next/server';
 import type * as NextUnit from 'next/dist/server/app-render/work-unit-async-storage.external';
 import type * as NextWork from 'next/dist/server/app-render/work-async-storage.external';

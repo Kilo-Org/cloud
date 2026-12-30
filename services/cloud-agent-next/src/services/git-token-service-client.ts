@@ -1,5 +1,6 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import type { GitLabAuthType } from '@kilocode/worker-utils/gitlab-credential';
 import { z } from 'zod';
 import { logger } from '../logger.js';
 import { gitTokenRpcAuth, type GitTokenRpcAuthEnv } from './git-token-rpc-auth.js';
@@ -561,7 +562,7 @@ export type ResolvedCloudAgentGitLabCapability = {
   instanceHost: string;
   projectPath: string;
   integrationId: string;
-  authType: 'oauth' | 'pat';
+  authType: GitLabAuthType;
   identity: { accountId: string | null; accountLogin: string | null };
   glabIsOAuth2: boolean;
 };

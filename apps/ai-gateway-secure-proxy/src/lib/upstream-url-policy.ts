@@ -44,7 +44,6 @@ export type PinnedUpstreamRequest = {
   url: URL;
   hostname: string;
   addresses: readonly string[];
-  lookup: LookupFunction;
   method: 'POST';
   headers: Headers;
   body: string;
@@ -593,8 +592,8 @@ function decodeResponseStream(incoming: IncomingMessage): Readable {
 }
 
 /**
- * Dials `request.url` over `node:https` using `request.lookup` so TCP connects
- * only to a validated pinned IP while preserving TLS `servername` (SNI),
+ * Dials `request.url` over `node:https` using a lookup pinned to
+ * `request.addresses` so TCP connects only to a validated pinned IP while preserving TLS `servername` (SNI),
  * certificate hostname verification, and the HTTP `Host` header. Never follows
  * redirects.
  */
@@ -652,7 +651,7 @@ export function pinnedHttpsRequest(
       method: request.method,
       headers,
       agent,
-      lookup: request.lookup,
+      lookup: createPinnedLookup(request.hostname, request.addresses),
       signal: request.signal,
       ...(servername !== undefined ? { servername } : {}),
     });
@@ -672,6 +671,7 @@ export function pinnedHttpsRequest(
 
   upstream.once('response', incoming => {
     if (settled) {
+      incoming.on('error', () => {});
       incoming.destroy();
       return;
     }
@@ -687,15 +687,24 @@ export function pinnedHttpsRequest(
       const status = incoming.statusCode ?? 502;
       const statusText = incoming.statusMessage ?? '';
       const isNullBodyStatus = status === 204 || status === 205 || status === 304;
+      if (isNullBodyStatus) incoming.on('error', () => {});
       const body = isNullBodyStatus
         ? null
         : // Readable.toWeb returns the Node web ReadableStream, structurally identical to DOM ReadableStream.
           (Readable.toWeb(decodeResponseStream(incoming)) as unknown as ReadableStream<Uint8Array>);
-      if (isNullBodyStatus) incoming.resume();
       const response = new Response(body, { status, statusText, headers: responseHeaders });
       settled = true;
+      if (isNullBodyStatus) {
+        if (status === 205) {
+          incoming.destroy();
+          upstream.destroy();
+        } else {
+          incoming.resume();
+        }
+      }
       resolve(response);
     } catch (error) {
+      incoming.on('error', () => {});
       incoming.destroy();
       upstream.destroy();
       fail(error);

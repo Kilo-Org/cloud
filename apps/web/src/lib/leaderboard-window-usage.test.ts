@@ -123,7 +123,6 @@ describe('leaderboard window usage', () => {
         inference_provider: 'particle',
         is_user_byok: true,
       },
-      { requested_model: 'acme/mercury-edit', inference_provider: 'particle' },
       {
         requested_model: 'acme/output-only',
         inference_provider: 'particle',
@@ -161,7 +160,6 @@ describe('leaderboard window usage', () => {
     ]);
     expect(modelUsage).toEqual([
       { usageDate: yesterday, model: 'byok-model', mode: 'code', tokens: 12_000_000 },
-      { usageDate: yesterday, model: 'mercury-edit', mode: 'code', tokens: 12_000_000 },
       { usageDate: yesterday, model: 'model', mode: 'code', tokens: 12_000_000 },
     ]);
     expect(usageScanSql(executeSpy)).toHaveLength(1);

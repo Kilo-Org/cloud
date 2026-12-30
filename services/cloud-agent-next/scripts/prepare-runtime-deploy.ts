@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,7 @@ export async function prepareRuntimeDeployment(input: {
   environment: string;
   startup: RuntimeStartupConfig;
   sourceSha: string;
+  runtimeSourceSha?: string;
   bucket: string;
   accountId: string;
   baseInputId: string;
@@ -40,7 +42,11 @@ export async function prepareRuntimeDeployment(input: {
   const startup = runtimeStartupConfigSchema.parse(input.startup);
   const { target } = validateRuntimeTarget(input.config, input.environment);
   runtimeBucketBindings(target.r2_buckets, input.bucket);
-  const { handoff } = await loadRuntimeHandoff(input.store, input.sourceSha, input.baseInputId);
+  const { handoff } = await loadRuntimeHandoff(
+    input.store,
+    input.runtimeSourceSha ?? input.sourceSha,
+    input.baseInputId
+  );
   if (!handoff.base.image.startsWith('registry.cloudflare.com/' + input.accountId + '/'))
     throw new Error('Runtime handoff belongs to another account');
   const config = renderRuntimeTarget({
@@ -168,6 +174,42 @@ async function writeDeploymentConfig(packageRoot: string, environment: string, c
         '\n'
     );
 }
+/**
+ * Resolve the runtime-source SHA for a deploy. Workflows pass RUNTIME_SOURCE_SHA explicitly; a
+ * manual CLI invocation resolves it from git history and falls back to sourceSha only when git
+ * history is unavailable (for example a shallow checkout).
+ */
+export function resolveRuntimeSourceShaForDeploy(sourceSha: string, packageRoot: string): string {
+  const configured = process.env.RUNTIME_SOURCE_SHA;
+  if (configured)
+    return z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .parse(configured);
+  const resolver = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    'resolve-runtime-source-sha.mjs'
+  );
+  const result = spawnSync(process.execPath, [resolver, '--repo', packageRoot, sourceSha], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.status === 0) {
+    const resolved = result.stdout.trim();
+    if (/^[a-f0-9]{40}$/.test(resolved)) return resolved;
+    throw new Error('Runtime source resolver returned an invalid SHA');
+  }
+  const stderr = result.stderr ?? '';
+  if (
+    result.error ||
+    /complete git history|Could not read git history|Could not read runtime input history|Could not read git repository root|Runtime source commit is unavailable|No runtime input commit exists|not a git repository/i.test(
+      stderr
+    )
+  )
+    return sourceSha;
+  throw new Error(stderr.trim() || 'Runtime source resolution failed');
+}
+
 export async function main(
   argv = process.argv.slice(2),
   packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -177,6 +219,7 @@ export async function main(
     .regex(/^[a-f0-9]{40}$/)
     .parse(sourceSha);
   verifyRuntimeSourceCheckout(sourceSha, packageRoot);
+  const runtimeSourceSha = resolveRuntimeSourceShaForDeploy(sourceSha, packageRoot);
   const errors: ParseError[] = [];
   const raw: unknown = parseJsonc(
     await fs.readFile(path.join(packageRoot, 'wrangler.jsonc'), 'utf8'),
@@ -213,14 +256,18 @@ export async function main(
   });
   const token = process.env.GITHUB_TOKEN;
   const repository = process.env.GITHUB_REPOSITORY;
+  // The handoff is keyed by the runtime source SHA, while publication/CI status is probed for
+  // the deployed source SHA: an intermediate runtime-input commit in a merge-queue batch can have
+  // no CI run of its own, and the deployed SHA always has a green main CI run.
   await waitForRuntimeHandoff(
     store,
-    sourceSha,
+    runtimeSourceSha,
     token && repository
       ? async (waitedMs, signal) => {
           try {
             return await probePublication(
               sourceSha,
+              runtimeSourceSha,
               repository,
               token,
               waitedMs,
@@ -243,6 +290,7 @@ export async function main(
       environment,
       startup,
       sourceSha,
+      runtimeSourceSha,
       bucket,
       accountId,
       baseInputId,

@@ -102,12 +102,12 @@ function ScopedChatListScreen() {
     [options]
   );
 
-  /* Starting a chat discovers the Kilo MCP server before the session opens, and
-     a slow or offline one takes up to four seconds to give up. The button says
-     it is working for that whole time, so a tap never reads as one that was
-     ignored — and the second tap a silent wait invites cannot open a second
-     chat. The ref is the guard, not the state: two presses in one frame both
-     read the state as it was before the first one re-rendered. */
+  /* Starting a chat creates its session and row before navigating, so the
+     button says it is working for that moment and the second tap a quick wait
+     invites cannot open a second chat. Discovery runs in the background and
+     never holds this button. The ref is the guard, not the state: two presses
+     in one frame both read the state as it was before the first one
+     re-rendered. */
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
 

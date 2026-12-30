@@ -428,6 +428,7 @@ jobs:
           CLOUD_AGENT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
           CLOUD_AGENT_LABELS: ${{ steps.pr_labels.outputs.labels }}
           AFFECTED: ${{ steps.affected.outputs.affected }}
+          CLOUD_AGENT_LANES: ${{ vars.CI_PACK_AGENT_LANES == 'on' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) }}
         run: |
           set -euo pipefail
           if [ "${FORCE_FULL:-}" = "true" ]; then
@@ -465,7 +466,7 @@ jobs:
           fi
           mapfile -t includes < <(jq -r '.test_only_dirs[] | ("--include", .)' <<< "$AFFECTED")
           excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)
-          if [ "${FORCE_FULL:-}" = "true" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
             excludes+=(--exclude apps/extension)
           fi
           if [ "$HARNESS_SDK" = "true" ]; then
@@ -514,7 +515,12 @@ jobs:
                 (. + {suite:"rest-11", runner:$med}),
                 (. + {suite:"rest-12", runner:$med}),
                 (. + {suite:"node-1", runner:$med}),
-                (. + {suite:"node-2", runner:$med})
+                (. + {suite:"node-2", runner:$med}),
+                (. + {suite:"node-3", runner:$med}),
+                (. + {suite:"node-4", runner:$med})
+              elif $n == "cloudflare-internal-read-proxy" then
+                (. + {suite:"shard-1", runner:$med}),
+                (. + {suite:"shard-2", runner:$med})
               elif $n == "cloudflare-uts" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -629,6 +635,10 @@ jobs:
   # The workflow wiring suites and the checks that read the workflows. No job
   # waits for this one, so it adds no time before the workspace checks start;
   # the required `test` job needs it, so a failure still blocks the merge.
+  # It runs on the warm pool's 21 GiB lanes (the fast lane's 8 GiB limit was
+  # exceeded by the four concurrent shards) with the medium Blacksmith runner
+  # as the untrusted-PR fallback, so merge gating no longer waits on the
+  # vendor pickup queue.
   # Every suite here parses .github/workflows/ or the scripts that select
   # workspaces, so a run that changes none of the paths the `wiring` filter lists
   # cannot change a result here. On such a run the job is skipped, and the `test`
@@ -639,15 +649,72 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    name: ci-wiring (${{ matrix.shard }}/4)
+    name: ci-wiring (${{ matrix.shard }}/12)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            fi
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -795,7 +862,7 @@ jobs:
           set -euo pipefail
           bash scripts/sync-plugin-shared.sh --check
           bash scripts/check-plugin-openclaw-pin.sh
-          node --test \
+          node --test --test-concurrency=3 \
             scripts/verifier-inventory.test.mjs \
             scripts/firewall-rule-inventory.test.mjs \
             scripts/vercel-firewall-rules.test.mjs \
@@ -832,7 +899,7 @@ jobs:
         github.event_name == 'merge_group' ||
         github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'
       ) &&
-      (github.event_name != 'merge_group' || needs.changes.outputs.vercel_firewall_rules == 'true')
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') || needs.changes.outputs.vercel_firewall_rules == 'true')
     permissions:
       contents: read
       id-token: write
@@ -931,7 +998,7 @@ jobs:
 
       - name: Compute typecheck check cache key
         id: typecheck_key
-        if: ${{ needs.changes.outputs.force_full != 'true' }}
+        if: ${{ needs.changes.outputs.force_full != 'true' && contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') }}
         env:
           CHECK_KIND: typecheck
           CHECK_TARGET: trpc
@@ -956,7 +1023,7 @@ jobs:
 
       - name: Compute lint check cache key
         id: lint_key
-        if: ${{ needs.changes.outputs.force_full != 'true' }}
+        if: ${{ needs.changes.outputs.force_full != 'true' && contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc') }}
         env:
           CHECK_KIND: lint
           CHECK_TARGET: trpc
@@ -1025,26 +1092,26 @@ jobs:
         if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}
         uses: ./.github/actions/pnpm-store
 
-      # The trpc rows read the declaration program (web + trpc), the extension
-      # closure (typecheck), and the mobile and harness SDK closures (a full
-      # lint runs apps/mobile and its harness SDK build). A root-only or wider
-      # install links unrelated workspaces for steps this job never runs.
+      # The trpc rows read the declaration program (web + trpc) and the
+      # extension closure (typecheck). Only a full lint runs apps/mobile and
+      # its harness SDK build, so the mobile and harness SDK closures are
+      # installed for that case alone. A root-only or wider install links
+      # unrelated workspaces for steps this job never runs.
       - name: Install dependencies
         if: steps.plan.outputs.any == 'true'
-        run: >-
-          pnpm install --frozen-lockfile --ignore-scripts
-          --filter '@kilocode/trpc...'
-          --filter 'kilo-extension...'
-          --filter 'kilo-app...'
-          --filter 'web...'
-          --filter '@kilocode/harness-sdk...'
-          --filter kilocode-monorepo
-
-      # The harness-sdk row of workspace-tests saves the compiled plugin; this
-      # group only reads it, so a skipped saver costs a compile, never a failure.
-      - name: Restore compiler plugins
-        if: steps.plan.outputs.any == 'true'
-        uses: ./.github/actions/ttsc-plugin-cache
+        env:
+          FULL_LINT: ${{ contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.plan.outputs.lint == 'true' }}
+        run: |
+          args=(
+            --filter '@kilocode/trpc...'
+            --filter 'kilo-extension...'
+            --filter 'web...'
+            --filter kilocode-monorepo
+          )
+          if [ "$FULL_LINT" = "true" ]; then
+            args+=(--filter 'kilo-app...' --filter '@kilocode/harness-sdk...')
+          fi
+          pnpm install --frozen-lockfile --ignore-scripts "${args[@]}"
 
       - name: Restore or build tRPC declarations
         if: steps.plan.outputs.any == 'true'
@@ -1064,8 +1131,7 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          TSRS_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -1304,17 +1370,9 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
           # Warm VMs cap each slot at 21 GiB, and the tmpfs workspace counts
-          # against that cap. On such a slot the web compiler peaks near
-          # 20 GiB with 8 checkers and near 15.4 GiB with 4, in the same wall
-          # time, so web and storybook run 4 there. They run one large
-          # compiler and get the larger soft limit. It stays under the cap
-          # minus the workspace, so a heap that outgrows it makes the
-          # collector work harder before the kernel kills the compiler. The
-          # packages groups keep the conservative budget for their concurrent
-          # workspace rows.
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '17GiB' || startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
-          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '12' || '8' }}
+          # against that cap, so web and storybook run 4 checkers on spot slots
+          # and 8 elsewhere.
+          TSRS_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1485,7 +1543,6 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1743,9 +1800,9 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs `--findRelatedTests` (1 shard when the predicted
-  # test step fits one job, otherwise 2-16 shards sized by the filter helper,
+  # test step fits one job, otherwise 2-20 shards sized by the filter helper,
   # plus source-guard suites); on main push, core hubs, or shared-input
-  # changes, fans out across 36 parallel shards.
+  # changes, fans out across 56 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1755,7 +1812,7 @@ jobs:
         needs.changes.outputs.web_test_from_test_only == 'true'
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/{1})', matrix.shard, needs.changes.outputs.web_test_shard_count) || format('web-test ({0}/36)', matrix.shard)) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/{1})', matrix.shard, needs.changes.outputs.web_test_shard_count) || format('web-test ({0}/56)', matrix.shard)) }}
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 12 || 256 }}
@@ -1898,7 +1955,7 @@ jobs:
       # shard stops linking the workspaces its Jest run never reads. Widen the
       # filter when a step here imports a workspace outside the closure.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo
 
       - name: Run web tests
         env:
@@ -1927,23 +1984,23 @@ jobs:
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/36"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/56"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers. The suites split
-  # across two shards, and the install skips lifecycle scripts (the suite reads
+  # across four shards, and the install skips lifecycle scripts (the suite reads
   # source and runs plain Node/tsx, so no workspace build step is needed).
   test-scripts:
     needs: changes
     if: >-
       needs.changes.outputs.test_scripts == 'true' ||
       fromJSON(needs.changes.outputs.affected).full
-    name: test-scripts (${{ matrix.shard }}/2)
+    name: test-scripts (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
-      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 2 || 256 }}
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
@@ -2035,7 +2092,7 @@ jobs:
       - name: Run script tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm run test:scripts -- --shard="$SHARD/2"
+        run: pnpm run test:scripts -- --shard="$SHARD/4"
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -2208,7 +2265,7 @@ jobs:
               exit 1
               ;;
           esac
-          pnpm install --frozen-lockfile "${args[@]}"
+          pnpm install --frozen-lockfile --ignore-scripts "${args[@]}"
 
       - name: Run container usage Postgres tests
         if: matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')
@@ -2226,7 +2283,7 @@ jobs:
         if: matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
 
-  # In its own job, madge runs beside the script tests instead of before them.
+  # In its own job, the dependency cycle check runs beside the script tests instead of before them.
   dependency-cycle-check:
     needs: changes
     if: >-
@@ -2312,14 +2369,15 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the web app's dependency closure and the root project are
-      # installed: the step below runs `--filter web`. Widen the filter when a
-      # step here imports a workspace outside the closure.
+      # Only the root project is installed: the check imports only node:* and
+      # root oxc-parser, walking web/workspace sources and treating direct
+      # node_modules imports as external leaves. Widen the filter when a step
+      # here imports a workspace package outside the root.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo
 
       - name: Dependency cycle check
-        run: pnpm run web:dependency-cycle-check
+        run: node scripts/check-web-dependency-cycles.mjs
 
   # Required check. A skipped job (nothing relevant changed) passes; a failed
   # or cancelled job fails this one. ci-wiring may be skipped only when the
@@ -2496,7 +2554,7 @@ jobs:
         uses: ./.github/actions/pnpm-store
 
       # Fast pre-deploy build invariants without duplicating Vercel's Next.js
-      # production bundle (tsgo covers TypeScript and stage-app builds on Vercel).
+      # production bundle (tsrs covers TypeScript and stage-app builds on Vercel).
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
@@ -2723,6 +2781,8 @@ jobs:
   build-ai-gateway-secure-proxy:
     needs: changes
     if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
+    env:
+      CI_SKIP_NEXT_TYPECHECK: '1'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -2787,26 +2847,84 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: ./.github/actions/ci-tools
-        with:
-          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: Compute check cache key
+        id: check_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
+        env:
+          CHECK_KIND: build
+          CHECK_TARGET: apps/ai-gateway-secure-proxy
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: |
+          node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install dependencies
+        if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --filter 'ai-gateway-secure-proxy...' --filter kilocode-monorepo
 
+      - name: Cache Next.js build
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ github.workspace }}/apps/ai-gateway-secure-proxy/.next/cache
+          key: ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/ai-gateway-secure-proxy/src/**/*', 'apps/ai-gateway-secure-proxy/*.mjs', 'apps/ai-gateway-secure-proxy/*.json', 'packages/*/src/**/*', 'packages/*/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Check ai-gateway-secure-proxy Next config
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter ai-gateway-secure-proxy run test:next-config
+
       - name: Build ai-gateway-secure-proxy
+        if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           NODE_ENV: production
         run: pnpm --filter ai-gateway-secure-proxy run build
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
 
   cloud-agent-next:
     needs: changes
@@ -2814,7 +2932,9 @@ jobs:
     # selection (pull requests run only own-file changes; merge_group and push
     # keep the dependency selection) packs numeric shards of one family into
     # a single row by measured duration under a per-row cap. The row names
-    # every logical part it runs.
+    # every logical part it runs. With CI_PACK_AGENT_LANES on, worker rows on
+    # pull requests and merge groups may carry two lanes (`lane|lane`) that
+    # run concurrently on warm runners and sequentially everywhere else.
     if: needs.changes.outputs.cloud_agent_next_rows != '[]'
     # Each row runs its logical parts sequentially after the shared
     # checkout and install; test:all chains the same suites.
@@ -2948,7 +3068,7 @@ jobs:
       # imports a workspace outside these closures.
       - name: Install dependencies
         run: >-
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-scripts
           --filter 'cloud-agent-next...'
           --filter '@kilocode/cloud-agent-wrapper...'
           --filter 'notifications...'
@@ -2968,6 +3088,7 @@ jobs:
       - name: Run Cloud Agent parts
         env:
           ROW: ${{ matrix.part }}
+          CLOUD_AGENT_LANES_ACTIVE: ${{ startsWith(runner.name, 'kwf-spot-') }}
           TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
           TARGETED_FROM_TEST_ONLY: ${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}
         run: exec bash scripts/ci/run-cloud-agent-parts.sh
@@ -3150,19 +3271,21 @@ jobs:
     if: >-
       needs.changes.outputs.session_sync == 'true' ||
       needs.changes.outputs.auto_routing_postgres == 'true'
-    runs-on: ${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 
     # Warm GCE Spot hosts pre-start an ephemeral tmpfs Postgres with pgvector
     # on `localhost:5432`; an empty image string skips launching a duplicate
-    # GitHub service container on warm hosts. Label tests always select the
-    # cold runner and job-owned PG16 service so the dedicated label database
-    # has a container id for provisioning.
+    # GitHub service container on warm hosts. Both suites use the loopback
+    # service; the label database is cloned from the migrated session database
+    # when both selectors run.
     services:
       postgres:
-        image: ${{ (needs.changes.outputs.auto_routing_postgres == 'true' || !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          # Ephemeral tmpfs database for tests: skip fsync/WAL writes and background vacuuming.
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
           --tmpfs /var/lib/postgresql/data
           --health-cmd pg_isready
@@ -3181,7 +3304,7 @@ jobs:
         run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
 
       - name: Fast warm checkout
-        if: ${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -3237,7 +3360,7 @@ jobs:
           touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        if: ${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -3262,28 +3385,50 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo
 
-      # The exchange suite reads the real account tables. Avoid the Jest worker
-      # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
+      # Both suites share the loopback Postgres. Recreate the session database
+      # so warm hosts do not inherit rows from an earlier run, then migrate once.
+      - name: Prepare the session-sync account database
+        if: needs.changes.outputs.session_sync == 'true'
+        run: node scripts/ci/prepare-postgres-test-db.mjs reset postgres
+
+      # NODE_ENV=development avoids the Jest worker suffix that
+      # computeDatabaseUrl adds whenever NODE_ENV=test.
+      - name: Migrate the session-sync account database
+        if: needs.changes.outputs.session_sync == 'true'
+        run: NODE_ENV=development pnpm drizzle migrate
+
+      # Clone the pristine migrated schema before the account suite mutates the
+      # session database, so a shared change pays one migration pass.
+      - name: Clone the manual request label test database
+        if: needs.changes.outputs.session_sync == 'true' && needs.changes.outputs.auto_routing_postgres == 'true'
+        run: node scripts/ci/prepare-postgres-test-db.mjs clone postgres manual_request_labels_test
+
+      # The exchange suite reads the real account tables.
       - name: Run session-sync account database tests
         if: needs.changes.outputs.session_sync == 'true'
-        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+        run: pnpm --filter cloudflare-session-sync test:postgres
 
       # The store suite requires its own disposable database so migrate and the
-      # label fixtures never touch the session-sync account database.
+      # label fixtures never touch the session-sync account database. When both
+      # selectors run, the clone above already carries the migrated schema.
       - name: Create the manual request label test database
-        if: needs.changes.outputs.auto_routing_postgres == 'true'
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test
+        if: needs.changes.outputs.auto_routing_postgres == 'true' && needs.changes.outputs.session_sync != 'true'
+        run: node scripts/ci/prepare-postgres-test-db.mjs reset manual_request_labels_test
 
       # NODE_ENV=development avoids the Jest worker suffix that
       # computeDatabaseUrl adds whenever NODE_ENV=test. The step-scoped URL
       # migrates only the label test database.
+      - name: Migrate the manual request label test database
+        if: needs.changes.outputs.auto_routing_postgres == 'true' && needs.changes.outputs.session_sync != 'true'
+        env:
+          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test
+        run: NODE_ENV=development pnpm drizzle migrate
+
       - name: Run auto-routing manual request label tests
         if: needs.changes.outputs.auto_routing_postgres == 'true'
         env:
           POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test
-        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres
+        run: pnpm --filter auto-routing test:postgres
 
   # The Rust core of the local SSH module. Its own filter gates it, so a mobile
   # JavaScript change pays neither job, and the required `test` job needs both
@@ -3512,7 +3657,7 @@ jobs:
       - mobile-full
       - extension-full
     if: ${{ always() && needs.changes.outputs.force_full == 'true' }}
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -3816,6 +3961,7 @@ jobs:
           POSTGRES_USER: supabase_admin
           POSTGRES_PASSWORD: postgres
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
           --health-interval 2s
           --health-timeout 5s
@@ -3827,7 +3973,9 @@ jobs:
         env:
           POSTGRES_USER: supabase_admin
           POSTGRES_PASSWORD: postgres
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
           --health-interval 2s
           --health-timeout 5s
@@ -4100,6 +4248,36 @@ jobs:
       bin_16: ${{ steps.packed_run.outputs.bin_16 }}
       bin_17: ${{ steps.packed_run.outputs.bin_17 }}
       bin_18: ${{ steps.packed_run.outputs.bin_18 }}
+      bin_19: ${{ steps.packed_run.outputs.bin_19 }}
+      bin_20: ${{ steps.packed_run.outputs.bin_20 }}
+      bin_21: ${{ steps.packed_run.outputs.bin_21 }}
+      bin_22: ${{ steps.packed_run.outputs.bin_22 }}
+      bin_23: ${{ steps.packed_run.outputs.bin_23 }}
+      bin_24: ${{ steps.packed_run.outputs.bin_24 }}
+      bin_25: ${{ steps.packed_run.outputs.bin_25 }}
+      bin_26: ${{ steps.packed_run.outputs.bin_26 }}
+      bin_27: ${{ steps.packed_run.outputs.bin_27 }}
+      bin_28: ${{ steps.packed_run.outputs.bin_28 }}
+      bin_29: ${{ steps.packed_run.outputs.bin_29 }}
+      bin_30: ${{ steps.packed_run.outputs.bin_30 }}
+      bin_31: ${{ steps.packed_run.outputs.bin_31 }}
+      bin_32: ${{ steps.packed_run.outputs.bin_32 }}
+      bin_33: ${{ steps.packed_run.outputs.bin_33 }}
+      bin_34: ${{ steps.packed_run.outputs.bin_34 }}
+      bin_35: ${{ steps.packed_run.outputs.bin_35 }}
+      bin_36: ${{ steps.packed_run.outputs.bin_36 }}
+      bin_37: ${{ steps.packed_run.outputs.bin_37 }}
+      bin_38: ${{ steps.packed_run.outputs.bin_38 }}
+      bin_39: ${{ steps.packed_run.outputs.bin_39 }}
+      bin_40: ${{ steps.packed_run.outputs.bin_40 }}
+      bin_41: ${{ steps.packed_run.outputs.bin_41 }}
+      bin_42: ${{ steps.packed_run.outputs.bin_42 }}
+      bin_43: ${{ steps.packed_run.outputs.bin_43 }}
+      bin_44: ${{ steps.packed_run.outputs.bin_44 }}
+      bin_45: ${{ steps.packed_run.outputs.bin_45 }}
+      bin_46: ${{ steps.packed_run.outputs.bin_46 }}
+      bin_47: ${{ steps.packed_run.outputs.bin_47 }}
+      bin_48: ${{ steps.packed_run.outputs.bin_48 }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.workspace.bin && 30 || 15 }}
     env:
@@ -4335,13 +4513,15 @@ jobs:
         with:
           baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
+      # Packed rows never include kilo-extension (pack-selected-tests isolates
+      # it), so no packed row runs its postinstall.
       - name: Install packed dependencies
         if: ${{ matrix.workspace.bin && steps.packed_prepare.outputs.install_required == 'true' }}
         env:
           INSTALL_FILTERS: ${{ steps.packed_prepare.outputs.install_filters }}
         run: |
           mapfile -t args < <(jq -r '.[] | ("--filter", .)' <<< "$INSTALL_FILTERS")
-          pnpm install --frozen-lockfile "${args[@]}"
+          pnpm install --frozen-lockfile --ignore-scripts "${args[@]}"
 
       - name: Run packed tests
         id: packed_run
@@ -4533,6 +4713,9 @@ jobs:
               args+=(--filter 'cloudflare-uts...')
               ;;
           esac
+          if [ "$WORKSPACE" != "kilo-extension" ]; then
+            args+=(--ignore-scripts)
+          fi
           pnpm install --frozen-lockfile "${args[@]}"
 
       # The harness SDK's own vitest run compiles the typia plugin through
@@ -4552,6 +4735,7 @@ jobs:
           matrix.workspace.name != 'auto-routing-benchmark' &&
           matrix.workspace.name != 'kilo-chat' &&
           matrix.workspace.name != 'cloudflare-session-sync' &&
+          matrix.workspace.name != 'cloudflare-internal-read-proxy' &&
           matrix.workspace.name != 'kilo-extension' &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4600,7 +4784,15 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#node-}"
-          pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
+          pnpm --filter cloudflare-sts run test:node --shard="$SHARD/4"
+
+      - name: Run internal-read-proxy test shards
+        if: matrix.workspace.name == 'cloudflare-internal-read-proxy' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter cloudflare-internal-read-proxy exec vitest run --shard="$SHARD/2"
 
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'

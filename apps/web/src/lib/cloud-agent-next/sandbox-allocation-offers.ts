@@ -2,13 +2,14 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import {
+  UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON,
   getSandboxAllocation,
-  getSandboxAllocationProvider,
+  isReviewComputeAllocation,
+  reviewComputeAllocationReason,
   sandboxAllocationSchema,
   sandboxSelectionCapabilitiesSchema,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -237,21 +238,18 @@ export function assertAllocationOffered(
 }
 
 /**
- * Whether a provider ships the command-line tools a code review publishes
- * with. `scmCliTools` is the review capability gate; provider names are never
- * compared here. Mirrors the Worker's `sandboxAllocationProviderCapabilityReason`.
+ * Whether an allocation is eligible for code reviews under the shared rule in
+ * `@kilocode/worker-utils/sandbox-allocation`.
  */
 export function allocationSupportsCodeReview(allocation: string): boolean {
   const parsed = sandboxAllocationSchema.safeParse(allocation);
-  return (
-    parsed.success && providerSupports(getSandboxAllocationProvider(parsed.data), 'scmCliTools')
-  );
+  return parsed.success && isReviewComputeAllocation(parsed.data);
 }
 
 /**
  * The one check that an organization may save a code-review compute choice:
- * the allocation is still offered and its provider can run a review. Both
- * refusals use the same reason the settings picker shows.
+ * the allocation is still offered and review-eligible. Offer-reported reasons
+ * win, then the shared eligibility refusal explains why the allocation cannot run a review.
  */
 export function assertReviewAllocationOffered(
   capabilities: SandboxSelectionCapabilities,
@@ -259,10 +257,11 @@ export function assertReviewAllocationOffered(
   repositoryType?: SandboxRepositoryType
 ): void {
   assertAllocationOffered(capabilities, allocation, repositoryType);
-  if (!allocationSupportsCodeReview(allocation)) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'This compute allocation cannot run code reviews',
-    });
+  const parsed = sandboxAllocationSchema.safeParse(allocation);
+  const reason = parsed.success
+    ? reviewComputeAllocationReason(parsed.data)
+    : UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON;
+  if (reason !== undefined) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: reason });
   }
 }

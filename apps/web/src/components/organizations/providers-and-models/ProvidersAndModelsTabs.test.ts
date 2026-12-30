@@ -13,7 +13,15 @@ import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from
 import { buildProviderRows } from './providerRows';
 import { NO_POLICY_FILTERS } from './policyFilters';
 import type { ModelRow, ProviderRow } from './providersAndModels.types';
+import type * as PolicyFiltersModule from './policyFilters';
 
+jest.mock('./policyFilters', () => {
+  const actual = jest.requireActual<typeof PolicyFiltersModule>('./policyFilters');
+  return {
+    ...actual,
+    filterModelRows: jest.fn(actual.filterModelRows),
+  };
+});
 jest.mock('@kilocode/app-shared/organizations/model-access', () => {
   const actual = jest.requireActual<typeof ModelAccessModule>(
     '@kilocode/app-shared/organizations/model-access'
@@ -1504,6 +1512,56 @@ describe('providers and models tabs', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].textContent).toContain('Later provider');
       expect(rows[0].querySelector('td:last-child')?.textContent).toBe('0');
+    });
+
+    it('keeps filtered models stable on selection toggles while enabled-only is off', async () => {
+      mockProviders = catalog;
+      const { container } = mountEditor({
+        model_allow_list: [],
+        provider_allow_list: [],
+      });
+      const filterSpy = jest.mocked((await import('./policyFilters')).filterModelRows);
+      filterSpy.mockClear();
+
+      const modelCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Models"] tbody input[type="checkbox"]'
+      );
+      if (!modelCheckbox) throw new Error('Model checkbox missing');
+      Object.defineProperty(modelCheckbox, 'checked', { value: true, writable: true });
+      click(modelCheckbox);
+      expect(filterSpy).not.toHaveBeenCalled();
+
+      const providerCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Providers"] tbody input[type="checkbox"]'
+      );
+      if (!providerCheckbox) throw new Error('Provider checkbox missing');
+      Object.defineProperty(providerCheckbox, 'checked', { value: true, writable: true });
+      click(providerCheckbox);
+      expect(filterSpy).not.toHaveBeenCalled();
+
+      showEnabledModelsOnly(container);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta']);
+
+      filterSpy.mockClear();
+      const selectedModelCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Models"] tbody input[type="checkbox"]'
+      );
+      if (!selectedModelCheckbox) throw new Error('Selected model checkbox missing');
+      Object.defineProperty(selectedModelCheckbox, 'checked', { value: false, writable: true });
+      click(selectedModelCheckbox);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta']);
+
+      filterSpy.mockClear();
+      const selectedProviderCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Providers"] tbody input[type="checkbox"]'
+      );
+      if (!selectedProviderCheckbox) throw new Error('Selected provider checkbox missing');
+      Object.defineProperty(selectedProviderCheckbox, 'checked', { value: false, writable: true });
+      click(selectedProviderCheckbox);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual([]);
     });
 
     it('normalizes provider and model IDs linearly and not again on selection toggles', async () => {

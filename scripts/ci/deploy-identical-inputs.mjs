@@ -4,8 +4,17 @@
 // absence on one side is a difference; absence on both is a configuration error.
 import { execFileSync } from 'node:child_process';
 
+// The action verifies this checkout and changes into it before invoking us.
+const trustedRoot = process.cwd();
+const gitOptions = [
+  '-c',
+  `safe.directory=${trustedRoot}`,
+  '--no-replace-objects',
+  '--literal-pathspecs',
+];
+
 function git(...args) {
-  return execFileSync('git', ['--no-replace-objects', '--literal-pathspecs', ...args], {
+  return execFileSync('git', [...gitOptions, ...args], {
     encoding: 'utf8',
     stdio: 'pipe',
     env: {
@@ -18,6 +27,9 @@ function git(...args) {
 }
 
 function compare(admitted, dispatch, paths) {
+  if (!trustedRoot.startsWith('/') || trustedRoot.includes('*')) {
+    throw new Error('Expected an absolute trusted checkout without wildcards');
+  }
   const roots = paths
     .replace(/\n$/, '')
     .split('\n')

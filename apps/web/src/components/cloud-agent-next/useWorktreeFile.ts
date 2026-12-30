@@ -120,5 +120,11 @@ export function useWorktreeFile({
     }
   }
 
-  return { state, isFetching: saved.isFetching || file.isFetching, reload };
+  return {
+    state,
+    isFetching: saved.isFetching || file.isFetching,
+    reload,
+    snapshot,
+    selectedEntry,
+  };
 }

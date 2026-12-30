@@ -474,6 +474,15 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/bitbucket-oauth-fixture\//, '(auth)/bitbucket-oauth-fixture'],
   [/^dev\/feature-adoption-fixture\//, '(auth)/feature-adoption-fixture'],
   [/^dev\/trigger-skip-if-running-fixture\//, '(auth)/trigger-skip-if-running-fixture'],
+  [/^dev\/runtime-continuation-fixture\//, '(auth)/runtime-continuation-fixture'],
+  [/^dev\/kilo-pass-referrals-fixture\//, '(auth)/kilo-pass-referrals-fixture'],
+  [/^dev\/providers-gateways-fixture\//, '(auth)/providers-gateways-fixture'],
+  [/^dev\/trigger-sandbox-fixture\//, '(auth)/trigger-sandbox-fixture'],
+  [/^dev\/code-reviewer-gitlab-skipped-fixture\//, '(auth)/code-reviewer-gitlab-skipped-fixture'],
+  [/^dev\/code-reviewer-compute-fixture\//, '(auth)/code-reviewer-compute-fixture'],
+  [/^dev\/coding-plan-detail-fixture/, '(auth)/coding-plan-detail-fixture'],
+  [/^dev\/provider-filters-fixture\//, '(auth)/provider-filters-fixture'],
+  [/^dev\/code-reviewer-compute-notice-fixture\//, '(auth)/code-reviewer-compute-notice-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

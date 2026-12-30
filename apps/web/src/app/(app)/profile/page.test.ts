@@ -130,6 +130,7 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
+jest.mock('@/components/profile/ResetAPITokenDialog', () => ({ ResetAPITokenDialog: () => null }));
 jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: mockGetOAuthDisplayNames }));
 jest.mock('@/lib/organizations/server-component-organizations', () => ({
   getRequestUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
@@ -418,7 +419,6 @@ describe('ProfilePage', () => {
     for (let i = 0; i < 100; i += 1) await Promise.resolve();
     expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
     expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
-    expect(mockGenerateApiToken).toHaveBeenCalled();
     expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
     expect(mockGetOAuthDisplayNames).toHaveBeenCalledWith(user.id);
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith(user.id);
@@ -920,26 +920,23 @@ describe('ProfilePage', () => {
       }
       collectCards(page);
 
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
-        expiresIn: 2_592_000,
-      });
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
       expect(cards).toEqual([
         {
-          kiloToken: 'legacy-profile-token',
           ideName: 'VS Code',
           logoSrc: undefined,
           isProminent: !!source,
-          legacyApiKey: true,
           downloadActionVariant: 'secondary',
         },
       ]);
       expect(credentialCards).toEqual([
-        {
+        expect.objectContaining({
           canSignIn: true,
+          personalAccountDisabled: undefined,
           sandboxAccess: { personal: false, organizations: [] },
           sessionRef: null,
-        },
+        }),
       ]);
       expect(customRoutersCards).toBe(1);
     }
@@ -978,18 +975,17 @@ describe('ProfilePage', () => {
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
       expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
       expect(cards).toEqual([
-        {
+        expect.objectContaining({
           canSignIn: true,
+          personalAccountDisabled: undefined,
           sandboxAccess: {
             personal: false,
             organizations: [{ id: 'org-1', name: 'Example organization' }],
           },
           sessionRef: 'render-session-reference',
-        },
+        }),
       ]);
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
-        expiresIn: 2_592_000,
-      });
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(legacyLinks).toEqual([]);
     } finally {
       environment.restore();
@@ -1131,14 +1127,15 @@ describe('ProfilePage', () => {
     });
 
     expect(collectPropsByType(page, mockAccountCredentialsCard)).toEqual([
-      {
+      expect.objectContaining({
         sessionRef: null,
         canSignIn: true,
+        personalAccountDisabled: false,
         sandboxAccess: {
           personal: false,
           organizations: [{ id: 'inherited-org', name: 'Inherited organization' }],
         },
-      },
+      }),
     ]);
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
       { isFirstPurchase: true, showOrganizationWarning: false, purchaseActionVariant: 'secondary' },

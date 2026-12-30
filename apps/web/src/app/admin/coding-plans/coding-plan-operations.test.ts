@@ -1,4 +1,8 @@
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import {
+  CODING_PLAN_INVENTORY_STATUS_ORDER,
+  CODING_PLAN_OPERATIONS_QUERY_KEYS,
+  CODING_PLAN_MUTATION_REFRESH_TARGETS,
   canSubmitExtensionDays,
   canSubmitReduceCount,
   getCancelSubscriptionDialogCopy,
@@ -7,6 +11,7 @@ import {
   getExtendSubscriptionDialogCopy,
   getInventoryReplacementCompleteToast,
   getInventoryReplacementDialogCopy,
+  getInventoryStatusColumns,
   getPlanPerformanceRows,
   getReduceInventoryCompleteToast,
   getReduceInventoryDialogCopy,
@@ -23,6 +28,35 @@ const CATALOG = [
   { providerId: 'minimax', providerName: 'MiniMax' },
   { providerId: 'byteplus-coding', providerName: 'BytePlus' },
 ];
+
+describe('CODING_PLAN_MUTATION_REFRESH_TARGETS', () => {
+  it('maps each admin mutation to exactly the queries it can affect', () => {
+    expect(CODING_PLAN_MUTATION_REFRESH_TARGETS).toEqual({
+      uploadKeys: ['inventoryCounts'],
+      markRevocationComplete: ['inventoryCounts', 'revocationQueue'],
+      replaceRevocationCredential: ['inventoryCounts', 'revocationQueue'],
+      replaceInventoryCredential: [],
+      cancelSubscription: ['subscriptions', 'subscriptionOverview', 'insights'],
+      terminateSubscription: [...CODING_PLAN_OPERATIONS_QUERY_KEYS],
+      extendSubscriptionPeriod: ['subscriptions'],
+      reassignSubscriptionCredential: ['inventoryCounts', 'revocationQueue', 'subscriptions'],
+      reduceInventory: ['inventoryCounts', 'revocationQueue'],
+    });
+  });
+
+  it('avoids unnecessary overview and insights refetches across mutations', () => {
+    const targets = Object.values(CODING_PLAN_MUTATION_REFRESH_TARGETS);
+    const totalRefetches = targets.reduce((total, queries) => total + queries.length, 0);
+    const overviewRefetches = targets.filter(queries =>
+      queries.includes('subscriptionOverview')
+    ).length;
+    const insightsRefetches = targets.filter(queries => queries.includes('insights')).length;
+
+    expect(totalRefetches).toBe(19);
+    expect(overviewRefetches).toBe(2);
+    expect(insightsRefetches).toBe(2);
+  });
+});
 
 describe('getCodingPlanProviderDisplayName', () => {
   it('resolves provider names from the catalog', () => {
@@ -276,6 +310,46 @@ describe('aggregate insight helpers', () => {
         waitlistIntents: 0,
         currentWaitersJoinedInRange: 0,
       },
+    ]);
+  });
+});
+
+describe('CODING_PLAN_INVENTORY_STATUS_ORDER', () => {
+  it('includes every credential status exactly once in the canonical display order', () => {
+    expect(CODING_PLAN_INVENTORY_STATUS_ORDER).toEqual([
+      CodingPlanCredentialStatus.Assigned,
+      CodingPlanCredentialStatus.Available,
+      CodingPlanCredentialStatus.RevocationPending,
+      CodingPlanCredentialStatus.RevocationFailed,
+      CodingPlanCredentialStatus.Revoked,
+    ]);
+    expect(new Set(CODING_PLAN_INVENTORY_STATUS_ORDER).size).toBe(
+      Object.values(CodingPlanCredentialStatus).length
+    );
+    expect([...CODING_PLAN_INVENTORY_STATUS_ORDER].sort()).toEqual(
+      Object.values(CodingPlanCredentialStatus).sort()
+    );
+  });
+});
+
+describe('getInventoryStatusColumns', () => {
+  it('orders known statuses canonically and appends sorted unknown statuses', () => {
+    expect(
+      getInventoryStatusColumns([
+        CodingPlanCredentialStatus.Revoked,
+        'zeta_status',
+        CodingPlanCredentialStatus.Available,
+        'alpha_status',
+        CodingPlanCredentialStatus.Assigned,
+        CodingPlanCredentialStatus.RevocationFailed,
+      ])
+    ).toEqual([
+      CodingPlanCredentialStatus.Assigned,
+      CodingPlanCredentialStatus.Available,
+      CodingPlanCredentialStatus.RevocationFailed,
+      CodingPlanCredentialStatus.Revoked,
+      'alpha_status',
+      'zeta_status',
     ]);
   });
 });

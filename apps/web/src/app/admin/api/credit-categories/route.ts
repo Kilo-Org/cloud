@@ -25,9 +25,10 @@ export async function GET(
   const searchParams = request.nextUrl.searchParams;
   const key = searchParams.get('key'); // Filter by specific credit category key
 
-  const creditCategoryStats = await getCachedCreditCategoryStats(key || null);
-
-  const promoCreditCategories = await getPromoCreditCategories();
+  const [creditCategoryStats, promoCreditCategories] = await Promise.all([
+    getCachedCreditCategoryStats(key || null),
+    getPromoCreditCategories(),
+  ]);
   const promoCreditCategoriesByKey = new Map(
     promoCreditCategories.map(category => [category.credit_category, category])
   );

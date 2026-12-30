@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- keeps the shared apply-patch grammar, caps, and bounded cursor parser in one module. */
 // Pure model that converts an `apply_patch` (or `patch`) tool input into
 // per-file diff rows for the patch preview.
 //
@@ -16,7 +17,7 @@
 // - A file op with an invalid line, or an update with zero chunks, fails the
 //   whole parse.
 //
-// CRLF input is normalized to `\n` before parsing so content lines never
+// CRLF input is normalized per line while scanning so content lines never
 // carry a stray `\r` (the binary itself does not normalize; the plan
 // requires CRLF patches to parse cleanly).
 //
@@ -44,7 +45,7 @@
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import {
-  findApplyPatchEnvelope,
+  readApplyPatchEnvelopeMarker,
   readApplyPatchFileHeader,
   readApplyPatchMoveHeader,
   readApplyPatchPaths,
@@ -182,34 +183,152 @@ export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
   return model;
 }
 
+type PatchLineCursor = {
+  readonly text: string;
+  start: number;
+  end: number;
+  next: number;
+};
+
+function hasPatchLine(cursor: PatchLineCursor): boolean {
+  return cursor.start <= cursor.text.length;
+}
+
+function loadPatchLine(cursor: PatchLineCursor, pos: number): void {
+  const { text } = cursor;
+  cursor.start = pos;
+  if (pos > text.length) {
+    cursor.end = pos;
+    cursor.next = pos;
+    return;
+  }
+  const newlineIndex = text.indexOf('\n', pos);
+  const rawEnd = newlineIndex === -1 ? text.length : newlineIndex;
+  cursor.end =
+    newlineIndex !== -1 && rawEnd > pos && text.codePointAt(rawEnd - 1) === 13
+      ? rawEnd - 1
+      : rawEnd;
+  cursor.next = newlineIndex === -1 ? text.length + 1 : newlineIndex + 1;
+}
+
+function createPatchLineCursor(text: string): PatchLineCursor {
+  const cursor: PatchLineCursor = { text, start: 0, end: 0, next: 0 };
+  loadPatchLine(cursor, 0);
+  return cursor;
+}
+
+function advancePatchLine(cursor: PatchLineCursor): void {
+  loadPatchLine(cursor, cursor.next);
+}
+
+function patchLineStartsWith(cursor: PatchLineCursor, prefix: string): boolean {
+  return (
+    hasPatchLine(cursor) &&
+    cursor.end - cursor.start >= prefix.length &&
+    cursor.text.startsWith(prefix, cursor.start)
+  );
+}
+
+function patchLineEquals(cursor: PatchLineCursor, value: string): boolean {
+  return (
+    hasPatchLine(cursor) &&
+    cursor.end - cursor.start === value.length &&
+    cursor.text.startsWith(value, cursor.start)
+  );
+}
+
+function patchLineText(cursor: PatchLineCursor): string {
+  return cursor.text.slice(cursor.start, cursor.end);
+}
+
+/** JavaScript `String.prototype.trim` whitespace code units, in decimal. */
+function isTrimWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 160 ||
+    code === 5760 ||
+    (code >= 8192 && code <= 8202) ||
+    code === 8232 ||
+    code === 8233 ||
+    code === 8239 ||
+    code === 8287 ||
+    code === 12288 ||
+    code === 65279
+  );
+}
+
+function readEnvelopeMarkerAtLine(
+  text: string,
+  start: number,
+  end: number
+): 'begin' | 'end' | null {
+  let trimmedStart = start;
+  while (trimmedStart < end && isTrimWhitespaceCode(text.codePointAt(trimmedStart) ?? 0)) {
+    trimmedStart += 1;
+  }
+  let trimmedEnd = end;
+  while (trimmedEnd > trimmedStart && isTrimWhitespaceCode(text.codePointAt(trimmedEnd - 1) ?? 0)) {
+    trimmedEnd -= 1;
+  }
+  const trimmedLength = trimmedEnd - trimmedStart;
+  if (trimmedLength !== 13 && trimmedLength !== 15) {
+    return null;
+  }
+  return readApplyPatchEnvelopeMarker(text.slice(trimmedStart, trimmedEnd));
+}
+
+function findPatchEnvelopeLines(text: string): { beginNext: number; endStart: number } | null {
+  const cursor = createPatchLineCursor(text);
+  let beginStart = -1;
+  let beginNext = -1;
+  let endStart = -1;
+  while (hasPatchLine(cursor) && (beginStart === -1 || endStart === -1)) {
+    const marker = readEnvelopeMarkerAtLine(text, cursor.start, cursor.end);
+    if (marker === 'begin' && beginStart === -1) {
+      beginStart = cursor.start;
+      beginNext = cursor.next;
+    } else if (marker === 'end' && endStart === -1) {
+      endStart = cursor.start;
+    }
+    advancePatchLine(cursor);
+  }
+  return beginStart !== -1 && endStart > beginStart ? { beginNext, endStart } : null;
+}
+
 /**
  * Parse the full envelope into the capped preview model. The parser mirrors
- * the binary's file-op loop and chunk state machine; CRLF is normalized
- * first. Every line is scanned and validated regardless of the caps, but row
- * objects are allocated only up to what the caps retain: at most
- * `PATCH_TOTAL_LINE_CAP` rows survive across all retained files, with at most
- * `PATCH_FILE_LINE_CAP` held in flight for the file being parsed, so a huge
- * valid patch cannot grow the row set unboundedly. Returns null on any
+ * the binary's file-op loop and chunk state machine, scanning the raw text
+ * with a bounded line cursor that excludes a `\r` immediately before `\n`.
+ * Every line is scanned and validated regardless of the caps, but row objects
+ * and their content strings are allocated only up to what the caps retain: at
+ * most `PATCH_TOTAL_LINE_CAP` rows survive across all retained files, with at
+ * most `PATCH_FILE_LINE_CAP` held in flight for the file being parsed, so a
+ * huge valid patch cannot grow the row set unboundedly. Returns null on any
  * grammar violation.
  */
 function parsePatchText(patchText: string): ToolPatchModel | null {
-  const lines = patchText.replaceAll('\r\n', '\n').split('\n');
-  const envelope = findApplyPatchEnvelope(lines);
+  const envelope = findPatchEnvelopeLines(patchText);
   if (!envelope) {
     return null;
   }
-  const { begin, end } = envelope;
+  const { beginNext, endStart } = envelope;
+  const cursor = createPatchLineCursor(patchText);
+  loadPatchLine(cursor, beginNext);
   const files: ToolPatchFile[] = [];
   let truncated = false;
   let totalLines = 0;
 
-  for (let index = begin + 1; index < end;) {
-    const header = readApplyPatchFileHeader(lines[index] ?? '');
+  while (hasPatchLine(cursor) && cursor.start < endStart) {
+    if (!patchLineStartsWith(cursor, '*** ')) {
+      return null;
+    }
+    const header = readApplyPatchFileHeader(patchLineText(cursor));
     if (!header) {
       return null;
     }
     const { operation, path } = header;
-    index += 1;
+    advancePatchLine(cursor);
     const maxRows = retentionCap(files.length, totalLines);
     if (maxRows === 0) {
       truncated = true;
@@ -217,36 +336,38 @@ function parsePatchText(patchText: string): ToolPatchModel | null {
 
     if (operation === 'add') {
       const rows: ParsedDiffLine[] = [];
-      while (index < lines.length && !lines[index]?.startsWith('***')) {
-        const content = lines[index] ?? '';
-        if (!content.startsWith('+')) {
+      while (hasPatchLine(cursor) && !patchLineStartsWith(cursor, '***')) {
+        if (!patchLineStartsWith(cursor, '+')) {
           return null;
         }
         if (rows.length < maxRows) {
           rows.push({
             type: 'add',
             newLine: rows.length + 1,
-            text: content.slice(1),
+            text: cursor.text.slice(cursor.start + 1, cursor.end),
             noNewlineAtEndOfFile: false,
           });
         } else {
           truncated = true;
         }
-        index += 1;
+        advancePatchLine(cursor);
       }
       retainFile(files, maxRows, { path, operation, lines: rows });
       totalLines += rows.length;
     } else if (operation === 'delete') {
       retainFile(files, maxRows, { path, operation, lines: [] });
     } else {
-      const movePath = readApplyPatchMoveHeader(lines[index] ?? '');
+      let movePath: string | null = null;
+      if (patchLineStartsWith(cursor, '*** Move to:')) {
+        movePath = readApplyPatchMoveHeader(patchLineText(cursor));
+      }
       if (movePath !== null) {
         if (!movePath) {
           return null;
         }
-        index += 1;
+        advancePatchLine(cursor);
       }
-      const parsed = parseUpdateChunks(lines, index, maxRows);
+      const parsed = parseUpdateChunks(cursor, maxRows);
       if (!parsed || parsed.chunks === 0) {
         return null;
       }
@@ -255,7 +376,6 @@ function parsePatchText(patchText: string): ToolPatchModel | null {
       }
       retainFile(files, maxRows, { path, operation, lines: parsed.lines });
       totalLines += parsed.lines.length;
-      index = parsed.next;
     }
   }
 
@@ -303,40 +423,38 @@ function retainFile(
  * (`dropped` reports the overflow so the caller can flag truncation).
  */
 function parseUpdateChunks(
-  lines: readonly string[],
-  start: number,
+  cursor: PatchLineCursor,
   maxRows: number
-): { lines: ParsedDiffLine[]; chunks: number; next: number; dropped: boolean } | null {
+): { lines: ParsedDiffLine[]; chunks: number; dropped: boolean } | null {
   const rows: ParsedDiffLine[] = [];
-  let index = start;
   let chunks = 0;
   let oldLineNo = 1;
   let newLineNo = 1;
   let dropped = false;
 
-  while (index < lines.length && !lines[index]?.startsWith('***')) {
-    if (!lines[index]?.startsWith('@@')) {
+  while (hasPatchLine(cursor) && !patchLineStartsWith(cursor, '***')) {
+    if (!patchLineStartsWith(cursor, '@@')) {
       return null;
     }
     chunks += 1;
-    index += 1;
-    while (index < lines.length && !lines[index]?.startsWith('@@')) {
-      const chunkLine = lines[index] ?? '';
-      if (chunkLine === '*** End of File') {
-        index += 1;
+    advancePatchLine(cursor);
+    while (hasPatchLine(cursor) && !patchLineStartsWith(cursor, '@@')) {
+      if (patchLineEquals(cursor, '*** End of File')) {
+        advancePatchLine(cursor);
         break;
       }
-      if (chunkLine.startsWith('***')) {
+      if (patchLineStartsWith(cursor, '***')) {
         break;
       }
-      const type = CHUNK_LINE_TYPE[chunkLine[0] ?? ''];
+      const firstChar = cursor.end > cursor.start ? cursor.text.charAt(cursor.start) : '';
+      const type = CHUNK_LINE_TYPE[firstChar];
       if (!type) {
         return null;
       }
       if (rows.length < maxRows) {
         const row: ParsedDiffLine = {
           type,
-          text: chunkLine.slice(1),
+          text: cursor.text.slice(cursor.start + 1, cursor.end),
           noNewlineAtEndOfFile: false,
         };
         if (type === 'context') {
@@ -359,9 +477,9 @@ function parseUpdateChunks(
       } else {
         newLineNo += 1;
       }
-      index += 1;
+      advancePatchLine(cursor);
     }
   }
 
-  return { lines: rows, chunks, next: index, dropped };
+  return { lines: rows, chunks, dropped };
 }

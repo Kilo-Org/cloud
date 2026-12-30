@@ -1523,6 +1523,7 @@ it('checks live WorkOS authority only after the exact method lookup completes', 
   try {
     const pending = call(input);
     await started;
+    expect(mockSsoAuthority).not.toHaveBeenCalled();
     expect(lookupWorkosConnection).not.toHaveBeenCalled();
     release();
     expect(await (await pending).json()).toEqual({ outcome: 'ready', accountId: id });

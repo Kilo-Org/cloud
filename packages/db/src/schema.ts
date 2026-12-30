@@ -8713,6 +8713,11 @@ export const sharedCliSessions = pgTable(
     index('IDX_shared_cli_sessions_session_id').on(table.session_id),
     index('IDX_shared_cli_sessions_kilo_user_id').on(table.kilo_user_id).concurrently(),
     index('IDX_shared_cli_sessions_created_at').on(table.created_at),
+    // Supports organization adoption queries that aggregate a member's shared
+    // sessions over a `created_at` window. Built concurrently — the table is large.
+    index('IDX_shared_cli_sessions_user_created')
+      .on(table.kilo_user_id, table.created_at)
+      .concurrently(),
     enumCheck('shared_cli_sessions_shared_state_check', table.shared_state, CliSessionSharedState),
   ]
 );

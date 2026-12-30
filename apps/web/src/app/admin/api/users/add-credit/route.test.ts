@@ -53,6 +53,7 @@ describe('POST /admin/api/users/add-credit', () => {
         credit_category: 'custom',
         amount_usd: 10,
         creditKind: 'paid',
+        never_expire: true,
         credit_expiry_date: '2030-01-01T00:00:00.000Z',
         expiry_hours: 1,
       })
@@ -515,6 +516,126 @@ describe('POST /admin/api/users/add-credit', () => {
       .where(eq(credit_transactions.kilo_user_id, recipient.id));
     expect(credit.expiry_date).not.toBeNull();
     expect(new Date(credit.expiry_date!).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('stores no expiry when never_expire is true even for a category with default expiry', async () => {
+    const categoryKey = `never-expire-${crypto.randomUUID()}`;
+    const lookup = promoCategories.getPromoCreditCategory;
+    const template = await lookup('custom');
+    const spy = jest
+      .spyOn(promoCategories, 'getPromoCreditCategory')
+      .mockImplementation(async key =>
+        key === categoryKey && template
+          ? {
+              ...template,
+              credit_category: categoryKey,
+              expiry_hours: 24,
+              credit_expiry_date: new Date('2030-01-01T00:00:00.000Z'),
+            }
+          : lookup(key)
+      );
+    try {
+      const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+      const recipient = await insertTestUser();
+      mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+      const response = await POST(
+        request({
+          email: recipient.google_user_email,
+          credit_category: categoryKey,
+          amount_usd: 10,
+          creditKind: 'promotional',
+          never_expire: true,
+          credit_expiry_date: '2030-01-01T00:00:00.000Z',
+          expiry_hours: 5,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const [credit] = await db
+        .select({ expiry_date: credit_transactions.expiry_date })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, recipient.id));
+      expect(credit.expiry_date).toBeNull();
+      const [user] = await db
+        .select({ next_credit_expiration_at: kilocode_users.next_credit_expiration_at })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, recipient.id));
+      expect(user.next_credit_expiration_at).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['omitted', {}],
+    ['false', { never_expire: false }],
+  ])(
+    'applies category default expiry when never_expire is %s',
+    async (_label, neverExpireField) => {
+      const categoryKey = `never-expire-default-${crypto.randomUUID()}`;
+      const lookup = promoCategories.getPromoCreditCategory;
+      const template = await lookup('custom');
+      const spy = jest
+        .spyOn(promoCategories, 'getPromoCreditCategory')
+        .mockImplementation(async key =>
+          key === categoryKey && template
+            ? { ...template, credit_category: categoryKey, expiry_hours: 24 }
+            : lookup(key)
+        );
+      try {
+        const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+        const recipient = await insertTestUser();
+        mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+        const response = await POST(
+          request({
+            email: recipient.google_user_email,
+            credit_category: categoryKey,
+            amount_usd: 10,
+            creditKind: 'promotional',
+            ...neverExpireField,
+          })
+        );
+
+        expect(response.status).toBe(200);
+        const [credit] = await db
+          .select({ expiry_date: credit_transactions.expiry_date })
+          .from(credit_transactions)
+          .where(eq(credit_transactions.kilo_user_id, recipient.id));
+        expect(credit.expiry_date).not.toBeNull();
+        const hours = (new Date(credit.expiry_date!).getTime() - Date.now()) / 3_600_000;
+        expect(hours).toBeCloseTo(24, 0);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['a string', 'yes'],
+    ['a number', 1],
+    ['null', null],
+  ])('rejects never_expire of %s without writing a transaction', async (_label, value) => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipient = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      request({
+        email: recipient.google_user_email,
+        credit_category: 'custom',
+        amount_usd: 10,
+        never_expire: value,
+      })
+    );
+
+    expect(response.status).toBe(400);
+    const rows = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, recipient.id));
+    expect(rows).toHaveLength(0);
   });
 
   it('allows an expiry_hours of zero, which means no hours-based expiry', async () => {

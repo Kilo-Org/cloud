@@ -48,7 +48,6 @@ import {
 } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import {
   fetchRepositoryUsageByKey,
-  orderRepositoriesByUsage,
   sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import {
@@ -691,7 +690,8 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
   ctx: TRPCContext,
   input: OrganizationSessionMessagesPageInput,
   signal?: AbortSignal,
-  authToken?: string
+  authToken?: string,
+  scopedQuery?: (procedure: 'getSessionMessagesPage', input: object) => Promise<unknown>
 ) {
   const readStartedAt = performance.now();
   const scopedBrowser = isScopedOrganizationBrowserRead(ctx);
@@ -701,15 +701,25 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
       message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
       read: async budget => {
         if (scopedBrowser) {
+          const organizationId = input.organizationId.toLowerCase();
+          const pageInput = {
+            sessionId: input.sessionId,
+            kiloSessionId: input.kiloSessionId,
+            cursor: input.cursor,
+            limit: input.limit,
+            toolDisplay: input.toolDisplay,
+          };
+          if (scopedQuery !== undefined) {
+            return baseGetSessionMessagesPageNextOutputSchema.parse(
+              await scopedQuery('getSessionMessagesPage', {
+                ...pageInput,
+                organizationId,
+              })
+            );
+          }
           return queryScopedOrganizationSessionMessagesPage(
             ctx,
-            {
-              sessionId: input.sessionId,
-              kiloSessionId: input.kiloSessionId,
-              cursor: input.cursor,
-              limit: input.limit,
-              toolDisplay: input.toolDisplay,
-            },
+            pageInput,
             input.organizationId,
             () =>
               new TRPCError({
@@ -1996,12 +2006,39 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
       if (isScopedOrganizationBrowserRead(ctx)) {
-        await assertOrganizationOwnsSession({
-          organizationId: input.organizationId,
-          userId: ctx.user.id,
-          cloudAgentSessionId: input.sessionId,
-        });
-        return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal);
+        const sessionMessagesUnavailableError = () =>
+          new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          });
+        const [ownership, scopedQuery] = await Promise.allSettled([
+          assertOrganizationOwnsSession({
+            organizationId: input.organizationId,
+            userId: ctx.user.id,
+            cloudAgentSessionId: input.sessionId,
+          }),
+          createScopedOrganizationQuery(
+            ctx,
+            {
+              scope: 'cloud-agent-next:org-session-history.hydrate',
+              org: input.organizationId.toLowerCase(),
+            },
+            sessionMessagesUnavailableError,
+            signal
+          ),
+        ]);
+        if (ownership.status === 'rejected') throw ownership.reason;
+        if (scopedQuery.status === 'rejected') {
+          throwIfCallerAborted(signal, scopedQuery.reason);
+          throw scopedQuery.reason;
+        }
+        return readOrganizationCloudAgentSessionMessagesPage(
+          ctx,
+          input,
+          signal,
+          undefined,
+          scopedQuery.value
+        );
       }
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
@@ -2312,19 +2349,18 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         }
         throw error;
       }
-      const result = await fetchAllGitHubRepositoriesForOrganization(
-        input.organizationId,
-        input.forceRefresh,
-        'agent'
-      );
-      const usageByKey =
-        result.repositories.length <= 1
-          ? null
-          : await fetchRepositoryUsageByKey({
-              userId: ctx.user.id,
-              organizationId: input.organizationId,
-              ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-            });
+      const [result, usageByKey] = await Promise.all([
+        fetchAllGitHubRepositoriesForOrganization(
+          input.organizationId,
+          input.forceRefresh,
+          'agent'
+        ),
+        fetchRepositoryUsageByKey({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        }),
+      ]);
       return {
         repositories: sortRepositoriesByUsage({
           platform: 'github',
@@ -2361,19 +2397,18 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const result = await fetchGitLabRepositoriesForOrganization(
-        input.organizationId,
-        ctx.user.id,
-        input.forceRefresh
-      );
-      const usageByKey =
-        result.repositories.length <= 1
-          ? null
-          : await fetchRepositoryUsageByKey({
-              userId: ctx.user.id,
-              organizationId: input.organizationId,
-              ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-            });
+      const [result, usageByKey] = await Promise.all([
+        fetchGitLabRepositoriesForOrganization(
+          input.organizationId,
+          ctx.user.id,
+          input.forceRefresh
+        ),
+        fetchRepositoryUsageByKey({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        }),
+      ]);
       return {
         repositories: sortRepositoriesByUsage({
           platform: 'gitlab',
@@ -2405,23 +2440,28 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               utsBrowserSession: ctx.utsBrowserSession,
             }
           : undefined;
-      const result = await fetchBitbucketRepositoriesForOrganization(
-        input.organizationId,
-        ctx.user.id,
-        input.forceRefresh,
-        ...(mint === undefined ? [] : ([mint] as const))
-      );
+      const [result, usageByKey] = await Promise.all([
+        fetchBitbucketRepositoriesForOrganization(
+          input.organizationId,
+          ctx.user.id,
+          input.forceRefresh,
+          ...(mint === undefined ? [] : ([mint] as const))
+        ),
+        fetchRepositoryUsageByKey({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        }),
+      ]);
       if (result.status !== 'available') {
         return result;
       }
       return {
         ...result,
-        repositories: await orderRepositoriesByUsage({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
+        repositories: sortRepositoriesByUsage({
           platform: 'bitbucket',
           repositories: result.repositories,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+          usageByKey,
         }),
       };
     }),

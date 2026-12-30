@@ -19,7 +19,7 @@ import {
   excludeModelNotFoundSqlCondition,
   modelNotFoundSqlCondition,
 } from '@/lib/code-reviews/model-not-found';
-import { escapeLikePattern } from '@/lib/sql-like';
+import { searchAdminUsers } from '@/lib/admin/user-search';
 import { CODE_REVIEW_CANCELLATION_REASON } from '@/lib/code-reviews/cancellation-reasons';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
@@ -1404,24 +1404,12 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   searchUsers: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {
-      const escapedQuery = escapeLikePattern(input.query);
-      const result = await db
-        .select({
-          id: kilocode_users.id,
-          email: kilocode_users.google_user_email,
-          name: kilocode_users.google_user_name,
-        })
-        .from(kilocode_users)
-        .where(
-          or(
-            ilike(kilocode_users.google_user_email, `%${escapedQuery}%`),
-            ilike(kilocode_users.google_user_name, `%${escapedQuery}%`),
-            eq(kilocode_users.id, input.query)
-          )
-        )
-        .limit(20);
-
-      return result;
+      const users = await searchAdminUsers(input.query, 20);
+      return users.map(user => ({
+        id: user.id,
+        email: user.google_user_email,
+        name: user.google_user_name,
+      }));
     }),
 
   searchOrganizations: adminProcedure

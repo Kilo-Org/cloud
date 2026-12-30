@@ -930,6 +930,11 @@ function generateGatewayOpenApiDocument() {
                   description: 'Resolved gateway model identifier.',
                   schema: { type: 'string' },
                 },
+                'x-kilo-credits-fallback': {
+                  description:
+                    'Present with value "true" when a non-free request fell back from configured customer credentials to Kilo credits.',
+                  schema: { type: 'string' },
+                },
               },
               content: {
                 'application/json': { schema: schemaRef('ChatCompletionResponse') },

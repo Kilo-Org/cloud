@@ -24,7 +24,10 @@ import { utsBrowserSessionServingEnvironment } from './browser-session-config';
  * transaction values and the bearer token are never logged.
  */
 
-/** One short deadline covering the STS mint and the UTS POST together. */
+/**
+ * One short deadline covering the STS mint and the UTS POST together. Time spent waiting for
+ * authority-write admission is idle and does not consume this budget.
+ */
 const SIGNUP_JA4_DEADLINE_MS = 700;
 
 /** The deployment facts the registration needs; the browser-session setup carries exactly these. */
@@ -142,10 +145,16 @@ export async function registerSignupJa4(
   expired.catch(() => undefined);
   const { promise: refused, reject: rejectRefused } = Promise.withResolvers<never>();
   refused.catch(() => undefined);
-  const timer = setTimeout(() => {
-    controller.abort();
-    rejectExpired(new Error('signup-ja4 deadline'));
-  }, deadlineMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armDeadline = (remainingMs: number) => {
+    timer = setTimeout(
+      () => {
+        controller.abort();
+        rejectExpired(new Error('signup-ja4 deadline'));
+      },
+      Math.max(0, remainingMs)
+    );
+  };
   const admitted = dependencies.admitted;
   let admittedOutcome: boolean | undefined;
   const admission = admitted?.then(
@@ -164,19 +173,27 @@ export async function registerSignupJa4(
   );
   try {
     const startedAt = Date.now();
+    armDeadline(deadlineMs);
     const token = await Promise.race([
       mint(STS_UTS_SIGNUP_JA4_WRITE, {
-        timeoutMs: Math.max(0, deadlineMs - (Date.now() - startedAt)),
+        timeoutMs: deadlineMs,
         signal: controller.signal,
       }),
       expired,
       refused,
     ]);
+    clearTimeout(timer);
+    timer = undefined;
+    const mintElapsedMs = Date.now() - startedAt;
     if (token === '' || controller.signal.aborted) return;
     if (admission !== undefined) {
-      await Promise.race([admission, expired, refused]);
-      if (admittedOutcome !== true) return;
+      // Waiting for the authority write is idle time, not part of the deadline budget.
+      await Promise.race([admission, refused]);
+      if (admittedOutcome !== true || controller.signal.aborted) return;
     }
+    const remainingMs = deadlineMs - mintElapsedMs;
+    if (remainingMs <= 0) return;
+    armDeadline(remainingMs);
     const response = await Promise.race([
       fetchImpl(`${target.origin}${UTS_SIGNUP_JA4_PATH}`, {
         method: 'POST',

@@ -338,6 +338,36 @@ describe('registerSignupJa4', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  test('does not charge admission wait against the shared deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const setup = setupFor('production');
+      const { mint, fetchImpl } = standIns();
+      const gate = Promise.withResolvers<boolean>();
+      const registration = registerSignupJa4(
+        browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+        authorizeUrl(setup),
+        setup,
+        {
+          runtime: PRODUCTION_RUNTIME,
+          mint,
+          fetchImpl,
+          admitted: gate.promise,
+          deadlineMs: 700,
+        }
+      );
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      gate.resolve(true);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await registration;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('aborts a pending mint and does not register when admission is refused', async () => {
     const setup = setupFor('production');
     const mint = jest.fn<Promise<string>, []>(() => new Promise<string>(() => undefined));

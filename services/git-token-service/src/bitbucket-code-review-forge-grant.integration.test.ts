@@ -301,6 +301,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       { organization_id: otherOrganizationId, kilo_user_id: manager, role: 'owner' },
     ]);
     uts = await createUtsFixture();
+    uts.setHeadAgeSeconds(10);
     stsKey = await createEd25519KeyPair();
     webKey = await createEd25519KeyPair();
   });

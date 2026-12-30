@@ -1,7 +1,8 @@
 'use client';
 import React from 'react';
 
-import { ChildSessionSection, getTaskToolSessionId } from '../ChildSessionSection';
+import { getTaskToolSessionId } from '@kilocode/cloud-agent-sdk';
+import { ChildSessionSection } from '../ChildSessionSection';
 import { QuestionToolStatus } from '../QuestionToolStatus';
 import { ToolPartRenderer } from '../part-content';
 import type { ToolPart } from '../types';

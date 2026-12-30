@@ -3,10 +3,11 @@ import React, { act, createElement, startTransition } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { atom, createStore, Provider } from 'jotai';
-import type {
-  ChildSessionHydrationState,
-  KiloSessionId,
-  SessionManager,
+import {
+  getTaskToolSessionId,
+  type ChildSessionHydrationState,
+  type KiloSessionId,
+  type SessionManager,
 } from '@kilocode/cloud-agent-sdk';
 import type { ChildSessionDrawerEntry } from './ChildSessionSection';
 import type { ChildSessionDrawer as ChildSessionDrawerComponent } from './ChildSessionDrawer';
@@ -39,7 +40,7 @@ jest.mock('@/components/ui/sheet', () => {
 });
 
 import { useOptionalManager } from './CloudAgentProvider';
-import { ChildSessionSection, getTaskToolSessionId } from './ChildSessionSection';
+import { ChildSessionSection } from './ChildSessionSection';
 
 function installDom() {
   const requireFromHere = createRequire(__filename);

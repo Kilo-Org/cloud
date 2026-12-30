@@ -111,9 +111,30 @@ describe('ProfileKiloPassSection', () => {
     ).toEqual({
       queryKey: ['kiloPass', 'getAverageMonthlyUsageLast3Months'],
       enabled: true,
+      retry: false,
+      refetchOnMount: false,
     });
     expect(mockSubscribeCard).toHaveBeenCalledWith(
       expect.objectContaining({ recommendedTier: KiloPassTier.Tier199 })
+    );
+  });
+
+  test('does not re-issue the recommendation query when the server marks it unavailable', async () => {
+    mockUsageResult = { isPending: true, isError: false, isSuccess: false };
+    const { ProfileKiloPassSection } = await import('./ProfileKiloPassSection');
+
+    renderToStaticMarkup(React.createElement(ProfileKiloPassSection, { usageUnavailable: true }));
+
+    const queryOptions = mockUseQuery.mock.calls.map(call => call[0]) as Array<{
+      queryKey: unknown[];
+      enabled?: boolean;
+    }>;
+    expect(
+      queryOptions.find(options => options.queryKey[1] === 'getAverageMonthlyUsageLast3Months')
+        ?.enabled
+    ).toBe(false);
+    expect(mockSubscribeCard).toHaveBeenCalledWith(
+      expect.objectContaining({ recommendedTier: null })
     );
   });
 

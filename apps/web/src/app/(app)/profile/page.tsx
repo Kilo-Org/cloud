@@ -75,7 +75,8 @@ function reportProfilePrefetchError(error: unknown) {
 async function prefetchProfileQueries(
   queryClient: QueryClient,
   user: Awaited<ReturnType<typeof userOrRedirect>>
-): Promise<void> {
+): Promise<boolean> {
+  let usageUnavailable = false;
   try {
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
     const kiloPassState = queryClient
@@ -85,13 +86,17 @@ async function prefetchProfileQueries(
         if (subscription != null && !isStripeSubscriptionEnded(subscription.status)) {
           return;
         }
-        if (currentUsageReadScope()?.remainingTimeoutMs() === 0) return;
+        if (currentUsageReadScope()?.remainingTimeoutMs() === 0) {
+          usageUnavailable = true;
+          return;
+        }
         try {
           await queryClient.fetchQuery(
             trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions()
           );
         } catch (error) {
           reportProfilePrefetchError(error);
+          usageUnavailable = true;
         }
       });
     const results = await Promise.allSettled([
@@ -106,6 +111,7 @@ async function prefetchProfileQueries(
   } catch (error) {
     reportProfilePrefetchError(error);
   }
+  return usageUnavailable;
 }
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
@@ -134,8 +140,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     withUsageReadScope(() => prefetchProfileQueries(queryClient, user), {
       deadlineAt: kiloPassUsageDeadlineAt,
     }),
-    new Promise<void>(resolve => {
-      prefetchTimer = setTimeout(resolve, KILO_PASS_PREFETCH_TIMEOUT_MS);
+    new Promise<boolean>(resolve => {
+      prefetchTimer = setTimeout(() => resolve(true), KILO_PASS_PREFETCH_TIMEOUT_MS);
     }),
   ]).finally(() => clearTimeout(prefetchTimer));
   const sessionRefPromise = getCredentialCardReference(user.id, auth);
@@ -164,6 +170,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     contributorChampionBadge,
     sessionRef,
     initialKeys,
+    usageUnavailable,
   ] = await Promise.all([
     getSandboxCredentialAccess(user.id),
     summarizeUserPayments(user.id),
@@ -213,7 +220,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           </Card>
         </div>
 
-        <ProfileKiloPassSection />
+        <ProfileKiloPassSection usageUnavailable={usageUnavailable} />
 
         <ProfileOrganizationsSection orgs={orgs} />
 

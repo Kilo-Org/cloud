@@ -627,7 +627,9 @@ describe('ProfilePage', () => {
     expect(mockKiloPassGetStateQueryOptions).toHaveBeenCalledWith(undefined);
     expect(mockKiloPassGetAverageQueryOptions).toHaveBeenCalledWith(undefined);
     expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
-    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+      { usageUnavailable: false },
+    ]);
     expect(hydratedKiloPass(page)).toEqual({
       state: {
         subscription: null,
@@ -710,7 +712,9 @@ describe('ProfilePage', () => {
       });
 
       expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
-      expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
       expect(hydratedKiloPass(page)).toEqual({
         state: {
           subscription: null,
@@ -759,7 +763,9 @@ describe('ProfilePage', () => {
       searchParams: Promise.resolve({}),
     });
 
-    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+      { usageUnavailable: false },
+    ]);
     expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
     expect(mockCaptureException).toHaveBeenCalledWith(failure);
   });
@@ -787,7 +793,9 @@ describe('ProfilePage', () => {
       const page = await pagePromise;
 
       expect(mockKiloPassGetState).toHaveBeenCalledWith(undefined);
-      expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
       expect(hydratedKiloPass(page)).toEqual({ state: undefined, usage: undefined });
 
       state.resolve({
@@ -798,6 +806,79 @@ describe('ProfilePage', () => {
       expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
       expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('marks usage unavailable when the deadline elapses before the recommendation starts', async () => {
+    jest.useFakeTimers();
+    try {
+      const user = { id: 'profile-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      const state = Promise.withResolvers<{
+        subscription: null;
+        isEligibleForFirstMonthPromo: boolean;
+      }>();
+      mockKiloPassGetState.mockReturnValue(state.promise);
+      const { default: ProfilePage } = await import('./page');
+
+      const pagePromise = ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      await jest.advanceTimersByTimeAsync(1001);
+      state.resolve({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+      });
+      const page = await pagePromise;
+
+      expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
+      expect(hydratedKiloPass(page)).toEqual({
+        state: { subscription: null, isEligibleForFirstMonthPromo: true },
+        usage: undefined,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('marks usage unavailable when an unavailability signal loses to the outer prefetch timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const user = { id: 'profile-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockKiloPassGetAverageUsage.mockRejectedValue(
+        new TRPCError({ code: 'TIMEOUT', message: 'usage unavailable' })
+      );
+      mockUserGetCreditSummary.mockReturnValue(new Promise(() => {}));
+      const { default: ProfilePage } = await import('./page');
+
+      const pagePromise = ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
+      expect(collectPropsByType(page, mockProfileKiloPassSection)).toEqual([
+        { usageUnavailable: true },
+      ]);
+      expect(hydratedKiloPass(page)).toEqual({
+        state: { subscription: null, isEligibleForFirstMonthPromo: true },
+        usage: undefined,
+      });
     } finally {
       jest.useRealTimers();
     }

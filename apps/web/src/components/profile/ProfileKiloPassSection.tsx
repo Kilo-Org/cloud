@@ -13,7 +13,11 @@ import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralB
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 
-export function ProfileKiloPassSection() {
+export function ProfileKiloPassSection({
+  usageUnavailable = false,
+}: {
+  usageUnavailable?: boolean;
+}) {
   const trpc = useTRPC();
   const query = useQuery(trpc.kiloPass.getState.queryOptions());
   const subscription = query.data?.subscription ?? null;
@@ -21,7 +25,16 @@ export function ProfileKiloPassSection() {
     subscription != null && !isStripeSubscriptionEnded(subscription.status) ? subscription : null;
   const usageQuery = useQuery({
     ...trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions(),
-    enabled: !query.isPending && !query.isError && query.data != null && activeSubscription == null,
+    enabled:
+      !usageUnavailable &&
+      !query.isPending &&
+      !query.isError &&
+      query.data != null &&
+      activeSubscription == null,
+    // The server prefetches this optional rollup; do not re-issue the expensive query
+    // on mount when the server already loaded it or found it unavailable.
+    retry: false,
+    refetchOnMount: false,
   });
 
   const [cadence, setCadence] = useState<KiloPassCadence>(KiloPassCadence.Monthly);

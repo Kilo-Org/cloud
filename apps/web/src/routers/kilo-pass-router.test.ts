@@ -3186,6 +3186,45 @@ describe('kiloPassRouter', () => {
         code: 'SERVICE_UNAVAILABLE',
       });
     });
+
+    it('rejects with TIMEOUT when the usage read deadline has elapsed', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+
+      await expect(
+        withUsageReadScope(() => caller.kiloPass.getAverageMonthlyUsageLast3Months(), {
+          deadlineAt: Date.now() - 1,
+        })
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+    });
+
+    it('rejects with TIMEOUT at a future deadline while a usage read is in flight', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+      clearUsageCoverageCacheForTest();
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const holder = db.transaction(async tx => {
+        await tx.execute(sql`LOCK TABLE usage_hourly_hours IN ACCESS EXCLUSIVE MODE`);
+        locked.resolve();
+        await release.promise;
+      });
+
+      try {
+        await locked.promise;
+        const startedAt = Date.now();
+        await expect(
+          withUsageReadScope(() => caller.kiloPass.getAverageMonthlyUsageLast3Months(), {
+            deadlineAt: startedAt + 100,
+          })
+        ).rejects.toMatchObject({ code: 'TIMEOUT' });
+        expect(Date.now() - startedAt).toBeLessThan(2000);
+      } finally {
+        release.resolve();
+        await holder;
+        await getUsageCoverage();
+      }
+    });
   });
 
   describe('getState usage recommendation', () => {

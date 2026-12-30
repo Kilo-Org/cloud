@@ -302,9 +302,26 @@ export function NewSessionPrompt({
   // lines past the third and the caret were hidden. The iOS field always scrolls:
   // a text view whose content fits does not take a vertical drag, so the form
   // still gets it.
-  const [contentHeight, setContentHeight] = useState(0);
-  const promptScrolls =
-    Platform.OS === 'ios' || shouldEnableComposerInputScroll(contentHeight, promptHeight);
+  // The rounded content height is kept in a ref, not state: only the gate's
+  // boolean transition is rendered, so a height report that does not cross the
+  // threshold does not re-render the toolbar, strip, and controls.
+  const contentHeightRef = useRef(0);
+  const [promptScrolls, setPromptScrolls] = useState(Platform.OS === 'ios');
+  const syncPromptScrollGate = useCallback(
+    (nextContentHeight: number, nextPromptHeight: number) => {
+      const nextScrolls =
+        Platform.OS === 'ios' ||
+        shouldEnableComposerInputScroll(nextContentHeight, nextPromptHeight);
+      setPromptScrolls(current => (current === nextScrolls ? current : nextScrolls));
+      return nextScrolls;
+    },
+    []
+  );
+  useEffect(() => {
+    // A frame or keyboard fit change can move the threshold without another
+    // native content-size event; recompute the gate against the last report.
+    syncPromptScrollGate(contentHeightRef.current, promptHeight);
+  }, [promptHeight, syncPromptScrollGate]);
   // The fade band over the clipped top line, driven from the field's scroll
   // offset. It lives in a shared value, not React state: a drag reports a frame
   // per few pixels, and this card's toolbar, attachment strip and controls are
@@ -647,7 +664,8 @@ export function NewSessionPrompt({
               }
               onContentSizeChange={event => {
                 const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
-                setContentHeight(current => (current === next ? current : next));
+                contentHeightRef.current = next;
+                syncPromptScrollGate(next, promptHeight);
                 if (!shouldEnableComposerInputScroll(next, promptHeight)) {
                   // The draft fits again: the field is back at its top, where the
                   // first line is whole.

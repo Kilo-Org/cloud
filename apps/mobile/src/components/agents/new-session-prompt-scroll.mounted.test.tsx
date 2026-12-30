@@ -14,6 +14,7 @@ import {
   makeProps,
   mountPrompt,
   type PromptProps,
+  promptView,
 } from './new-session-prompt.mounted.test-helpers';
 
 /**
@@ -31,6 +32,7 @@ const platform = vi.hoisted(() => ({ OS: 'ios' as 'android' | 'ios' }));
  */
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
 const keyboardDismissMock = vi.hoisted(() => vi.fn());
+const toolbarRenders = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
@@ -86,7 +88,12 @@ vi.mock('@/components/voice-input-control', () => ({
 vi.mock('@/components/agents/attachment-preview-strip', () => ({
   AttachmentPreviewStrip: 'AttachmentPreviewStrip',
 }));
-vi.mock('@/components/agents/chat-toolbar', () => ({ ChatToolbar: 'ChatToolbar' }));
+vi.mock('@/components/agents/chat-toolbar', () => ({
+  ChatToolbar: () => {
+    toolbarRenders.count += 1;
+    return null;
+  },
+}));
 vi.mock('@/components/agents/new-session-prompt-controls', () => ({
   NewSessionPromptControls: 'NewSessionPromptControls',
 }));
@@ -213,6 +220,50 @@ describe('NewSessionPrompt input scroll gate', () => {
     reportContentHeight(renderer, PROMPT_HEIGHT);
     expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
 
+    renderer.unmount();
+  });
+
+  it('does not rerender the prompt for content heights that keep the Android gate closed', async () => {
+    platform.OS = 'android';
+    const renderer = await mountPrompt();
+    toolbarRenders.count = 0;
+
+    reportContentHeight(renderer, 10);
+    reportContentHeight(renderer, PROMPT_HEIGHT - 30);
+    reportContentHeight(renderer, PROMPT_HEIGHT - 1);
+
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    expect(toolbarRenders.count).toBe(0);
+
+    reportContentHeight(renderer, PROMPT_HEIGHT);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+    const afterCrossing = toolbarRenders.count;
+    expect(afterCrossing).toBeGreaterThan(0);
+
+    reportContentHeight(renderer, PROMPT_HEIGHT + 8);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+    expect(toolbarRenders.count).toBe(afterCrossing);
+
+    renderer.unmount();
+  });
+
+  it('recomputes the Android scroll gate when the prompt height changes without another content report', async () => {
+    platform.OS = 'android';
+    const renderer = await mountPrompt({ keyboardClosedLineCount: 3, lineCount: 3 });
+    toolbarRenders.count = 0;
+
+    // Fits the three-line field but not the one-line field the next frame
+    // chooses, so the gate opens on the height change alone.
+    reportContentHeight(renderer, 50);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    expect(toolbarRenders.count).toBe(0);
+
+    act(() => {
+      renderer.update(promptView({ keyboardClosedLineCount: 1, lineCount: 1 }));
+    });
+
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+    expect(toolbarRenders.count).toBeGreaterThan(0);
     renderer.unmount();
   });
 });

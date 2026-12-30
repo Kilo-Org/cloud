@@ -23,7 +23,7 @@ import {
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MessageSquare, RotateCcw } from '@/components/ui/icons';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { Platform, type TextInstance, View } from 'react-native';
@@ -279,6 +279,8 @@ import { trpcClient } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { SessionHandoffAdvertiser } from '@/lib/session-handoff';
 
+const MemoizedChatComposer = memo(ChatComposer);
+
 const GOAL_ACTION_LABEL_KEY = {
   edit: 'agentChat.goal.edit',
   pause: 'agentChat.goal.pause',
@@ -385,6 +387,11 @@ export function SessionDetailContent({
   // Session-route navigation only: `replace` in one native-stack commit crashes
   // Android Fabric (KILO-APP-25). Other `router` uses here are unaffected.
   const sessionRouter = useStackSafeReplace();
+  // Like `routerRef`, read the navigation object at call time so callbacks the
+  // memoized composer receives keep their identity when the navigator returns a
+  // fresh wrapper on an unrelated render.
+  const sessionRouterRef = useRef(sessionRouter);
+  sessionRouterRef.current = sessionRouter;
   // A Back that lands while one of the composer's pickers is still opening is
   // delivered to this screen by the native stack; it closes the picker instead.
   usePickerAboveLeaveGuard();
@@ -900,11 +907,27 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
-  const { profileAgents: effectiveProfileAgents } = useEffectiveProfileCustomModes(
+  const { profileAgents: reportedProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
     activeSessionProfileId,
     { enabled: sessionDataLoaded }
   );
+  // The profile hook rebuilds its projection array on every render even when
+  // the same agents come back. Hold the previous reference while the members
+  // are unchanged so the role view (and the composer's mode control) keeps its
+  // identity across transcript-only publishes.
+  const effectiveProfileAgentsRef = useRef(reportedProfileAgents);
+  const effectiveProfileAgents = useMemo(() => {
+    const previous = effectiveProfileAgentsRef.current;
+    if (
+      previous.length === reportedProfileAgents.length &&
+      previous.every((agent, index) => agent === reportedProfileAgents[index])
+    ) {
+      return previous;
+    }
+    effectiveProfileAgentsRef.current = reportedProfileAgents;
+    return reportedProfileAgents;
+  }, [reportedProfileAgents]);
   const roleView = useMemo(
     () =>
       resolveSessionRoleView({
@@ -974,6 +997,22 @@ export function SessionDetailContent({
       applyCloudAgentModelOverride(mode);
     },
     [setCurrentMode, sessionConfig, setSessionConfig, applyCloudAgentModelOverride]
+  );
+  const composerModeControl = useMemo(
+    () => ({ mode: currentMode, onModeChange: handleModeChange, customOptions }),
+    [currentMode, handleModeChange, customOptions]
+  );
+  const handleAcceptSuggestion = useCallback(
+    async (requestId: string, index: number) => {
+      await manager.acceptSuggestion(requestId, index);
+    },
+    [manager]
+  );
+  const handleDismissSuggestion = useCallback(
+    async (requestId: string) => {
+      await manager.dismissSuggestion(requestId);
+    },
+    [manager]
   );
 
   const viewTrackedRef = useRef<string | null>(null);
@@ -2014,6 +2053,11 @@ export function SessionDetailContent({
     }
   }, [manager, refetchCatalog, sessionModels.source]);
 
+  // Persisting the picked model reads the active organization through the
+  // preference hook. Read the latest setter at call time so a wrapper the hook
+  // rebuilds on an unrelated render does not churn the composer's callback.
+  const savePersistedModelRef = useRef(savePersistedModel);
+  savePersistedModelRef.current = savePersistedModel;
   const handleModelSelect = useCallback(
     (value: string, variant: string, pickerSelection?: ModelPickerSelection) => {
       if (activeSessionType === 'remote') {
@@ -2037,9 +2081,9 @@ export function SessionDetailContent({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      savePersistedModel({ model: value, ...(variant ? { variant } : {}) });
+      savePersistedModelRef.current({ model: value, ...(variant ? { variant } : {}) });
     },
-    [activeSessionType, manager, modelOptions, savePersistedModel]
+    [activeSessionType, manager, modelOptions]
   );
 
   const shouldShowLoading =
@@ -2785,14 +2829,14 @@ export function SessionDetailContent({
     // tick, and the agents tab refetches on focus.
     const result = await createAndNavigateAgentSession({
       create: manager.createRemoteSession.bind(manager),
-      router: sessionRouter,
+      router: sessionRouterRef.current,
       organizationId,
       onError: message => {
         toast.error(message);
       },
     });
     return result.success;
-  }, [manager, sessionRouter, organizationId, sessionDataLoaded]);
+  }, [manager, organizationId, sessionDataLoaded]);
 
   const handleRestartSession = useCallback(async () => {
     // Restart opens a replacement session in the same organization, so it waits
@@ -2803,14 +2847,14 @@ export function SessionDetailContent({
     const result = await restartAgentSession({
       create: manager.createRemoteSession.bind(manager),
       exit: manager.exitRemoteSession.bind(manager),
-      router: sessionRouter,
+      router: sessionRouterRef.current,
       organizationId,
       onError: message => {
         toast.error(message);
       },
     });
     return result.success;
-  }, [manager, sessionRouter, organizationId, sessionDataLoaded]);
+  }, [manager, organizationId, sessionDataLoaded]);
 
   const handleExitSession = useCallback(
     async (
@@ -2827,7 +2871,7 @@ export function SessionDetailContent({
           setExitFailure(null);
           onAccepted();
         },
-        router,
+        router: routerRef.current,
         lock,
         settleVoiceInput,
         onRetryableFailure: setExitFailure,
@@ -2836,7 +2880,7 @@ export function SessionDetailContent({
         },
       });
     },
-    [manager, router]
+    [manager]
   );
 
   const handleRetryExit = useCallback(() => {
@@ -3513,7 +3557,7 @@ export function SessionDetailContent({
               selectionScope={modelPickerSelectionScope}
               isSelectionCurrent={isModelPickerSelectionCurrent}
             >
-              <ChatComposer
+              <MemoizedChatComposer
                 key={`${composerAccount.epoch}:${sessionId}`}
                 onSend={handleSend}
                 onSendCommand={handleSendCommand}
@@ -3529,11 +3573,7 @@ export function SessionDetailContent({
                   canInterrupt && statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
                 }
                 placeholder={composerPlaceholder}
-                modeControl={{
-                  mode: currentMode,
-                  onModeChange: handleModeChange,
-                  customOptions,
-                }}
+                modeControl={composerModeControl}
                 model={displayModel}
                 variant={displayVariant}
                 modelOptions={modelOptionsForToolbar}
@@ -3556,12 +3596,8 @@ export function SessionDetailContent({
                 onDeliveredDraftConsumed={consumeDeliveredDraft}
                 sessionId={sessionId}
                 suggestion={activeSuggestion}
-                onAcceptSuggestion={async (requestId, index) => {
-                  await manager.acceptSuggestion(requestId, index);
-                }}
-                onDismissSuggestion={async requestId => {
-                  await manager.dismissSuggestion(requestId);
-                }}
+                onAcceptSuggestion={handleAcceptSuggestion}
+                onDismissSuggestion={handleDismissSuggestion}
                 controlRef={composerControlRef}
                 onInputBottomInsetChange={handleComposerBottomInsetChange}
               />

@@ -264,6 +264,7 @@ public final class TerminalBuffer {
             // Blank lines should be skipped only if at end of transcript (just as is done in the "fast" resize), so we
             // keep track how many blank lines we have skipped if we later on find a non-blank line.
             int skippedBlankLines = 0;
+            TerminalRow outputLine = null;
             for (int externalOldRow = -oldActiveTranscriptRows; externalOldRow < oldScreenRows; externalOldRow++) {
                 // Do what externalToInternalRow() does but for the old state:
                 int internalOldRow = oldScreenFirstRow + externalOldRow;
@@ -284,6 +285,7 @@ public final class TerminalBuffer {
                             currentOutputExternalRow++;
                         }
                         currentOutputExternalColumn = 0;
+                        outputLine = null;
                     }
                     skippedBlankLines = 0;
                 }
@@ -307,13 +309,14 @@ public final class TerminalBuffer {
                     // Note that looping over java character, not cells.
                     char c = oldLine.mText[i];
                     int codePoint = (Character.isHighSurrogate(c)) ? Character.toCodePoint(c, oldLine.mText[++i]) : c;
-                    int displayWidth = WcWidth.width(codePoint);
+                    int displayWidth = (c >= 0x20 && c <= 0x7e) ? 1 : WcWidth.width(codePoint);
                     // Use the last style if this is a zero-width character:
                     if (displayWidth > 0) styleAtCol = oldLine.getStyle(currentOldCol);
 
                     // Line wrap as necessary:
                     if (currentOutputExternalColumn + displayWidth > mColumns) {
-                        setLineWrap(currentOutputExternalRow);
+                        if (outputLine == null) outputLine = allocateFullLineIfNecessary(externalToInternalRow(currentOutputExternalRow));
+                        outputLine.mLineWrap = true;
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
                             scrollDownOneLine(0, mScreenRows, currentStyle);
@@ -321,11 +324,13 @@ public final class TerminalBuffer {
                             currentOutputExternalRow++;
                         }
                         currentOutputExternalColumn = 0;
+                        outputLine = null;
                     }
 
                     int offsetDueToCombiningChar = ((displayWidth <= 0 && currentOutputExternalColumn > 0) ? 1 : 0);
                     int outputColumn = currentOutputExternalColumn - offsetDueToCombiningChar;
-                    setChar(outputColumn, currentOutputExternalRow, codePoint, styleAtCol);
+                    if (outputLine == null) outputLine = allocateFullLineIfNecessary(externalToInternalRow(currentOutputExternalRow));
+                    outputLine.setChar(outputColumn, codePoint, styleAtCol);
 
                     if (displayWidth > 0) {
                         if (oldCursorRow == externalOldRow && oldCursorColumn == currentOldCol) {
@@ -347,6 +352,7 @@ public final class TerminalBuffer {
                         currentOutputExternalRow++;
                     }
                     currentOutputExternalColumn = 0;
+                    outputLine = null;
                 }
             }
 

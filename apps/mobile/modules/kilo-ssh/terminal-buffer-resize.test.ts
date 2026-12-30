@@ -323,10 +323,19 @@ type TransactionRow = {
 
 function createHarness() {
   const counter: AllocationCounter = { value: 0 };
+  let wcWidthCalls = 0;
+  let externalToInternalRowCalls = 0;
   const TerminalRow = createTerminalRowClass(counter);
   const WcWidth = {
     width(codePoint: number): number {
-      return codePoint === 0x4e00 ? 2 : 1;
+      wcWidthCalls++;
+      if (codePoint === 0x4e00) {
+        return 2;
+      }
+      if (codePoint === 0x0301) {
+        return 0;
+      }
+      return 1;
     },
   };
   const Character = {
@@ -347,6 +356,11 @@ function createHarness() {
   );
   const Impl = factory(TerminalRow, WcWidth, Character, FakeStringBuilder, createTextStyle());
   const buffer = new Impl() as Buffers;
+  const baseExternalToInternalRow = buffer.externalToInternalRow.bind(buffer);
+  buffer.externalToInternalRow = (externalRow: number) => {
+    externalToInternalRowCalls++;
+    return baseExternalToInternalRow(externalRow);
+  };
   return {
     create(columns: number, totalRows: number, screenRows: number): Buffers {
       buffer.mColumns = columns;
@@ -370,6 +384,16 @@ function createHarness() {
     },
     resetAllocations(): void {
       counter.value = 0;
+    },
+    get externalToInternalRowCalls(): number {
+      return externalToInternalRowCalls;
+    },
+    get wcWidthCalls(): number {
+      return wcWidthCalls;
+    },
+    resetWorkCounts(): void {
+      externalToInternalRowCalls = 0;
+      wcWidthCalls = 0;
     },
   };
 }
@@ -432,6 +456,67 @@ describe('TerminalBuffer column-changing resize', () => {
     expect(wrapped.getLineWrap(0)).toBe(true);
     expect(wrapped.getLineWrap(1)).toBe(false);
     expect(wrappedCursor).toEqual([1, 1]);
+  });
+
+  it('resolves each output row once and skips WcWidth for printable ASCII', () => {
+    const harness = createHarness();
+    const buffer = harness.create(80, 100, 1);
+    for (let column = 0; column < 80; column++) {
+      buffer.setChar(column, 0, 65 + (column % 26), 7);
+    }
+    harness.resetAllocations();
+    harness.resetWorkCounts();
+
+    const cursor = [79, 0];
+    buffer.resize(100, 2, 100, cursor, 27, false);
+
+    expect(harness.wcWidthCalls).toBe(0);
+    expect(harness.externalToInternalRowCalls).toBe(1);
+    expect(cursor).toEqual([79, 0]);
+    const firstRow = buffer.mLines[0];
+    expect(firstRow).not.toBeNull();
+    expect(decodeRow(firstRow as TransactionRow, 80)).toBe(
+      Array.from({ length: 80 }, (_, column) => String.fromCharCode(65 + (column % 26))).join('')
+    );
+  });
+
+  it('uses WcWidth for non-ASCII characters and preserves wide-character wrapping', () => {
+    const harness = createHarness();
+    const buffer = harness.create(4, 50, 2);
+    buffer.setChar(0, 0, 65, 5);
+    buffer.setChar(1, 0, 0x4e00, 5);
+    buffer.setChar(2, 0, 66, 5);
+    harness.resetWorkCounts();
+
+    const cursor = [3, 0];
+    buffer.resize(3, 3, 50, cursor, 27, false);
+
+    expect(harness.wcWidthCalls).toBe(1);
+    expect(cursor).toEqual([0, 1]);
+    expect(decodeRow(buffer.mLines[0] as TransactionRow, 2)).toBe('A\u4E00');
+    expect(decodeRow(buffer.mLines[1] as TransactionRow, 1)).toBe('B');
+    expect(buffer.getLineWrap(0)).toBe(true);
+    expect(buffer.getLineWrap(1)).toBe(false);
+  });
+
+  it('refreshes the destination row after wrapping scrolls the screen', () => {
+    const harness = createHarness();
+    const buffer = harness.create(4, 20, 2);
+    for (let column = 0; column < 4; column++) {
+      buffer.setChar(column, 0, 65 + column, 3);
+      buffer.setChar(column, 1, 69 + column, 3);
+    }
+
+    const cursor = [0, 0];
+    buffer.resize(2, 2, 20, cursor, 27, false);
+
+    const row0 = buffer.mLines[buffer.externalToInternalRow(0)];
+    const row1 = buffer.mLines[buffer.externalToInternalRow(1)];
+    expect(decodeRow(row0 as TransactionRow, 2)).toBe('EF');
+    expect(decodeRow(row1 as TransactionRow, 2)).toBe('GH');
+    expect(buffer.getLineWrap(0)).toBe(true);
+    expect(buffer.getLineWrap(1)).toBe(false);
+    expect(cursor).toEqual([0, 0]);
   });
 
   it('treats null rows as blank without allocation and allocates on mutation', () => {

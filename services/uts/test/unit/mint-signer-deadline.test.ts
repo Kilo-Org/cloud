@@ -37,6 +37,7 @@ const harness = vi.hoisted(() => ({
     | ((target: RpcTarget, options: MintOptions | undefined) => Promise<MintResult>),
   stubOptions: [] as Array<{ signer: number; options: unknown }>,
   calls: [] as Array<{ method: string; args: unknown[] }>,
+  callImpl: null as null | ((method: string) => unknown),
 }));
 
 vi.mock('../../src/dos/rpc-auth', async importOriginal => {
@@ -68,23 +69,23 @@ vi.mock('../../src/dos/stubs', async importOriginal => {
       options?: Parameters<typeof actual.getSignerStub>[3]
     ) => {
       harness.stubOptions.push({ signer, options });
+      const call = async <T>(method: string, args: unknown[]): Promise<T> => {
+        harness.calls.push({ method, args });
+        if (harness.callImpl !== null) return (await harness.callImpl(method)) as T;
+        if (method === 'signMany') {
+          return { status: 'signed', kid: 'kid', tokens: ['token'] } as T;
+        }
+        if (method === 'signManyWithIdToken') {
+          return { status: 'signed', kid: 'kid', tokens: ['token'], idToken: ES384_TOKEN } as T;
+        }
+        return { status: 'signed', kid: 'kid', token: ES384_TOKEN } as T;
+      };
       return {
-        signMany: async (...args: unknown[]): Promise<SignManyResult> => {
-          harness.calls.push({ method: 'signMany', args });
-          return { status: 'signed', kid: 'kid', tokens: ['token'] };
-        },
-        signManyWithIdToken: async (...args: unknown[]): Promise<SignManyWithIdTokenResult> => {
-          harness.calls.push({ method: 'signManyWithIdToken', args });
-          return { status: 'signed', kid: 'kid', tokens: ['token'], idToken: ES384_TOKEN };
-        },
-        signIdToken: async (...args: unknown[]): Promise<SignResult> => {
-          harness.calls.push({ method: 'signIdToken', args });
-          return { status: 'signed', kid: 'kid', token: ES384_TOKEN };
-        },
-        signLogoutToken: async (...args: unknown[]): Promise<SignResult> => {
-          harness.calls.push({ method: 'signLogoutToken', args });
-          return { status: 'signed', kid: 'kid', token: ES384_TOKEN };
-        },
+        signMany: (...args: unknown[]): Promise<SignManyResult> => call('signMany', args),
+        signManyWithIdToken: (...args: unknown[]): Promise<SignManyWithIdTokenResult> =>
+          call('signManyWithIdToken', args),
+        signIdToken: (...args: unknown[]): Promise<SignResult> => call('signIdToken', args),
+        signLogoutToken: (...args: unknown[]): Promise<SignResult> => call('signLogoutToken', args),
       };
     },
   };
@@ -108,6 +109,7 @@ beforeEach(() => {
   harness.mintImpl = null;
   harness.stubOptions.length = 0;
   harness.calls.length = 0;
+  harness.callImpl = null;
   invalidateSignerAuthCache();
 });
 
@@ -277,6 +279,161 @@ describe('signer signing deadlines and DO RPC auth reuse', () => {
     });
     expect(harness.calls[0]?.args[2]).toEqual({ alg: 'ES384', deadlineAt });
     expect(options).toEqual({ alg: 'ES384' });
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('retries once with a fresh stub after a signer reset across all four signing RPCs', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const now = T0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const signedByMethod: Record<string, unknown> = {
+      signMany: { status: 'signed', kid: 'kid', tokens: ['token'] },
+      signManyWithIdToken: {
+        status: 'signed',
+        kid: 'kid',
+        tokens: ['token'],
+        idToken: ES384_TOKEN,
+      },
+      signIdToken: { status: 'signed', kid: 'kid', token: ES384_TOKEN },
+      signLogoutToken: { status: 'signed', kid: 'kid', token: ES384_TOKEN },
+    };
+    const cases: Array<{
+      method: string;
+      sign: () => Promise<unknown>;
+      expected: unknown;
+    }> = [
+      {
+        method: 'signMany',
+        sign: () => signerAccess(env, config)('grant-1', accessClaims),
+        expected: { status: 'signed', tokens: ['token'] },
+      },
+      {
+        method: 'signManyWithIdToken',
+        sign: () => signerWithIdTokenAccess(env, config)('grant-1', accessClaims, idBaseClaims),
+        expected: { status: 'signed', tokens: ['token'], idToken: ES384_TOKEN },
+      },
+      {
+        method: 'signIdToken',
+        sign: () => idTokenSignerAccess(env, config)('grant-1', idClaims),
+        expected: { status: 'signed', token: ES384_TOKEN },
+      },
+      {
+        method: 'signLogoutToken',
+        sign: () => logoutTokenSignerAccess(env, config)(logoutClaims),
+        expected: { status: 'signed', token: ES384_TOKEN },
+      },
+    ];
+
+    for (const testCase of cases) {
+      invalidateSignerAuthCache();
+      harness.mints.length = 0;
+      harness.stubOptions.length = 0;
+      harness.calls.length = 0;
+      errors.mockClear();
+      let attempts = 0;
+      harness.callImpl = method => {
+        attempts += 1;
+        if (attempts === 1) throw reset;
+        return signedByMethod[method];
+      };
+
+      expect(await testCase.sign()).toEqual(testCase.expected);
+      expect(harness.calls.map(call => call.method)).toEqual([testCase.method, testCase.method]);
+      expect(harness.mints).toHaveLength(1);
+      expect(harness.stubOptions).toHaveLength(2);
+      expect(harness.stubOptions[1]?.options).toEqual(harness.stubOptions[0]?.options);
+      const auths = harness.calls.map(call =>
+        call.args.find(arg => typeof arg === 'string' && arg.startsWith('v2.'))
+      );
+      expect(auths[0]).toBeDefined();
+      expect(auths[1]).toBe(auths[0]);
+      expect(errors).not.toHaveBeenCalled();
+    }
+  });
+
+  it('returns unavailable and logs once after two consecutive signer resets', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(T0);
+    const reset = new Error('Durable Object reset because its code was updated.');
+    harness.callImpl = () => {
+      throw reset;
+    };
+
+    expect(await signerAccess(env, config)('grant-1', accessClaims)).toEqual({
+      status: 'unavailable',
+    });
+    expect(harness.calls).toHaveLength(2);
+    expect(harness.mints).toHaveLength(1);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(String(errors.mock.calls[0]?.[0])).toContain('uts.mint.sign_failed');
+  });
+
+  it('does not retry a reset after the signing deadline has elapsed', async () => {
+    let now = T0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    harness.callImpl = () => {
+      now = T0 + SIGNER_SIGN_DEADLINE_MS;
+      throw new Error('Durable Object reset because its code was updated.');
+    };
+
+    expect(await signerAccess(env, config)('grant-1', accessClaims)).toEqual({
+      status: 'unavailable',
+    });
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.stubOptions).toHaveLength(1);
+    expect(errors).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry non-reset or overloaded signer failures', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(T0);
+    const failures: unknown[] = [
+      Object.assign(new Error('Durable Object reset because its code was updated.'), {
+        overloaded: true,
+      }),
+      new Error('Durable Object is overloaded.'),
+      new Error('Network connection lost.'),
+      new Error('internal error; reference = abc'),
+      new Error('Durable Object is broken: test'),
+      new Error('signer exploded'),
+    ];
+
+    for (const failure of failures) {
+      harness.calls.length = 0;
+      harness.stubOptions.length = 0;
+      errors.mockClear();
+      harness.callImpl = () => {
+        throw failure;
+      };
+      expect(await signerAccess(env, config)('grant-1', accessClaims)).toEqual({
+        status: 'unavailable',
+      });
+      expect(harness.calls).toHaveLength(1);
+      expect(harness.stubOptions).toHaveLength(1);
+      expect(errors).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('does not retry a refused signer response or an auth mint failure', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(T0);
+    harness.callImpl = () => ({ status: 'refused', reason: 'unauthorized' });
+
+    expect(await signerAccess(env, config)('grant-1', accessClaims)).toEqual({
+      status: 'misconfigured',
+      reason: 'unauthorized',
+    });
+    expect(harness.calls).toHaveLength(1);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(String(errors.mock.calls[0]?.[0])).toContain('uts.mint.sign_refused');
+
+    invalidateSignerAuthCache();
+    harness.mints.length = 0;
+    harness.calls.length = 0;
+    errors.mockClear();
+    harness.mintImpl = async () => ({ status: 'unavailable' });
+    expect(await signerAccess(env, config)('grant-1', accessClaims)).toEqual({
+      status: 'unavailable',
+    });
+    expect(harness.mints).toHaveLength(1);
+    expect(harness.calls).toHaveLength(0);
     expect(errors).not.toHaveBeenCalled();
   });
 });

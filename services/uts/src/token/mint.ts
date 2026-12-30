@@ -17,6 +17,7 @@ import {
   wireScopeOf,
 } from '@kilocode/uts-contracts';
 import {
+  classifyDurableObjectFailure,
   MIN_STUB_RETRY_TIMEOUT_MS,
   stubRetryForDeadline,
   withCallScope,
@@ -144,6 +145,42 @@ export const SIGNER_DO_RPC_MINT_TIMEOUT_MS = KEYS_READ_TIMEOUT_MS;
 
 const AUTH_CACHE_MAX_ENTRIES = 64;
 
+/** One initial attempt plus at most one retry after a signer Durable Object reset. */
+const MAX_SIGNER_RESET_ATTEMPTS = 2;
+
+type SignerRpcResult = SignResult | SignManyResult | SignManyWithIdTokenResult;
+
+/**
+ * Runs one stateless signer RPC, retrying once with a fresh stub when the Durable Object resets
+ * mid-call while the signing deadline still has time left.
+ */
+async function callSignerRpc<R extends SignerRpcResult>(
+  env: Env,
+  config: UtsConfig,
+  signer: number,
+  deadlineAt: number,
+  call: (stub: ReturnType<typeof getSignerStub>) => PromiseLike<R>
+): Promise<R> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return (await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          call(getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }))
+        )
+      )) as R;
+    } catch (error) {
+      if (
+        attempt < MAX_SIGNER_RESET_ATTEMPTS &&
+        classifyDurableObjectFailure(error) === 'reset' &&
+        Date.now() < deadlineAt
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 /** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
 class BucketCache<T> {
   readonly #entries = new Map<string, { value: T; expiresAt: number }>();
@@ -267,14 +304,8 @@ export function signerAccess(
         deadlineAt
       );
       if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
-      result = await withCallScope({ deadlineAt }, () =>
-        plainRpcResult(
-          getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(
-            claims,
-            auth,
-            deadlineAt
-          )
-        )
+      result = await callSignerRpc<SignManyResult>(env, config, signer, deadlineAt, stub =>
+        stub.signMany(claims, auth, deadlineAt)
       );
     } catch (error) {
       console.error(
@@ -404,12 +435,13 @@ export function signerWithIdTokenAccess(
         deadlineAt
       );
       if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
-      result = await withCallScope({ deadlineAt }, () =>
-        plainRpcResult(
-          getSignerStub(env, config, signer, {
-            retry: stubRetryForDeadline(deadlineAt),
-          }).signManyWithIdToken(claims, idClaims, auth, { ...options, deadlineAt })
-        )
+      const signOptions = { ...options, deadlineAt };
+      result = await callSignerRpc<SignManyWithIdTokenResult>(
+        env,
+        config,
+        signer,
+        deadlineAt,
+        stub => stub.signManyWithIdToken(claims, idClaims, auth, signOptions)
       );
     } catch (error) {
       console.error(
@@ -555,14 +587,11 @@ async function signRelyingPartyToken(
     );
     if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
     const signOptions = { ...options, deadlineAt };
-    result = await withCallScope({ deadlineAt }, () => {
-      const stub = getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) });
-      return plainRpcResult(
-        method === 'signIdToken'
-          ? stub.signIdToken(claims, auth, signOptions)
-          : stub.signLogoutToken(claims, auth, signOptions)
-      );
-    });
+    result = await callSignerRpc<SignResult>(env, config, signer, deadlineAt, stub =>
+      method === 'signIdToken'
+        ? stub.signIdToken(claims, auth, signOptions)
+        : stub.signLogoutToken(claims, auth, signOptions)
+    );
   } catch (error) {
     console.error(JSON.stringify({ event: `${event}_failed`, signer, error: String(error) }));
     return { status: 'unavailable' };

@@ -10,6 +10,9 @@ import {
   EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   purgeExpiredExternalSideEffectOutbox,
+  rearmFailedBotIdentityLinkPurges,
+  rearmFailedKFactoryOrganizationErasures,
+  rearmFailedWebhookTriggerErasures,
   reclaimStaleBotIdentityLinkPurges,
   reclaimStaleInviteEmails,
   reclaimStaleKFactoryOrganizationErasures,
@@ -321,6 +324,43 @@ describe('external side-effect outbox partial indexes and retention', () => {
         params: [],
       },
     });
+    expect(indexes.get('IDX_external_side_effect_outbox_failed_operation')).toEqual({
+      columns: ['operation'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."status" = 'failed'`,
+        params: [],
+      },
+    });
+  });
+
+  it('covers every failed re-arm predicate with the operation-scoped partial index', async () => {
+    const rearmCases = [
+      ['bot identity link purge', rearmFailedBotIdentityLinkPurges],
+      ['webhook trigger erasure', rearmFailedWebhookTriggerErasures],
+      ['KFactory organization erasure', rearmFailedKFactoryOrganizationErasures],
+    ] as const;
+    const index = indexDefinitions(schema.external_side_effect_outbox).get(
+      'IDX_external_side_effect_outbox_failed_operation'
+    );
+    if (!index) throw new Error('missing failed-operation partial index');
+    expect(index.columns).toEqual(['operation']);
+    expect(index.where).toEqual({
+      sql: `"external_side_effect_outbox"."status" = 'failed'`,
+      params: [],
+    });
+
+    for (const [name, rearm] of rearmCases) {
+      const { db, recorded } = recordingReclaimDatabase([]);
+      await rearm(db);
+      const whereSql = recorded.whereSql;
+      const whereParams = recorded.whereParams;
+      if (!whereSql || !whereParams) throw new Error(`expected re-arm predicate for ${name}`);
+      expect(whereSql).toMatch(/"external_side_effect_outbox"\."status" = \$\d+/);
+      expect(whereSql).toMatch(/"external_side_effect_outbox"\."operation" = \$\d+/);
+      expect(whereParams.slice(0, 2)).toEqual(['failed', expect.stringMatching(/^purge_/)]);
+    }
   });
 
   it('keeps the existing outbox indexes unchanged', () => {
@@ -370,6 +410,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'IDX_external_side_effect_outbox_pending_claim',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
+        'IDX_external_side_effect_outbox_failed_operation',
       ])
     );
 

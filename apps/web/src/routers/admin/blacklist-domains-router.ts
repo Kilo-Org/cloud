@@ -30,6 +30,7 @@ import {
   BLACKLIST_STATS_ROW_LIMIT,
   computeBlacklistStats,
   countUsersByEmailHost,
+  invalidateEmailHostCountsCache,
 } from '@/lib/abuse/blacklist-domain-stats';
 
 const SuspiciousDomainsInputSchema = z
@@ -266,6 +267,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
       }
       const { settings, addedDomains, removedCount, totalCount } = saved;
       clearEmailBlacklistCache();
+      invalidateEmailHostCountsCache();
       // Cleanup is best effort and cannot be atomic with the Postgres commit.
       await cleanupLegacySettings();
 

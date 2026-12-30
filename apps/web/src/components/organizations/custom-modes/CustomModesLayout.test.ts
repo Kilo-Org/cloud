@@ -35,6 +35,13 @@ const mockUseOrganizationSummary = jest.fn();
 const mockUseOrganizationWithMembers = jest.fn();
 const mockRefetch = jest.fn<() => Promise<void>>();
 const mockErrorCard = jest.fn((_props: ErrorCardProps) => null);
+let mockOrganizationAutoFeatureEnabled = false;
+let mockOrganizationData:
+  | {
+      plan: 'teams' | 'enterprise';
+      settings: { default_model?: string; org_auto_model?: { routes: Record<string, string> } };
+    }
+  | undefined;
 let CustomModesLayout: typeof CustomModesLayoutComponent;
 
 jest.mock('@tanstack/react-query', () => ({
@@ -86,7 +93,7 @@ jest.mock('@/lib/organizations/use-organization-read-only', () => ({
 }));
 
 jest.mock('posthog-js/react', () => ({
-  useFeatureFlagEnabled: () => false,
+  useFeatureFlagEnabled: () => mockOrganizationAutoFeatureEnabled,
 }));
 
 jest.mock('sonner', () => ({
@@ -167,6 +174,8 @@ describe('CustomModesLayout', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockOrganizationAutoFeatureEnabled = false;
+    mockOrganizationData = undefined;
     mockUseOrganizationModes.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -258,5 +267,31 @@ describe('CustomModesLayout', () => {
     expect(options.retry?.(0, new Error('Failed to fetch'))).toBe(true);
     expect(options.retry?.(3, new Error('Failed to fetch'))).toBe(false);
     expect(options.retry?.(0, { data: { code: 'BAD_REQUEST', httpStatus: 400 } })).toBe(false);
+  });
+
+  it('renders a saved organization auto route as inactive when the organization is not eligible', () => {
+    mockOrganizationAutoFeatureEnabled = true;
+    const modeSlug = 'architect';
+    mockOrganizationData = {
+      plan: 'teams',
+      settings: {
+        default_model: 'kilo-auto/org',
+        org_auto_model: { routes: { [modeSlug]: 'anthropic/claude-sonnet-4' } },
+      },
+    };
+    mockUseOrganizationSummary.mockReturnValue({ data: mockOrganizationData });
+    mockUseOrganizationModes.mockReturnValue({
+      data: { modes: [] },
+      isLoading: false,
+      error: null,
+      refetch: mockRefetch,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(CustomModesLayout, { organizationId: 'org-1', role: 'owner' })
+    );
+
+    expect(html).toContain('Saved Organization Auto route (inactive)');
+    expect(html).not.toContain('Organization Auto route<');
   });
 });

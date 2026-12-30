@@ -8,6 +8,7 @@ import {
   type PylonMessageProjection,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { PROVIDER_TOKEN_PATTERN_SOURCES } from '../../../../packages/app-shared/src/credential-keys';
 import { projectText } from '../sentry/project';
 
 // Pylon issues and messages are customer-authored support text, so the proxy is the PII
@@ -782,11 +783,27 @@ function redactPylonUrls(text: string): string {
   return chunks.join('');
 }
 
-// Third-party provider credentials customers paste while debugging BYOK setups (Google, Groq,
-// xAI, Hugging Face, AWS, Stripe secret/restricted, Slack, GitLab, GitHub OAuth/app tokens).
-// Prefix-anchored with bounded bodies, so each position costs O(1).
-const PROVIDER_KEY_RE =
-  /(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|gsk_[A-Za-z0-9]{20,128}|xai-[A-Za-z0-9]{20,128}|hf_[A-Za-z0-9]{20,128}|(?:AKIA|ASIA)[A-Z0-9]{16}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,128}|xox[abprs]-[A-Za-z0-9-]{10,128}|glpat-[A-Za-z0-9_-]{20,128}|gh[ousr]_[A-Za-z0-9]{20,128})/g;
+// Third-party provider credentials customers paste while debugging BYOK setups. The canonical
+// shared sources cover the common providers, and Pylon adds its BYOK-only prefixes. Leading word
+// boundaries are replaced with a non-alphanumeric lookbehind so underscore-adjacent keys still
+// scrub while trailing boundaries inside shared patterns remain intact. The canonical `jwt`
+// source is excluded: `projectText` already redacts JWTs with a linear scanner, and running its
+// unbounded body under this lookbehind would backtrack quadratically on underscore-separated
+// `eyJ` runs.
+const PYLON_BYOK_KEY_SOURCES = [
+  'gsk_[A-Za-z0-9]{20,128}',
+  'xai-[A-Za-z0-9]{20,128}',
+  'hf_[A-Za-z0-9]{20,128}',
+];
+const PROVIDER_KEY_RE = new RegExp(
+  `(?<![A-Za-z0-9])(?:${[
+    ...Object.entries(PROVIDER_TOKEN_PATTERN_SOURCES)
+      .filter(([name]) => name !== 'jwt')
+      .map(([, source]) => source.replace(/^\\b/, '')),
+    ...PYLON_BYOK_KEY_SOURCES,
+  ].join('|')})`,
+  'g'
+);
 const IBAN_RE = /(?<![A-Z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}\b/g;
 // A maximal run of digit groups joined by single spaces or hyphens. No trailing condition, so
 // the match never backtracks: linear in the text.

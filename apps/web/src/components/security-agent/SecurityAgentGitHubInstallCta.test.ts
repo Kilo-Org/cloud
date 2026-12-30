@@ -413,7 +413,7 @@ describe('SecurityConfigPage states', () => {
     expect(props.initialConfig).toMatchObject({
       slaConfig: { critical: 7, high: 30, medium: 45, low: 90 },
       slaEnabled: true,
-      repositorySelectionMode: 'selected',
+      repositorySelectionMode: 'all',
       selectedRepositoryIds: [],
       triageModelSlug: 'triage-override',
       analysisModelSlug: 'legacy-model',
@@ -450,10 +450,10 @@ describe('SecurityConfigPage states', () => {
     expect(props.initialConfig).toMatchObject({
       slaConfig: { critical: 15, high: 30, medium: 45, low: 90 },
       slaEnabled: true,
-      repositorySelectionMode: 'selected',
+      repositorySelectionMode: 'all',
       selectedRepositoryIds: [],
       analysisMode: 'auto',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
       slaNotificationsEnabled: false,
       slaNotificationWarningDays: 3,
     });

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { getWorkerDb } from '@kilocode/db/client';
 import {
+  GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT,
+  buildPersonalCommitSigningMembershipQuery,
   isGitHubPersonalCommitSigningEnabledForUser,
   parseGitHubPersonalCommitSigningOrganizationIds,
   resolveGitHubPersonalCommitSigningAllowlist,
@@ -49,6 +52,27 @@ describe('parseGitHubPersonalCommitSigningOrganizationIds', () => {
     for (const value of [undefined, null, '', '   ', ' , ']) {
       expect(parseGitHubPersonalCommitSigningOrganizationIds(value).size).toBe(0);
     }
+  });
+});
+
+describe('buildPersonalCommitSigningMembershipQuery', () => {
+  it('joins live organizations and filters by user and allowlisted organization', () => {
+    const query = buildPersonalCommitSigningMembershipQuery(
+      getWorkerDb('postgres://query-builder'),
+      'user-1',
+      [ORGANIZATION_A]
+    ).toSQL();
+
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.params).toContain('user-1');
+    expect(query.params).toContain(ORGANIZATION_A);
+  });
+
+  it('shares the unavailable allowlist event name', () => {
+    expect(GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT).toBe(
+      'github_personal_commit_signing_allowlist_unavailable'
+    );
   });
 });
 

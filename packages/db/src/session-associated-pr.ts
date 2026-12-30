@@ -10,7 +10,7 @@ import { cli_sessions_v2, cloud_agent_worktrees, github_branch_pull_requests } f
 export function compactPrObservationsSql(
   column: SQLWrapper = github_branch_pull_requests.pr_observations
 ): SQL {
-  return sql`CASE WHEN ${column} ? 'summary' THEN ${column} - 'checks' - 'threads' ELSE ${column} END`;
+  return sql`CASE WHEN ${column} ? 'summary' THEN ${column} - ARRAY['checks', 'threads'] ELSE ${column} END`;
 }
 
 /** SQL boolean: true for an open or draft PR state, false for null/other states. */

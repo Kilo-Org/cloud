@@ -370,6 +370,17 @@ function samePlainVars(
   );
 }
 
+function trySeedPendingSecretKeys(
+  initialText: string,
+  requests: Parameters<typeof seedPendingSecretKeys>[1]
+): ReturnType<typeof seedPendingSecretKeys> | null {
+  try {
+    return seedPendingSecretKeys(initialText, requests);
+  } catch {
+    return null;
+  }
+}
+
 function isEditorPage(value: string): value is EnvironmentEditorPage {
   return (
     value === 'overview' ||
@@ -459,8 +470,12 @@ function EnvironmentForm({
   const [initialVariablesText] = useState(() =>
     formatEnvironmentVariables(savedVariables.plainVars, savedVariables.secretKeys)
   );
-  const [seededSecrets] = useState(() =>
-    seedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? [])
+  const [seededSecrets] = useState(
+    () =>
+      trySeedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? []) ?? {
+        text: initialVariablesText,
+        seededKeys: [],
+      }
   );
   const [seededSecretKeys, setSeededSecretKeys] = useState(seededSecrets.seededKeys);
   const [variablesText, setVariablesText] = useState(seededSecrets.text);
@@ -475,14 +490,17 @@ function EnvironmentForm({
     request => !handledSecretKeys.includes(request.key)
   );
   if (unseenSecretRequests.length > 0) {
-    const newlySeeded = seedPendingSecretKeys(variablesText, unseenSecretRequests);
-    setHandledSecretKeys([
-      ...handledSecretKeys,
-      ...unseenSecretRequests.map(request => request.key),
-    ]);
-    if (newlySeeded.text !== variablesText) setVariablesText(newlySeeded.text);
-    if (newlySeeded.seededKeys.length > 0) {
-      setSeededSecretKeys(previous => [...previous, ...newlySeeded.seededKeys]);
+    const newlySeeded = trySeedPendingSecretKeys(variablesText, unseenSecretRequests);
+    // Keep requests unhandled while the editor text is invalid so they seed once it parses.
+    if (newlySeeded) {
+      setHandledSecretKeys([
+        ...handledSecretKeys,
+        ...unseenSecretRequests.map(request => request.key),
+      ]);
+      if (newlySeeded.text !== variablesText) setVariablesText(newlySeeded.text);
+      if (newlySeeded.seededKeys.length > 0) {
+        setSeededSecretKeys(previous => [...previous, ...newlySeeded.seededKeys]);
+      }
     }
   }
   const [initialNetworkSecrets] = useState<NetworkSecretDraft[]>(existing?.networkSecrets ?? []);
@@ -509,11 +527,11 @@ function EnvironmentForm({
     pendingNetworkSecret;
   const [error, setError] = useState<string | null>(null);
   const variableState = useMemo(() => {
-    const text =
-      seededSecretKeys.length === 0
-        ? variablesText
-        : omitUnresolvedSeededSecrets(variablesText, seededSecretKeys, skippedSecrets);
     try {
+      const text =
+        seededSecretKeys.length === 0
+          ? variablesText
+          : omitUnresolvedSeededSecrets(variablesText, seededSecretKeys, skippedSecrets);
       return {
         variables: buildEnvironmentVariableChanges(
           text,

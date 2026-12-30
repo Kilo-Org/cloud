@@ -908,6 +908,49 @@ ${permissions}
     );
   });
 
+  it('reserves checks write for the isolated production publisher on cloud', () => {
+    const source = compiledPolicies['kwf-publisher.yaml'];
+    const checks = source.dynamic.find(entry => entry.permissions.checks === 'write');
+    if (!checks) throw new Error('missing checks grant');
+    const isolated = { ...source, dynamic: [checks] };
+    expect(policyFileProblems(PolicySchema.parse(isolated))).toEqual([]);
+    const denial = `dynamic ${GITHUB_APP_TOKEN_GRANT}: checks write requires the isolated production publisher grant on Kilo-Org/cloud`;
+    for (const change of [
+      { repositories: ['Kilo-Org/kilocode'] },
+      { repositories: ['Kilo-Org/kilo-workflow'] },
+      { repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'] },
+      { installation: 'kwf-readonly' },
+      ...['contents', 'workflows', 'pull_requests'].map(name => ({
+        permissions: { checks: 'write', [name]: 'write' },
+      })),
+      { permissions: { checks: 'write', contents: 'read' } },
+    ]) {
+      const document = { ...source, dynamic: [{ ...checks, ...change }] };
+      expect(policyFileProblems(PolicySchema.parse(document)), JSON.stringify(change)).toContain(
+        denial
+      );
+    }
+    for (const change of [
+      { workload: 'kwf-fixer' },
+      { identity: { ...source.identity, subject: '105242345012212103848' } },
+      {
+        identity: {
+          ...source.identity,
+          serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+        },
+      },
+      { environments: ['production', 'development'] },
+    ]) {
+      expect(policyFileProblems(PolicySchema.parse({ ...isolated, ...change }))).toContain(denial);
+    }
+    expect(
+      problems(policy(grant(validFields.replace('contents: write', 'checks: write'))))
+    ).toContain(denial);
+    expect(
+      policyFileProblems(PolicySchema.parse({ ...source, dynamic: [checks, checks] }))
+    ).toContain('dynamic lists the publisher checks grant twice');
+  });
+
   it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {
     const publisherPolicy = (
       workload: string,
@@ -991,7 +1034,6 @@ ${permissions}
     for (const [name, cap] of [
       ['actions', 'no access'],
       ['administration', 'no access'],
-      ['checks', 'read'],
       ['statuses', 'read'],
     ] as const) {
       expect(

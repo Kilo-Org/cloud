@@ -22,11 +22,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { SelectedFields } from 'drizzle-orm/pg-core';
-import {
-  GITLAB_FORGE_GRANT_METADATA_KEY,
-  hasGitLabForgeGrantKey,
-  readGitLabForgeGrantBinding,
-} from '@kilocode/worker-utils/gitlab-credential';
+import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
   normalizeGitLabInstanceUrl,
@@ -41,12 +37,13 @@ import {
   type GitLabLookupParams,
 } from './gitlab-lookup-service.js';
 import { availableAccountCondition } from './account-availability';
-import type {
-  GitLabAuthorizedIntegrationCredentialLookup,
-  GitLabCredentialActor,
-  GitLabCredentialFence,
-  GitLabCredentialParent,
-  GitLabCredentialStore,
+import {
+  classifyGitLabForgeGrantState,
+  type GitLabAuthorizedIntegrationCredentialLookup,
+  type GitLabCredentialActor,
+  type GitLabCredentialFence,
+  type GitLabCredentialParent,
+  type GitLabCredentialStore,
 } from './gitlab-credential-service.js';
 
 const providerPlatform = 'gitlab';
@@ -86,17 +83,6 @@ function gitLabProjectSelectedSql(projectId: string) {
         OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${numericProjectId}::text))
       )`
     : sql`FALSE`;
-}
-
-function forgeGrantState(metadata: unknown): 'absent' | 'tombstone' | 'live' | 'invalid' {
-  if (!hasGitLabForgeGrantKey(metadata)) return 'absent';
-  if (readGitLabForgeGrantBinding(metadata) !== null) return 'live';
-  if (typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)) {
-    return (metadata as Record<string, unknown>)[GITLAB_FORGE_GRANT_METADATA_KEY] === null
-      ? 'tombstone'
-      : 'invalid';
-  }
-  return 'invalid';
 }
 
 function liveGitLabIntegrationCondition(
@@ -507,10 +493,8 @@ function toLoadedCredential(
       providerSubjectId: integration.accountId,
       providerSubjectLogin: integration.accountLogin,
       ...(input.selector.credential === 'project-exact' && {
-        forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
-        forgeGrantState: forgeGrantState(integration.metadata),
+        forgeGrantState: classifyGitLabForgeGrantState(integration.metadata),
       }),
-      hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
       ...(projectSelected === undefined ? {} : { projectSelected }),
     },
     credential,

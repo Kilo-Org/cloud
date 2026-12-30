@@ -1,6 +1,5 @@
 'use client';
 
-import { useSearchParams } from 'next/navigation';
 import {
   useClearOrganizationAutoRoute,
   useCreateOrganizationMode,
@@ -36,15 +35,14 @@ export function NewModeForm({
   onSuccess,
   onCancel,
 }: NewModeFormProps) {
-  const searchParams = useSearchParams();
   const createMutation = useCreateOrganizationMode();
   const setRouteMutation = useSetOrganizationAutoRoute();
   const clearRouteMutation = useClearOrganizationAutoRoute();
   const { data: modesData } = useOrganizationModes(organizationId);
   const { data: organizationData } = useOrganizationSummary(organizationId);
 
-  // Check if we're editing a default mode (from prop or search params)
-  const defaultModeSlug = propDefaultModeSlug || searchParams.get('defaultMode');
+  // Check if we're editing a default mode
+  const defaultModeSlug = propDefaultModeSlug;
   const defaultMode = useMemo(() => {
     if (!defaultModeSlug) return undefined;
     return DEFAULT_MODES.find(m => m.slug === defaultModeSlug);

@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the mounted screen regression covers bounded deduction history, error, and retry states */
+import { InfiniteQueryObserver } from '@tanstack/react-query';
 import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,6 +37,21 @@ const flashListMock = vi.hoisted(
 );
 
 const useCreditDeductionHistoryMock = vi.hoisted(() => vi.fn());
+
+const foregroundRefresh = vi.hoisted(() => ({
+  calls: [] as {
+    keys: readonly (readonly unknown[])[];
+    options?: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> };
+  }[],
+}));
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
+  useRouteForegroundRefresh: (
+    keys: readonly (readonly unknown[])[],
+    options?: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> }
+  ) => {
+    foregroundRefresh.calls.push({ keys, options });
+  },
+}));
 
 const state = vi.hoisted(() => ({
   purchases: {
@@ -176,6 +192,7 @@ function texts(renderer: TestRenderer.ReactTestRenderer): string[] {
 }
 
 beforeEach(() => {
+  foregroundRefresh.calls = [];
   state.purchases.query.status = 'success';
   state.purchases.query.isError = false;
   state.purchases.query.isFetchNextPageError = false;
@@ -391,6 +408,100 @@ describe('PersonalCreditHistoryScreen', () => {
     expect(state.grants.refetch).toHaveBeenCalledTimes(1);
     // Only the part that failed is re-read; the loaded purchases stay put.
     expect(state.purchases.query.refetch).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('PersonalCreditHistoryScreen foreground refresh', () => {
+  it('reconciles page one of both paged reads without touching sibling user keys', async () => {
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(PersonalCreditHistoryScreen)
+    );
+    const registration = foregroundRefresh.calls.findLast(
+      call => call.options?.onRefresh !== undefined
+    );
+    expect(registration?.keys).toEqual([
+      [['user', 'getCreditDeductionHistory']],
+      [['user', 'getCreditPurchaseHistory']],
+    ]);
+    expect(registration?.options?.recoveryScope).toBe(false);
+    const onRefresh = registration?.options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+
+    const siblingKey = [['user', 'getCreditGrantHistory'], { input: {}, type: 'query' }] as const;
+    queryClient.setQueryData(siblingKey, { marker: true });
+
+    const probe = (prefix: readonly unknown[]) => {
+      const calls: number[] = [];
+      const gate: { release?: () => void } = {};
+      let hold = false;
+      const queryKey = [...prefix, { input: {}, type: 'infinite' }] as const;
+      const observer = new InfiniteQueryObserver(queryClient, {
+        queryKey,
+        // eslint-disable-next-line require-await -- an async query function is required by InfiniteQueryObserver.
+        queryFn: async ({ pageParam }: { pageParam: number }) => {
+          calls.push(pageParam);
+          if (hold) {
+            await new Promise<void>(resolve => {
+              gate.release = resolve;
+            });
+          }
+          return { entries: [{ id: `p${pageParam}` }], nextCursor: pageParam + 1, hasMore: true };
+        },
+        initialPageParam: 0,
+        getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+          lastPageParam + 1,
+      });
+      // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+      const unsubscribe = observer.subscribe(() => {});
+      return {
+        observer,
+        calls,
+        gate,
+        setHold: (value: boolean) => {
+          hold = value;
+        },
+        unsubscribe,
+      };
+    };
+
+    const deductions = probe([['user', 'getCreditDeductionHistory']]);
+    const purchases = probe([['user', 'getCreditPurchaseHistory']]);
+    const prime = async (p: ReturnType<typeof probe>) => {
+      await p.observer.refetch();
+      await p.observer.fetchNextPage();
+      await p.observer.fetchNextPage();
+      expect(p.observer.getCurrentResult().data?.pages).toHaveLength(3);
+      p.calls.length = 0;
+      p.setHold(true);
+    };
+    await prime(deductions);
+    await prime(purchases);
+
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(deductions.gate.release).toBeTypeOf('function');
+      expect(purchases.gate.release).toBeTypeOf('function');
+    });
+    expect(deductions.calls).toEqual([0]);
+    expect(purchases.calls).toEqual([0]);
+    expect(deductions.observer.getCurrentResult().data?.pages).toHaveLength(3);
+    expect(purchases.observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    deductions.gate.release?.();
+    purchases.gate.release?.();
+    await refresh;
+
+    expect(deductions.calls).toEqual([0]);
+    expect(purchases.calls).toEqual([0]);
+    expect(deductions.observer.getCurrentResult().data?.pages).toHaveLength(1);
+    expect(purchases.observer.getCurrentResult().data?.pages).toHaveLength(1);
+    expect(queryClient.getQueryState(siblingKey)?.isInvalidated).not.toBe(true);
+
+    deductions.unsubscribe();
+    purchases.unsubscribe();
     unmount();
   });
 });

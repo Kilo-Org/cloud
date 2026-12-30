@@ -46,13 +46,6 @@ export function useSaveOrgGuardrails(organizationId: string | null, canManageBil
             trpc.organizations.guardrails.get.queryKey({ organizationId }),
             result
           );
-        }
-        await queryClient.invalidateQueries({
-          queryKey: trpc.organizations.withMembers.queryKey({
-            organizationId: organizationId ?? '',
-          }),
-        });
-        if (organizationId != null) {
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
         }
       },

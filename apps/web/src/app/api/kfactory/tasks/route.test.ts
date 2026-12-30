@@ -244,8 +244,11 @@ describe('KFactory task routes', () => {
       units: [],
       graph: task.graph,
     });
-    mockGetKFactoryTaskSummaryForOwner.mockResolvedValue(summary);
-    mockReadKFactoryTaskJournalForOwner.mockResolvedValue({ entries: [], nextCursor: null });
+    mockReadKFactoryTaskJournalForOwner.mockResolvedValue({
+      status: 'ok',
+      entries: [],
+      nextCursor: null,
+    });
 
     const { GET, POST } = await collectionRoute();
     const list = await GET(
@@ -342,7 +345,7 @@ describe('KFactory task routes', () => {
     );
     expect(journal.status).toBe(200);
     await expect(journal.json()).resolves.toEqual({ entries: [], nextCursor: null });
-    expect(mockGetKFactoryTaskSummaryForOwner).toHaveBeenCalledWith(ownerId, taskId);
+    expect(mockGetKFactoryTaskSummaryForOwner).not.toHaveBeenCalled();
     expect(mockReadKFactoryTaskJournalForOwner).toHaveBeenCalledWith(ownerId, taskId, {
       limit: 10,
     });
@@ -790,7 +793,7 @@ describe('KFactory task routes', () => {
     );
     expect(warn).toHaveBeenCalledWith('KFactory task revision read unavailable');
 
-    mockGetKFactoryTaskSummaryForOwner.mockResolvedValue(null);
+    mockReadKFactoryTaskJournalForOwner.mockResolvedValueOnce({ status: 'not_found' });
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal`), {
         params: Promise.resolve({ taskId }),
@@ -798,7 +801,14 @@ describe('KFactory task routes', () => {
       404,
       'not_found'
     );
-    mockGetKFactoryTaskSummaryForOwner.mockResolvedValue(summary);
+    mockReadKFactoryTaskJournalForOwner.mockResolvedValueOnce({ status: 'not_found' });
+    await expectErrorResponse(
+      await getJournal(jsonRequest(`${url}/${taskId}/journal?cursor=bad`), {
+        params: Promise.resolve({ taskId }),
+      }),
+      404,
+      'not_found'
+    );
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal?limit=0`), {
         params: Promise.resolve({ taskId }),
@@ -806,7 +816,7 @@ describe('KFactory task routes', () => {
       400,
       'invalid_request'
     );
-    mockReadKFactoryTaskJournalForOwner.mockRejectedValue(new KFactoryJournalCursorError());
+    mockReadKFactoryTaskJournalForOwner.mockRejectedValueOnce(new KFactoryJournalCursorError());
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal?cursor=bad`), {
         params: Promise.resolve({ taskId }),
@@ -814,7 +824,7 @@ describe('KFactory task routes', () => {
       400,
       'invalid_cursor'
     );
-    mockReadKFactoryTaskJournalForOwner.mockRejectedValue(new Error('secret'));
+    mockReadKFactoryTaskJournalForOwner.mockRejectedValueOnce(new Error('secret'));
     await expectErrorResponse(
       await getJournal(jsonRequest(`${url}/${taskId}/journal`), {
         params: Promise.resolve({ taskId }),

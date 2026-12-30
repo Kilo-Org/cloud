@@ -1141,6 +1141,23 @@
         "disabled": "이 조직에서는 컴퓨트 선택이 활성화되어 있지 않습니다.",
         "notOffered": "이 컴퓨트 할당은 더 이상 제공되지 않습니다."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "선택한 컴퓨트를 사용할 수 없음",
+      "fallbackDefaultReason": "선택한 컴퓨트 할당을 사용할 수 없습니다.",
+      "fallbackRunsOnDefault": "코드 리뷰는 Kilo 기본 컴퓨트에서 실행됩니다.",
+      "byocTitle": "코드 리뷰는 회원님의 클라우드 컴퓨트를 사용합니다",
+      "byocDescription": "각 코드 리뷰는 {{compute}}에서 실행됩니다. 클라우드 제공업체가 해당 컴퓨트를 회원님의 계정에 청구하며, Kilo 크레딧은 모델 사용량만 충당합니다.",
+      "errorTitle": "클라우드 에이전트 가격을 확인할 수 없음",
+      "errorDescription": "코드 리뷰는 클라우드 에이전트를 사용합니다. 이 계정의 컴퓨트 청구를 확인할 수 없습니다.",
+      "policyTitle": "코드 리뷰 컴퓨트",
+      "policyIncluded": "포함됨",
+      "policyRollout": "무료(출시 기간)",
+      "policyUnavailable": "코드 리뷰에서 사용할 수 없음",
+      "paidTitle": "코드 리뷰는 유료 클라우드 에이전트를 사용합니다",
+      "paidDescription": "각 코드 리뷰는 유료 리소스인 클라우드 에이전트 컴퓨트를 사용합니다.",
+      "paidUsage": "컴퓨트 사용량: {{rate}}. 컴퓨트 비용은 모델 사용량과 별도로 Kilo 크레딧에서 청구됩니다.",
+      "priceUnavailable": "가격 정보 없음"
     }
   },
   "securityAgent": {
@@ -5178,6 +5195,7 @@
     "triggers": {
       "title": "트리거 및 웹훅",
       "subtitle": "웹훅 호출 또는 일정으로 Cloud Agent 실행을 자동화하세요.",
+      "capped": "최근 트리거를 표시합니다.",
       "new": "새 트리거",
       "create": "트리거 만들기",
       "emptyTitle": "아직 트리거가 없습니다",

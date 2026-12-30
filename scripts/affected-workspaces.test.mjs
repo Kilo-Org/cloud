@@ -2328,3 +2328,80 @@ test('omitting the mobile tRPC declaration edge narrows only that edge', t => {
     'a mixed web and mobile change still selects the app'
   );
 });
+
+test('single-pass omitted-edge projection matches a separate omitted-edge run', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-projection-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "packages/*"\n');
+  write(
+    'packages/trpc/package.json',
+    '{"name":"@kilocode/trpc","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write('packages/trpc/src/index.ts', 'export const trpc = 1;\n');
+  write(
+    'apps/mobile/package.json',
+    '{"name":"kilo-app","private":true,"dependencies":{"@kilocode/trpc":"workspace:*"},' +
+      '"scripts":{"test":"vitest run"}}\n'
+  );
+  write('apps/mobile/tsconfig.json', '{}\n');
+  write('apps/mobile/src/index.ts', 'export const app = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const run = (from, args = []) =>
+    JSON.parse(
+      execFileSync(process.execPath, [detector, from, ...args], { cwd: dir, encoding: 'utf8' })
+    );
+  const omitEdge = 'apps/mobile:packages/trpc';
+  const assertProjection = base => {
+    const plain = run(base);
+    const omitted = run(base, ['--omit-reader-edge', omitEdge]);
+    const combined = run(base, ['--also-omit-reader-edge', omitEdge]);
+    assert.ok(combined.without_reader_edge, 'the combined document carries the projection');
+    assert.equal(
+      JSON.stringify(combined.without_reader_edge),
+      JSON.stringify(omitted),
+      'the in-memory projection is byte-identical to a separate omitted-edge run'
+    );
+    assert.equal(
+      JSON.stringify(combined),
+      JSON.stringify({ ...plain, without_reader_edge: omitted }),
+      'the combined document keeps the default selection unchanged'
+    );
+    return { plain, omitted };
+  };
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('packages/trpc/src/index.ts', 'export const trpc = 2;\n');
+  commit('trpc edit');
+  const trpcOnly = assertProjection(base);
+  assert.ok(trpcOnly.plain.packages.includes('kilo-app'), 'the default selection reaches the app');
+  assert.ok(
+    !trpcOnly.omitted.packages.includes('kilo-app'),
+    'the omitted edge leaves the app unselected for a trpc-only change'
+  );
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/index.ts', 'export const app = 2;\n');
+  commit('mobile edit');
+  const mobile = assertProjection(base);
+  assert.ok(mobile.plain.packages.includes('kilo-app'), 'mobile+trpc selects the app');
+  assert.ok(mobile.omitted.packages.includes('kilo-app'), 'the explicit app change keeps the app');
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('loose/file.ts', 'export const loose = 1;\n');
+  commit('unattributable edit');
+  const full = assertProjection(base);
+  assert.equal(full.plain.full, true);
+  assert.equal(full.omitted.full, true);
+});

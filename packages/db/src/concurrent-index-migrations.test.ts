@@ -549,6 +549,51 @@ describe('concurrent index migrations', () => {
     });
   });
 
+  it('keeps the briefing excerpt clearing index partial and concurrent', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            {
+              name: string;
+              columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
+              isUnique: boolean;
+              where?: string;
+              concurrently?: boolean;
+              method?: string;
+              with?: Record<string, unknown>;
+            }
+          >;
+        }
+      >;
+    };
+
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_user_org_briefing_excerpt'
+      ]
+    ).toEqual({
+      name: 'IDX_cli_sessions_v2_user_org_briefing_excerpt',
+      columns: [
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+      where: '"cli_sessions_v2"."briefing_excerpt" IS NOT NULL',
+    });
+  });
+
   it('serves unified session list scopes and timestamp order with non-partial concurrent indexes', () => {
     const latest = readJournalEntries().at(-1);
     if (!latest) throw new Error('migration journal is empty');
@@ -632,6 +677,7 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();
     const latest = entries.at(-1);

@@ -12,12 +12,12 @@ import {
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
 } from '@kilocode/sts-contracts';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { defaultMintAuthority } from '../../src/tokens/mint';
 import { env } from './test-env';
-import { flushedDenials, mintAsShipped } from './mint-support';
+import { configureMintReset, drainPending, flushedDenials, mintAsShipped } from './mint-support';
 
 describe('phase 4 service scopes and CI scopes under the shipped policies', () => {
   // A mint holds one token per audience, so each scope is asked for in a request of its own.
@@ -100,12 +100,15 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
   it('serves none of the dual-accept callers in development', async () => {
     for (const [workload, granted] of Object.entries(GRANTED)) {
       for (const entry of granted) {
-        expect(await mintAsShipped('development', workload, entry)).toEqual({
+        expect(
+          await mintAsShipped('development', workload, entry, { drainPending: false })
+        ).toEqual({
           status: 'ok',
           tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
         });
       }
     }
+    await drainPending();
   });
 
   it.each(['production'] as const)(
@@ -145,28 +148,41 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     }
   );
 
-  it.each(shipped)(
-    'refuses $workload in $environment every phase 4 service or CI scope it is not granted, never as unknown_scope',
-    async ({ environment, workload, policy }) => {
-      const granted = [
-        ...(GRANTED[workload] ?? []),
-        ...(environment === 'production' ? (PRODUCTION_GRANTED[workload] ?? []) : []),
-      ];
-      if (environment === 'production' && CATALOG_MINT_SENDERS.includes(workload)) {
-        granted.push(STS_WEB_MCP_CATALOG_TOKEN_MINT);
+  describe('phase 4 service and CI scope refusals', () => {
+    beforeAll(() => {
+      configureMintReset({ resetSigners: false, resetDenials: false });
+    });
+
+    afterAll(() => {
+      configureMintReset({ resetSigners: true, resetDenials: true });
+    });
+
+    it.each(shipped)(
+      'refuses $workload in $environment every phase 4 service or CI scope it is not granted, never as unknown_scope',
+      async ({ environment, workload, policy }) => {
+        const granted = [
+          ...(GRANTED[workload] ?? []),
+          ...(environment === 'production' ? (PRODUCTION_GRANTED[workload] ?? []) : []),
+        ];
+        if (environment === 'production' && CATALOG_MINT_SENDERS.includes(workload)) {
+          granted.push(STS_WEB_MCP_CATALOG_TOKEN_MINT);
+        }
+        for (const entry of SERVICE_SCOPES.filter(scope => !granted.includes(scope))) {
+          // A policy holding the audience for another scope is refused the scope; otherwise the audience.
+          const reason = policy.audiences.includes(entry.audience)
+            ? 'scope_not_allowed'
+            : 'audience_not_allowed';
+          expect(
+            await mintAsShipped(environment, workload, entry, { drainPending: false })
+          ).toEqual({
+            status: 'ok',
+            tokens: [{ status: 'denied', ...entry, reason }],
+          });
+        }
+        await drainPending();
       }
-      for (const entry of SERVICE_SCOPES.filter(scope => !granted.includes(scope))) {
-        // A policy holding the audience for another scope is refused the scope; otherwise the audience.
-        const reason = policy.audiences.includes(entry.audience)
-          ? 'scope_not_allowed'
-          : 'audience_not_allowed';
-        expect(await mintAsShipped(environment, workload, entry)).toEqual({
-          status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason }],
-        });
-      }
-    }
-  );
+    );
+  });
 
   it.each(STS_ENVIRONMENTS)(
     'refuses each dual-accept scope to the other receivers and callers in %s',
@@ -197,13 +213,14 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
         },
       ];
       for (const { workload, entry, reason } of refusals) {
-        expect(await mintAsShipped(environment, workload, entry)).toEqual({
+        expect(await mintAsShipped(environment, workload, entry, { drainPending: false })).toEqual({
           status: 'ok',
           tokens: [
             { status: 'denied', ...entry, reason: production ? reason : 'unknown_workload' },
           ],
         });
       }
+      await drainPending();
     }
   );
 
@@ -217,11 +234,16 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       ] as const;
       for (const [entry, productionReason] of refusals) {
         const reason = environment === 'production' ? productionReason : 'unknown_workload';
-        expect(await mintAsShipped(environment, 'cloudflare-security-sync', entry)).toEqual({
+        expect(
+          await mintAsShipped(environment, 'cloudflare-security-sync', entry, {
+            drainPending: false,
+          })
+        ).toEqual({
           status: 'ok',
           tokens: [{ status: 'denied', ...entry, reason }],
         });
       }
+      await drainPending();
     }
   );
 });

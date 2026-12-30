@@ -9,6 +9,8 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   buildBrowserSsoContext,
   handleStatefulPlatformOAuthConnect,
+  invalidOrganizationIdResponse,
+  OrganizationIdSchema,
   startStatefulOAuthConnect,
   type HandleStatefulOAuthConnectOptions,
 } from '@/lib/integrations/oauth/common';
@@ -79,7 +81,8 @@ function unsupportedOAuthRoute(platform: string, action: 'connect' | 'callback')
 
 export async function handlePlatformOAuthConnect(
   request: NextRequest,
-  platform: string
+  platform: string,
+  options?: { organizationId?: string }
 ): Promise<Response> {
   if (platform === PLATFORM.BITBUCKET) {
     return (
@@ -108,7 +111,24 @@ export async function handlePlatformOAuthConnect(
     ...connectOptions,
     platform,
     buildOAuthUrl,
+    ...(options?.organizationId !== undefined ? { organizationId: options.organizationId } : {}),
   });
+}
+
+/**
+ * The organization-scoped connect entry point. Validates the route segment
+ * before authentication and passes it directly to the shared connect flow so
+ * query parameters cannot override the target organization.
+ */
+export async function handleOrganizationPlatformOAuthConnect(
+  request: NextRequest,
+  platform: string,
+  context: { params: Promise<{ id: string }> }
+): Promise<Response> {
+  const { id } = await context.params;
+  const parsedId = OrganizationIdSchema.safeParse(id);
+  if (!parsedId.success) return invalidOrganizationIdResponse();
+  return handlePlatformOAuthConnect(request, platform, { organizationId: parsedId.data });
 }
 
 /**

@@ -79,6 +79,7 @@ import { BACKGROUND_NOTIFICATION_TASK } from './notification-background-task';
 import {
   handleNeedsInputNotificationResponse,
   isNeedsInputActionIdentifier,
+  isNeedsInputAnswerActionIdentifier,
   type NeedsInputActionDeps,
   pendingDeepLinkOptionsForData,
   restoreReplyDraftFromData,
@@ -241,10 +242,18 @@ export async function applyGlanceablePushData(
     return false;
   }
 
-  const [organizationId, userId] = await Promise.all([
-    getSelectedOrganizationId(),
-    getActiveUserId(),
-  ]);
+  const restoredScope = getRestoredSignedInScope();
+  let organizationId: string | null = null;
+  let userId: string | null = null;
+  if (restoredScope?.status === 'known') {
+    // A headless handler restored the persisted state just before applying the
+    // push. The restore already read both identity hints; reuse them instead of
+    // paying for another pair of keychain round trips.
+    organizationId = restoredScope.organizationId;
+    userId = restoredScope.userId;
+  } else {
+    [organizationId, userId] = await Promise.all([getSelectedOrganizationId(), getActiveUserId()]);
+  }
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
@@ -514,7 +523,6 @@ async function handleBackgroundNotificationTask(
     // follow map is empty in this fresh process, so hydrate it first: without
     // that, a push for a followed session reads as one for a stranger and its
     // server row would be dropped.
-    await restorePersistedGlanceable();
     const followsKnown = await restoreFollowedSessionsFromStorage();
     const applied = await applySessionLiveUpdate(
       pushData.event,
@@ -599,7 +607,14 @@ export async function runBackgroundNotificationTask(
   if (body.error) {
     return Notifications.BackgroundNotificationTaskResult.Failed;
   }
-  if (!('actionIdentifier' in body.data)) {
+  if ('actionIdentifier' in body.data) {
+    // Only answering actions need the glanceable runtime: they post a result
+    // notification and republish surfaces. Body taps and open actions only
+    // stash a pending deep link, so run them without the setup.
+    if (!isNeedsInputAnswerActionIdentifier(body.data.actionIdentifier)) {
+      return handleBackgroundNotificationTask(body);
+    }
+  } else {
     const pushData = parseHeadlessPushData(body.data.data);
     if (pushData?.type !== 'active_agents_glanceable' && pushData?.type !== 'session_live_update') {
       return Notifications.BackgroundNotificationTaskResult.NoData;

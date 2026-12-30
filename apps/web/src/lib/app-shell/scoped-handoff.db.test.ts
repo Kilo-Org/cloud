@@ -546,18 +546,21 @@ describe('app-shell GitHub App page role gate', () => {
  * Makes the session read answer 503 for the rest of the test, as a UTS outage
  * does, while leaving every other endpoint live. Returns the restore.
  */
-function failSessionReads(uts: FakeUts): () => void {
+function failSessionReads(uts: FakeUts): { restore: () => void; readCount: () => number } {
   const live = uts.fetch;
+  let reads = 0;
   const spy = jest.spyOn(globalThis, 'fetch');
   spy.mockImplementation((input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    return url.endsWith('/account/browser-sessions/read')
-      ? Promise.resolve(
-          new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 })
-        )
-      : live(input, init);
+    if (url.endsWith('/account/browser-sessions/read')) {
+      reads += 1;
+      return Promise.resolve(
+        new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 })
+      );
+    }
+    return live(input, init);
   });
-  return () => spy.mockImplementation(live);
+  return { restore: () => spy.mockImplementation(live), readCount: () => reads };
 }
 
 describe('app-shell start when the session check is unavailable', () => {
@@ -568,7 +571,7 @@ describe('app-shell start when the session check is unavailable', () => {
     const uts = await installIssuer();
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
-    const restore = failSessionReads(uts);
+    const { restore } = failSessionReads(uts);
 
     const unavailable = await mint(browserRequest(START_PATH, browser, CUSTOM_TAB));
     expect(location(unavailable)).toBe(UNAVAILABLE_PATH);
@@ -587,9 +590,10 @@ describe('app-shell start when the session check is unavailable', () => {
     const uts = await installIssuer();
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
-    const restore = failSessionReads(uts);
+    const { restore, readCount } = failSessionReads(uts);
 
     expect(location(await mint(browserRequest(START_PATH, browser)))).toBe(UNAVAILABLE_PATH);
+    expect(readCount()).toBe(1);
 
     restore();
     expect(

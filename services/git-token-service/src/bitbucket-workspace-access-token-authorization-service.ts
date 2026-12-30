@@ -56,6 +56,8 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   workflowGrantSubjectId: string | null;
   /** Whether the metadata carries any grant field, including a null tombstone or partial one. */
   hasWorkflowGrantMetadata: boolean;
+  /** Whether the metadata is the exact disconnect fence written before webhook cleanup. */
+  isDisconnectFenced: boolean;
   tokenEncrypted: string;
   providerCredentialType: string;
   providerScopes: string[];
@@ -137,6 +139,19 @@ function isCanonicalWorkspaceSlug(value: string): boolean {
 
 function isValidTimestamp(value: string): boolean {
   return Number.isFinite(new Date(value).getTime());
+}
+
+function isExactBitbucketWorkspaceDisconnectFence(metadata: unknown): boolean {
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+    return false;
+  }
+  return (
+    Object.hasOwn(metadata, 'disconnecting') &&
+    (metadata as Record<string, unknown>).disconnecting === true &&
+    Object.hasOwn(metadata, 'workflowGrantSubjectId') &&
+    (metadata as Record<string, unknown>).workflowGrantSubjectId === null &&
+    !Object.hasOwn(metadata, 'workflowGrantId')
+  );
 }
 
 function hasVisibleAsciiOnly(value: string): boolean {
@@ -451,6 +466,7 @@ export function toBitbucketWorkspaceAccessTokenAuthorizationCandidate(
     workflowGrantId: workflowGrant.workflowGrantId,
     workflowGrantSubjectId: workflowGrant.workflowGrantSubjectId,
     hasWorkflowGrantMetadata: workflowGrant.hasWorkflowGrantMetadata,
+    isDisconnectFenced: isExactBitbucketWorkspaceDisconnectFence(candidate.metadata),
     tokenEncrypted: credential.data.token_encrypted,
     providerCredentialType: credential.data.provider_credential_type,
     providerScopes: credential.data.provider_scopes,
@@ -552,6 +568,11 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     orgId?: string;
     /** HTTP token release only: refuse a row that carries any grant metadata (tombstone included). */
     requireUnenrolled?: boolean;
+    /**
+     * Disconnect cleanup only: allow the exact disconnect fence written before webhook deletion.
+     * Never combine with a workflow or the HTTP release fallback.
+     */
+    allowDisconnectingWebhookCleanup?: boolean;
     workflow?: {
       grantId: string | null;
       integrationId: string;
@@ -580,6 +601,19 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
     if (!candidate) return { status: 'not_connected' };
     const workflow = input.workflow;
+    const hasInvalidGrantMetadata =
+      candidate.workflowGrantId === null &&
+      (candidate.hasWorkflowGrantMetadata || candidate.workflowGrantSubjectId !== null);
+    const isPermittedDisconnectCleanup =
+      input.allowDisconnectingWebhookCleanup === true &&
+      workflow === undefined &&
+      input.requireUnenrolled !== true &&
+      candidate.isDisconnectFenced === true &&
+      candidate.workflowGrantId === null &&
+      candidate.workflowGrantSubjectId === null;
+    if (hasInvalidGrantMetadata && !isPermittedDisconnectCleanup) {
+      return { status: 'reconnect_required' };
+    }
     if (
       input.requireUnenrolled === true &&
       (candidate.workflowGrantId !== null ||

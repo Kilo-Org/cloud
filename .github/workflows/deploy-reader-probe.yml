@@ -12,7 +12,7 @@ concurrency:
 jobs:
   measure:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 7
     permissions:
       contents: read
@@ -48,7 +48,7 @@ jobs:
     if: >-
       !cancelled() && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
       needs.measure.outputs.sample != ''
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 3
     permissions:
       contents: read

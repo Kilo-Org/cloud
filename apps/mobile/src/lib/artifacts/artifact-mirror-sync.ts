@@ -626,13 +626,35 @@ async function recordFailedAttempt(attempt: AttemptStamp): Promise<void> {
   }
 }
 
+/** Start one selected session's page read, settling rejections for ordered handling. */
+async function prefetchSessionMessagesPage(
+  sessionId: string,
+  state: MirrorSyncSessionState,
+  deps: ArtifactMirrorSyncDeps
+): Promise<{ error: unknown; ok: false } | { ok: true; page: MirrorMessagePage }> {
+  try {
+    const page = await fetchSessionMessagesPage({ cursor: state.cursor, sessionId }, deps);
+    return { ok: true, page };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** One selected session's page read, settled so a rejection is never unhandled. */
+type PrefetchedSessionPage = {
+  page: Promise<{ error: unknown; ok: false } | { ok: true; page: MirrorMessagePage }>;
+  row: MirrorSessionRow;
+  state: MirrorSyncSessionState;
+};
+
 /**
  * Advance up to {@link MAX_SESSIONS_PER_RUN} not-fully-crawled sessions, one
  * stored message page each, from their saved cursors. The budget goes to the
  * sessions that waited longest (`lastAdvancedAt` ascending, list order breaking
  * ties), so a session that keeps changing cannot hold a slot while the ones
- * behind it starve. Bounded and sequential: each page's cursor is the previous
- * advance's state, so the await is deliberately serial.
+ * behind it starve. The selected page reads are dispatched concurrently, but
+ * their results are consumed and materialized in selection order so shared
+ * budgets, cursor writes, and manifest order stay deterministic.
  */
 async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<AdvanceOutcome> {
   const outcome: AdvanceOutcome = { discarded: false, failed: 0, files: 0 };
@@ -649,21 +671,54 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
   const waitedLongestFirst = candidates.sort(
     (a, b) => (a.state.lastAdvancedAt ?? 0) - (b.state.lastAdvancedAt ?? 0) || a.index - b.index
   );
+  const selected = waitedLongestFirst.slice(0, MAX_SESSIONS_PER_RUN);
+  if (selected.length === 0) {
+    return outcome;
+  }
+  if (!canPublish(run.epoch)) {
+    return { ...outcome, discarded: true };
+  }
 
-  for (const { row, state } of waitedLongestFirst.slice(0, MAX_SESSIONS_PER_RUN)) {
+  // Stamp every selected session before dispatch: an aborted run still spent
+  // its slot, so it must not be first in line again next run. Materializing
+  // into a session can create or replace files, so its verification must be
+  // dropped before any write lands.
+  for (const { row, state } of selected) {
+    state.lastAdvancedAt = run.now;
+    run.dirty.add(row.id);
+    run.pendingVerifications.delete(row.id);
+    forgetMirrorVerifications(mirrorVerificationSessionPrefix(run.verification, row.id));
+  }
+
+  // Dispatch all reads now that the fence held. Attaching both handlers to each
+  // promise keeps a rejected later read from surfacing as unhandled if an
+  // earlier page discards the run or throws before its turn comes up.
+  const pending: PrefetchedSessionPage[] = selected.map(({ row, state }) => ({
+    row,
+    state,
+    page: prefetchSessionMessagesPage(row.id, state, run.deps),
+  }));
+
+  for (const { row, state, page } of pending) {
+    // eslint-disable-next-line no-await-in-loop -- consume pages in selection order
+    const settled = await page;
     if (!canPublish(run.epoch)) {
       return { ...outcome, discarded: true };
     }
-    // Stamped before the await: an aborted run still spent this session's slot,
-    // so it must not be first in line again next run.
-    state.lastAdvancedAt = run.now;
-    run.dirty.add(row.id);
-    // Materializing into this session can create or replace files, so its
-    // verification must be dropped before the first write lands.
-    run.pendingVerifications.delete(row.id);
-    forgetMirrorVerifications(mirrorVerificationSessionPrefix(run.verification, row.id));
-    // eslint-disable-next-line no-await-in-loop -- sessions advance one page at a time
-    const materialized = await advanceSession(row, state, run);
+    if (!settled.ok) {
+      throw settled.error;
+    }
+    const advance: SessionAdvance = {
+      budget: run.budget,
+      deps: run.deps,
+      epoch: run.epoch,
+      generation: run.generation,
+      known: new Set(state.files.map(file => file.id)),
+      sessionId: row.id,
+      state,
+    };
+    // eslint-disable-next-line no-await-in-loop -- materialization stays sequential so shared budgets and disk writes keep selection order
+    const materialized = await materializePage(settled.page, advance);
     outcome.failed += materialized.failed;
     outcome.files += materialized.files;
     if (materialized.discarded) {
@@ -671,28 +726,6 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
     }
   }
   return outcome;
-}
-
-/** Read one session's next stored page and materialize what it adds. */
-async function advanceSession(
-  row: MirrorSessionRow,
-  state: MirrorSyncSessionState,
-  run: SyncRun
-): Promise<AdvanceOutcome> {
-  const page = await fetchSessionMessagesPage(
-    { cursor: state.cursor, sessionId: row.id },
-    run.deps
-  );
-  const advance: SessionAdvance = {
-    budget: run.budget,
-    deps: run.deps,
-    epoch: run.epoch,
-    generation: run.generation,
-    known: new Set(state.files.map(file => file.id)),
-    sessionId: row.id,
-    state,
-  };
-  return materializePage(page, advance);
 }
 
 /**
@@ -813,9 +846,34 @@ async function materializePage(
     }
   }
 
+  // The session folder is shared by every artifact on the page, so resolve it
+  // and create it lazily at most once, on the first candidate that gets staged.
+  // A failure is memoized too: every candidate on the page then fails as
+  // retryable instead of repeating the same synchronous filesystem error.
+  function resolvePageDirectory(): { directory: Directory | null } | { error: unknown } {
+    try {
+      const directory = advance.deps.mirrorSessionDir(advance.sessionId);
+      directory?.create({ idempotent: true, intermediates: true });
+      return { directory };
+    } catch (error) {
+      return { error };
+    }
+  }
+  let pageDirectory: ReturnType<typeof resolvePageDirectory> | undefined = undefined;
+  function sessionDirectory(): Directory | null {
+    pageDirectory ??= resolvePageDirectory();
+    if ('error' in pageDirectory) {
+      throw pageDirectory.error;
+    }
+    return pageDirectory.directory;
+  }
+
   function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
     try {
-      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, {
+        generation: advance.generation,
+        resolveSessionDirectory: sessionDirectory,
+      });
       if (staged === null) {
         candidate.note = artifactNote();
       }
@@ -979,19 +1037,18 @@ type StagedTarget = { canonical: File; staging: File };
 function mirrorStagedTarget(
   sessionId: string,
   artifact: CrawledArtifact,
-  advance: SessionAdvance
+  target: { generation: number; resolveSessionDirectory: () => Directory | null }
 ): StagedTarget | null {
   if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
     return null;
   }
-  const directory = advance.deps.mirrorSessionDir(sessionId);
+  const directory = target.resolveSessionDirectory();
   if (directory === null) {
     return null;
   }
-  directory.create({ idempotent: true, intermediates: true });
   return {
     canonical: new File(directory, artifact.id),
-    staging: new File(directory, stagingFileName(artifact.id, advance.generation)),
+    staging: new File(directory, stagingFileName(artifact.id, target.generation)),
   };
 }
 

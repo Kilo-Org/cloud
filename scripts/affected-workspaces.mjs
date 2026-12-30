@@ -3,13 +3,17 @@
 //
 // Usage: node scripts/affected-workspaces.mjs <base-sha> [--worktree]
 //        node scripts/affected-workspaces.mjs <base-sha> --omit-reader-edge <reader>:<workspace>
+//        node scripts/affected-workspaces.mjs <base-sha> --also-omit-reader-edge <reader>:<workspace>
 //        node scripts/affected-workspaces.mjs --groups
 // With --omit-reader-edge the named direct manifest edge is removed from the
 // reader maps before the reader closure runs; every other edge, reference and
-// fallback stays. Default selection is unchanged.
+// fallback stays. Default selection is unchanged. With --also-omit-reader-edge
+// the same projection runs in memory over the already-read diff, dependency
+// graph, references and closures, and the document carries it as
+// `without_reader_edge` (the complete selection document for that projection).
 // Prints JSON: { base, base_valid, full, reasons, full_checks, dirs,
 // deploy_dirs, packages, test_only_dirs, test_only_packages, test_only_files,
-// own_test_only_dirs, config_test_dirs },
+// own_test_only_dirs, config_test_dirs, without_reader_edge? },
 // where `base` is the
 // revision the selection was computed for and `base_valid` is false when the
 // checkout could not read it, so the selection widened to every workspace
@@ -1794,7 +1798,7 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   return { typecheck_groups, lint_groups };
 }
 
-function detect(base, worktree, omitReaderEdges = []) {
+function detect(base, worktree, omitReaderEdges = [], alsoOmitReaderEdges = []) {
   const items = workspaces();
   const valid =
     /^[0-9a-f]{40}$/.test(base) &&
@@ -1863,12 +1867,27 @@ function detect(base, worktree, omitReaderEdges = []) {
   } catch {
     repoRoot = process.cwd();
   }
-  console.log(
-    JSON.stringify({
+  const selection = selectAffected({
+    items,
+    changedFiles,
+    dependencyDirs,
+    references,
+    targetClosures,
+    deletedFiles,
+    root: repoRoot,
+    omitReaderEdges,
+  });
+  const result = {
+    base,
+    // A base the checkout cannot read selects every workspace instead of
+    // attributing the change, so a consumer that compares this document with
+    // another workflow's selection must not read that widening as an answer.
+    base_valid: valid,
+    ...selection,
+  };
+  if (alsoOmitReaderEdges.length > 0) {
+    result.without_reader_edge = {
       base,
-      // A base the checkout cannot read selects every workspace instead of
-      // attributing the change, so a consumer that compares this document with
-      // another workflow's selection must not read that widening as an answer.
       base_valid: valid,
       ...selectAffected({
         items,
@@ -1878,10 +1897,11 @@ function detect(base, worktree, omitReaderEdges = []) {
         targetClosures,
         deletedFiles,
         root: repoRoot,
-        omitReaderEdges,
+        omitReaderEdges: [...omitReaderEdges, ...alsoOmitReaderEdges],
       }),
-    })
-  );
+    };
+  }
+  console.log(JSON.stringify(result));
 }
 
 export function fullSelection({ base = '', baseValid = true, items = workspaces() } = {}) {
@@ -1937,16 +1957,20 @@ if (import.meta.main) {
   else if (args[0] === '--package-group') printPackageGroup();
   else {
     const omitReaderEdges = [];
+    const alsoOmitReaderEdges = [];
     for (let index = 1; index < args.length; index++) {
-      if (args[index] !== '--omit-reader-edge') continue;
+      const flag = args[index];
+      if (flag !== '--omit-reader-edge' && flag !== '--also-omit-reader-edge') continue;
       const spec = args[++index] ?? '';
       const separator = spec.indexOf(':');
       if (separator <= 0 || separator === spec.length - 1) {
-        console.error(`--omit-reader-edge needs <reader>:<workspace>, got: ${spec}`);
+        console.error(`${flag} needs <reader>:<workspace>, got: ${spec}`);
         process.exit(1);
       }
-      omitReaderEdges.push([spec.slice(0, separator), spec.slice(separator + 1)]);
+      const edge = [spec.slice(0, separator), spec.slice(separator + 1)];
+      if (flag === '--omit-reader-edge') omitReaderEdges.push(edge);
+      else alsoOmitReaderEdges.push(edge);
     }
-    detect(args[0] ?? '', args.includes('--worktree'), omitReaderEdges);
+    detect(args[0] ?? '', args.includes('--worktree'), omitReaderEdges, alsoOmitReaderEdges);
   }
 }

@@ -5,7 +5,13 @@ import {
   type GlanceableSessionRow,
   type GlanceableSnapshotStatusOverride,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { emptyHomeWidgetDetails, type HomeWidgetData } from '@kilocode/app-shared/home-widget';
+import type * as homeWidgetModule from '@kilocode/app-shared/home-widget';
+import {
+  buildHomeWidgetPresentation,
+  buildHomeWidgetPresentationTimeline,
+  emptyHomeWidgetDetails,
+  type HomeWidgetData,
+} from '@kilocode/app-shared/home-widget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { withStatus } from '@/lib/glanceable/publisher';
@@ -18,6 +24,15 @@ import {
   toWidgetProps,
   widgetTimelineFrames,
 } from './view-props';
+
+vi.mock('@kilocode/app-shared/home-widget', async importOriginal => {
+  const actual = await importOriginal<typeof homeWidgetModule>();
+  return {
+    ...actual,
+    buildHomeWidgetPresentation: vi.fn(actual.buildHomeWidgetPresentation),
+    buildHomeWidgetPresentationTimeline: vi.fn(actual.buildHomeWidgetPresentationTimeline),
+  };
+});
 
 const NOW = Date.parse('2026-01-02T00:00:00Z');
 
@@ -305,6 +320,8 @@ describe('Home-only presentation and timeline', () => {
       primaryCount: 1,
       checkedAt: snapshot.updatedAt,
     });
+    const atRetry = frames.find(frame => frame.date.getTime() === Date.parse(wake) + 15 * 60_000);
+    expect(atRetry?.props.home).toMatchObject({ awaitingUpdate: false, scheduledAt: wake });
     const expired = frames.find(frame => frame.date.getTime() === Date.parse(snapshot.expiresAt));
     expect(expired?.props.countLines).toEqual([]);
     expect(expired?.props.home).toMatchObject({
@@ -322,6 +339,31 @@ describe('Home-only presentation and timeline', () => {
       Date.parse(wake) + 16 * 60_000
     );
     expect(afterRetry.home).toMatchObject({ scheduledAt: wake, awaitingUpdate: false });
+  });
+
+  it('builds one Home presentation per emitted future frame without the discarded helpers', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const wake = new Date(NOW + 60_000).toISOString();
+    const snapshot = snapshotFor([{ status: 'scheduled', scheduledAt: wake }]);
+    const data = { snapshot, details: emptyHomeWidgetDetails() };
+    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, data, NOW));
+    const presentation = vi.mocked(buildHomeWidgetPresentation);
+    const timeline = vi.mocked(buildHomeWidgetPresentationTimeline);
+    presentation.mockClear();
+    timeline.mockClear();
+    const frames = widgetTimelineFrames(snapshot, props, translate, data) ?? [];
+    expect(frames.length).toBeGreaterThan(1);
+    expect(presentation).toHaveBeenCalledTimes(frames.length - 1);
+    expect(timeline).not.toHaveBeenCalled();
+    const expectedHomes = frames.slice(1).map(
+      frame =>
+        toWidgetProps({
+          ...buildGlanceableViewProps(snapshot, {}, translate, data, frame.date.getTime()),
+          home: buildHomeWidgetPresentation(data, frame.date.getTime()),
+        }).home
+    );
+    expect(frames.slice(1).map(frame => frame.props.home)).toEqual(expectedHomes);
   });
 
   it('expires later timeline frames when expiresAt cannot be parsed', () => {

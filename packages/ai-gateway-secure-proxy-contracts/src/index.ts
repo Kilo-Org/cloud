@@ -83,4 +83,18 @@ export {
 
 export { isIpAddress, isPublicIp } from './ip-address';
 export { normalizeUpstreamHostname } from './upstream-hostname';
+export {
+  pickSystemResolverError,
+  resolveUpstreamHostWithRetry,
+  UPSTREAM_DNS_LOOKUP_ATTEMPTS,
+  UPSTREAM_DNS_LOOKUP_DEADLINE_MS,
+  UPSTREAM_DNS_NO_RECORDS_CODES,
+  UPSTREAM_DNS_QUERY_TIMEOUT_MS,
+  UPSTREAM_DNS_QUERY_TRIES,
+  UPSTREAM_DNS_RETRY_DELAY_MS,
+  validateUpstreamUrlHost,
+  type ResolveHostAddresses,
+  type UpstreamUrlHostDecision,
+  type UpstreamUrlViolation,
+} from './upstream-url-policy';
 export { matchesCanonicalSecureProxyOrigin, parseCanonicalSecureProxyOrigin } from './origin';

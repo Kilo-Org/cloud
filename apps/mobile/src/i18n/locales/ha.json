@@ -1711,6 +1711,23 @@
         "disabled": "Ba a kunna zaɓin sarrafawa ba don wannan ƙungiyar.",
         "notOffered": "Ba a ƙara ba da wannan rabon sarrafawa ba."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Zaɓaɓɓen albarkatun lissafi ba ya samuwa",
+      "fallbackDefaultReason": "Rarraba albarkatun lissafi da aka zaɓa ba ya samuwa.",
+      "fallbackRunsOnDefault": "Bitar lambar shiri tana amfani da lissafin tsoho na Kilo.",
+      "byocTitle": "Bitar lambar shiri tana amfani da albarkatun lissafi na girgije naka",
+      "byocDescription": "Kowane bitar lambar shiri yana gudana a kan {{compute}}. Mai samar da girgijeka yana lissafin wannan lissafin zuwa asusunka; kiredit na Kilo suna rufe amfani da samfurin kawai.",
+      "errorTitle": "Farashin Cloud Agent ba ya samuwa",
+      "errorDescription": "Bitar lambar shiri tana amfani da Cloud Agents. Ba mu iya tabbatar da lissafin kuɗin lissafi don wannan asusu ba.",
+      "policyTitle": "Lissafin bitar lambar shiri",
+      "policyIncluded": "An haɗa shi",
+      "policyRollout": "Babu caji (ɗaddamarwa)",
+      "policyUnavailable": "Ba ya samuwa don bitar lambar shiri",
+      "paidTitle": "Bitar lambar shiri tana amfani da Cloud Agents masu biyan kuɗi",
+      "paidDescription": "Kowane bitar lambar shiri yana amfani da albarkatun lissafi na Cloud Agent, albarkatu mai biyan kuɗi.",
+      "paidUsage": "Amfani da lissafi: {{rate}}. Ana cajin kuɗin lissafi zuwa kiredit ɗinka na Kilo, daban da amfani da samfurin.",
+      "priceUnavailable": "Farashi babu"
     }
   },
   "securityAgent": {
@@ -5272,6 +5289,7 @@
     "triggers": {
       "title": "Masu jawowa da kiran yanar gizo",
       "subtitle": "Sarrafa ayyukan Cloud Agent ta atomatik daga kiran yanar gizo ko jadawali.",
+      "capped": "Ana nuna masu jawowa na baya-bayan nan.",
       "new": "Sabon mai jawowa",
       "create": "Ƙirƙiri mai jawowa",
       "emptyTitle": "Babu masu jawowa tukuna",

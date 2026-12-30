@@ -771,11 +771,20 @@ export function republishAggregateCard(): void {
   if (snapshot === null) {
     return;
   }
+  // Clear the follow-republish context before the Live-only update, mirroring
+  // publish: a terminal snapshot ends the scope and must not leave account
+  // context behind that could raise a card on a later follow change.
+  if (isTerminalGlanceableStatus(snapshot.status)) {
+    lastSinkContext = null;
+    lastSinkScopeKey = null;
+  }
   const ctx =
     lastSinkContext !== null && lastSinkScopeKey === snapshot.scopeKey
       ? lastSinkContext
       : undefined;
-  iosSink.publish(snapshot, ctx);
+  // A follow change does not alter the persisted snapshot the Home widget
+  // renders; only the aggregate Live Activity excludes followed sessions.
+  updateLiveActivityFromSnapshot(snapshot, ctx);
 }
 
 /** Monotonic counter incremented on every widget publish (and test reset). */

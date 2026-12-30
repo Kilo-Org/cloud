@@ -9,13 +9,13 @@ import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
-import { CommentRow } from '@/components/pr-review/discussion/comment-row';
-import { DiscussionThread } from '@/components/pr-review/discussion/discussion-thread';
 import { ListFooter } from '@/components/pr-review/discussion/pr-review-discussion-list-footer';
+import {
+  ConversationRowItem,
+  ThreadRowItem,
+} from '@/components/pr-review/discussion/pr-review-discussion-rows';
 import { ProviderViewAction } from '@/components/pr-review/discussion/provider-view-action';
-import { Card } from '@/components/ui/card';
 import { MessageSquarePlus } from '@/components/ui/icons';
-import { commentAuthorRowTopPadding } from '@/lib/pr-review/comment-trailing-controls';
 import {
   type DiscussionListItem,
   type PrCommentKind,
@@ -27,13 +27,6 @@ import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
 import { useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 import { useStyleSideInsets } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
-
-const noopReactionToggle = () => {
-  // Conversation comments are read-only (A2.3): no reaction mutations.
-};
-
-// The card's `p-3.5` (12.25dp) top inset, measured to the author row's circle.
-const CARD_TOP_PADDING = commentAuthorRowTopPadding(12.25);
 
 type PrReviewDiscussionListProps = {
   readonly owner: string;
@@ -215,59 +208,33 @@ export function PrReviewDiscussionList({
       renderItem={({ item, index }) => {
         if (item.kind === 'comment') {
           return (
-            <View className="px-4 pb-3">
-              <Card style={CARD_TOP_PADDING} className="gap-2.5">
-                <CommentRow
-                  comment={item.comment}
-                  owner={owner}
-                  repo={repo}
-                  number={number}
-                  commentKind="conversation"
-                  readOnly
-                  // s6: reactions render only when the provider exposes them;
-                  // a provider without them shows no reaction row at all.
-                  reactionsSupported={queries.capabilities.reactions.supported}
-                  viewerLogin={viewerLogin}
-                  onEditComment={
-                    onEditComment
-                      ? () => {
-                          onEditComment(item.comment, 'conversation');
-                        }
-                      : undefined
-                  }
-                  onDeleteComment={
-                    onDeleteComment
-                      ? () => {
-                          onDeleteComment(item.comment, 'conversation');
-                        }
-                      : undefined
-                  }
-                  onToggleReaction={noopReactionToggle}
-                />
-              </Card>
-            </View>
+            <ConversationRowItem
+              comment={item.comment}
+              owner={owner}
+              repo={repo}
+              number={number}
+              reactionsSupported={queries.capabilities.reactions.supported}
+              viewerLogin={viewerLogin}
+              onEditComment={onEditComment}
+              onDeleteComment={onDeleteComment}
+            />
           );
         }
         const thread = item.thread;
         return (
-          <View className="px-4 pb-3">
-            <DiscussionThread
-              owner={owner}
-              repo={repo}
-              number={number}
-              thread={thread}
-              viewerLogin={viewerLogin}
-              expanded={expandedForThread(expansion, thread.threadId, thread.isResolved)}
-              onToggleExpand={() => {
-                onToggleExpand(thread, index);
-              }}
-              onReplyFocus={() => {
-                onReplyInputFocus?.(index);
-              }}
-              onEditComment={onEditComment}
-              onDeleteComment={onDeleteComment}
-            />
-          </View>
+          <ThreadRowItem
+            owner={owner}
+            repo={repo}
+            number={number}
+            thread={thread}
+            index={index}
+            expanded={expandedForThread(expansion, thread.threadId, thread.isResolved)}
+            viewerLogin={viewerLogin}
+            onToggleExpand={onToggleExpand}
+            onReplyInputFocus={onReplyInputFocus}
+            onEditComment={onEditComment}
+            onDeleteComment={onDeleteComment}
+          />
         );
       }}
       contentContainerStyle={contentContainerStyle}

@@ -1711,6 +1711,23 @@
         "disabled": "Doorashada kombiyuutarka kuma shidna ururkan.",
         "notOffered": "Qoondayntan kombiyuutarka lama bixinayo mar dambe."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Xisaabinta la doortay lama heli karo",
+      "fallbackDefaultReason": "Qoondaynta xisaabinta ee la doortay lama heli karo.",
+      "fallbackRunsOnDefault": "Dib-u-eegisyada koodhka waxay ku shaqeeyaan xisaabinta caadiga ah ee Kilo.",
+      "byocTitle": "Dib-u-eegisyada koodhka waxay isticmaalaan xisaabinta daruurtaada",
+      "byocDescription": "Dib-u-eegis koodh kastaa wuxuu ku shaqeeyaa {{compute}}. Bixiyahaaga daruurta wuxuu xisaabintaas ku dalacaa akoonkaaga; dhibcaha Kilo waxay daboolaan isticmaalka moodelka oo keliya.",
+      "errorTitle": "Qiimaha Cloud Agent lama heli karo",
+      "errorDescription": "Dib-u-eegisyada koodhka waxay isticmaalaan Cloud Agents. Ma xaqiijin karin biilka xisaabinta akoonkan.",
+      "policyTitle": "Xisaabinta dib-u-eegista koodhka",
+      "policyIncluded": "Ku jira",
+      "policyRollout": "Lacag la'aan (soo-saarid)",
+      "policyUnavailable": "Looma heli karo dib-u-eegista koodhka",
+      "paidTitle": "Dib-u-eegisyada koodhka waxay isticmaalaan Cloud Agents lacag ah",
+      "paidDescription": "Dib-u-eegis koodh kastaa wuxuu isticmaalaa xisaabinta Cloud Agent, oo ah kheyraad lacag ah.",
+      "paidUsage": "Isticmaalka xisaabinta: {{rate}}. Kharashaadka xisaabinta waxaa lagu dalacaa dhibcahaaga Kilo, oo ka duwan isticmaalka moodelka.",
+      "priceUnavailable": "Qiimaha lama heli karo"
     }
   },
   "securityAgent": {
@@ -5272,6 +5289,7 @@
     "triggers": {
       "title": "Kiciyeyaal iyo wicitaanno web",
       "subtitle": "Otomaatig u samee socodka Cloud Agent ee ka imanaya wicitaan web ama jadwal.",
+      "capped": "Waxaa la muujinayaa kiciyeyaal ugu dambeeyay.",
       "new": "Kiciye cusub",
       "create": "Samee kiciye",
       "emptyTitle": "Weli kiciyeyaal ma jiraan",

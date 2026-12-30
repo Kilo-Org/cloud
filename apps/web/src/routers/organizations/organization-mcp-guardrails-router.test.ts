@@ -1460,6 +1460,43 @@ describe('organization guardrails router', () => {
       ]);
     });
 
+    it('breaks equal-timestamp ties deterministically by decision and client', async () => {
+      await db.insert(organization_mcp_connect_events).values([
+        event({
+          decision: 'denied',
+          client: 'vscode',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'denied-tie' },
+          server_name: 'denied-tie',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
+        event({
+          decision: 'allowed',
+          client: 'cli',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'allowed-tie' },
+          server_name: 'allowed-tie',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
+        event({
+          decision: 'allowed',
+          client: 'vscode',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'allowed-vscode-tie' },
+          server_name: 'allowed-vscode-tie',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
+      ]);
+      const caller = await createCallerForRouter(testRouter, owner.id);
+
+      const result = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
+
+      expect(result.connections).toEqual([
+        expect.objectContaining({
+          identityKey: 'remote:https://mcp.example.com/mcp',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'allowed-tie' },
+          serverName: 'allowed-tie',
+        }),
+      ]);
+    });
+
     it('filters by decision and client', async () => {
       await seedEvents();
       const caller = await createCallerForRouter(testRouter, owner.id);
@@ -1619,13 +1656,35 @@ describe('organization guardrails router', () => {
       }) as unknown as typeof pool.query);
 
       let firstPage: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>>;
+      let keysetSecondPage: Awaited<
+        ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>
+      >;
+      let legacySecondPage: Awaited<
+        ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>
+      >;
+      let pastEnd: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>>;
       try {
         firstPage = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
+        if (!firstPage.nextPageCursor) throw new Error('first page did not return a cursor');
+        keysetSecondPage = await caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: firstPage.nextPageCursor,
+        });
+        legacySecondPage = await caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: 50,
+        });
+        pastEnd = await caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: 100,
+        });
       } finally {
         querySpy.mockRestore();
       }
 
       expect(firstPage.nextCursor).toBe(50);
+      expect(typeof firstPage.nextPageCursor).toBe('string');
+      expect(firstPage.nextPageCursor).toMatch(/^[A-Za-z0-9_-]+$/);
       expect(firstPage.connections).toHaveLength(50);
       expect(firstPage.connections[0]).toEqual(
         expect.objectContaining({
@@ -1635,34 +1694,45 @@ describe('organization guardrails router', () => {
         })
       );
       expect(firstPage.connections[49]?.identityKey).toBe('npm:package-49');
+      expect(firstPage.connections[0]).not.toHaveProperty('cursorLastSeenAt');
 
-      const secondPage = await caller.organizations.mcpGuardrails.listConnections({
-        organizationId,
-        cursor: 50,
-      });
-      expect(secondPage.nextCursor).toBeNull();
-      expect(secondPage.connections.map(connection => connection.identityKey)).toEqual(
-        Array.from({ length: 5 }, (_, i) => `npm:package-${50 + i}`)
+      const expectedSecondPage = Array.from({ length: 5 }, (_, i) => `npm:package-${50 + i}`);
+      const keysetSecondPageKeys = keysetSecondPage.connections.map(
+        connection => connection.identityKey
       );
-      expect(secondPage.connections[0]?.serverName).toBe('server-50');
+      const legacySecondPageKeys = legacySecondPage.connections.map(
+        connection => connection.identityKey
+      );
+      expect(keysetSecondPage.nextCursor).toBeNull();
+      expect(keysetSecondPage.nextPageCursor).toBeNull();
+      expect(keysetSecondPageKeys).toEqual(expectedSecondPage);
+      expect(keysetSecondPage.connections[0]?.serverName).toBe('server-50');
+      expect(legacySecondPage.nextCursor).toBeNull();
+      expect(legacySecondPage.nextPageCursor).toBeNull();
+      expect(legacySecondPageKeys).toEqual(expectedSecondPage);
+      expect(pastEnd).toEqual({ connections: [], nextCursor: null, nextPageCursor: null });
 
-      const pastEnd = await caller.organizations.mcpGuardrails.listConnections({
-        organizationId,
-        cursor: 100,
-      });
-      expect(pastEnd).toEqual({ connections: [], nextCursor: null });
-
-      const query = captured.find(
+      const queries = captured.filter(
         candidate =>
           candidate.text.includes('organization_mcp_connect_events') &&
           candidate.text.includes('paged_connections')
       );
-      if (!query) throw new Error('listConnections query was not captured');
-      expect(query.text).toMatch(/INNER JOIN LATERAL/i);
+      expect(queries).toHaveLength(4);
+      const [query, keysetQuery, legacyQuery] = queries;
+      if (!query || !keysetQuery || !legacyQuery) {
+        throw new Error('listConnections query was not captured');
+      }
+      expect(query.text).toMatch(/WITH RECURSIVE/i);
+      expect(query.text).toMatch(/CROSS JOIN LATERAL/i);
+      expect(query.text).not.toMatch(/\bOFFSET\b/i);
       expect(query.text).not.toMatch(
         /array_agg\s*\([^)]*\b(?:target|server_name)\b[^)]*order\s+by/i
       );
-      expect(query.text).toMatch(/WITH RECURSIVE/i);
+      expect(keysetQuery.text).not.toMatch(/\bOFFSET\b/i);
+      expect(keysetQuery.text).toMatch(
+        /last_seen_at\s*<\s*\$\d+::timestamptz\s+OR\s+\(\s*last_seen_at\s*=\s*\$\d+::timestamptz\s+AND\s+identity_key\s*>\s*\$\d+/
+      );
+      expect(legacyQuery.text).toMatch(/\bOFFSET\s+\$\d+/i);
 
       type PlanNode = {
         'Node Type'?: string;
@@ -1710,9 +1780,198 @@ describe('organization guardrails router', () => {
         nodes.some(
           node =>
             node['Relation Name'] === 'organization_mcp_connect_events' &&
-            node['Index Name'] === 'IDX_org_mcp_connect_events_org_identity_decision_client_created'
+            node['Index Name'] === 'IDX_org_mcp_connect_events_org_identity'
         )
       ).toBe(true);
+    });
+
+    it('continues keyset pagination with microsecond precision within a millisecond', async () => {
+      const valueCount = 52;
+      const values: NewOrganizationMcpConnectEvent[] = [];
+      for (let i = 0; i < valueCount; i++) {
+        values.push(
+          event({
+            decision: 'denied',
+            identity_key: `npm:micro-${String(i).padStart(2, '0')}`,
+            target: { kind: 'package', ecosystem: 'npm', identifier: `micro-${i}` },
+            server_name: `micro-server-${i}`,
+            created_at: `2026-10-02T10:00:00.000${String(i).padStart(3, '0')}Z`,
+          })
+        );
+      }
+      await db.insert(organization_mcp_connect_events).values(values);
+      const caller = await createCallerForRouter(testRouter, owner.id);
+
+      const firstPage = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+      });
+      expect(firstPage.connections).toHaveLength(50);
+      expect(firstPage.connections[49]?.identityKey).toBe('npm:micro-02');
+      expect(firstPage.connections[49]?.lastSeenAt).toBe('2026-10-02T10:00:00.000Z');
+      expect(firstPage.nextCursor).toBe(50);
+      expect(typeof firstPage.nextPageCursor).toBe('string');
+      if (!firstPage.nextPageCursor) throw new Error('first page did not return a cursor');
+
+      const secondPage = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: firstPage.nextPageCursor,
+      });
+      expect(secondPage.connections.map(connection => connection.identityKey)).toEqual([
+        'npm:micro-01',
+        'npm:micro-00',
+      ]);
+      expect(secondPage.nextCursor).toBeNull();
+      expect(secondPage.nextPageCursor).toBeNull();
+    });
+
+    it('validates connection cursors and preserves legacy numeric offsets', async () => {
+      await seedEvents();
+      const caller = await createCallerForRouter(testRouter, owner.id);
+      const encode = (value: unknown) =>
+        Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: Number.MAX_SAFE_INTEGER + 1,
+        })
+      ).rejects.toThrow();
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: 501,
+        })
+      ).resolves.toEqual({ connections: [], nextCursor: null, nextPageCursor: null });
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: -1,
+        })
+      ).rejects.toThrow();
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: 1.5,
+        })
+      ).rejects.toThrow();
+      for (const cursor of ['', 'not-a-cursor']) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      for (const badPayload of [
+        [],
+        null,
+        'string',
+        { lastSeenAt: 123, identityKey: 'npm:left-pad-mcp' },
+        { lastSeenAt: '2026-10-01T10:00:00.000000Z', identityKey: 123 },
+      ]) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor: encode(badPayload),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: encode({
+            identityKey: 'npm:left-pad-mcp',
+            lastSeenAt: '2026-10-01T10:00:00.000000Z',
+          }),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: encode({
+            lastSeenAt: '2026-10-01T10:00:00.000000Z',
+            identityKey: 'npm:left-pad-mcp',
+            extra: true,
+          }),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: encode({
+            lastSeenAt: '2026-02-30T10:00:00.000000Z',
+            identityKey: 'npm:left-pad-mcp',
+          }),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      for (const lastSeenAt of ['0000-01-01T00:00:00.000000Z', '0000-02-29T00:00:00.000000Z']) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor: encode({ lastSeenAt, identityKey: 'npm:left-pad-mcp' }),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      for (const identityKey of [
+        '\u0000',
+        'npm:\u0000left-pad-mcp',
+        'npm:left\n-pad-mcp',
+        'npm:left-pad-mcp\u001f',
+        'npm:left-pad-mcp\u007f',
+      ]) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor: encode({
+              lastSeenAt: '2026-10-01T10:00:00.000000Z',
+              identityKey,
+            }),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      const nonCanonical = Buffer.from(
+        JSON.stringify(
+          { lastSeenAt: '2026-10-01T10:00:00.000000Z', identityKey: 'npm:left-pad-mcp' },
+          null,
+          2
+        ),
+        'utf8'
+      ).toString('base64url');
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: nonCanonical,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: `${encode({
+            lastSeenAt: '2026-10-01T10:00:00.000000Z',
+            identityKey: 'npm:left-pad-mcp',
+          })}=`,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const legacyZero = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: 0,
+      });
+      expect(legacyZero.connections).toHaveLength(2);
+      expect(legacyZero.nextCursor).toBeNull();
+      expect(legacyZero.nextPageCursor).toBeNull();
+      const legacyNull = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: null,
+      });
+      expect(legacyNull.connections).toHaveLength(2);
+      expect(legacyNull.nextCursor).toBeNull();
+      expect(legacyNull.nextPageCursor).toBeNull();
+      const legacyPastEnd = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: 500,
+      });
+      expect(legacyPastEnd).toEqual({ connections: [], nextCursor: null, nextPageCursor: null });
     });
 
     it('bounds connection list work by distinct groups instead of historical events', async () => {
@@ -1737,12 +1996,13 @@ describe('organization guardrails router', () => {
         }
       }
       await db.insert(organization_mcp_connect_events).values(values);
-      await pool.query('ANALYZE organization_mcp_connect_events');
+      await pool.query('VACUUM (ANALYZE) organization_mcp_connect_events');
 
       type CapturedQuery = { text: string; params: unknown[] };
       type PlanNode = {
         'Node Type'?: string;
         'Relation Name'?: string;
+        'Index Name'?: string;
         'Actual Rows'?: number;
         'Actual Loops'?: number;
         Plans?: PlanNode[];
@@ -1793,6 +2053,7 @@ describe('organization guardrails router', () => {
 
         expect(result.connections).toHaveLength(50);
         expect(result.nextCursor).toBe(50);
+        expect(typeof result.nextPageCursor).toBe('string');
         expect(
           result.connections.every(
             connection =>
@@ -1824,7 +2085,19 @@ describe('organization guardrails router', () => {
         }
         const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        const workCount = collectPlanNodes(parsed)
+        const nodes = collectPlanNodes(parsed);
+        const expectedIndex =
+          filters.decision !== undefined || filters.client !== undefined
+            ? 'IDX_org_mcp_connect_events_org_identity_decision_client_created'
+            : 'IDX_org_mcp_connect_events_org_identity';
+        expect(
+          nodes.some(
+            node =>
+              node['Relation Name'] === 'organization_mcp_connect_events' &&
+              node['Index Name'] === expectedIndex
+          )
+        ).toBe(true);
+        const workCount = nodes
           .filter(node => node['Relation Name'] === 'organization_mcp_connect_events')
           .reduce(
             (total, node) => total + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1),

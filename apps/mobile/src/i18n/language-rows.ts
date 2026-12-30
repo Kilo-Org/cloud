@@ -28,31 +28,57 @@ export type LanguagePickerItem =
   | { kind: 'device'; key: string }
   | { kind: 'language'; key: string; row: LanguageRow };
 
+type PreparedLanguageRow = {
+  row: LanguageRow;
+  foldedEndonym: string;
+  foldedEnglishName: string;
+  foldedTag: string;
+};
+
+type CachedLanguageRows = {
+  rows: readonly LanguageRow[];
+  prepared: readonly PreparedLanguageRow[];
+};
+
 /** The 87 rows for each UI language, built once per language on first use. */
-const ROWS_BY_UI = new Map<SupportedLanguage, readonly LanguageRow[]>();
+const ROWS_BY_UI = new Map<SupportedLanguage, CachedLanguageRows>();
 
 /**
- * The rows for one UI language. The picker re-filters on every keystroke, so
- * the localized names are folded here, at cache build, instead of on every
+ * The rows for one UI language, pre-folded and pre-sorted. The picker
+ * re-filters on every keystroke, so the localized names, folded search fields
+ * and endonym order are built here, once per language, instead of on every
  * filter pass.
  */
-function rowsFor(ui: SupportedLanguage): readonly LanguageRow[] {
+function rowsFor(ui: SupportedLanguage): CachedLanguageRows {
   const cached = ROWS_BY_UI.get(ui);
   if (cached) {
     return cached;
   }
   const names = languageSearchNames(ui);
-  const rows: readonly LanguageRow[] = SUPPORTED_LANGUAGES.map(tag => {
+  const comparer = collator(ui, { sensitivity: 'base' });
+  const prepared: PreparedLanguageRow[] = SUPPORTED_LANGUAGES.map(tag => {
     const name = names[tag];
-    return {
+    const row: LanguageRow = {
       tag,
       endonym: LANGUAGE_ENDONYMS[tag],
       englishName: LANGUAGE_ENGLISH_NAMES[tag],
       searchNames: name === undefined ? [] : [foldForSearch(name)],
     };
+    return {
+      row,
+      foldedEndonym: foldForSearch(row.endonym),
+      foldedEnglishName: foldForSearch(row.englishName),
+      foldedTag: row.tag.toLocaleLowerCase(),
+    };
   });
-  ROWS_BY_UI.set(ui, rows);
-  return rows;
+  // eslint-disable-next-line unicorn/no-array-sort -- Hermes lacks toSorted(); the cache is built once.
+  prepared.sort((a, b) => comparer.compare(a.row.endonym, b.row.endonym));
+  const cachedRows = {
+    rows: prepared.map(entry => entry.row),
+    prepared,
+  };
+  ROWS_BY_UI.set(ui, cachedRows);
+  return cachedRows;
 }
 
 /**
@@ -62,23 +88,24 @@ function rowsFor(ui: SupportedLanguage): readonly LanguageRow[] {
  * whether or not they read the interface's current language.
  */
 export function languageRows(query: string, ui: SupportedLanguage = 'en'): readonly LanguageRow[] {
-  const comparer = collator(ui, { sensitivity: 'base' });
-  const needle = foldForSearch(query.trim());
-  return (
-    (
-      needle
-        ? rowsFor(ui).filter(
-            row =>
-              foldForSearch(row.endonym).includes(needle) ||
-              foldForSearch(row.englishName).includes(needle) ||
-              row.searchNames.some(name => name.includes(needle)) ||
-              row.tag.toLocaleLowerCase().startsWith(needle)
-          )
-        : [...rowsFor(ui)]
+  const { rows, prepared } = rowsFor(ui);
+  const trimmed = query.trim();
+  if (trimmed.length === 0) {
+    return rows;
+  }
+  const needle = foldForSearch(trimmed);
+  if (needle.length === 0) {
+    return rows;
+  }
+  return prepared
+    .filter(
+      entry =>
+        entry.foldedEndonym.includes(needle) ||
+        entry.foldedEnglishName.includes(needle) ||
+        entry.row.searchNames.some(name => name.includes(needle)) ||
+        entry.foldedTag.startsWith(needle)
     )
-      // eslint-disable-next-line unicorn/no-array-sort -- Hermes lacks toSorted(); each branch creates a new array.
-      .sort((a, b) => comparer.compare(a.endonym, b.endonym))
-  );
+    .map(entry => entry.row);
 }
 
 /**

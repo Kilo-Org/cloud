@@ -206,10 +206,14 @@ export async function mintPasskeyManagementAuthorization(params: {
   userId: string;
   binding: PasskeyManagementBinding;
   operation: PasskeyManagementOperation;
+  /** The owning account's pepper read under the same lock that proved `userId`. */
+  webSessionPepper?: string | null;
+  fromDb?: DrizzleConnection;
 }): Promise<MintedPasskeyManagementAuthorization> {
+  const executor = params.fromDb ?? db;
   const grant = createPasskeyManagementGrantToken();
 
-  const [row] = await db
+  const [row] = await executor
     .insert(passkey_management_authorizations)
     .values({
       token_hash: grant.tokenHash,
@@ -217,7 +221,10 @@ export async function mintPasskeyManagementAuthorization(params: {
       ...bindingColumns(params.binding),
       operation: params.operation,
       state: 'issued',
-      web_session_pepper: accountWebSessionPepper(params.userId),
+      web_session_pepper:
+        params.webSessionPepper !== undefined
+          ? params.webSessionPepper
+          : accountWebSessionPepper(params.userId),
       expires_at: grant.expiresAt,
     })
     .returning({ id: passkey_management_authorizations.id });
@@ -232,16 +239,6 @@ export async function mintPasskeyManagementAuthorization(params: {
     operation: params.operation,
     expiresIn: grant.expiresIn,
   };
-}
-
-/**
- * Delete a grant minted by an operation that did not complete, so a failed
- * settlement never leaves a usable authorization behind.
- */
-export async function discardPasskeyManagementAuthorization(id: string): Promise<void> {
-  await db
-    .delete(passkey_management_authorizations)
-    .where(eq(passkey_management_authorizations.id, id));
 }
 
 /**

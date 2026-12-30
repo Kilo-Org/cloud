@@ -1868,6 +1868,43 @@ describe('iosSink followed sessions', () => {
     );
   });
 
+  it('updates only the Live Activity on a follow-change republish', () => {
+    const snapshot = startableSnapshotForAccount('u1', 'org-a', 0);
+    iosSink.publish(snapshot, ACCOUNT_A);
+    const snapshotsBefore = mockState.snapshots.length;
+    const timelineBefore = mockState.timeline;
+    const updatesBefore = mockState.updated.length;
+
+    _setLastGlanceableSnapshotForTests(startableSnapshotForAccount('u1', 'org-a', 1));
+    republishAggregateCard();
+
+    expect(mockState.updated.length).toBeGreaterThan(updatesBefore);
+    expect(mockState.snapshots).toHaveLength(snapshotsBefore);
+    expect(mockState.timeline).toBe(timelineBefore);
+  });
+
+  it('clears the retained context when a republish sees a terminal snapshot', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    _setLastGlanceableSnapshotForTests(
+      buildGlanceableSnapshot({
+        sessions: [],
+        userId: 'u1',
+        organizationId: 'org-a',
+        now: NOW,
+        previousRevision: 1,
+        status: 'privacy',
+      })
+    );
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    _setLastGlanceableSnapshotForTests(startableSnapshotForAccount('u1', 'org-a', 2));
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
   it('draws the wait and wake times of the sessions it still counts, not the followed ones', () => {
     const rows = [
       {

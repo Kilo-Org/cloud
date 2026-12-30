@@ -1141,6 +1141,23 @@
         "disabled": "Pemilihan komputasi tidak diaktifkan untuk organisasi ini.",
         "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Komputasi yang dipilih tidak tersedia",
+      "fallbackDefaultReason": "Alokasi komputasi yang dipilih tidak tersedia.",
+      "fallbackRunsOnDefault": "Tinjauan kode berjalan pada komputasi default Kilo.",
+      "byocTitle": "Tinjauan kode menggunakan komputasi cloud Anda",
+      "byocDescription": "Setiap tinjauan kode berjalan di {{compute}}. Penyedia cloud Anda menagihkan komputasi tersebut ke akun Anda; kredit Kilo hanya menanggung penggunaan model.",
+      "errorTitle": "Harga Cloud Agent tidak tersedia",
+      "errorDescription": "Tinjauan kode menggunakan Cloud Agent. Kami tidak dapat memverifikasi penagihan komputasi untuk akun ini.",
+      "policyTitle": "Komputasi tinjauan kode",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tanpa biaya (peluncuran)",
+      "policyUnavailable": "Tidak tersedia untuk peninjauan kode",
+      "paidTitle": "Tinjauan kode menggunakan Cloud Agent berbayar",
+      "paidDescription": "Setiap tinjauan kode menggunakan komputasi Cloud Agent, sumber daya berbayar.",
+      "paidUsage": "Penggunaan komputasi: {{rate}}. Biaya komputasi dibebankan ke kredit Kilo Anda, terpisah dari penggunaan model.",
+      "priceUnavailable": "Harga tidak tersedia"
     }
   },
   "securityAgent": {
@@ -5183,6 +5200,7 @@
     "triggers": {
       "title": "Pemicu & webhook",
       "subtitle": "Otomatiskan eksekusi Cloud Agent dari panggilan webhook atau jadwal.",
+      "capped": "Menampilkan pemicu terbaru.",
       "new": "Pemicu baru",
       "create": "Buat pemicu",
       "emptyTitle": "Belum ada pemicu",

@@ -31,10 +31,25 @@ const BADGE_STYLES = {
 } as const satisfies Record<ProviderPolicyBadge, { container: string; text: string }>;
 
 /** The provider row's policy and BYOK badges plus its headquarters name. */
-export function ProviderPolicyBadges({ metadata }: Readonly<{ metadata?: ProviderPolicySummary }>) {
+export function ProviderPolicyBadges({
+  metadata,
+  loading = false,
+}: Readonly<{ metadata?: ProviderPolicySummary; loading?: boolean }>) {
   const { t } = useTranslation();
   if (metadata === undefined) {
-    return null;
+    if (!loading) {
+      return null;
+    }
+    return (
+      <View
+        testID="provider-policy-badges-loading"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="mt-1 flex-row items-center gap-1.5"
+      >
+        <View className="h-5 w-24 rounded-full bg-muted-soft" />
+      </View>
+    );
   }
   const badges = providerPolicyBadges(metadata);
   const headquarters =

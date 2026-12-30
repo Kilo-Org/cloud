@@ -16,6 +16,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
   availableHeadquartersOptions,
   countryDisplayName,
+  normalizeCountryCode,
   PROVIDER_POLICY_FILTER_LABEL_KEYS,
   type ProviderFilters,
   type ProviderMetadataState,
@@ -99,7 +100,10 @@ export function ProviderFilterSheet({
       <ScrollView className="max-h-96" nestedScrollEnabled>
         <RowGroup>
           {locationOptions.map(code => {
-            const selected = headquarters.includes(code);
+            const normalizedCode = normalizeCountryCode(code);
+            const selected = headquarters.some(
+              item => normalizeCountryCode(item) === normalizedCode
+            );
             return (
               <ChoiceRow
                 key={code}
@@ -131,32 +135,44 @@ export function ProviderFilterSheet({
       <View className={cn(SCREEN_BODY_CLASS, 'pb-6')}>
         <Section label={t('organizationModelAccess.providerFilterNoTraining')}>
           <View className="flex-row flex-wrap gap-2">
-            {POLICY_FILTER_OPTIONS.map(value => (
-              <FilterChip
-                key={value}
-                label={t(PROVIDER_POLICY_FILTER_LABEL_KEYS[value])}
-                selected={filters.noTraining === value}
-                testID={`provider-filter-no-training-${value}`}
-                onPress={() => {
-                  onFiltersChange({ ...filters, noTraining: value });
-                }}
-              />
-            ))}
+            {POLICY_FILTER_OPTIONS.map(value => {
+              const label = t(PROVIDER_POLICY_FILTER_LABEL_KEYS[value]);
+              return (
+                <FilterChip
+                  key={value}
+                  label={label}
+                  accessibilityLabel={t('organizationModelAccess.providerFilterChipNoTraining', {
+                    value: label,
+                  })}
+                  selected={filters.noTraining === value}
+                  testID={`provider-filter-no-training-${value}`}
+                  onPress={() => {
+                    onFiltersChange({ ...filters, noTraining: value });
+                  }}
+                />
+              );
+            })}
           </View>
         </Section>
         <Section label={t('organizationModelAccess.providerFilterZdr')}>
           <View className="flex-row flex-wrap gap-2">
-            {POLICY_FILTER_OPTIONS.map(value => (
-              <FilterChip
-                key={value}
-                label={t(PROVIDER_POLICY_FILTER_LABEL_KEYS[value])}
-                selected={filters.zdr === value}
-                testID={`provider-filter-zdr-${value}`}
-                onPress={() => {
-                  onFiltersChange({ ...filters, zdr: value });
-                }}
-              />
-            ))}
+            {POLICY_FILTER_OPTIONS.map(value => {
+              const label = t(PROVIDER_POLICY_FILTER_LABEL_KEYS[value]);
+              return (
+                <FilterChip
+                  key={value}
+                  label={label}
+                  accessibilityLabel={t('organizationModelAccess.providerFilterChipZdr', {
+                    value: label,
+                  })}
+                  selected={filters.zdr === value}
+                  testID={`provider-filter-zdr-${value}`}
+                  onPress={() => {
+                    onFiltersChange({ ...filters, zdr: value });
+                  }}
+                />
+              );
+            })}
           </View>
         </Section>
         <Section label={t('organizationModelAccess.providerFilterLocation')}>

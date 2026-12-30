@@ -511,6 +511,41 @@ describe('ProviderAllowList provider metadata', () => {
     expect(visibleTexts(root)).not.toContain('Location: Germany');
   });
 
+  it('keeps the search-empty state when a search leaves nothing while filters are active', async () => {
+    const root = await mount(PROVIDERS, NAMES, {
+      metadata: readyMetadata(FIXTURE_SUMMARIES),
+      initialFilters: { noTraining: 'all', zdr: 'yes' },
+    });
+
+    typeQuery(root, 'zzz');
+
+    expect(emptyLabel(root)).toBe('No providers match this search.');
+    const empty = root.findByType('EmptyState' as never);
+    expect(empty.props.action).toBeUndefined();
+  });
+
+  it('includes each selected policy value in its removable filter chip accessible name', async () => {
+    const root = await mount(PROVIDERS, NAMES, {
+      metadata: readyMetadata(FIXTURE_SUMMARIES),
+      initialFilters: { noTraining: 'yes', zdr: 'no' },
+    });
+
+    expect(byTestID(root, 'provider-active-filter-no-training').props.accessibilityLabel).toBe(
+      i18n.t('organizationModelAccess.providerFilterRemove', {
+        filter: i18n.t('organizationModelAccess.providerFilterChipNoTraining', {
+          value: i18n.t('organizationModelAccess.providerFilterReported'),
+        }),
+      })
+    );
+    expect(byTestID(root, 'provider-active-filter-zdr').props.accessibilityLabel).toBe(
+      i18n.t('organizationModelAccess.providerFilterRemove', {
+        filter: i18n.t('organizationModelAccess.providerFilterChipZdr', {
+          value: i18n.t('organizationModelAccess.providerFilterNotGuaranteed'),
+        }),
+      })
+    );
+  });
+
   it('distinguishes a filter-driven no-match state with a Clear filters action', async () => {
     const root = await mount(PROVIDERS, NAMES, {
       metadata: readyMetadata(FIXTURE_SUMMARIES),
@@ -584,6 +619,57 @@ describe('ProviderAllowList provider metadata', () => {
 
     const empty = root.findByType('EmptyState' as never);
     expect(empty.props.title).toBe(i18n.t('organizationModelAccess.providerFilterLocationEmpty'));
+  });
+
+  it('labels each policy chip group with its policy name', async () => {
+    const root = await mount(PROVIDERS, NAMES, {
+      metadata: readyMetadata(FIXTURE_SUMMARIES),
+      initialFilterSheetVisible: true,
+    });
+
+    expect(byTestID(root, 'provider-filter-no-training-all').props.accessibilityLabel).toBe(
+      i18n.t('organizationModelAccess.providerFilterChipNoTraining', {
+        value: i18n.t('common.all'),
+      })
+    );
+    expect(byTestID(root, 'provider-filter-zdr-no').props.accessibilityLabel).toBe(
+      i18n.t('organizationModelAccess.providerFilterChipZdr', {
+        value: i18n.t('organizationModelAccess.providerFilterNotGuaranteed'),
+      })
+    );
+  });
+
+  it('reserves every row badge line while provider metadata loads', async () => {
+    const root = await mount(PROVIDERS, NAMES, {
+      metadata: { status: 'loading' },
+    });
+
+    expect(providerTitles(root)).toHaveLength(3);
+    expect(
+      root.findAll(node => node.props.testID === 'provider-policy-badges-loading')
+    ).toHaveLength(3);
+  });
+
+  it('normalizes a noncanonical initial location selection in the filter sheet', async () => {
+    const root = await mount(PROVIDERS, NAMES, {
+      metadata: readyMetadata(FIXTURE_SUMMARIES),
+      initialFilterSheetVisible: true,
+      initialHeadquarters: ['us'],
+    });
+
+    const choiceRow = () =>
+      root
+        .findAll(node => Object.is(node.type, 'ChoiceRow'))
+        .find(choice => choice.props.testID === 'provider-filter-location-US');
+    const selected = () => choiceRow()?.props.selected;
+    expect(selected()).toBe(true);
+    const unitedStates = choiceRow();
+    assert.isDefined(unitedStates);
+    act(() => {
+      (unitedStates.props.onPress as () => void)();
+    });
+    expect(selected()).toBe(false);
+    expect(visibleTexts(root)).not.toContain('Location: United States');
   });
 
   it('renders multi-select headquarters choices in the filter sheet', async () => {

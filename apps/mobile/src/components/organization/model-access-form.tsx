@@ -219,8 +219,8 @@ export function ModelAccessForm({
   const { baseline } = form;
   const draft = canEdit ? form.draft : baseline;
   const enabledModelIds = useMemo(
-    () => new Set([...draft.modelAllowList, ...exemptModelIds]),
-    [draft.modelAllowList, exemptModelIds]
+    () => new Set([...draft.modelAllowList, ...(draft.pendingAutoEnable ?? []), ...exemptModelIds]),
+    [draft.modelAllowList, draft.pendingAutoEnable, exemptModelIds]
   );
   const providerMetadata = useMemo(
     () => narrowProviderMetadata(providerDetails, enabledModelIds),

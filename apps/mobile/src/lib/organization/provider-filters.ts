@@ -322,7 +322,7 @@ const COUNTRY_NAMES = {
   ZW: 'Zimbabwe',
 } satisfies Record<string, string>;
 
-function normalizeCountryCode(value: string): string {
+export function normalizeCountryCode(value: string): string {
   const trimmed = value.trim();
   const upper = trimmed.toLocaleUpperCase('en-US');
   return Object.hasOwn(COUNTRY_NAMES, upper) ? upper : trimmed;

@@ -154,6 +154,7 @@ function RemovableFilterChip({
 function ProviderSwitchRow({
   title,
   metadata,
+  metadataLoading = false,
   value,
   disabled,
   onValueChange,
@@ -161,6 +162,7 @@ function ProviderSwitchRow({
 }: Readonly<{
   title: string;
   metadata?: ProviderPolicySummary;
+  metadataLoading?: boolean;
   value: boolean;
   disabled: boolean;
   onValueChange: (next: boolean) => void;
@@ -213,7 +215,7 @@ function ProviderSwitchRow({
       <Text className={cn('text-sm font-medium', disabled && 'text-muted-foreground')}>
         {title}
       </Text>
-      <ProviderPolicyBadges metadata={metadata} />
+      <ProviderPolicyBadges metadata={metadata} loading={metadataLoading} />
     </RowFrame>
   );
 }
@@ -271,18 +273,19 @@ export function ProviderAllowList({
     [names, providers]
   );
   const searchQuery = useMemo(() => prepareSearchQuery(search), [search]);
+  const searchMatchedProviders = useMemo(
+    () => searchableProviders.filter(row => matchesPreparedSearch(row.fields, searchQuery)),
+    [searchQuery, searchableProviders]
+  );
   const shown = useMemo(
     () =>
-      searchableProviders
+      searchMatchedProviders
         .filter(row => {
-          if (!matchesPreparedSearch(row.fields, searchQuery)) {
-            return false;
-          }
           const summary = metadataBySlug.get(normalizeInferenceProviderId(row.provider));
           return matchesProviderFilters(summary, filters, headquarters);
         })
         .map(row => row.provider),
-    [filters, headquarters, metadataBySlug, searchQuery, searchableProviders]
+    [filters, headquarters, metadataBySlug, searchMatchedProviders]
   );
   // With no row at all there is nothing to search and nothing to act on in
   // bulk, so the intro line and the empty state are the whole tab. A query
@@ -310,6 +313,7 @@ export function ProviderAllowList({
           <ProviderSwitchRow
             title={name ?? item}
             metadata={summary}
+            metadataLoading={metadata.status === 'loading'}
             value={draft.providerAllowList.includes(item)}
             disabled={disabled}
             testID={`provider-row-${item}`}
@@ -320,7 +324,7 @@ export function ProviderAllowList({
         </RowGroupItem>
       );
     },
-    [draft, disabled, metadataBySlug, names, onChange, shown.length]
+    [draft, disabled, metadata.status, metadataBySlug, names, onChange, shown.length]
   );
 
   const filterValueLabel = (value: 'yes' | 'no') => t(PROVIDER_POLICY_FILTER_LABEL_KEYS[value]);
@@ -357,7 +361,9 @@ export function ProviderAllowList({
               value: filterValueLabel(filters.noTraining),
             })}
             accessibilityLabel={t('organizationModelAccess.providerFilterRemove', {
-              filter: t('organizationModelAccess.providerFilterNoTraining'),
+              filter: t('organizationModelAccess.providerFilterChipNoTraining', {
+                value: filterValueLabel(filters.noTraining),
+              }),
             })}
             testID="provider-active-filter-no-training"
             onPress={() => {
@@ -371,7 +377,9 @@ export function ProviderAllowList({
               value: filterValueLabel(filters.zdr),
             })}
             accessibilityLabel={t('organizationModelAccess.providerFilterRemove', {
-              filter: t('organizationModelAccess.providerFilterZdr'),
+              filter: t('organizationModelAccess.providerFilterChipZdr', {
+                value: filterValueLabel(filters.zdr),
+              }),
             })}
             testID="provider-active-filter-zdr"
             onPress={() => {
@@ -397,7 +405,11 @@ export function ProviderAllowList({
       </View>
     );
 
-  const filterDrivenEmpty = providers.length > 0 && hasActiveProviderFilters(filters, headquarters);
+  const filterDrivenEmpty =
+    providers.length > 0 &&
+    searchMatchedProviders.length > 0 &&
+    hasActiveProviderFilters(filters, headquarters) &&
+    shown.length === 0;
   const emptyLabel = (() => {
     if (providers.length === 0) {
       return t('organizationModelAccess.providersNone');

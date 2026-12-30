@@ -489,7 +489,7 @@ export async function startChat(
       status: 'idle',
       record,
     });
-    notifyChatsChanged();
+    notifyChatsChanged([handle.id]);
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);
@@ -1086,7 +1086,7 @@ async function askInTurn(
     /* A question that named the chat but failed before it started working
        leaves the chat idle, so the working transition cannot tell the list. */
     if (firstQuestionRemembered) {
-      notifyChatsChanged();
+      notifyChatsChanged([current]);
     }
   }
 }

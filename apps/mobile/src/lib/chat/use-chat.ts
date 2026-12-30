@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- the list paging state, single-session summary, and chat surface hooks stay beside their shared query keys */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
@@ -22,12 +23,24 @@ import {
   type ChatState,
   type ChatTarget,
   type Displaced,
+  notifyChatsChanged,
   snapshotOf,
   watch,
   watchChats,
 } from './state';
 import { forgetQuestions, titledByAsked } from './pending';
-import { type ChatSummary, deleteChat, listChats, renameChat } from './store';
+import {
+  type ChatPageCursor,
+  type ChatPageItem,
+  type ChatSummary,
+  chatSummaryOf,
+  deleteChat,
+  listChatsPage,
+  mergeAppendedPageRows,
+  mergeFirstPageRows,
+  reconcileChatRows,
+  renameChat,
+} from './store';
 
 /**
  * The chat surface, as React sees it.
@@ -53,6 +66,51 @@ export function useChatPlace(): ChatPlace | null {
 }
 
 const listKey = (scope: string) => ['chats', scope] as const;
+const chatSummaryKey = (scope: string, sessionId: string) =>
+  ['chat-summary', scope, sessionId] as const;
+
+type FirstPage = {
+  readonly chats: readonly ChatPageItem[];
+  readonly nextCursor: ChatPageCursor | null;
+};
+
+const EMPTY_FIRST_PAGE: FirstPage = { chats: [], nextCursor: null };
+
+type LoadedList = {
+  readonly scope: string | null;
+  readonly rows: readonly ChatPageItem[];
+  readonly hasMore: boolean;
+  readonly appliedFirst: FirstPage | undefined;
+  readonly loadingMore: boolean;
+  readonly loadMoreError: boolean;
+};
+
+const EMPTY_LOADED: LoadedList = {
+  scope: null,
+  rows: [],
+  hasMore: false,
+  appliedFirst: undefined,
+  loadingMore: false,
+  loadMoreError: false,
+};
+
+function applyFirstPage(previous: LoadedList, scope: string | null, first: FirstPage): LoadedList {
+  const sameScope = previous.scope === scope;
+  const base = sameScope ? previous : { ...EMPTY_LOADED, scope };
+  const merged = mergeFirstPageRows(base.rows, base.hasMore, {
+    chats: first.chats,
+    hasMore: first.nextCursor !== null,
+  });
+  return {
+    ...base,
+    scope,
+    rows: merged.rows,
+    hasMore: merged.hasMore,
+    appliedFirst: first,
+    loadingMore: base.loadingMore,
+    loadMoreError: base.loadMoreError,
+  };
+}
 
 /** The chat list, as a screen reads it. */
 export type ChatList = {
@@ -67,34 +125,192 @@ export type ChatList = {
   readonly refetch: () => void;
   readonly remove: (sessionId: string) => Promise<void>;
   readonly rename: (sessionId: string, title: string) => Promise<void>;
+  /** Whether an older page can still be read below the loaded rows. */
+  readonly hasMore?: boolean;
+  readonly isLoadingMore?: boolean;
+  /** A failed next-page read, which is retried without dropping loaded rows. */
+  readonly loadMoreError?: boolean;
+  readonly loadMore?: () => void;
+  readonly retryLoadMore?: () => void;
 };
 
 export function useChatList(place: ChatPlace | null): ChatList {
   const scope = place?.chatScope ?? null;
   const client = useQueryClient();
-  const query = useQuery({
+  const query = useQuery<FirstPage>({
     queryKey: listKey(scope ?? ''),
     enabled: place !== null,
     // The list is read from the device's database, so no connection is needed.
     networkMode: 'always',
     queryFn: async () => {
       if (place === null) {
-        return [];
+        return EMPTY_FIRST_PAGE;
       }
       await prepareChats(place);
-      return titledByAsked(listChats(await encryptedDatabase(), place.chatScope));
+      const page = listChatsPage(await encryptedDatabase(), place.chatScope);
+      return { chats: await titledByAsked(page.chats), nextCursor: page.nextCursor };
     },
   });
+  const [loaded, setLoaded] = useState<LoadedList>(EMPTY_LOADED);
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const epochRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const firstData = query.data;
+
+  useEffect(() => {
+    epochRef.current += 1;
+    loadingMoreRef.current = false;
+    return () => {
+      epochRef.current += 1;
+      loadingMoreRef.current = false;
+    };
+  }, [scope]);
+
+  useEffect(() => {
+    if (firstData === undefined) {
+      return;
+    }
+    setLoaded(previous => applyFirstPage(previous, scope, firstData));
+  }, [firstData, scope]);
+
+  const visible = useMemo(() => {
+    const sameScope = loaded.scope === scope;
+    const rows = sameScope ? loaded.rows : [];
+    const hasMore = sameScope ? loaded.hasMore : false;
+    const appliedFirst = sameScope ? loaded.appliedFirst : undefined;
+    if (firstData === undefined || appliedFirst === firstData) {
+      return { rows, hasMore };
+    }
+    return mergeFirstPageRows(rows, hasMore, {
+      chats: firstData.chats,
+      hasMore: firstData.nextCursor !== null,
+    });
+  }, [firstData, loaded, scope]);
+
+  const refreshAffected = useCallback(
+    async (sessionIds: readonly string[]) => {
+      if (place === null || scope === null || sessionIds.length === 0) {
+        return;
+      }
+      const requestScope = scope;
+      const epoch = epochRef.current;
+      try {
+        await prepareChats(place);
+        const db = await encryptedDatabase();
+        const updates = new Map<string, ChatPageItem | null>();
+        const summaries: ChatPageItem[] = [];
+        for (const sessionId of sessionIds) {
+          const summary = chatSummaryOf(db, requestScope, sessionId);
+          if (summary === null) {
+            updates.set(sessionId, null);
+          } else {
+            summaries.push(summary);
+          }
+        }
+        const titled = await titledByAsked(summaries);
+        for (const summary of titled) {
+          updates.set(summary.sessionId, summary);
+        }
+        if (scopeRef.current !== requestScope || epochRef.current !== epoch) {
+          return;
+        }
+        setLoaded(previous => {
+          if (previous.scope !== requestScope) {
+            return previous;
+          }
+          const reconciled = reconcileChatRows(previous.rows, updates);
+          return reconciled.changed ? { ...previous, rows: reconciled.rows } : previous;
+        });
+      } catch {
+        // A refresh that cannot read leaves the loaded rows in place for the
+        // next notification or page read to repair.
+      }
+    },
+    [place, scope]
+  );
+
   // A chat writes its turns when its answer ends, and the title of a row is the
-  // first thing said in it. The list is read again whenever a chat starts or
-  // stops working, whichever screen that happened on.
+  // first thing said in it. The first page is refreshed whenever a chat starts
+  // or stops working, and only the affected summaries are reconciled, so loaded
+  // pages and the list's scroll position are not discarded.
   useEffect(
     () =>
-      watchChats(() => {
-        void client.invalidateQueries({ queryKey: listKey(scope ?? '') });
+      watchChats(changed => {
+        if (scope === null) {
+          return;
+        }
+        void client.invalidateQueries({ queryKey: listKey(scope) });
+        if (changed.length > 0) {
+          void refreshAffected(changed);
+        }
       }),
-    [client, scope]
+    [client, refreshAffected, scope]
   );
+
+  const loadMore = useCallback(() => {
+    if (place === null || scope === null) {
+      return;
+    }
+    const current = loadedRef.current;
+    if (
+      current.scope !== scope ||
+      !current.hasMore ||
+      current.loadingMore ||
+      loadingMoreRef.current
+    ) {
+      return;
+    }
+    const cursor = current.rows.at(-1)?.cursor;
+    if (cursor === undefined) {
+      return;
+    }
+    const requestScope = scope;
+    const epoch = epochRef.current;
+    loadingMoreRef.current = true;
+    setLoaded(previous =>
+      previous.scope === requestScope
+        ? { ...previous, loadingMore: true, loadMoreError: false }
+        : previous
+    );
+    void (async () => {
+      try {
+        await prepareChats(place);
+        const page = listChatsPage(await encryptedDatabase(), requestScope, { cursor });
+        const titled = await titledByAsked(page.chats);
+        if (scopeRef.current !== requestScope || epochRef.current !== epoch) {
+          return;
+        }
+        setLoaded(previous => {
+          if (previous.scope !== requestScope) {
+            return previous;
+          }
+          return {
+            ...previous,
+            rows: mergeAppendedPageRows(previous.rows, titled),
+            hasMore: page.nextCursor !== null,
+            loadingMore: false,
+            loadMoreError: false,
+          };
+        });
+      } catch {
+        if (scopeRef.current !== requestScope || epochRef.current !== epoch) {
+          return;
+        }
+        setLoaded(previous =>
+          previous.scope === requestScope
+            ? { ...previous, loadingMore: false, loadMoreError: true }
+            : previous
+        );
+      } finally {
+        if (epochRef.current === epoch) {
+          loadingMoreRef.current = false;
+        }
+      }
+    })();
+  }, [place, scope]);
 
   const remove = useCallback(
     async (sessionId: string) => {
@@ -102,19 +318,46 @@ export function useChatList(place: ChatPlace | null): ChatList {
       await releaseChat(current);
       await forgetQuestions(current);
       deleteChat(await encryptedDatabase(), current);
-      await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
+      setLoaded(previous => {
+        if (previous.scope !== scope) {
+          return previous;
+        }
+        const updates = new Map<string, ChatPageItem | null>([
+          [sessionId, null],
+          [current, null],
+        ]);
+        const reconciled = reconcileChatRows(previous.rows, updates);
+        return reconciled.changed ? { ...previous, rows: reconciled.rows } : previous;
+      });
+      notifyChatsChanged([current]);
     },
-    [client, scope]
+    [scope]
   );
+
   const rename = useCallback(
     async (sessionId: string, title: string) => {
-      renameChat(await encryptedDatabase(), snapshotOf(sessionId).sessionId, title);
-      await client.invalidateQueries({ queryKey: listKey(scope ?? '') });
+      const current = snapshotOf(sessionId).sessionId;
+      renameChat(await encryptedDatabase(), current, title);
+      setLoaded(previous => {
+        if (previous.scope !== scope) {
+          return previous;
+        }
+        const rows = previous.rows.map(row => {
+          if (row.sessionId !== sessionId && row.sessionId !== current) {
+            return row;
+          }
+          return { ...row, title };
+        });
+        const changed = rows.some((row, index) => row !== previous.rows[index]);
+        return changed ? { ...previous, rows } : previous;
+      });
+      notifyChatsChanged([sessionId, current]);
     },
-    [client, scope]
+    [scope]
   );
+
   return {
-    chats: query.data ?? [],
+    chats: visible.rows,
     isLoading: query.isLoading,
     isError: query.isError,
     isSuccess: query.isSuccess,
@@ -123,7 +366,77 @@ export function useChatList(place: ChatPlace | null): ChatList {
     },
     remove,
     rename,
+    hasMore: visible.hasMore,
+    isLoadingMore: loaded.scope === scope ? loaded.loadingMore : false,
+    loadMoreError: loaded.scope === scope ? loaded.loadMoreError : false,
+    loadMore,
+    retryLoadMore: loadMore,
   };
+}
+
+/** The conversation header's own summary, read for one session rather than a page. */
+export type ChatHeader = {
+  readonly summary: ChatSummary | null;
+  readonly rename: (title: string) => Promise<void>;
+};
+
+export function useChatSummary(place: ChatPlace | null, sessionId: string): ChatHeader {
+  const scope = place?.chatScope ?? null;
+  const client = useQueryClient();
+  const query = useQuery<ChatPageItem | null>({
+    queryKey: chatSummaryKey(scope ?? '', sessionId),
+    enabled: place !== null && sessionId !== '',
+    networkMode: 'always',
+    queryFn: async () => {
+      if (place === null || sessionId === '') {
+        return null;
+      }
+      await prepareChats(place);
+      const summary = chatSummaryOf(await encryptedDatabase(), place.chatScope, sessionId);
+      if (summary === null) {
+        return null;
+      }
+      const [titled] = await titledByAsked([summary]);
+      return titled ?? null;
+    },
+  });
+
+  useEffect(
+    () =>
+      watchChats(changed => {
+        if (scope === null || sessionId === '') {
+          return;
+        }
+        if (changed.length === 0 || changed.includes(sessionId)) {
+          void client.invalidateQueries({ queryKey: chatSummaryKey(scope, sessionId) });
+        }
+      }),
+    [client, scope, sessionId]
+  );
+
+  const rename = useCallback(
+    async (title: string) => {
+      if (scope === null) {
+        return;
+      }
+      const current = snapshotOf(sessionId).sessionId;
+      renameChat(await encryptedDatabase(), current, title);
+      const update = (keySessionId: string) => {
+        client.setQueryData<ChatPageItem | null>(chatSummaryKey(scope, keySessionId), held => {
+          if (held === undefined || held === null) {
+            return held;
+          }
+          return { ...held, title };
+        });
+      };
+      update(sessionId);
+      update(current);
+      notifyChatsChanged([sessionId, current]);
+    },
+    [client, scope, sessionId]
+  );
+
+  return { summary: query.data ?? null, rename };
 }
 
 /**

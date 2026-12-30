@@ -28,6 +28,32 @@ export const DERIVED_CHAT_TEXT_MAX_LENGTH = 80;
  */
 export const DERIVED_CHAT_TEXT_SOURCE_WINDOW = 4096;
 
+/** How many derived labels are retained before the least recently used is dropped. */
+export const DERIVED_CHAT_TEXT_CACHE_ENTRIES = 512;
+
+/** How long a retained derived label stays reusable, in milliseconds. */
+export const DERIVED_CHAT_TEXT_CACHE_TTL_MS = 5 * 60_000;
+
+type CachedLabel = {
+  readonly label: string;
+  readonly expiresAt: number;
+};
+
+/**
+ * Derived labels reused across list reads and chat headers.
+ *
+ * The key is the bounded source window and the locale, so the cache never
+ * retains more than the window of a message and a locale change produces a
+ * fresh label. Entries are bounded by both count and TTL; sign-out and account
+ * switches clear the map explicitly.
+ */
+const derivedLabels = new Map<string, CachedLabel>();
+
+/** Forgets every retained derived label, which sign-out and account switches call. */
+export function clearDerivedChatTextCache(): void {
+  derivedLabels.clear();
+}
+
 /**
  * The start of `text`, cut at the window.
  *
@@ -156,9 +182,28 @@ function markedTokenText(token: MarkedToken): string {
  * means a cut happened, never that the cap was counted in a different unit.
  */
 export function derivedChatText(text: string): string {
-  return boundedOneLineExcerpt(
-    chatPlainText(windowStart(text)),
-    DERIVED_CHAT_TEXT_MAX_LENGTH,
-    i18n.language
-  );
+  const source = windowStart(text);
+  const locale = i18n.language;
+  const key = `${locale}\u0000${source}`;
+  const now = Date.now();
+  const held = derivedLabels.get(key);
+  if (held !== undefined && held.expiresAt > now) {
+    // Refresh recency: Map iteration is the eviction order, oldest first.
+    derivedLabels.delete(key);
+    derivedLabels.set(key, held);
+    return held.label;
+  }
+  if (held !== undefined) {
+    derivedLabels.delete(key);
+  }
+  const label = boundedOneLineExcerpt(chatPlainText(source), DERIVED_CHAT_TEXT_MAX_LENGTH, locale);
+  derivedLabels.set(key, { label, expiresAt: now + DERIVED_CHAT_TEXT_CACHE_TTL_MS });
+  while (derivedLabels.size > DERIVED_CHAT_TEXT_CACHE_ENTRIES) {
+    const oldest = derivedLabels.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    derivedLabels.delete(oldest);
+  }
+  return label;
 }

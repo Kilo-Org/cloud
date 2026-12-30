@@ -183,7 +183,7 @@ beforeEach(() => {
     if (String(_url).includes('/oidc-policies')) {
       return { ok: true, status: 201, json: async () => ({ policy: { id: 'policy_1' } }) };
     }
-    return { ok: true, status: 201, json: async () => ({ token: 'kilo_bot_secret' }) };
+    return { ok: true, status: 201, json: async () => ({ token: 'sample-minted-value' }) };
   });
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
@@ -349,7 +349,7 @@ describe('ServiceAccountCredentialsPanel', () => {
     });
 
     const tokenCode = Array.from(mounted!.container.querySelectorAll('code')).find(element =>
-      element.textContent?.includes('kilo_bot_secret')
+      element.textContent?.includes('sample-minted-value')
     );
     expect(tokenCode).toBeDefined();
     const copyButton = tokenCode?.parentElement?.querySelector<HTMLButtonElement>('button');
@@ -358,7 +358,7 @@ describe('ServiceAccountCredentialsPanel', () => {
     act(() => copyButton?.click());
     await flush();
 
-    expect(writeText).toHaveBeenCalledWith('kilo_bot_secret');
+    expect(writeText).toHaveBeenCalledWith('sample-minted-value');
     expect(mounted!.container.textContent).toContain('Failed to copy API key to clipboard.');
     expect(mounted!.container.querySelector('.lucide-check')).toBeNull();
   });
@@ -594,7 +594,7 @@ describe('ServiceAccountCredentialsPanel', () => {
         };
       }
       if (method === 'POST' && target.includes('/bot-keys')) {
-        return { ok: true, status: 201, json: async () => ({ token: 'kilo_bot_secret' }) };
+        return { ok: true, status: 201, json: async () => ({ token: 'sample-minted-value' }) };
       }
       return { ok: true, status: 200, json: async () => ({ keys: [], policies: [] }) };
     });
@@ -689,7 +689,25 @@ describe('ServiceAccountCredentialsPanel', () => {
     mockFetch.mockImplementation(async url => {
       const target = String(url);
       if (target.includes('/oidc-policies')) {
-        return { ok: true, status: 200, json: async () => ({ policies: [] }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            policies: [
+              {
+                id: 'p_1',
+                name: target.includes('/org_a/') ? 'Org A Policy' : 'Org B Policy',
+                bot_user_id: 'bot_1',
+                issuer: 'https://idp.example.com',
+                audience: null,
+                subject_pattern: 'sub-1',
+                max_ttl_seconds: 600,
+                created_at: '2026-01-01T00:00:00Z',
+                last_used_at: null,
+              },
+            ],
+          }),
+        };
       }
       return {
         ok: true,
@@ -736,6 +754,30 @@ describe('ServiceAccountCredentialsPanel', () => {
     expect(panel(0).textContent).toContain('Org A Key');
     expect(panel(1).textContent).toContain('Org A Key');
     expect(panel(2).textContent).toContain('Org B Key');
+
+    act(() => {
+      for (let index = 0; index < 3; index += 1) {
+        button('OIDC Trust Policies', panel(index))?.click();
+      }
+    });
+    await flush();
+
+    const policyGets = mockFetch.mock.calls.filter(
+      ([url, init]) =>
+        String(url).includes('/oidc-policies') &&
+        ((init as { method?: string } | undefined)?.method ?? 'GET') === 'GET'
+    );
+    expect(policyGets).toHaveLength(3);
+    const policySessionHeaders = policyGets.map(
+      ([, init]) =>
+        (init as { headers?: Record<string, string> }).headers?.[CREDENTIAL_SESSION_HEADER]
+    );
+    expect(policySessionHeaders.filter(value => value === 'sess_1')).toHaveLength(2);
+    expect(policySessionHeaders.filter(value => value === 'sess_2')).toHaveLength(1);
+    expect(panel(0).textContent).toContain('Org A Policy');
+    expect(panel(1).textContent).toContain('Org A Policy');
+    expect(panel(2).textContent).toContain('Org B Policy');
+    expect(panel(0).textContent).not.toContain('Org B Policy');
   });
 
   it('hides cached rows and surfaces a reauth link when a query fails with an auth error', async () => {
@@ -833,11 +875,331 @@ describe('ServiceAccountCredentialsPanel', () => {
       queryKey: ['uts-org-bot-keys', 'org_123', 'session_123'],
       exact: true,
     });
+    expect(removeSpy).toHaveBeenCalledWith({
+      queryKey: ['uts-org-oidc-policies', 'org_123', 'session_123'],
+      exact: true,
+    });
     expect(m.container.textContent).toContain('Failed to revoke key (uts_session_stale).');
     const link = Array.from(m.container.querySelectorAll('a')).find(
       anchor => anchor.textContent?.trim() === 'Sign in again'
     );
     expect(link?.getAttribute('href')).toContain('reauth=session_123');
+  });
+
+  it('treats credential_access_denied as an auth failure and hides both credential caches', async () => {
+    let failKeys = false;
+    mockFetch.mockImplementation(async url => {
+      const target = String(url);
+      if (target.includes('/bot-keys')) {
+        if (failKeys) {
+          return {
+            ok: false,
+            status: 403,
+            json: async () => ({ error: 'credential_access_denied' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            keys: [
+              {
+                id: 'k_1',
+                name: 'Cached Key',
+                last_four: '1111',
+                expires_at: '2027-01-01T00:00:00Z',
+                last_used_at: null,
+                bot_user_id: 'bot_123',
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          policies: [
+            {
+              id: 'p_1',
+              name: 'Cached Policy',
+              bot_user_id: 'bot_123',
+              issuer: 'https://idp.example.com',
+              audience: null,
+              subject_pattern: 'sub-1',
+              max_ttl_seconds: 600,
+              created_at: '2026-01-01T00:00:00Z',
+              last_used_at: null,
+            },
+          ],
+        }),
+      };
+    });
+
+    const m = mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+    expect(m.container.textContent).toContain('Cached Policy');
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    expect(m.container.textContent).toContain('Cached Key');
+
+    failKeys = true;
+    await act(async () => {
+      await m.client.invalidateQueries({
+        queryKey: ['uts-org-bot-keys', 'org_123', 'session_123'],
+        exact: true,
+      });
+    });
+    await flush();
+
+    expect(m.container.textContent).not.toContain('Cached Key');
+    expect(m.container.textContent).toContain(
+      'Failed to load API keys (credential_access_denied).'
+    );
+    expect(m.client.getQueryData(['uts-org-bot-keys', 'org_123', 'session_123'])).toBeUndefined();
+    expect(
+      m.client.getQueryData(['uts-org-oidc-policies', 'org_123', 'session_123'])
+    ).toBeUndefined();
+
+    const policyGetsBeforeSwitch = requests('GET').filter(request =>
+      request.url.includes('/oidc-policies')
+    ).length;
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    expect(m.container.textContent).not.toContain('Cached Policy');
+    expect(m.container.textContent).toContain(
+      'Failed to load OIDC trust policies (credential_access_denied).'
+    );
+    expect(requests('GET').filter(request => request.url.includes('/oidc-policies'))).toHaveLength(
+      policyGetsBeforeSwitch
+    );
+  });
+
+  it('clears both credential caches and surfaces reauth when an OIDC policy mutation fails auth', async () => {
+    mockFetch.mockImplementation(async (url, init) => {
+      const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+      const target = String(url);
+      if (method === 'DELETE') {
+        return { ok: false, status: 403, json: async () => ({ error: 'uts_session_stale' }) };
+      }
+      if (target.includes('/oidc-policies')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            policies: [
+              {
+                id: 'p_1',
+                name: 'Policy One',
+                bot_user_id: 'bot_123',
+                issuer: 'https://idp.example.com',
+                audience: null,
+                subject_pattern: 'sub-1',
+                max_ttl_seconds: 600,
+                created_at: '2026-01-01T00:00:00Z',
+                last_used_at: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ keys: [] }) };
+    });
+
+    const m = mount();
+    const removeSpy = jest.spyOn(m.client, 'removeQueries');
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+    expect(m.container.textContent).toContain('Policy One');
+
+    const revokeButton = Array.from(m.container.querySelectorAll('button')).find(
+      candidate => candidate.getAttribute('aria-label') === 'Revoke OIDC trust policy'
+    );
+    expect(revokeButton).toBeDefined();
+    act(() => revokeButton?.click());
+    await flush();
+
+    expect(removeSpy).toHaveBeenCalledWith({
+      queryKey: ['uts-org-bot-keys', 'org_123', 'session_123'],
+      exact: true,
+    });
+    expect(removeSpy).toHaveBeenCalledWith({
+      queryKey: ['uts-org-oidc-policies', 'org_123', 'session_123'],
+      exact: true,
+    });
+    expect(m.container.textContent).not.toContain('Policy One');
+    expect(m.container.textContent).toContain('Failed to revoke OIDC policy (uts_session_stale).');
+    const link = Array.from(m.container.querySelectorAll('a')).find(
+      anchor => anchor.textContent?.trim() === 'Sign in again'
+    );
+    expect(link?.getAttribute('href')).toContain('reauth=session_123');
+
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    expect(requests('GET').filter(request => request.url.includes('/bot-keys'))).toHaveLength(0);
+    expect(m.container.textContent).toContain('Failed to load API keys (uts_session_stale).');
+  });
+
+  it('hides cached OIDC policies and clears both caches when the policy query fails auth', async () => {
+    let failPolicies = false;
+    mockFetch.mockImplementation(async url => {
+      const target = String(url);
+      if (target.includes('/oidc-policies')) {
+        if (failPolicies) {
+          return { ok: false, status: 403, json: async () => ({ error: 'uts_session_stale' }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            policies: [
+              {
+                id: 'p_cached',
+                name: 'Cached Policy',
+                bot_user_id: 'bot_123',
+                issuer: 'https://idp.example.com',
+                audience: null,
+                subject_pattern: 'sub-1',
+                max_ttl_seconds: 600,
+                created_at: '2026-01-01T00:00:00Z',
+                last_used_at: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ keys: [] }) };
+    });
+
+    const m = mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+    expect(m.container.textContent).toContain('Cached Policy');
+
+    failPolicies = true;
+    await act(async () => {
+      await m.client.invalidateQueries({
+        queryKey: ['uts-org-oidc-policies', 'org_123', 'session_123'],
+        exact: true,
+      });
+    });
+    await flush();
+
+    expect(m.container.textContent).not.toContain('Cached Policy');
+    expect(m.container.textContent).toContain(
+      'Failed to load OIDC trust policies (uts_session_stale).'
+    );
+    expect(m.client.getQueryData(['uts-org-bot-keys', 'org_123', 'session_123'])).toBeUndefined();
+    expect(
+      m.client.getQueryData(['uts-org-oidc-policies', 'org_123', 'session_123'])
+    ).toBeUndefined();
+    const link = Array.from(m.container.querySelectorAll('a')).find(
+      anchor => anchor.textContent?.trim() === 'Sign in again'
+    );
+    expect(link?.getAttribute('href')).toContain('reauth=session_123');
+  });
+
+  it('does not report a failed post-mutation refresh as a mutation failure', async () => {
+    let keyFetchCount = 0;
+    mockFetch.mockImplementation(async (url, init) => {
+      const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+      const target = String(url);
+      if (method === 'POST' && target.includes('/bot-keys')) {
+        return { ok: true, status: 201, json: async () => ({ token: 'sample-minted-value' }) };
+      }
+      if (method === 'GET' && target.includes('/bot-keys')) {
+        keyFetchCount += 1;
+        if (keyFetchCount > 1) throw new Error('network down');
+        return { ok: true, status: 200, json: async () => ({ keys: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ policies: [] }) };
+    });
+
+    const m = mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    setInputValue(input('sa-key-name-'), 'prod-worker');
+    submitForm();
+    await flush();
+
+    expect(
+      mockFetch.mock.calls.some(([, init]) => (init as { method?: string })?.method === 'POST')
+    ).toBe(true);
+    expect(m.container.textContent).toContain('sample-minted-value');
+    expect(m.container.textContent).toContain('Network error loading API keys.');
+    expect(m.container.textContent).not.toContain('Network error minting API key.');
+    expect(m.container.textContent).not.toContain('Failed to mint key');
+  });
+
+  it('keeps cached rows visible while a shared query refetches in the background', async () => {
+    let resolveRefetch!: (value: unknown) => void;
+    const refetchPromise = new Promise(resolve => {
+      resolveRefetch = resolve;
+    });
+    let keyFetchCount = 0;
+    mockFetch.mockImplementation(async (url, init) => {
+      const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+      if (method !== 'GET') return { ok: true, status: 200, json: async () => ({ keys: [] }) };
+      if (String(url).includes('/bot-keys')) {
+        keyFetchCount += 1;
+        if (keyFetchCount > 1) return refetchPromise;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            keys: [
+              {
+                id: 'k_1',
+                name: 'Existing Key',
+                last_four: '1111',
+                expires_at: '2027-01-01T00:00:00Z',
+                last_used_at: null,
+                bot_user_id: 'bot_123',
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ policies: [] }) };
+    });
+
+    const m = mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    expect(m.container.textContent).toContain('Existing Key');
+
+    act(() => {
+      void m.client.invalidateQueries({
+        queryKey: ['uts-org-bot-keys', 'org_123', 'session_123'],
+        exact: true,
+      });
+    });
+    await flush();
+
+    expect(m.container.textContent).toContain('Existing Key');
+    expect(m.container.textContent).not.toContain('Loading keys...');
+
+    resolveRefetch({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        keys: [
+          {
+            id: 'k_1',
+            name: 'Existing Key',
+            last_four: '1111',
+            expires_at: '2027-01-01T00:00:00Z',
+            last_used_at: null,
+            bot_user_id: 'bot_123',
+          },
+        ],
+      }),
+    });
+    await flush();
   });
 
   it('does not fetch and shows sign-in-again errors when sessionRef is null', async () => {

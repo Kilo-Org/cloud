@@ -11,15 +11,33 @@ import {
 } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents } from './schema';
-import { kfactoryWorkflowNameSchema, type KFactoryWorkflowDefinition } from './workflows';
+import {
+  configurationRevisions,
+  configurations,
+  documentRevisions,
+  documents,
+  taskRevisions,
+  tasks,
+} from './schema';
+import {
+  kfactoryWorkflowDefinitionSchema,
+  kfactoryWorkflowNameSchema,
+  resolveKFactoryWorkflowDefinition,
+  type KFactoryWorkflowDefinition,
+} from './workflows';
 import {
   artifactAcknowledgments,
   artifactAcceptances,
   artifactConsumptions,
   artifactPublications,
 } from './handoff-schema';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  kfactoryTaskRevisionContainsUnits,
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  lockKFactoryTaskContext,
+  lockKFactoryTaskRow,
+} from './task-context';
 
 export const MAX_KFACTORY_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_ARTIFACT_LIST_LIMIT = 100;
@@ -526,29 +544,69 @@ export async function loadKFactoryArtifactPublicationSummaries(
 ): Promise<Map<string, KFactoryArtifactPublicationSummary>> {
   const ids = [...new Set(input.publicationIds)];
   if (ids.length === 0) return new Map();
-  const rows = await db
-    .select(publicationSelection)
-    .from(artifactPublications)
-    .innerJoin(documents, publicationDocumentJoin)
-    .innerJoin(documentRevisions, publicationRevisionJoin)
-    .where(
-      and(
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId),
-        inArray(artifactPublications.id, ids)
-      )
-    );
-  const receipts = await loadAcceptanceReceipts(db, {
-    ownerId: input.ownerId,
-    taskId: input.taskId,
-    publicationIds: ids,
-  });
+  const [rows, receipts] = await Promise.all([
+    db
+      .select(publicationSelection)
+      .from(artifactPublications)
+      .innerJoin(documents, publicationDocumentJoin)
+      .innerJoin(documentRevisions, publicationRevisionJoin)
+      .where(
+        and(
+          eq(artifactPublications.ownerId, input.ownerId),
+          eq(artifactPublications.taskId, input.taskId),
+          inArray(artifactPublications.id, ids)
+        )
+      ),
+    loadAcceptanceReceipts(db, {
+      ownerId: input.ownerId,
+      taskId: input.taskId,
+      publicationIds: ids,
+    }),
+  ]);
   return new Map(
     rows.map(row => [
       row.id,
       toPublicationSummary(row, acceptanceStateFromRows(receipts.get(row.id) ?? [])),
     ])
   );
+}
+
+async function loadKFactoryTaskConsumerPolicy(
+  db: PublicationQueryExecutor,
+  ownerId: string,
+  taskId: string
+): Promise<KFactoryConsumerChangePolicy | null> {
+  const [row] = await db
+    .select({
+      taskId: tasks.id,
+      configurationRevisionId: configurationRevisions.id,
+      workflow: configurationRevisions.workflow,
+    })
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .leftJoin(
+      configurations,
+      and(eq(configurations.id, taskRevisions.configurationId), eq(configurations.ownerId, ownerId))
+    )
+    .leftJoin(
+      configurationRevisions,
+      and(
+        eq(configurationRevisions.id, taskRevisions.configurationRevisionId),
+        eq(configurationRevisions.configurationId, configurations.id)
+      )
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!row) return null;
+  if (row.configurationRevisionId === null) {
+    throw new Error('KFactory task configuration pin is unavailable');
+  }
+  const workflow =
+    row.workflow === null ? null : kfactoryWorkflowDefinitionSchema.parse(row.workflow);
+  return resolveKFactoryWorkflowDefinition(workflow).consumerChangePolicy;
 }
 
 async function loadPublicationRow(
@@ -692,12 +750,15 @@ export async function listKFactoryArtifacts(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.producerUnitId !== undefined && !context.unitIds.has(input.producerUnitId)) {
-    return { status: 'not_found' };
-  }
-  if (input.consumerUnitId !== undefined && !context.unitIds.has(input.consumerUnitId)) {
+  const unitFilters = [input.producerUnitId, input.consumerUnitId].filter(
+    (unitId): unitId is string => unitId !== undefined
+  );
+  if (
+    unitFilters.length > 0 &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, unitFilters))
+  ) {
     return { status: 'not_found' };
   }
 
@@ -1375,78 +1436,13 @@ export async function acknowledgeKFactoryArtifactConsumption(
   const preflight = await checkKFactoryIdempotentWrite(idempotency);
   if (preflight.status === 'replayed' || preflight.status === 'conflict') return preflight;
 
-  const [consumption] = await db
-    .select({
-      id: artifactConsumptions.id,
-      consumerUnitId: artifactConsumptions.consumerUnitId,
-      documentId: artifactConsumptions.documentId,
-      version: artifactConsumptions.version,
-      pinnedPublicationVersion: artifactPublications.version,
-    })
-    .from(artifactConsumptions)
-    .innerJoin(artifactPublications, consumptionPublicationJoin)
-    .where(
-      and(
-        eq(artifactConsumptions.id, input.consumptionId),
-        eq(artifactConsumptions.ownerId, input.ownerId),
-        eq(artifactConsumptions.taskId, input.taskId)
-      )
-    )
-    .limit(1);
-  if (!consumption) return { status: 'not_found' };
-  const [currentConsumption] = await db
-    .select({ version: artifactConsumptions.version })
-    .from(artifactConsumptions)
-    .where(
-      and(
-        eq(artifactConsumptions.ownerId, input.ownerId),
-        eq(artifactConsumptions.taskId, input.taskId),
-        eq(artifactConsumptions.consumerUnitId, consumption.consumerUnitId),
-        eq(artifactConsumptions.documentId, consumption.documentId)
-      )
-    )
-    .orderBy(desc(artifactConsumptions.version))
-    .limit(1);
-  if (
-    input.input.expectedConsumptionVersion !== consumption.version ||
-    (currentConsumption?.version ?? 0) !== consumption.version
-  ) {
-    const recheck = await checkKFactoryIdempotentWrite(idempotency);
-    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
-    return { status: 'stale_version' };
-  }
-  const [target] = await db
-    .select({
-      id: artifactPublications.id,
-      version: artifactPublications.version,
-      documentId: artifactPublications.documentId,
-      documentRevisionId: artifactPublications.documentRevisionId,
-    })
-    .from(artifactPublications)
-    .where(
-      and(
-        eq(artifactPublications.id, input.input.publicationId),
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId)
-      )
-    )
-    .limit(1);
-  if (!target) return { status: 'not_found' };
-  if (target.documentId !== consumption.documentId) return { status: 'invalid_request' };
-  if (target.version === consumption.pinnedPublicationVersion) {
-    return { status: 'already_current' };
-  }
-  if (target.version < consumption.pinnedPublicationVersion) {
-    return { status: 'invalid_request' };
-  }
-
   try {
     return await runKFactoryIdempotentWrite({
       ...idempotency,
       responseSchema: kfactoryArtifactAcknowledgmentSchema,
       write: async tx => {
-        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
-        if (!lockedContext) throw new KFactoryArtifactNotFoundError();
+        const lockedTask = await lockKFactoryTaskRow(tx, input.ownerId, input.taskId);
+        if (!lockedTask) throw new KFactoryArtifactNotFoundError();
         const [lockedConsumption] = await tx
           .select({
             id: artifactConsumptions.id,
@@ -1656,9 +1652,14 @@ export async function listKFactoryArtifactConsumptions(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.consumerUnitId !== undefined && !context.unitIds.has(input.consumerUnitId)) {
+  if (
+    input.consumerUnitId !== undefined &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [
+      input.consumerUnitId,
+    ]))
+  ) {
     return { status: 'not_found' };
   }
   if (input.documentId !== undefined) {
@@ -1743,13 +1744,15 @@ export async function getKFactoryArtifactConsumersBatch(
   const requestedIds = [...new Set(publicationIds)];
   if (requestedIds.length === 0) return results;
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
-  if (!context) return results;
-  const summaries = await loadKFactoryArtifactPublicationSummaries(db, {
-    ownerId,
-    taskId,
-    publicationIds: requestedIds,
-  });
+  const [policy, summaries] = await Promise.all([
+    loadKFactoryTaskConsumerPolicy(db, ownerId, taskId),
+    loadKFactoryArtifactPublicationSummaries(db, {
+      ownerId,
+      taskId,
+      publicationIds: requestedIds,
+    }),
+  ]);
+  if (policy === null) return results;
   const targets = requestedIds
     .map(id => summaries.get(id))
     .filter((target): target is KFactoryArtifactPublicationSummary => target !== undefined);
@@ -1849,7 +1852,7 @@ export async function getKFactoryArtifactConsumersBatch(
         acknowledgmentByPublicationAndConsumption.get(`${target.id}:${row.id}`) ?? null;
       const requiredAction: KFactoryArtifactConsumerDrift['requiredAction'] = !affected
         ? 'none'
-        : context.workflow.consumerChangePolicy;
+        : policy;
       consumers.push({
         consumerUnitId: row.consumerUnitId,
         affected,
@@ -1872,7 +1875,7 @@ export async function getKFactoryArtifactConsumersBatch(
 
     results.set(target.id, {
       publication: target,
-      policy: context.workflow.consumerChangePolicy,
+      policy,
       consumers,
       affectedCount,
     });

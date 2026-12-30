@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu bola pre Bitbucket vypnutá, takže táto kontrola bola zrušená. Znovu ju povoľte a potom spustite kontrolu znova.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku sa zmenil, takže táto kontrola bola nahradená.",
       "cancelReasonCancelled": "Táto kontrola bola zrušená.",
-      "cancelReasonInterrupted": "Táto kontrola bola prerušená."
+      "cancelReasonInterrupted": "Táto kontrola bola prerušená.",
+      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly."
     },
     "reviewMemory": {
       "title": "Pamäť kontrol",
@@ -1750,12 +1751,52 @@
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Spravovaný webhook sa nepodarilo automaticky odstrániť; odstráňte ho v službe GitLab alebo znova synchronizujte webhooky.",
+      "followUp": "Opravte prístup alebo nastavenia projektu v službe GitLab, potom ich znova vyberte a uložte.",
+      "toast_few": "Recenzent kódu je zapnutý; {{count}} repozitáre boli vypnuté. Podrobnosti skontrolujte nižšie.",
+      "toast_many": "Recenzent kódu je zapnutý; {{count}} repozitárov bolo vypnutých. Podrobnosti skontrolujte nižšie.",
+      "toast_other": "Recenzent kódu je zapnutý; {{count}} repozitára bolo vypnutých. Podrobnosti skontrolujte nižšie.",
+      "title_few": "Pri zapnutí Code Reviewer boli vypnuté {{count}} repozitáre",
+      "title_many": "Pri zapnutí Code Reviewer bolo vypnutých {{count}} repozitárov",
+      "title_other": "Pri zapnutí Code Reviewer bolo vypnutých {{count}} repozitárov",
+      "description_one": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedený repozitár sa nepodarilo nastaviť a bol odstránený z vášho výberu:",
+      "description_few": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
+      "description_many": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
+      "description_other": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
+      "toast_one": "Kontrola kódu je zapnutá; {{count}} repozitár bol vypnutý. Skontroluj podrobnosti nižšie.",
+      "title_one": "Pri zapnutí funkcie Kontrola kódu bol vypnutý {{count}} repozitár"
+    },
     "compute": {
-      "description": "Vyberte počítač, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostriedky na kontrolu.",
-      "loadFailed": "Nepodarilo sa načítať ponuky výpočtových prostriedkov.",
-      "emptyDescription": "Kontrola kódu používa vyhradený výpočtový výkon Kilo na kontrolu, kým nie je dostupná alokácia BYOC schopná vykonávať kontrolu.",
-      "emptyTitle": "Nie je dostupný žiadny výpočtový výkon BYOC",
-      "readOnly": "Výpočtový výkon môžu zmeniť iba vlastníci organizácie, správcovia a manažéri fakturácie."
+      "description": "Vyberte stroj, na ktorom sa každá kontrola kódu spúšťa. $t(organization.auditLog.detail.dataCollection.followSetting) používa vyhradený výpočtový výkon na kontrolu.",
+      "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",
+      "rowTitle": "Alokácia",
+      "rowLabel": "Výpočtové prostredie: {{value}}",
+      "savedUnavailable": "Uložená alokácia výpočtových prostriedkov nie je dostupná. Vyberte predvolenú možnosť Kilo alebo inú možnosť.",
+      "loadFailed": "Nepodarilo sa načítať možnosti výpočtového prostredia.",
+      "reason": {
+        "kiloHosted": "Veľkosti kontajnerov hostovaných v Kile nie sú dostupné na kontroly kódu. Vyberte predvolenú možnosť Kilo alebo pridelenie BYOC.",
+        "unsupportedProvider": "Tento poskytovateľ výpočtového prostredia nie je dostupný na kontroly kódu. Vyberte predvolenú možnosť Kilo alebo podporované pridelenie BYOC.",
+        "disabled": "Výber výpočtového prostredia nie je pre túto organizáciu povolený.",
+        "notOffered": "Toto pridelenie výpočtových prostriedkov sa už neponúka."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočtový výkon nie je dostupný",
+      "fallbackDefaultReason": "Vybraná alokácia výpočtového výkonu nie je dostupná.",
+      "fallbackRunsOnDefault": "Kontroly kódu bežia na predvolenom výpočtovom výkone Kilo.",
+      "byocTitle": "Kontroly kódu používajú váš cloudový výpočtový výkon",
+      "byocDescription": "Každá kontrola kódu beží na {{compute}}. Váš poskytovateľ cloudu účtuje tento výpočtový výkon na váš účet; kredity Kilo pokrývajú iba používanie modelov.",
+      "errorTitle": "Cenník cloudových agentov nie je dostupný",
+      "errorDescription": "Kontroly kódu používajú cloudových agentov. Pre tento účet sa nepodarilo overiť fakturáciu výpočtového výkonu.",
+      "policyTitle": "Výpočtový výkon pre kontrolu kódu",
+      "policyIncluded": "Zahrnuté",
+      "policyRollout": "Bez poplatku (zavádzanie)",
+      "policyUnavailable": "Nedostupné pre kontroly kódu",
+      "paidTitle": "Kontroly kódu používajú platených cloudových agentov",
+      "paidDescription": "Každá kontrola kódu používa výpočtový výkon cloudového agenta, ktorý je plateným zdrojom.",
+      "paidUsage": "Využitie výpočtového výkonu: {{rate}}. Náklady na výpočtový výkon sa účtujú na vaše kredity Kilo oddelene od používania modelov.",
+      "priceUnavailable": "Cena nie je dostupná"
     }
   },
   "securityAgent": {
@@ -5278,7 +5319,8 @@
     "metadataFailureProvider": "chyba poskytovateľa",
     "metadataFailureTool": "chyba nástroja",
     "metadataStopped": "Posledné kolo bolo zastavené",
-    "metadataFailureOther": "nešpecifikovaná chyba"
+    "metadataFailureOther": "nešpecifikovaná chyba",
+    "capped": "Zobrazujú sa najnovšie prehľady."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepodarilo sa otvoriť tento výsledok vyhľadávania"
@@ -5446,6 +5488,7 @@
     "triggers": {
       "title": "Spúšťače a webhooky",
       "subtitle": "Automatizujte spustenia Cloud Agent pomocou volania webhooku alebo podľa plánu.",
+      "capped": "Zobrazujú sa najnovšie spúšťače.",
       "new": "Nový spúšťač",
       "create": "Vytvorte spúšťač",
       "emptyTitle": "Zatiaľ žiadne spúšťače",
@@ -5526,7 +5569,15 @@
       },
       "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
       "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
-      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí.",
+      "sandboxHelp": "Automatický režim používa predvolené hodnoty repozitára Cloud Agent a organizácie. Výber sandboxu môže ovplyvniť poplatky za Compute.",
+      "sandboxLoading": "Načítavajú sa možnosti sandboxu...",
+      "sandboxLoadFailed": "Možnosti sandboxu sa nepodarilo načítať. Skúste to znova, ak chcete zmeniť sandbox, alebo vyberte Automaticky.",
+      "sandboxUnavailableSaved": "Uložený sandbox sa už neponúka. Zachová sa, kým nevyberiete iný sandbox alebo Automaticky.",
+      "sandboxUnavailableSelected": "Vybraný sandbox nie je dostupný. Vyberte iný sandbox alebo Automaticky.",
+      "sandboxRetry": "Znovu načítať možnosti sandboxu",
+      "sandboxDedicatedLegacy": "Vyhradený štandard (staršia verzia)",
+      "sandboxUnavailableSuffix": "(nedostupný)"
     }
   },
   "sessionShare": {
@@ -5655,7 +5706,28 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "enableNewModels": "Predvolene zapnúť nové modely",
+    "enableNewModelsNote": "Členovia môžu nové modely používať hneď, ako ich ponúkne povolený poskytovateľ.",
+    "disableNewModelsNote": "Nové modely zostanú vypnuté, kým ich správca nezapne na karte Modely. Každý nový model sa zaznamená do auditného protokolu.",
+    "newModelsAutoTierRefusal": "Pred vypnutím predvoleného zapínania nových modelov nahraďte akúkoľvek úroveň Organization Auto použitú ako trasu alebo záložné smerovanie.",
+    "providersFilteredEmpty": "Týmto filtrom nezodpovedajú žiadni poskytovatelia.",
+    "providerFiltersTitle": "Filtre poskytovateľov",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Bez trénovania",
+    "providerFilterZdr": "Nulové uchovávanie údajov (ZDR)",
+    "providerFilterReported": "Nahlásené",
+    "providerFilterNotGuaranteed": "Negarantované",
+    "providerFilterLocation": "Sídlo",
+    "providerFilterLocationEmpty": "Informácie o sídle nie sú dostupné.",
+    "providerFilterChipNoTraining": "Bez trénovania: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Poloha: {{value}}",
+    "providerFilterRemove": "Odstrániť {{filter}}",
+    "providerMetadataError": "Podrobnosti poskytovateľa sa nepodarilo načítať.",
+    "providerMetadataErrorDescription": "Skúste to znova, aby sa zobrazili štítky politík a filtre sídla.",
+    "providerBadgeSafetyOnly": "Iba bezpečnosť",
+    "providerBadgeByokRequired": "Vyžaduje sa BYOK"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",
@@ -5688,7 +5760,14 @@
     "billingDateRenewsAt": "Obnoví sa dňa",
     "attentionPastDue": "Pred {{date}} je potrebné obnoviť platbu.",
     "attentionPendingCancellation": "Prístup zostáva aktívny do {{date}}.",
-    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania."
+    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania.",
+    "cancelDialogTitle": "Zrušiť {{plan}}?",
+    "cancelDialogMessage": "Vaše predplatné {{plan}} zostáva aktívne do {{date}}. V tom okamihu sa zastaví fakturácia, Kilo vymaže nainštalovaný kľúč {{provider}}, ak ste ho nenahradili, a odvolá prihlasovacie údaje vydané pre toto predplatné.",
+    "cancelAtPeriodEnd": "Zrušiť na konci obdobia",
+    "keepSubscription": "Ponechať predplatné",
+    "cancelled": "Predplatné plánu kódovania sa zruší na konci obdobia",
+    "detailEmptyTitle": "Predplatné sa nenašlo",
+    "detailEmptyDescription": "Toto predplatné plánu kódovania už nie je dostupné."
   },
   "ssh": {
     "title": "SSH",

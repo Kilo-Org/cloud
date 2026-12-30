@@ -1,3 +1,4 @@
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
   CODE_REVIEW_PLATFORMS,
@@ -125,10 +126,6 @@ type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewC
 type ReviewConfigIdFields = {
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
-  // Personal reads always report `null`, while an organization read carries the
-  // stored allocation. Widening the union to the organization's field keeps the
-  // optimistic cache writes typed against the one shared shape.
-  sandboxAllocation: OrgReviewConfig['sandboxAllocation'];
 };
 
 export type ReviewConfigData =
@@ -140,17 +137,15 @@ export type ReviewConfigData =
 /** The council config a `getReviewConfig` read returns (organizations only). */
 export type CouncilConfig = NonNullable<OrgReviewConfig['council']>;
 
-/** The stored organization compute allocation a review can run on. */
-export type ReviewComputeAllocation = NonNullable<OrgReviewConfig['sandboxAllocation']>;
-
 // The save/optimistic-cache patch. The mobile patch fields come from the
 // shared app-shared contract so the personal and org save paths cannot drift
-// apart; the council and compute fields are the org-only ones the org PATCH
-// procedure accepts (its personal counterpart does not, so `useSaveReviewConfig`
-// forwards them on the org branch only).
+// apart; the council fields are the org-only ones the org PATCH procedure
+// accepts (its personal counterpart does not, so `useSaveReviewConfig` forwards
+// them on the org branch only).
 export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
-    sandboxAllocation: ReviewComputeAllocation | null;
+    // Organization-only: `null` clears back to the dedicated Kilo review compute.
+    sandboxAllocation: SandboxAllocation | null;
   }>;

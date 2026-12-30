@@ -12,6 +12,7 @@ import {
   removeDeletedSessions,
   type SessionDeletionEvent,
   type SessionDeletionFlow,
+  type SessionDeletionFlowDependencies,
   type SessionDeletionTarget,
 } from '../session-deletion';
 
@@ -74,38 +75,29 @@ export function useSessionDeletion({ organizationId, onDeleted }: UseSessionDele
     operationKeys.current.delete(sessionId);
   }, []);
 
-  const deleteSession = useCallback(
-    async (target: SessionDeletionTarget) => {
-      const flow = flowRef.current;
-      if (!flow || flow.isActive()) return false;
-      setIsDeleting(true);
-      try {
-        return await flow.deleteSession(target, {
-          organizationId,
-          confirm,
-          deleteSession: input => deleteSessionMutation(input),
-          deleteWorktree: input => deleteWorktreeMutation(input),
-          removeDeletedSessions: sessionIds =>
-            removeDeletedSessions({
-              sessionIds,
-              queryClient,
-              trpc,
-              markdownParseCache,
-            }),
-          invalidateQueries: () => invalidateSessionQueries({ queryClient, trpc }),
-          notifyDeleted: event => onDeletedRef.current?.(event),
-          setSessionPending,
-          setWorktreePending,
-          getOperationKey,
-          dropOperationKey,
-          notifySuccess: message => toast.success(message),
-          notifyWarning: message => toast.warning(message),
-          notifyError: (title, description) => toast.error(title, { description }),
-        });
-      } finally {
-        setIsDeleting(false);
-      }
-    },
+  const buildDependencies = useCallback(
+    (): SessionDeletionFlowDependencies => ({
+      organizationId,
+      confirm,
+      deleteSession: input => deleteSessionMutation(input),
+      deleteWorktree: input => deleteWorktreeMutation(input),
+      removeDeletedSessions: sessionIds =>
+        removeDeletedSessions({
+          sessionIds,
+          queryClient,
+          trpc,
+          markdownParseCache,
+        }),
+      invalidateQueries: () => invalidateSessionQueries({ queryClient, trpc }),
+      notifyDeleted: event => onDeletedRef.current?.(event),
+      setSessionPending,
+      setWorktreePending,
+      getOperationKey,
+      dropOperationKey,
+      notifySuccess: message => toast.success(message),
+      notifyWarning: message => toast.warning(message),
+      notifyError: (title, description) => toast.error(title, { description }),
+    }),
     [
       confirm,
       deleteSessionMutation,
@@ -121,5 +113,33 @@ export function useSessionDeletion({ organizationId, onDeleted }: UseSessionDele
     ]
   );
 
-  return { deleteSession, deletingSessionIds, deletingWorktreeIds, isDeleting };
+  const deleteSession = useCallback(
+    async (target: SessionDeletionTarget) => {
+      const flow = flowRef.current;
+      if (!flow || flow.isActive()) return false;
+      setIsDeleting(true);
+      try {
+        return await flow.deleteSession(target, buildDependencies());
+      } finally {
+        setIsDeleting(false);
+      }
+    },
+    [buildDependencies]
+  );
+
+  const deleteWorktree = useCallback(
+    async (worktreeId: string) => {
+      const flow = flowRef.current;
+      if (!flow || flow.isActive()) return false;
+      setIsDeleting(true);
+      try {
+        return await flow.deleteWorktree(worktreeId, buildDependencies());
+      } finally {
+        setIsDeleting(false);
+      }
+    },
+    [buildDependencies]
+  );
+
+  return { deleteSession, deleteWorktree, deletingSessionIds, deletingWorktreeIds, isDeleting };
 }

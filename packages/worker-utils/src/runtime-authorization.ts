@@ -5,17 +5,17 @@ import { device_sessions } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
-import { isBlockedAccount } from './account-access.js';
-import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
-import { activeMembershipAccountCondition } from './organization-membership.js';
-import { sha256Hex } from './sha256.js';
+import { isBlockedAccount } from './account-access';
+import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy';
+import { activeMembershipAccountCondition } from './organization-membership';
+import { sha256Hex } from './sha256';
 import type {
   RuntimeAuthorization,
   RuntimeEnvironment,
   RuntimeTokenAudienceMode,
   RuntimeTokenDestination,
   RuntimeTokens,
-} from './runtime-authorization-contract.js';
+} from './runtime-authorization-contract';
 import {
   RUNTIME_TOKEN_DESTINATIONS,
   RuntimeAuthorizationSchema,
@@ -25,7 +25,7 @@ import {
   RuntimeTokenAudienceModeSchema,
   RuntimeTokenDestinationSchema,
   type RuntimeAdmissionSource,
-} from './runtime-authorization-contract.js';
+} from './runtime-authorization-contract';
 export { RuntimeAuthorizationSchema };
 export type { RuntimeAuthorization };
 

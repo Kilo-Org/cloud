@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je isključen za Bitbucket, pa je ovaj pregled otkazan. Ponovo ga uključi, pa ponovo pokreni pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request se promenio, pa je ovaj pregled zamenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
-      "cancelReasonInterrupted": "Ovaj pregled je prekinut."
+      "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
+      "gitlabCredentialRejected": "GitLab je odbio povezane akreditive tokom pripreme ovog pregleda."
     },
     "reviewMemory": {
       "title": "Memorija pregleda",
@@ -1719,12 +1720,49 @@
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Upravljani vebhuk nije mogao biti automatski uklonjen; obriši ga u GitLab-u ili ponovo sinhronizuj vebhukove.",
+      "followUp": "Popravi pristup ili podešavanja projekta u GitLab-u, zatim ih ponovo izaberi i sačuvaj.",
+      "toast_few": "Recenzent koda je omogućen; {{count}} repozitorijuma su isključena. Pregledaj detalje ispod.",
+      "toast_other": "Recenzent koda je omogućen; {{count}} repozitorijuma je isključeno. Pregledaj detalje ispod.",
+      "title_few": "{{count}} repozitorijuma su isključena dok se omogućava Code Reviewer",
+      "title_other": "{{count}} repozitorijuma je isključeno dok se omogućava Code Reviewer",
+      "description_one": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijum ispod nije mogao biti podešen i uklonjen je iz tvog izbora:",
+      "description_few": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli biti podešeni i uklonjeni su iz tvog izbora:",
+      "description_other": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli biti podešeni i uklonjeni su iz tvog izbora:",
+      "toast_one": "Code Reviewer je omogućen; {{count}} repozitorijum je isključen. Pogledaj detalje ispod.",
+      "title_one": "{{count}} repozitorijum je isključen prilikom omogućavanja Code Reviewer-a"
+    },
     "compute": {
-      "description": "Izaberi mašinu na kojoj se izvršava svaki pregled koda. Kilo podrazumevano koristi namenske računarske resurse za preglede.",
-      "loadFailed": "Nije moguće učitati ponude računarskih resursa.",
-      "emptyDescription": "Pregledi koda koriste Kilo-ove namenske računarske resurse za pregled dok ne bude dostupna BYOC dodela koja može da obavlja preglede.",
-      "emptyTitle": "Nema dostupnih BYOC računarskih resursa",
-      "readOnly": "Samo vlasnici organizacije, administratori i menadžeri za naplatu mogu da menjaju računarske resurse."
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. $t(organization.auditLog.detail.dataCollection.followSetting) koristi namenski računar za preglede.",
+      "kiloDefaultDescription": "Namenski računarski resursi za preglede",
+      "rowTitle": "Alokacija",
+      "rowLabel": "Računarski resursi: {{value}}",
+      "savedUnavailable": "Sačuvana alokacija računarskih resursa nije dostupna. Izaberi Kilo podrazumevano ili drugu opciju.",
+      "loadFailed": "Nije moguće učitati opcije računarskih resursa.",
+      "reason": {
+        "kiloHosted": "Kilo-hostovane veličine kontejnera nisu dostupne za preglede koda. Izaberi Kilo podrazumevano ili BYOC alokaciju.",
+        "unsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za preglede koda. Izaberi Kilo podrazumevano ili podržanu BYOC alokaciju.",
+        "disabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju.",
+        "notOffered": "Ova alokacija računarskih resursa više nije ponuđena."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izabrani računarski resurs nije dostupan",
+      "fallbackDefaultReason": "Izabrana dodela računarskih resursa nije dostupna.",
+      "fallbackRunsOnDefault": "Pregledi koda se izvršavaju na Kilo podrazumevanom računarstvu.",
+      "byocTitle": "Pregledi koda koriste tvoje računarske resurse u oblaku",
+      "byocDescription": "Svaki pregled koda se izvršava na {{compute}}. Tvoj provajder oblaka naplaćuje te računarske resurse tvom nalogu; Kilo krediti pokrivaju samo korišćenje modela.",
+      "errorTitle": "Cena Cloud Agent-a nije dostupna",
+      "errorDescription": "Pregledi koda koriste Cloud Agent. Nismo mogli da proverimo naplatu računarskih resursa za ovaj nalog.",
+      "policyTitle": "Računarski resursi za pregled koda",
+      "policyIncluded": "Uključeno",
+      "policyRollout": "Bez naplate (uvođenje)",
+      "policyUnavailable": "Nedostupno za preglede koda",
+      "paidTitle": "Pregledi koda koriste plaćene Cloud Agents",
+      "paidDescription": "Svaki pregled koda koristi računarske resurse Cloud Agenta, koji su plaćeni resurs.",
+      "paidUsage": "Korišćenje računarskih resursa: {{rate}}. Troškovi računarskih resursa se naplaćuju sa tvojih Kilo kredita, odvojeno od korišćenja modela.",
+      "priceUnavailable": "Cena nije dostupna"
     }
   },
   "securityAgent": {
@@ -5183,7 +5221,8 @@
     "metadataFailureProvider": "greška provajdera",
     "metadataFailureTool": "greška alata",
     "metadataStopped": "Poslednji potez je zaustavljen",
-    "metadataFailureOther": "neodređena greška"
+    "metadataFailureOther": "neodređena greška",
+    "capped": "Prikazuju se najnoviji izveštaji."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nije moguće otvoriti ovaj rezultat pretrage"
@@ -5350,6 +5389,7 @@
     "triggers": {
       "title": "Okidači i vebhukovi",
       "subtitle": "Automatizujte pokretanja Cloud Agent-a pomoću vebhuk poziva ili po rasporedu.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Napravite okidač",
       "emptyTitle": "Još nema okidača",
@@ -5430,7 +5470,15 @@
       },
       "skipIfRunning": "Preskoči ako je prethodno pokretanje još u toku",
       "skipIfRunningDescriptionWebhook": "Zahtevi vebhuka se potvrđuju i preskaču dok je pokretanje u toku.",
-      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi."
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi.",
+      "sandboxHelp": "Automatski koristi podrazumevane vrednosti repozitorijuma Cloud Agent-a i organizacije. Izbor sandbox-a može da utiče na troškove Compute-a.",
+      "sandboxLoading": "Učitavanje opcija sandbox-a...",
+      "sandboxLoadFailed": "Nije moguće učitati opcije sandbox-a. Pokušajte ponovo da biste promenili sandbox ili izaberite Automatski.",
+      "sandboxUnavailableSaved": "Sačuvani sandbox se više ne nudi. Zadržava se dok ne izaberete drugi sandbox ili Automatski.",
+      "sandboxUnavailableSelected": "Izabrani sandbox nije dostupan. Izaberite drugi sandbox ili Automatski.",
+      "sandboxRetry": "Ponovo učitajte opcije sandbox-a",
+      "sandboxDedicatedLegacy": "Namenski Standard (nasleđeni)",
+      "sandboxUnavailableSuffix": "(nedostupan)"
     }
   },
   "sessionShare": {
@@ -5559,7 +5607,28 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "enableNewModels": "Omogući nove modele podrazumevano",
+    "enableNewModelsNote": "Članovi mogu da koriste nove modele čim ih omogućeni pružalac ponudi.",
+    "disableNewModelsNote": "Novi modeli ostaju isključeni dok ih administrator ne uključi na kartici Modeli. Svaki novi model je naveden u dnevniku revizije.",
+    "newModelsAutoTierRefusal": "Zamenite svaki Organization Auto nivo koji se koristi kao ruta ili rezervna opcija pre nego što isključite nove modele podrazumevano.",
+    "providersFilteredEmpty": "Nijedan pružalac ne odgovara ovim filterima.",
+    "providerFiltersTitle": "Filteri pružalaca",
+    "providerFiltersOpen": "Filteri",
+    "providerFilterNoTraining": "Bez obuke",
+    "providerFilterZdr": "Nulto zadržavanje podataka (ZDR)",
+    "providerFilterReported": "Prijavljeno",
+    "providerFilterNotGuaranteed": "Nije zagarantovano",
+    "providerFilterLocation": "Sedište",
+    "providerFilterLocationEmpty": "Nema dostupnih informacija o sedištu.",
+    "providerFilterChipNoTraining": "Bez obuke: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokacija: {{value}}",
+    "providerFilterRemove": "Ukloni {{filter}}",
+    "providerMetadataError": "Detalji pružaoca nisu mogli da se učitaju.",
+    "providerMetadataErrorDescription": "Pokušajte ponovo da biste videli oznake politike i filtere sedišta.",
+    "providerBadgeSafetyOnly": "Samo bezbednost",
+    "providerBadgeByokRequired": "Potreban BYOK"
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",
@@ -5592,7 +5661,14 @@
     "billingDateRenewsAt": "Obnavlja se",
     "attentionPastDue": "Potrebno je izvršiti plaćanje pre {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
-    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje."
+    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje.",
+    "cancelDialogTitle": "Otkazati {{plan}}?",
+    "cancelDialogMessage": "Vaša pretplata na {{plan}} ostaje aktivna do {{date}}. Tada se naplata zaustavlja, Kilo briše instalirani {{provider}} ključ ako ga niste zamenili, i opoziva akreditiv izdat za ovu pretplatu.",
+    "cancelAtPeriodEnd": "Otkaži na kraju perioda",
+    "keepSubscription": "Zadrži pretplatu",
+    "cancelled": "Pretplata na plan za kodiranje biće otkazana na kraju perioda",
+    "detailEmptyTitle": "Pretplata nije pronađena",
+    "detailEmptyDescription": "Ova pretplata na plan za kodiranje više nije dostupna."
   },
   "ssh": {
     "title": "SSH",

@@ -23,7 +23,7 @@ import {
   emptyActivityObservation,
   observeActivity,
 } from './delivery-activity-observation';
-import { type Registration } from './delivery-registration-types';
+import { type Registration, type RegistrationOutcome } from './delivery-registration-types';
 
 import {
   _resetSessionActivityTokensForTests,
@@ -54,7 +54,11 @@ import {
   unionTokens,
 } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
-import { type GlanceableDelivery, setGlanceableDelivery } from './sink-registry';
+import {
+  type GlanceableDelivery,
+  isActivityTokenBatch,
+  setGlanceableDelivery,
+} from './sink-registry';
 
 let pushToStartToken: string | null = null;
 let scopeRegistration: Registration | null = null;
@@ -101,21 +105,24 @@ async function canRegister(target: Registration): Promise<boolean> {
   );
 }
 
-async function registerToken(target: Registration, token: string): Promise<void> {
+async function registerToken(target: Registration, token: string): Promise<RegistrationOutcome> {
   if (!isCurrent(target) || !token || !canRegisterActivityTokenKind(target.kind)) {
-    return;
+    return 'obsolete';
   }
   target.token = token;
   if (target.registeredToken === token) {
-    return;
+    return 'success';
   }
   try {
     if (!(await canRegister(target))) {
-      return;
+      return isCurrent(target) ? 'cleanup-blocked' : 'obsolete';
     }
-    await enqueueTokenMutation(async () => {
-      if (!isCurrent(target) || target.token !== token || target.registeredToken === token) {
-        return;
+    return await enqueueTokenMutation(async (): Promise<RegistrationOutcome> => {
+      if (!isCurrent(target) || target.token !== token) {
+        return 'obsolete';
+      }
+      if (target.registeredToken === token) {
+        return 'success';
       }
       target.tokens.add(token);
       const { kind, userId } = target;
@@ -130,9 +137,11 @@ async function registerToken(target: Registration, token: string): Promise<void>
       });
       noteObservedRegistration(token, undefined, answer.registration);
       target.registeredToken = token;
+      return 'success';
     });
   } catch {
     // Retry on the next token event or scope refresh; an uncertain upsert still needs cleanup.
+    return isCurrent(target) ? 'transient-failure' : 'obsolete';
   }
 }
 
@@ -273,6 +282,8 @@ const delivery: GlanceableDelivery = {
     // prefer the caller's cached id over the account-boundary key, which
     // sign-out or account switch may already have cleared or overwritten.
     const retiringAccountRead = resolveRetiringAccount(includeScope, retiringUserId);
+    const batchActivityTokens = isActivityTokenBatch(activityToken) ? activityToken : null;
+    const singleActivityToken = isActivityTokenBatch(activityToken) ? undefined : activityToken;
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {
       try {
@@ -295,11 +306,25 @@ const delivery: GlanceableDelivery = {
       }
     }
     detachActivity(observation);
-    const nativeToken = collectActivityToken(instance, activityToken);
+    const nativeToken =
+      batchActivityTokens === null
+        ? collectActivityToken(instance, singleActivityToken)
+        : Promise.resolve(null);
     const result = await enqueueTokenMutation(async () => {
       const capturedToken = await nativeToken;
       if (capturedToken) {
         activityTokens.add(capturedToken);
+      }
+      if (batchActivityTokens !== null) {
+        const settled = await Promise.allSettled(batchActivityTokens);
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') {
+            const token = outcome.value ?? null;
+            if (token !== null && token.length > 0) {
+              activityTokens.add(token);
+            }
+          }
+        }
       }
       await sessionScope;
       // Read the sets inside the FIFO so an already-running upsert is included.

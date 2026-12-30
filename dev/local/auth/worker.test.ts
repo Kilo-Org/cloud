@@ -85,6 +85,12 @@ void test('local Factory mint, Cloud Agent verification and Web consent use sepa
   assert.deepEqual(managers, ['web']);
 });
 
+void test('local Security Auto Analysis receives the callback secret its legacy path reads', () => {
+  const granted = localWorkloads['security-auto-analysis']?.secrets ?? [];
+  assert.ok(granted.includes('NEXTAUTH_SECRET'));
+  assert.ok(granted.includes('CALLBACK_TOKEN_SECRET'));
+});
+
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
   const granted = localWorkloads['session-ingest']?.secrets ?? [];
   assert.ok(granted.includes('NEXTAUTH_SECRET'));

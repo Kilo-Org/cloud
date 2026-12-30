@@ -1,4 +1,4 @@
-import { type Query, type QueryClient } from '@tanstack/react-query';
+import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query';
 import * as z from 'zod';
 
 /** The query-client surface the page-one reconcile relies on. */
@@ -78,6 +78,50 @@ export function stoppedAtRetentionBound(
  * fetch options by spread rather than as a written property.
  */
 const FIRST_PAGE_ONLY = { pages: 1 };
+
+/**
+ * Queries with a page-one fetch started by this module still in flight.
+ *
+ * `query.fetch` takes the one-page override as a per-fetch argument, so callers
+ * that later inspect an in-flight fetch cannot recover that intent from
+ * `query.options`. Counting active fetches per query tells them a reconcile is
+ * fetching page one even while retained pages remain cached.
+ */
+const firstPageFetchCounts = new WeakMap<Query, number>();
+
+function beginFirstPageFetch(query: Query): () => void {
+  const count = (firstPageFetchCounts.get(query) ?? 0) + 1;
+  firstPageFetchCounts.set(query, count);
+  return () => {
+    const remaining = (firstPageFetchCounts.get(query) ?? 1) - 1;
+    if (remaining > 0) {
+      firstPageFetchCounts.set(query, remaining);
+    } else {
+      firstPageFetchCounts.delete(query);
+    }
+  };
+}
+
+/**
+ * Track a page-one fetch only when `query.fetch` will actually start one, or
+ * will join a fetch this module already tracks as page one.
+ *
+ * `query.fetch` joins any in-flight fetch when `cancelRefetch` is not set, so
+ * an existing focus/stale refetch over retained pages is not a page-one fetch.
+ * Marking it as one would tell callers to cancel it and replay a page-one
+ * reconcile, replacing the retained pages with page one.
+ */
+function beginStartedFirstPageFetch(query: Query): (() => void) | null {
+  if (query.state.fetchStatus !== 'idle' && !hasInFlightFirstPageFetch(query)) {
+    return null;
+  }
+  return beginFirstPageFetch(query);
+}
+
+/** Whether a page-one fetch started by this module is in flight for `query`. */
+export function hasInFlightFirstPageFetch(query: Query): boolean {
+  return (firstPageFetchCounts.get(query) ?? 0) > 0;
+}
 
 /**
  * Which page param produced a rejected infinite-query fetch.
@@ -160,12 +204,15 @@ export function isReconcilableInfiniteQuery(query: Query): boolean {
 }
 
 async function refetchFirstPage(query: Query): Promise<void> {
+  const endFirstPageFetch = beginStartedFirstPageFetch(query);
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY });
   } catch {
     // A failed page-one refetch keeps the retained pages in place. A reconcile
     // is a refresh, and pull-to-refresh or Retry reports the failure; clearing
     // the rows here would make a failed refresh look like an empty list.
+  } finally {
+    endFirstPageFetch?.();
   }
 }
 
@@ -177,10 +224,13 @@ async function refetchFirstPage(query: Query): Promise<void> {
  * or Retry asks again.
  */
 export async function retryFailedInfiniteFirstPage(query: Query): Promise<void> {
+  const endFirstPageFetch = beginStartedFirstPageFetch(query);
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
   } catch {
     // The next reconnect or Retry asks again.
+  } finally {
+    endFirstPageFetch?.();
   }
 }
 
@@ -283,21 +333,37 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
  * By default the prefix partial-matches cached keys, which refreshes every
  * filter variant under one path. Pass `exact: true` when the key carries a
  * filter object whose extra keys on a cached sibling must not be reconciled.
+ *
+ * Pass `excludeQueryKeys` to skip more specific prefixes: excluded entries are
+ * neither marked stale nor refetched, so a regain honors their `staleTime`.
  */
 export async function reconcileFirstPage(
   queryClient: ReconcileQueryClient,
   queryKeyPrefix: readonly unknown[],
-  options: { exact?: boolean } = {}
+  options: {
+    exact?: boolean;
+    excludeQueryKeys?: readonly (readonly unknown[])[];
+  } = {}
 ): Promise<void> {
-  const { exact = false } = options;
-  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix, exact });
+  const { exact = false, excludeQueryKeys = [] } = options;
+  const isExcluded = (queryKey: readonly unknown[]) =>
+    excludeQueryKeys.some(excluded => partialMatchKey(queryKey, excluded));
+  const entries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: queryKeyPrefix, exact })
+    .filter(query => !isExcluded(query.queryKey));
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
-  await queryClient.invalidateQueries({
+  const invalidated = queryClient.invalidateQueries({
     queryKey: queryKeyPrefix,
     ...(exact ? { exact: true } : {}),
     refetchType: 'none',
+    ...(excludeQueryKeys.length > 0
+      ? {
+          predicate: (query: { queryKey: readonly unknown[] }) => !isExcluded(query.queryKey),
+        }
+      : {}),
   });
   const refetches: Promise<void>[] = [];
 
@@ -308,5 +374,5 @@ export async function reconcileFirstPage(
     }
   }
 
-  await Promise.all(refetches);
+  await Promise.all([invalidated, ...refetches]);
 }

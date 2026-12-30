@@ -33,53 +33,57 @@ import {
 usePrivilegesDatabase();
 
 describe('role attributes', () => {
-  it('cancel a statement that runs for 5 seconds', async () => {
-    const client = await db.connect('uts_pat_a');
-    const started = Date.now();
-    expect(await sqlStateOf(() => client.query('SELECT pg_sleep(6)'))).toBe('57014');
-    expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
-    expect(Date.now() - started).toBeLessThan(6_000);
-  }, 10_000);
+  it('enforces the configured statement, idle-in-transaction and transaction limits', async () => {
+    const statement = async () => {
+      const client = await db.connect('uts_pat_a');
+      const started = Date.now();
+      expect(await sqlStateOf(() => client.query('SELECT pg_sleep(6)'))).toBe('57014');
+      expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
+      expect(Date.now() - started).toBeLessThan(6_000);
+    };
 
-  it('terminate a session whose transaction stays idle for 10 seconds', async () => {
-    const client = await db.connect('uts_app_a');
-    const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
-    // The server's error arrives first; the closed socket then reports a second one.
-    client.on('error', resolve);
-    // The transaction limit would end the session at the same time; this test shows the idle one.
-    await client.query('SET transaction_timeout = 0');
-    await client.query('BEGIN');
-    await client.query('SELECT 1 FROM uts.accounts LIMIT 1');
-    const started = Date.now();
-    const error = await terminated;
-    expect(Date.now() - started).toBeGreaterThanOrEqual(9_500);
-    expect(error).toBeInstanceOf(pg.DatabaseError);
-    expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('25P03');
-  }, 20_000);
+    const idleInTransaction = async () => {
+      const client = await db.connect('uts_app_a');
+      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
+      // The server's error arrives first; the closed socket then reports a second one.
+      client.on('error', resolve);
+      // The transaction limit would end the session at the same time; this test shows the idle one.
+      await client.query('SET transaction_timeout = 0');
+      await client.query('BEGIN');
+      await client.query('SELECT 1 FROM uts.accounts LIMIT 1');
+      const started = Date.now();
+      const error = await terminated;
+      expect(Date.now() - started).toBeGreaterThanOrEqual(9_500);
+      expect(error).toBeInstanceOf(pg.DatabaseError);
+      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('25P03');
+    };
 
-  it('terminate a session whose transaction lasts 10 seconds, even when it is never idle long', async () => {
-    const client = await db.connect('uts_app_a');
-    const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
-    client.on('error', resolve);
-    await client.query('BEGIN');
-    const started = Date.now();
-    let ended: unknown;
-    void terminated.then(error => {
-      ended = error;
-    });
-    // The server's own clock drives the transaction limit, so the pauses are real time. Short
-    // statements with short pauses keep the statement and idle limits from firing.
-    while (ended === undefined && Date.now() - started < 15_000) {
-      await client.query('SELECT 1').catch((error: unknown) => {
+    const transaction = async () => {
+      const client = await db.connect('uts_app_a');
+      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
+      client.on('error', resolve);
+      await client.query('BEGIN');
+      const started = Date.now();
+      let ended: unknown;
+      void terminated.then(error => {
         ended = error;
       });
-      await sleep(1_000);
-    }
-    expect(Date.now() - started).toBeGreaterThanOrEqual(9_500);
-    expect(Date.now() - started).toBeLessThan(13_000);
-    const error = await terminated;
-    expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('25P04');
-  }, 20_000);
+      // The server's own clock drives the transaction limit, so the pauses are real time. Short
+      // statements with short pauses keep the statement and idle limits from firing.
+      while (ended === undefined && Date.now() - started < 15_000) {
+        await client.query('SELECT 1').catch((error: unknown) => {
+          ended = error;
+        });
+        await sleep(1_000);
+      }
+      expect(Date.now() - started).toBeGreaterThanOrEqual(9_500);
+      expect(Date.now() - started).toBeLessThan(13_000);
+      const error = await terminated;
+      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('25P04');
+    };
+
+    await Promise.all([statement(), idleInTransaction(), transaction()]);
+  }, 30_000);
 });
 
 describe.each(['uts_reader_a', 'uts_reader_b'] as const)('reader login %s', login => {

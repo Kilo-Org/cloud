@@ -155,6 +155,62 @@ it('mints canonical org-bound tokens on unbatched single requests and never batc
   );
 });
 
+it('isolates personal and organization custom router reads and writes', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
+  });
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const epoch = currentAuthEpoch();
+  const options = { context: { mobileAuthEpoch: epoch } };
+  deps.fetch.mockClear();
+  deps.fetch.mockImplementation(() => Promise.resolve(Response.json({ result: { data: {} } })));
+  deps.mobileAccessToken.mockClear().mockResolvedValue('router-token');
+
+  await Promise.all([
+    client.autoRouting.listCustomRouters.query({}, options),
+    client.autoRouting.listCustomRouters.query(
+      { organizationId: organizationId.toUpperCase() },
+      options
+    ),
+    client.autoRouting.updateCustomRouter.mutate(
+      { scope: 'org', slug: 'router', name: 'Updated', organizationId },
+      options
+    ),
+    client.autoRouting.updateCustomRouter.mutate(
+      { scope: 'user', slug: 'router', name: 'Updated' },
+      options
+    ),
+  ]);
+
+  for (const scope of ['kilo-api:auto-routing.read', 'kilo-api:auto-routing.write']) {
+    expect(deps.mobileAccessToken).toHaveBeenCalledWith(scope, 'http://localhost:3000', epoch);
+    expect(deps.mobileAccessToken).toHaveBeenCalledWith(scope, 'http://localhost:3000', epoch, {
+      organizationId,
+    });
+  }
+  expect(deps.fetch).toHaveBeenCalledTimes(4);
+  for (const [url] of deps.fetch.mock.calls) {
+    expect(url).not.toContain('batch=');
+  }
+});
+
+it('does not fall back to personal credentials for a missing or invalid router organization', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
+  });
+  deps.fetch.mockClear();
+  deps.mobileAccessToken.mockClear();
+  const options = { context: { mobileAuthEpoch: currentAuthEpoch() } };
+  await expect(
+    client.autoRouting.getCustomRouter.query({ scope: 'org', slug: 'router' }, options)
+  ).rejects.toThrow();
+  await expect(
+    client.autoRouting.listCustomRouters.query({ organizationId: 'invalid' }, options)
+  ).rejects.toThrow();
+  expect(deps.mobileAccessToken).not.toHaveBeenCalled();
+  expect(deps.fetch).not.toHaveBeenCalled();
+});
+
 it('fails closed with invalid_request when an org-bound procedure receives a non-UUID organizationId', async () => {
   const client = createTRPCClient<MobileRouter>({
     links: [createMobileUtsTrpcLink(deps.fetch, new Set())],

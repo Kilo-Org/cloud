@@ -1,25 +1,16 @@
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { ReviewerComputeSectionView } from '@/components/code-reviewer/reviewer-compute-section';
+import { ComputeAllocationSectionView } from '@/components/code-reviewer/compute-allocation-section';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
-import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { type ReviewComputeChoice, type ReviewComputeState } from '@/lib/code-reviewer-compute';
-import { type ReviewComputeAllocation } from '@/lib/code-reviewer-config';
+import { type ReviewComputeCapabilities } from '@/lib/code-reviewer-compute';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
-const FIXTURE_STATES = [
-  'loading',
-  'empty',
-  'default',
-  'happy',
-  'unavailable',
-  'error',
-  'read-only',
-] as const;
+const FIXTURE_STATES = ['loading', 'error', 'happy', 'saved-unavailable', 'read-only'] as const;
 type FixtureState = (typeof FIXTURE_STATES)[number];
 
 function isFixtureState(value: string | undefined): value is FixtureState {
@@ -27,86 +18,75 @@ function isFixtureState(value: string | undefined): value is FixtureState {
 }
 
 const noop = () => undefined;
-const SAVED: ReviewComputeAllocation = 'aws-ec2-8g';
-const CHOICES: readonly ReviewComputeChoice[] = [
-  { allocation: SAVED, label: 'AWS EC2 · 2 vCPU · 8 GiB' },
-  { allocation: 'aws-ec2-16g', label: 'AWS EC2 · 4 vCPU · 16 GiB' },
-];
 
-type FixtureView = Readonly<{
-  state: ReviewComputeState;
+const OFFERED_CAPABILITIES: ReviewComputeCapabilities = {
+  enabled: true,
+  options: [
+    {
+      allocation: {
+        provider: { id: 'aws-ec2', account: 'byoc' },
+        instanceType: 'c7i.large',
+      },
+    },
+    {
+      allocation: {
+        provider: { id: 'aws-ec2', account: 'byoc' },
+        instanceType: 'm7i.large',
+      },
+    },
+    {
+      allocation: {
+        provider: { id: 'cloudflare-containers', account: 'kilo' },
+        instanceType: 'standard-3',
+      },
+    },
+  ],
+};
+
+type FixtureProps = Readonly<{
+  capabilities: ReviewComputeCapabilities | undefined;
+  offersState: 'loading' | 'error' | 'ready';
+  savedAllocation: SandboxAllocation | null;
   canEdit: boolean;
 }>;
 
-function fixtureView(state: FixtureState): FixtureView {
-  switch (state) {
-    case 'loading': {
-      return { state: { status: 'loading', savedAllocation: SAVED }, canEdit: true };
-    }
-    case 'empty': {
-      return { state: { status: 'hidden' }, canEdit: true };
-    }
-    case 'default': {
-      return {
-        state: { status: 'ready', choices: CHOICES, savedAllocation: null, savedReason: null },
-        canEdit: true,
-      };
-    }
-    case 'unavailable': {
-      return {
-        state: {
-          status: 'ready',
-          choices: [
-            {
-              allocation: SAVED,
-              label: 'AWS EC2 · 2 vCPU · 8 GiB',
-              unavailableReason: 'The BYOC account is disconnected.',
-            },
-            CHOICES.at(1) as ReviewComputeChoice,
-          ],
-          savedAllocation: SAVED,
-          savedReason: 'The BYOC account is disconnected.',
-        },
-        canEdit: true,
-      };
-    }
-    case 'error': {
-      return {
-        state: {
-          status: 'error',
-          savedAllocation: SAVED,
-          savedChoice: {
-            allocation: SAVED,
-            label: 'AWS EC2 · 2 vCPU · 8 GiB',
-            unavailableReason: 'Compute offers could not load',
-          },
-        },
-        canEdit: true,
-      };
-    }
-    case 'read-only': {
-      return {
-        state: { status: 'ready', choices: CHOICES, savedAllocation: SAVED, savedReason: null },
-        canEdit: false,
-      };
-    }
-    case 'happy': {
-      return {
-        state: { status: 'ready', choices: CHOICES, savedAllocation: SAVED, savedReason: null },
-        canEdit: true,
-      };
-    }
-    default: {
-      return { state: { status: 'hidden' }, canEdit: false };
-    }
-  }
-}
+const FIXTURE_PROPS = {
+  loading: {
+    capabilities: undefined,
+    offersState: 'loading',
+    savedAllocation: null,
+    canEdit: true,
+  },
+  error: {
+    capabilities: undefined,
+    offersState: 'error',
+    savedAllocation: 'aws-ec2-8g',
+    canEdit: true,
+  },
+  'saved-unavailable': {
+    capabilities: OFFERED_CAPABILITIES,
+    offersState: 'ready',
+    savedAllocation: 'aws-ec2-16g',
+    canEdit: true,
+  },
+  'read-only': {
+    capabilities: OFFERED_CAPABILITIES,
+    offersState: 'ready',
+    savedAllocation: 'aws-ec2-8g',
+    canEdit: false,
+  },
+  happy: {
+    capabilities: OFFERED_CAPABILITIES,
+    offersState: 'ready',
+    savedAllocation: 'aws-ec2-4g',
+    canEdit: true,
+  },
+} satisfies Record<FixtureState, FixtureProps>;
 
 /**
- * Development-only route for the design gate: the Code Reviewer compute
- * selection in its loading, empty, default, happy, unavailable, error, and
- * read-only states. The development fixture path in `src/app/+native-intent.tsx`
- * maps to it, and a release build refuses the path outright.
+ * Development-only route for the design gate: the organization Code Reviewer
+ * Compute allocation section in its loading, error, happy, saved-unavailable,
+ * and read-only states. A release build refuses the path.
  */
 export default function CodeReviewerComputeFixtureRoute() {
   const { state } = useLocalSearchParams<{ state?: string }>();
@@ -116,31 +96,30 @@ export default function CodeReviewerComputeFixtureRoute() {
     return <Redirect href="/(auth)/login" />;
   }
 
-  const fixtureState = isFixtureState(state) ? state : 'default';
-  const view = fixtureView(fixtureState);
+  const fixtureState = isFixtureState(state) ? state : 'happy';
+  const props = FIXTURE_PROPS[fixtureState];
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t('cloudAgent.compute.title')} />
+      <ScreenHeader title={t('common.codeReviewer')} />
       <DetailScreenScrollView
         className="flex-1"
         contentContainerClassName={SCREEN_BODY_CLASS}
         showsVerticalScrollIndicator={false}
       >
-        {view.state.status === 'hidden' ? (
-          <Card>
-            <Text className="text-sm font-medium">{t('codeReviewer.compute.emptyTitle')}</Text>
-            <Text variant="muted" className="text-xs">
-              {t('codeReviewer.compute.emptyDescription')}
-            </Text>
-          </Card>
-        ) : (
-          <ReviewerComputeSectionView
-            state={view.state}
-            canEdit={view.canEdit}
-            onSelect={noop}
-            onRetry={noop}
-          />
+        <ComputeAllocationSectionView
+          capabilities={props.capabilities}
+          offersState={props.offersState}
+          savedAllocation={props.savedAllocation}
+          canEdit={props.canEdit}
+          isSaving={false}
+          onSelect={noop}
+          onRetryOffers={noop}
+        />
+        {props.canEdit ? null : (
+          <Text className="text-xs text-muted-foreground">
+            {t('securityAgent.sla.permissionNote')}
+          </Text>
         )}
       </DetailScreenScrollView>
     </View>

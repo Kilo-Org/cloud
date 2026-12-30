@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the follow controller owns discovery, sync, counts, and teardown together */
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
@@ -16,7 +17,6 @@ import {
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
 import {
-  deleteSessionActivityToken,
   observedSessionActivityIds,
   registerSessionActivityToken,
   releaseSessionActivity,
@@ -28,12 +28,17 @@ import * as cardScopes from './session-card-scope';
 import {
   cardPressKey,
   clearSessionCardPress,
+  clearSessionCardSummaries,
   currentCardPressProps,
   forgetSessionCardPress,
+  invalidateSessionCardSummary,
   readSessionCards,
+  readSessionCardSummary,
+  refreshSessionCardSummary,
   type SessionActivity,
   sessionCardRelevance,
   settleCardWork,
+  updateSessionCardAndRecordSummary,
 } from './session-card-press';
 import { getSessionLiveActivity, type SessionLiveActivityProps } from './session-live-activity';
 import { drawsSame, isOlderThanCard, sessionCardStaleAfterSeconds } from './session-card-facts';
@@ -103,11 +108,6 @@ export function isSessionFollowed(sessionId: string): boolean {
   return cards.has(sessionId);
 }
 
-function isLive(activity: SessionActivity): boolean {
-  const { state } = activity.getInfo();
-  return state === 'active' || state === 'stale';
-}
-
 /** The card's push token, or the one it last reported when ActivityKit has none. */
 async function readToken(
   activity: SessionActivity,
@@ -124,11 +124,12 @@ async function readToken(
  * End one card and release its push token on the server. The token read starts
  * before the end, because ActivityKit drops the token with the card.
  */
-export function endCard(
+function endCard(
   activity: SessionActivity,
   dismissal: 'immediate' | { after: Date },
   props?: SessionLiveActivityProps
 ): void {
+  invalidateSessionCardSummary(activity);
   const token = readToken(activity, releaseSessionActivity(activity.getId()));
   getGlanceableDelivery().cleanupTokens('session', token);
   const relevance = props === undefined ? undefined : sessionCardRelevance(props);
@@ -136,13 +137,62 @@ export function endCard(
 }
 
 /**
+ * End one card in a pass that batches its token cleanup. The token read starts
+ * synchronously before the end, because ActivityKit drops it with the card.
+ */
+function endCardForCleanup(
+  activity: SessionActivity,
+  dismissal: 'immediate' | { after: Date },
+  cleanup: { props?: SessionLiveActivityProps; tokens: Promise<string | null>[] }
+): void {
+  const { props, tokens } = cleanup;
+  invalidateSessionCardSummary(activity);
+  tokens.push(readToken(activity, releaseSessionActivity(activity.getId())));
+  const relevance = props === undefined ? undefined : sessionCardRelevance(props);
+  void settleCardWork(activity.end(dismissal, props, new Date(), relevance));
+}
+
+/** Flush the token reads of one cleanup pass once, or not at all when empty. */
+export function cleanupSessionTokens(tokens: readonly Promise<string | null>[]): void {
+  if (tokens.length === 0) {
+    return;
+  }
+  const single = tokens.length === 1 ? tokens[0] : undefined;
+  getGlanceableDelivery().cleanupTokens('session', single ?? tokens);
+}
+
+/**
+ * End one card in a batched pass, collecting a synchronous end failure so the
+ * remaining cards in the pass still end and the tokens still flush.
+ */
+export function endCardForCleanupCollectingErrors(
+  activity: SessionActivity,
+  dismissal: 'immediate' | { after: Date },
+  cleanup: {
+    props?: SessionLiveActivityProps;
+    tokens: Promise<string | null>[];
+    errors: unknown[];
+  }
+): void {
+  try {
+    endCardForCleanup(activity, dismissal, cleanup);
+  } catch (error) {
+    cleanup.errors.push(error);
+  }
+}
+
+/**
  * Stop following one session in this process: its card, its press state, and
  * the scope record it was followed under.
  */
 function forgetFollow(sessionId: string): void {
+  const activity = cards.get(sessionId);
   clearSessionCardPress(sessionId);
   cardScopes.forgetSessionCardScopes([sessionId]);
   if (cards.delete(sessionId)) {
+    if (activity !== undefined) {
+      invalidateSessionCardSummary(activity);
+    }
     emit();
   }
 }
@@ -155,8 +205,14 @@ function forgetFollow(sessionId: string): void {
 export function dropFollowedSessions(sessionIds: readonly string[]): void {
   let changed = false;
   for (const sessionId of sessionIds) {
+    const activity = cards.get(sessionId);
     clearSessionCardPress(sessionId);
-    changed = cards.delete(sessionId) || changed;
+    if (cards.delete(sessionId)) {
+      if (activity !== undefined) {
+        invalidateSessionCardSummary(activity);
+      }
+      changed = true;
+    }
   }
   if (changed) {
     emit();
@@ -182,38 +238,56 @@ export function discoverSessionCards(): SessionActivity[] {
     ...[...cards.values()].map(activity => activity.getId()),
     ...observedSessionActivityIds(),
   ]);
-  for (const activityId of known) {
-    const reported = liveIds.has(activityId) ? null : releaseSessionActivity(activityId);
-    if (reported !== null) {
-      deleteSessionActivityToken(reported);
-    }
-  }
+  const tokens: Promise<string | null>[] = [];
   const next = new Map<string, SessionActivity>();
-  for (const activity of instances) {
-    const sessionId = activity.getProps()?.sessionId;
-    if (sessionId === undefined || sessionId.length === 0) {
-      // A card with no session cannot route or be updated by the server.
-      endCard(activity, 'immediate');
-    } else if (next.has(sessionId)) {
-      endCard(activity, 'immediate');
-    } else {
-      next.set(sessionId, activity);
+  try {
+    for (const activityId of known) {
+      const reported = liveIds.has(activityId) ? null : releaseSessionActivity(activityId);
+      if (reported !== null) {
+        tokens.push(Promise.resolve(reported));
+      }
     }
-  }
-  const changed =
-    next.size !== cards.size ||
-    [...next].some(([sessionId, activity]) => cards.get(sessionId)?.getId() !== activity.getId());
-  for (const sessionId of cards.keys()) {
-    if (!next.has(sessionId)) {
-      clearSessionCardPress(sessionId);
+    const ending: SessionActivity[] = [];
+    for (const activity of instances) {
+      const { props } = refreshSessionCardSummary(activity);
+      const sessionId = props?.sessionId;
+      if (sessionId === undefined || sessionId.length === 0) {
+        // A card with no session cannot route or be updated by the server.
+        ending.push(activity);
+      } else if (next.has(sessionId)) {
+        ending.push(activity);
+      } else {
+        next.set(sessionId, activity);
+      }
     }
-  }
-  cards.clear();
-  for (const [sessionId, activity] of next) {
-    cards.set(sessionId, activity);
-  }
-  if (changed) {
-    emit();
+    const changed =
+      next.size !== cards.size ||
+      [...next].some(([sessionId, activity]) => cards.get(sessionId)?.getId() !== activity.getId());
+    for (const [sessionId, activity] of cards) {
+      const replacement = next.get(sessionId);
+      if (replacement === undefined) {
+        clearSessionCardPress(sessionId);
+      }
+      if (replacement !== activity) {
+        invalidateSessionCardSummary(activity);
+      }
+    }
+    cards.clear();
+    for (const [sessionId, activity] of next) {
+      cards.set(sessionId, activity);
+    }
+    const endErrors: unknown[] = [];
+    for (const activity of ending) {
+      endCardForCleanupCollectingErrors(activity, 'immediate', { tokens, errors: endErrors });
+    }
+    if (changed) {
+      emit();
+    }
+    if (endErrors.length > 0) {
+      throw endErrors[0];
+    }
+  } finally {
+    cleanupSessionTokens(tokens);
   }
   return [...next.values()];
 }
@@ -272,6 +346,7 @@ export function followSession(
   if (activity === null) {
     return 'refused';
   }
+  refreshSessionCardSummary(activity);
   cards.set(row.id, activity);
   cardScopes.rememberSessionCardScope(row.id, ctx);
   registerSessionActivityToken(activity.getId(), activity, { sessionId: row.id, ...ctx });
@@ -294,18 +369,27 @@ export function unfollowSession(sessionId: string): void {
  * A live card stays: the user still follows that session.
  */
 export function dismissFinishedSessionCard(sessionId: string): void {
-  for (const activity of readSessionCards(true) ?? []) {
-    const props = activity.getProps();
-    const statusKind = props?.statusKind;
-    if (
-      props?.sessionId === sessionId &&
-      (!isLive(activity) || (statusKind !== undefined && isFinishedSessionCardStatus(statusKind)))
-    ) {
-      if (cards.get(sessionId)?.getId() === activity.getId()) {
-        forgetFollow(sessionId);
+  const tokens: Promise<string | null>[] = [];
+  const endErrors: unknown[] = [];
+  try {
+    for (const activity of readSessionCards(true) ?? []) {
+      const { props, summary } = refreshSessionCardSummary(activity);
+      const statusKind = props?.statusKind;
+      if (
+        props?.sessionId === sessionId &&
+        (!summary.live || (statusKind !== undefined && isFinishedSessionCardStatus(statusKind)))
+      ) {
+        if (cards.get(sessionId)?.getId() === activity.getId()) {
+          forgetFollow(sessionId);
+        }
+        endCardForCleanupCollectingErrors(activity, 'immediate', { tokens, errors: endErrors });
       }
-      endCard(activity, 'immediate');
     }
+  } finally {
+    cleanupSessionTokens(tokens);
+  }
+  if (endErrors.length > 0) {
+    throw endErrors[0];
   }
 }
 
@@ -318,9 +402,11 @@ export function dismissFinishedSessionCard(sessionId: string): void {
  */
 export function endAllSessionCards(): void {
   for (const activity of readSessionCards(true) ?? []) {
+    invalidateSessionCardSummary(activity);
     releaseSessionActivity(activity.getId());
     void settleCardWork(activity.end('immediate'));
   }
+  clearSessionCardSummaries();
   clearSessionCardPress();
   cardScopes.clearSessionCardScopes();
   if (cards.size > 0) {
@@ -342,39 +428,61 @@ export function syncFollowedSessionCards(
   if (cards.size === 0) {
     return;
   }
+  const rowsById = new Map<string, SessionLiveActivityRow>();
+  for (const row of rows) {
+    const id = row.id;
+    if (!rowsById.has(id)) {
+      rowsById.set(id, row);
+    }
+  }
   const updatedAt = new Date(checkedAt > 0 ? checkedAt : Date.now()).toISOString();
-  for (const [sessionId, activity] of cards) {
-    const row = rows.find(candidate => candidate.id === sessionId);
-    const current = activity.getProps();
-    if (row !== undefined && isLive(activity) && !isOlderThanCard(row, current)) {
-      const content = buildSessionLiveActivityContentState(row, {
-        // A pushed key names the request the server saw; Approve revalidates it.
-        approvalKey: current?.approvalKey ?? null,
-        updatedAt,
-        statusSinceFallback: current?.statusSince ?? updatedAt,
-        // A tray row carries no step, plan, diff or outcome: the rebuild keeps
-        // the ones the last push delivered instead of wiping them.
-        previous: current ?? undefined,
-      });
-      // A server push updates the card directly, so the rebuild can equal what
-      // it already shows and the draw branch below never runs. Prune every
-      // followed session's superseded press entries here instead: one entry per
-      // request would otherwise accumulate for the session's whole history.
-      forgetSessionCardPress(sessionId, cardPressKey(current));
-      // A failed run ends like a finished one, with its stop reason.
-      if (isFinishedSessionCardStatus(content.statusKind)) {
-        forgetFollow(sessionId);
-        endCard(activity, after(new Date(Date.now() + SESSION_FINISHED_DISMISS_MS)), content);
-      } else if (!drawsSame(current, content)) {
-        void settleCardWork(
-          activity.update(
-            { ...content, ...currentCardPressProps(current) },
-            sessionCardStaleAfterSeconds(content),
-            sessionCardRelevance(content)
-          )
-        );
+  const tokens: Promise<string | null>[] = [];
+  const endErrors: unknown[] = [];
+  try {
+    for (const [sessionId, activity] of cards) {
+      const row = rowsById.get(sessionId);
+      const { props: current, summary } = refreshSessionCardSummary(activity);
+      if (row !== undefined && summary.live && !isOlderThanCard(row, current)) {
+        const content = buildSessionLiveActivityContentState(row, {
+          // A pushed key names the request the server saw; Approve revalidates it.
+          approvalKey: current?.approvalKey ?? null,
+          updatedAt,
+          statusSinceFallback: current?.statusSince ?? updatedAt,
+          // A tray row carries no step, plan, diff or outcome: the rebuild keeps
+          // the ones the last push delivered instead of wiping them.
+          previous: current ?? undefined,
+        });
+        // A server push updates the card directly, so the rebuild can equal what
+        // it already shows and the draw branch below never runs. Prune every
+        // followed session's superseded press entries here instead: one entry per
+        // request would otherwise accumulate for the session's whole history.
+        forgetSessionCardPress(sessionId, cardPressKey(current));
+        // A failed run ends like a finished one, with its stop reason.
+        if (isFinishedSessionCardStatus(content.statusKind)) {
+          forgetFollow(sessionId);
+          endCardForCleanupCollectingErrors(
+            activity,
+            after(new Date(Date.now() + SESSION_FINISHED_DISMISS_MS)),
+            { props: content, tokens, errors: endErrors }
+          );
+        } else if (!drawsSame(current, content)) {
+          const next: SessionLiveActivityProps = {
+            ...content,
+            ...currentCardPressProps(current),
+          };
+          void updateSessionCardAndRecordSummary(activity, next, {
+            staleAfterSeconds: sessionCardStaleAfterSeconds(content),
+            relevance: sessionCardRelevance(content),
+            live: summary.live,
+          });
+        }
       }
     }
+  } finally {
+    cleanupSessionTokens(tokens);
+  }
+  if (endErrors.length > 0) {
+    throw endErrors[0];
   }
 }
 
@@ -382,11 +490,12 @@ export function syncFollowedSessionCards(
 export function followedSessionCounts(): FollowedSessionCounts {
   const counts = { running: 0, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 };
   for (const activity of cards.values()) {
-    const props = isLive(activity) ? activity.getProps() : null;
-    if (props?.statusKind !== undefined) {
+    const summary = readSessionCardSummary(activity);
+    const statusKind = summary.live ? summary.statusKind : undefined;
+    if (statusKind !== undefined) {
       // A failed turn is finished work, so it counts with the idle sessions.
-      counts[isFinishedSessionCardStatus(props.statusKind) ? 'idle' : props.statusKind] += 1;
-      if (props.awaitingPermission === true) {
+      counts[isFinishedSessionCardStatus(statusKind) ? 'idle' : statusKind] += 1;
+      if (summary.awaitingPermission) {
         counts.needsApproval += 1;
       }
     }
@@ -401,6 +510,7 @@ setFollowedSessionsSource({ ids: () => cards.keys(), counts: followedSessionCoun
 /** Test-only: drop the map and the press state. */
 export function _resetSessionFollowForTests(): void {
   cards.clear();
+  clearSessionCardSummaries();
   clearSessionCardPress();
   listeners.clear();
   revision = 0;

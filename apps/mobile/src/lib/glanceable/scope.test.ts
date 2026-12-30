@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -45,6 +48,7 @@ function answers(
 }
 
 beforeEach(() => {
+  _resetWidgetStoreClassCacheForTests();
   mocks.getItemAsync.mockReset();
   mocks.hasStoredMobileGrant.mockReset();
   mocks.hasStoredMobileGrant.mockResolvedValue(true);
@@ -207,6 +211,37 @@ describe('readSignedInScope', () => {
     answers();
 
     await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'absent' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
+  it('reads the class marker at most once when the first null hint settles before the second', async () => {
+    const markerRead = Promise.withResolvers<string | null>();
+    const organizationRead = Promise.withResolvers<string | null>();
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return markerRead.promise;
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return organizationRead.promise;
+      }
+      return Promise.resolve(null);
+    });
+
+    const scope = readSignedInScope(keychain);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush the user read and its negative marker check before the second hint resolves
+      await Promise.resolve();
+    }
+    markerRead.resolve(null);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the first marker check settle while the organization read is pending
+      await Promise.resolve();
+    }
+    organizationRead.resolve(null);
+
+    await expect(scope).resolves.toEqual({ status: 'unavailable' });
     expect(
       mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
     ).toHaveLength(1);

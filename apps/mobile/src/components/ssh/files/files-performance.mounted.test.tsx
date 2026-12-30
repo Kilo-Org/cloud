@@ -3,7 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { BreadcrumbBar } from './breadcrumb-bar';
 import { SshFilesScreen } from './files-screen';
+import { fakeFs } from '@/lib/ssh/files/fake-file-system.test-helpers';
+import { shareLocalFile } from '@/lib/share-remote-file';
+import { downloadedFileUri, type SshTransfer } from '@/lib/ssh/files/transfers';
 import { clearAllTransfers, publishTransfers, transfers } from '@/lib/ssh/files/transfers-state';
+import { __resetTempFileRegistryForTests, isTempFileRegistered } from '@/lib/temp-file-registry';
 
 const state = vi.hoisted(() => {
   const entries: never[] = [];
@@ -36,6 +40,7 @@ const state = vi.hoisted(() => {
     headerRenders: 0,
     bodyRenders: 0,
     trayRenders: 0,
+    onShare: null as null | ((transfer: SshTransfer) => void),
     replace: vi.fn(),
     browser,
     actions,
@@ -69,6 +74,10 @@ vi.mock('react-native', async () => {
   };
 });
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('expo-file-system', async () => {
+  const { fakeFs: fake } = await import('@/lib/ssh/files/fake-file-system.test-helpers');
+  return { Directory: fake.Directory, File: fake.File, Paths: fake.Paths };
+});
 vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: () => null }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icon-button', () => ({ IconButton: () => null }));
@@ -104,16 +113,17 @@ vi.mock('@/lib/ssh/files/transfers', () => ({
 }));
 vi.mock('@/lib/ssh/files/use-file-actions', async () => {
   const React = await import('react');
-  const { subscribeTransfers, transfersSnapshot } = await import('@/lib/ssh/files/transfers-state');
+  const { sessionTransfersSnapshot, subscribeSessionTransfers } =
+    await import('@/lib/ssh/files/transfers-state');
   return {
     useFileActions: () => state.actions,
     useSessionTransfers: (sessionId: string) => {
-      const all = React.useSyncExternalStore(
-        subscribeTransfers,
-        transfersSnapshot,
-        transfersSnapshot
+      const subscribe = React.useCallback(
+        (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
+        [sessionId]
       );
-      return all.filter(transfer => transfer.sessionId === sessionId);
+      const getSnapshot = React.useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
+      return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     },
   };
 });
@@ -133,7 +143,8 @@ vi.mock('@/components/ssh/files/files-body', () => ({
   },
 }));
 vi.mock('@/components/ssh/files/transfers-tray', () => ({
-  TransfersTray: () => {
+  TransfersTray: ({ onShare }: { onShare: (transfer: SshTransfer) => void }) => {
+    state.onShare = onShare;
     state.trayRenders += 1;
     return null;
   },
@@ -148,6 +159,9 @@ afterEach(() => {
   state.headerRenders = 0;
   state.bodyRenders = 0;
   state.trayRenders = 0;
+  state.onShare = null;
+  __resetTempFileRegistryForTests();
+  fakeFs.reset();
   vi.clearAllMocks();
 });
 
@@ -227,4 +241,72 @@ it('isolates transfer progress updates from the files screen and file list', () 
   act(() => {
     mounted.unmount();
   });
+});
+
+it('does not notify a session tray when another session progresses', () => {
+  const holder: { mounted?: ReactTestRenderer } = {};
+  act(() => {
+    holder.mounted = TestRenderer.create(<SshFilesScreen sessionId="other" />);
+  });
+  const mounted = holder.mounted;
+  if (!mounted) {
+    throw new Error('files screen did not mount');
+  }
+  const trayRenders = state.trayRenders;
+
+  act(() => {
+    transfers.set('other-session-progress', {
+      transfer: {
+        id: 'other-session-progress',
+        sessionId: 'session',
+        kind: 'download',
+        name: 'archive.tar.gz',
+        remotePath: '/home/user/archive.tar.gz',
+        bytes: 40,
+        total: 100,
+        status: 'active',
+        code: null,
+      },
+      target: { sftpId: 'channel', localUri: 'file:///cache/archive.tar.gz' },
+      controller: null,
+    });
+    publishTransfers();
+  });
+
+  expect(state.trayRenders).toBe(trayRenders);
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('registers a shared download with the temp-file reaper before sharing', async () => {
+  const uri = 'file:///cache/ssh-files/shared.txt';
+  fakeFs.files.set(uri, 'downloaded');
+  vi.mocked(downloadedFileUri).mockReturnValueOnce(uri);
+  const holder: { mounted?: ReactTestRenderer } = {};
+  act(() => {
+    holder.mounted = TestRenderer.create(<SshFilesScreen sessionId="session" />);
+  });
+  const onShare = state.onShare;
+  if (!onShare) {
+    throw new Error('expected the transfers tray to receive a share handler');
+  }
+  await act(async () => {
+    onShare({
+      id: 'transfer-shared',
+      sessionId: 'session',
+      kind: 'download',
+      name: 'shared.txt',
+      remotePath: '/home/user/shared.txt',
+      bytes: 10,
+      total: 10,
+      status: 'done',
+      code: null,
+    });
+    await Promise.resolve();
+  });
+  expect(shareLocalFile).toHaveBeenCalledWith(uri);
+  expect(isTempFileRegistered(uri)).toBe(true);
+  holder.mounted?.unmount();
 });

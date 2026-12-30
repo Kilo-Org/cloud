@@ -32,11 +32,15 @@ import {
   publicDecideHandler,
 } from './public-routes';
 import { autoRoutingProtectedResourceMetadata } from './uts-route';
+import { parseTraceContext, runWithTraceContext } from './trace';
 
 export { AutoRoutingDecisionCacheDO } from './decision-cache';
 export { AutoRoutingModeConfigDO } from './routing-mode';
 
 export const app = new Hono<HonoEnv>();
+
+// Capture the caller's W3C trace context for every route, including the credential-free ones.
+app.use('*', (c, next) => runWithTraceContext(parseTraceContext(c.req.raw.headers), () => next()));
 
 // Advertise only the credential families currently configured; otherwise keep the existing guard.
 app.use(RESOURCE_METADATA_PATH, async (c, next) => {

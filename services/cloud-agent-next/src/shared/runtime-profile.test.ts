@@ -123,6 +123,106 @@ describe('PersistedRuntimeAgentsSchema', () => {
   });
 });
 
+describe('RuntimeAgentSchema permission and options bounds', () => {
+  function reviewerWithConfig(config: Record<string, unknown>) {
+    return { slug: 'reviewer', name: 'Reviewer', config };
+  }
+
+  it('accepts permission and options within the profile limits', () => {
+    const manyTools = Object.fromEntries(
+      Array.from({ length: 64 }, (_, index) => [`tool-${index}`, 'allow'])
+    );
+    const manyPatterns = Object.fromEntries(
+      Array.from({ length: 128 }, (_, index) => [`pattern-${index}`, 'deny'])
+    );
+    expect(
+      RuntimeAgentSchema.safeParse(reviewerWithConfig({ permission: manyTools })).success
+    ).toBe(true);
+    expect(
+      RuntimeAgentSchema.safeParse(
+        reviewerWithConfig({ permission: { bash: manyPatterns, edit: null } })
+      ).success
+    ).toBe(true);
+    expect(
+      RuntimeAgentSchema.safeParse(
+        reviewerWithConfig({ options: { nested: { list: [1, 'two', null, true] } } })
+      ).success
+    ).toBe(true);
+  });
+
+  it('rejects permission maps beyond the tool, pattern, key, and byte caps', () => {
+    const tooManyTools = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`tool-${index}`, 'allow'])
+    );
+    const tooManyPatterns = {
+      bash: Object.fromEntries(
+        Array.from({ length: 129 }, (_, index) => [`pattern-${index}`, 'allow'])
+      ),
+    };
+    const longToolKey = { ['k'.repeat(257)]: 'allow' };
+    const longPatternKey = { bash: { ['k'.repeat(257)]: 'allow' } };
+    const oversizedRule = {
+      bash: Object.fromEntries(
+        Array.from({ length: 128 }, (_, index) => [`${'k'.repeat(200)}-${index}`, 'allow'])
+      ),
+    };
+    const oversizedConfig = Object.fromEntries(
+      Array.from({ length: 64 }, (_, index) => [
+        `tool-${index}`,
+        Object.fromEntries(
+          Array.from({ length: 7 }, (__, pattern) => [`${'p'.repeat(240)}-${pattern}`, 'allow'])
+        ),
+      ])
+    );
+    for (const permission of [
+      tooManyTools,
+      tooManyPatterns,
+      longToolKey,
+      longPatternKey,
+      oversizedRule,
+      oversizedConfig,
+    ]) {
+      expect(RuntimeAgentSchema.safeParse(reviewerWithConfig({ permission })).success).toBe(false);
+    }
+  });
+
+  it('rejects options beyond the key, node, depth, shape, and byte caps', () => {
+    const tooManyKeys = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`key-${index}`, index])
+    );
+    const tooManyNodes = { list: Array.from({ length: 2048 }, () => 0) };
+    const longKey = { ['k'.repeat(257)]: 'value' };
+    let deep: unknown = 1;
+    for (let level = 0; level < 34; level++) deep = { nested: deep };
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const options of [
+      tooManyKeys,
+      tooManyNodes,
+      longKey,
+      { deep },
+      { value: Number.POSITIVE_INFINITY },
+      { value: Number.NaN },
+      { value: new Date() },
+      cyclic,
+      { text: 'x'.repeat(70_000) },
+    ]) {
+      expect(RuntimeAgentSchema.safeParse(reviewerWithConfig({ options })).success).toBe(false);
+    }
+  });
+
+  it('keeps legacy stored permission and options shapes readable', () => {
+    const legacy = reviewerWithConfig({
+      permission: Object.fromEntries(
+        Array.from({ length: 65 }, (_, index) => [`tool-${index}`, 'allow'])
+      ),
+      options: { text: 'x'.repeat(70_000), nested: { list: Array.from({ length: 2048 }) } },
+    });
+
+    expect(PersistedRuntimeAgentsSchema.parse([legacy, agent('explore')])).toEqual([legacy]);
+  });
+});
+
 describe('projectStoredRouteSpec', () => {
   it('projects both the skill files and the runtime agents of a stored spec', () => {
     const spec = {

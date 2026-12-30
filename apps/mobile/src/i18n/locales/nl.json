@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer is uitgeschakeld voor Bitbucket, dus deze review is geannuleerd. Schakel het opnieuw in en voer de review opnieuw uit.",
       "cancelReasonBitbucketPullRequestChanged": "De Bitbucket pull request is gewijzigd, dus deze review is vervangen.",
       "cancelReasonCancelled": "Deze review is geannuleerd.",
-      "cancelReasonInterrupted": "Deze review is onderbroken."
+      "cancelReasonInterrupted": "Deze review is onderbroken.",
+      "gitlabCredentialRejected": "GitLab heeft de gekoppelde inloggegevens geweigerd bij het voorbereiden van deze review."
     },
     "reviewList": {
       "configureProvider": "Platform instellen",
@@ -1126,12 +1127,46 @@
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Beheerde webhook kon niet automatisch worden verwijderd; verwijder deze in GitLab of synchroniseer webhooks opnieuw.",
+      "followUp": "Corrigeer de toegang of projectinstellingen in GitLab, selecteer ze opnieuw en sla op.",
+      "toast_other": "Code Reviewer ingeschakeld; {{count}} repositories zijn uitgeschakeld. Bekijk de details hieronder.",
+      "title_other": "{{count}} repositories zijn uitgeschakeld tijdens het inschakelen van Code Reviewer",
+      "description_one": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repository kon niet worden ingesteld en is uit je selectie verwijderd:",
+      "description_other": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repositories konden niet worden ingesteld en zijn uit je selectie verwijderd:",
+      "toast_one": "Code Reviewer is ingeschakeld; {{count}} repository is uitgeschakeld. Bekijk de details hieronder.",
+      "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer"
+    },
     "compute": {
-      "description": "Kies de machine waarop elke code review draait. De Kilo-standaard gebruikt de speciale compute voor reviews.",
-      "loadFailed": "Kon de compute-opties niet laden.",
-      "emptyDescription": "Codebeoordelingen gebruiken Kilo's eigen rekenkracht voor beoordelingen totdat een BYOC-toewijzing beschikbaar is die beoordelingen ondersteunt.",
-      "emptyTitle": "Geen BYOC-rekenkracht beschikbaar",
-      "readOnly": "Alleen eigenaren, beheerders en factuurbeheerders van de organisatie kunnen de rekenkracht wijzigen."
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. $t(organization.auditLog.detail.dataCollection.followSetting) gebruikt de speciaal toegewezen rekenkracht voor reviews.",
+      "kiloDefaultDescription": "Toegewijde compute voor reviews",
+      "rowTitle": "Toewijzing",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "De opgeslagen compute-toewijzing is niet beschikbaar. Kies Kilo-standaard of een andere optie.",
+      "loadFailed": "Kan de compute-opties niet laden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies Kilo-standaard of een BYOC-toewijzing.",
+        "unsupportedProvider": "Deze compute-provider is niet beschikbaar voor code reviews. Kies Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+        "disabled": "Het kiezen van compute is niet ingeschakeld voor deze organisatie.",
+        "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "De geselecteerde compute is niet beschikbaar",
+      "fallbackDefaultReason": "De geselecteerde compute-toewijzing is niet beschikbaar.",
+      "fallbackRunsOnDefault": "Code reviews draaien op de Kilo-standaardcompute.",
+      "byocTitle": "Code reviews gebruiken je cloud-compute",
+      "byocDescription": "Elke code review draait op {{compute}}. Je cloudprovider factureert die compute aan je account; Kilo-tegoed dekt alleen modelgebruik.",
+      "errorTitle": "Prijzen voor Cloud Agents zijn niet beschikbaar",
+      "errorDescription": "Code reviews gebruiken Cloud Agents. We konden de compute-facturering voor dit account niet verifiëren.",
+      "policyTitle": "Compute voor code reviews",
+      "policyIncluded": "Inbegrepen",
+      "policyRollout": "Geen kosten (uitrol)",
+      "policyUnavailable": "Niet beschikbaar voor code reviews",
+      "paidTitle": "Code reviews gebruiken betaalde Cloud Agents",
+      "paidDescription": "Elke code review gebruikt Cloud Agent-compute, een betaalde resource.",
+      "paidUsage": "Computeverbruik: {{rate}}. Computekosten worden afgeschreven van je Kilo-tegoed, apart van modelgebruik.",
+      "priceUnavailable": "Prijs niet beschikbaar"
     }
   },
   "securityAgent": {
@@ -5088,7 +5123,8 @@
     "metadataFailureProvider": "providerfout",
     "metadataFailureTool": "toolfout",
     "metadataStopped": "Laatste beurt gestopt",
-    "metadataFailureOther": "onbekende fout"
+    "metadataFailureOther": "onbekende fout",
+    "capped": "De meest recente briefings worden weergegeven."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dit zoekresultaat kon niet worden geopend"
@@ -5254,6 +5290,7 @@
     "triggers": {
       "title": "Triggers en webhooks",
       "subtitle": "Automatiseer Cloud Agent-uitvoeringen via een webhookaanroep of een planning.",
+      "capped": "De meest recente triggers worden weergegeven.",
       "new": "Nieuwe trigger",
       "create": "Trigger aanmaken",
       "emptyTitle": "Nog geen triggers",
@@ -5334,7 +5371,15 @@
       },
       "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
       "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
-      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond.",
+      "sandboxHelp": "Automatisch gebruikt je Cloud Agent-repository en de standaardinstellingen van je organisatie. Sandboxkeuze kan de compute-kosten beïnvloeden.",
+      "sandboxLoading": "Sandboxopties laden...",
+      "sandboxLoadFailed": "Sandboxopties konden niet worden geladen. Probeer het opnieuw om de sandbox te wijzigen, of kies Automatisch.",
+      "sandboxUnavailableSaved": "De opgeslagen sandbox wordt niet meer aangeboden. Deze blijft behouden tenzij je een andere sandbox of Automatisch kiest.",
+      "sandboxUnavailableSelected": "De geselecteerde sandbox is niet beschikbaar. Kies een andere sandbox of Automatisch.",
+      "sandboxRetry": "Sandboxopties opnieuw proberen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (verouderd)",
+      "sandboxUnavailableSuffix": "(niet beschikbaar)"
     }
   },
   "sessionShare": {
@@ -5463,7 +5508,28 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "enableNewModels": "Nieuwe modellen standaard inschakelen",
+    "enableNewModelsNote": "Leden kunnen nieuwe modellen gebruiken zodra een ingeschakelde aanbieder ze aanbiedt.",
+    "disableNewModelsNote": "Nieuwe modellen blijven uitgeschakeld totdat een beheerder ze inschakelt op het tabblad Modellen. Elk nieuw model wordt in het auditlog vermeld.",
+    "newModelsAutoTierRefusal": "Vervang elk Organisatie Auto-niveau dat als route of terugvaloptie wordt gebruikt voordat je nieuwe modellen standaard uitschakelt.",
+    "providersFilteredEmpty": "Geen aanbieders komen overeen met deze filters.",
+    "providerFiltersTitle": "Aanbiederfilters",
+    "providerFiltersOpen": "Filters",
+    "providerFilterNoTraining": "Geen training",
+    "providerFilterZdr": "Geen gegevensretentie (ZDR)",
+    "providerFilterReported": "Gemeld",
+    "providerFilterNotGuaranteed": "Niet gegarandeerd",
+    "providerFilterLocation": "Hoofdkantoor",
+    "providerFilterLocationEmpty": "Er is geen informatie over het hoofdkantoor beschikbaar.",
+    "providerFilterChipNoTraining": "Geen training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Locatie: {{value}}",
+    "providerFilterRemove": "{{filter}} verwijderen",
+    "providerMetadataError": "Aanbiederdetails konden niet worden geladen.",
+    "providerMetadataErrorDescription": "Probeer het opnieuw om beleidsbadges en hoofdkantoorfilters te zien.",
+    "providerBadgeSafetyOnly": "Alleen veiligheid",
+    "providerBadgeByokRequired": "BYOK vereist"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",
@@ -5496,7 +5562,14 @@
     "billingDateRenewsAt": "Wordt verlengd op",
     "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
     "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
-    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen.",
+    "cancelDialogTitle": "{{plan}} annuleren?",
+    "cancelDialogMessage": "Je abonnement op {{plan}} blijft actief tot en met {{date}}. Daarna stopt de facturering, verwijdert Kilo de geïnstalleerde {{provider}}-sleutel als je die niet hebt vervangen, en trekt de referentie in die voor dit abonnement is uitgegeven.",
+    "cancelAtPeriodEnd": "Annuleren aan het einde van de periode",
+    "keepSubscription": "Abonnement behouden",
+    "cancelled": "Abonnement op Codingplan wordt aan het einde van de periode geannuleerd",
+    "detailEmptyTitle": "Abonnement niet gevonden",
+    "detailEmptyDescription": "Dit Codingplan-abonnement is niet meer beschikbaar."
   },
   "ssh": {
     "title": "SSH",

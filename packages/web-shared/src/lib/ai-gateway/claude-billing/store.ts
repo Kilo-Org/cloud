@@ -246,6 +246,15 @@ export type ClaudeBillingGrantedConnection = {
 };
 
 /**
+ * A lazily invoked loader of the owner's granted Claude billing connection.
+ * Callers that make several independent eligibility reads for one request pass
+ * a shared loader so the connection query runs once.
+ */
+export type GrantedClaudeBillingConnectionLoader = (
+  owner: ClaudeBillingOwner
+) => Promise<ClaudeBillingGrantedConnection | null>;
+
+/**
  * The payer row as the scope that holds it sees it: the grant's owner columns and
  * grant audit column in place of the row's own. Use `connection` instead when the
  * row's own columns are what a decision needs, such as who linked it at Anthropic.

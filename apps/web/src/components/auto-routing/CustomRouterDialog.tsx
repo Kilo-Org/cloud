@@ -4,7 +4,10 @@ import {
   AutoRouterSchema,
   AutoRoutingModeSchema,
   CUSTOM_ROUTER_SLUG_PATTERN,
+  DEFAULT_AUTO_ROUTER,
+  DEFAULT_AUTO_ROUTING_MODE,
   MAX_CUSTOM_ROUTER_ENTRIES,
+  MAX_CUSTOM_ROUTER_NAME_LENGTH,
   RESERVED_USER_CUSTOM_ROUTER_SLUG,
   customRouterEntryKey,
   customRouterModelId,
@@ -70,8 +73,8 @@ function initialDraft(router: CustomRouterSummary | undefined): Draft {
     return {
       name: '',
       slug: '',
-      baseRouter: 'efficient',
-      mode: 'cost_per_accuracy',
+      baseRouter: DEFAULT_AUTO_ROUTER,
+      mode: DEFAULT_AUTO_ROUTING_MODE,
       entries: [],
       defaultEntryKey: null,
     };
@@ -305,7 +308,7 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
               <Input
                 id={fieldId('name')}
                 value={draft.name}
-                maxLength={100}
+                maxLength={MAX_CUSTOM_ROUTER_NAME_LENGTH}
                 disabled={pending}
                 aria-invalid={submitted && nameError ? true : undefined}
                 onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}

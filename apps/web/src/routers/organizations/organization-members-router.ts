@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 import {
@@ -108,7 +109,7 @@ import {
   PublicOrganizationMembersSchema,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { enforceProcedureRateLimit } from '../procedure-rate-limit';
+import { enforceProcedureRateLimits } from '../procedure-rate-limit';
 import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 
 const UpdateMemberSchema = OrganizationIdInputSchema.extend({
@@ -246,18 +247,20 @@ async function enforceInviteEmailLimits(
   organizationId: string,
   email: string
 ): Promise<void> {
-  await enforceProcedureRateLimit({
-    operation: 'organization-invite-actor',
-    subject: actorId,
-    limit: 200,
-    windowSeconds: 3600,
-  });
-  await enforceProcedureRateLimit({
-    operation: 'organization-invite-recipient',
-    subject: `${organizationId}:${normalizeEmail(email)}`,
-    limit: 10,
-    windowSeconds: 3600,
-  });
+  await enforceProcedureRateLimits([
+    {
+      operation: 'organization-invite-actor',
+      subject: actorId,
+      limit: 200,
+      windowSeconds: 3600,
+    },
+    {
+      operation: 'organization-invite-recipient',
+      subject: `${organizationId}:${normalizeEmail(email)}`,
+      limit: 10,
+      windowSeconds: 3600,
+    },
+  ]);
 }
 
 async function getDirectOrganizationRole(
@@ -950,6 +953,10 @@ export const organizationsMembersRouter = createTRPCRouter({
             : null;
           const { added, removed, removedInstances } =
             heldWrite ?? (await withWebAuthorityWriter(tx => write(tx, false)));
+
+          if (added.length > 0 || removed.length > 0) {
+            invalidateProfileRedirectPathCache(memberId);
+          }
 
           const limitPostCommitInvalidation = pLimit(POST_COMMIT_INVALIDATION_CONCURRENCY);
           await Promise.all(

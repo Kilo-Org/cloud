@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer stängdes av för Bitbucket, så denna granskning avbröts. Aktivera den igen och kör sedan om granskningen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten ändrades, så denna granskning ersattes.",
       "cancelReasonCancelled": "Denna granskning avbröts.",
-      "cancelReasonInterrupted": "Denna granskning avbröts."
+      "cancelReasonInterrupted": "Denna granskning avbröts.",
+      "gitlabCredentialRejected": "GitLab avvisade den anslutna autentiseringsuppgiften när granskningen förbereddes."
     },
     "reviewMemory": {
       "title": "Granskningsminne",
@@ -1688,12 +1689,46 @@
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Den hanterade webhooken kunde inte tas bort automatiskt. Ta bort den i GitLab eller synkronisera om webhooks.",
+      "followUp": "Åtgärda åtkomst eller projektinställningar i GitLab och välj dem sedan igen och spara.",
+      "toast_other": "Code Reviewer har aktiverats; {{count}} kodarkiv stängdes av. Granska informationen nedan.",
+      "title_other": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades",
+      "description_one": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkivet nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "description_other": "Code Reviewer är aktiverad för dina andra valda kodarkiv. Kodarkiven nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "toast_one": "Code Reviewer aktiverades; {{count}} kodarkiv stängdes av. Granska detaljerna nedan.",
+      "title_one": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades"
+    },
     "compute": {
-      "description": "Välj den maskin som varje kodgranskning körs på. Kilos standard använder den dedikerade granskningsberäkningen.",
-      "loadFailed": "Kunde inte läsa in beräkningserbjudanden.",
-      "emptyDescription": "Kodgranskningar använder Kilos dedikerade granskningskapacitet tills en BYOC-tilldelning som kan hantera granskningar är tillgänglig.",
-      "emptyTitle": "Ingen BYOC-beräkningskapacitet tillgänglig",
-      "readOnly": "Endast organisationsägare, administratörer och faktureringsansvariga kan ändra beräkningskapacitet."
+      "description": "Välj vilken maskin varje kodgranskning körs på. $t(organization.auditLog.detail.dataCollection.followSetting) använder den dedikerade beräkningsresursen för granskning.",
+      "kiloDefaultDescription": "Dedikerad beräkningsresurs för granskning",
+      "rowTitle": "Tilldelning",
+      "rowLabel": "Beräkningsresurs: {{value}}",
+      "savedUnavailable": "Den sparade beräkningstilldelningen är inte tillgänglig. Välj Kilos standard eller ett annat alternativ.",
+      "loadFailed": "Kunde inte läsa in beräkningsalternativ.",
+      "reason": {
+        "kiloHosted": "Kilo-värdbaserade containerstorlekar är inte tillgängliga för kodgranskningar. Välj Kilos standardalternativ eller en BYOC-allokering.",
+        "unsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilos standardalternativ eller en BYOC-allokering som stöds.",
+        "disabled": "Beräkningsval är inte aktiverat för den här organisationen.",
+        "notOffered": "Den här beräkningsallokeringen erbjuds inte längre."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valda beräkningsresursen är inte tillgänglig",
+      "fallbackDefaultReason": "Den valda beräkningsallokeringen är inte tillgänglig.",
+      "fallbackRunsOnDefault": "Kodgranskningar körs på Kilos standardberäkning.",
+      "byocTitle": "Kodgranskningar använder dina beräkningsresurser i molnet",
+      "byocDescription": "Varje kodgranskning körs på {{compute}}. Din molnleverantör fakturerar den beräkningsresursen till ditt konto; Kilo-krediter täcker endast modellanvändningen.",
+      "errorTitle": "Prissättning för Cloud Agents är inte tillgänglig",
+      "errorDescription": "Kodgranskningar använder Cloud Agents. Vi kunde inte verifiera beräkningsfaktureringen för det här kontot.",
+      "policyTitle": "Beräkningsresurs för kodgranskning",
+      "policyIncluded": "Ingår",
+      "policyRollout": "Ingen kostnad (utrullning)",
+      "policyUnavailable": "Inte tillgänglig för kodgranskningar",
+      "paidTitle": "Kodgranskningar använder betalda Cloud Agents",
+      "paidDescription": "Varje kodgranskning använder Cloud Agent-beräkning, en betald resurs.",
+      "paidUsage": "Beräkningsanvändning: {{rate}}. Beräkningskostnader debiteras dina Kilo-krediter, separat från modellanvändningen.",
+      "priceUnavailable": "Priset är inte tillgängligt"
     }
   },
   "securityAgent": {
@@ -5088,7 +5123,8 @@
     "metadataFailureProvider": "leverantörsfel",
     "metadataFailureTool": "verktygsfel",
     "metadataStopped": "Förra omgången stoppades",
-    "metadataFailureOther": "ospecificerat fel"
+    "metadataFailureOther": "ospecificerat fel",
+    "capped": "Visar de senaste rapporterna."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunde inte öppna det här sökresultatet"
@@ -5254,6 +5290,7 @@
     "triggers": {
       "title": "Utlösare och webhooks",
       "subtitle": "Automatisera Cloud Agent-körningar från ett webhookanrop eller enligt ett schema.",
+      "capped": "Visar de senaste utlösarna.",
       "new": "Ny utlösare",
       "create": "Skapa utlösare",
       "emptyTitle": "Inga utlösare än",
@@ -5334,7 +5371,15 @@
       },
       "skipIfRunning": "Hoppa över om en tidigare körning fortfarande pågår",
       "skipIfRunningDescriptionWebhook": "Webhookbegäranden bekräftas och hoppas över medan en körning pågår.",
-      "skipIfRunningDescriptionScheduled": "Schemalagda körningar hoppas över tills den aktuella körningen har slutförts."
+      "skipIfRunningDescriptionScheduled": "Schemalagda körningar hoppas över tills den aktuella körningen har slutförts.",
+      "sandboxHelp": "Automatisk använder standardinställningarna för ditt Cloud Agent-förråd och din organisation. Val av sandlåda kan påverka Compute-kostnaderna.",
+      "sandboxLoading": "Läser in sandlådealternativ...",
+      "sandboxLoadFailed": "Det gick inte att läsa in sandlådealternativen. Försök igen för att byta sandlåda eller välj Automatisk.",
+      "sandboxUnavailableSaved": "Den sparade sandlådan erbjuds inte längre. Den behålls om du inte väljer en annan sandlåda eller Automatisk.",
+      "sandboxUnavailableSelected": "Vald sandlåda är inte tillgänglig. Välj en annan sandlåda eller Automatisk.",
+      "sandboxRetry": "Försök igen med sandlådealternativen",
+      "sandboxDedicatedLegacy": "Dedikerad standard (äldre)",
+      "sandboxUnavailableSuffix": "(inte tillgänglig)"
     }
   },
   "sessionShare": {
@@ -5463,7 +5508,28 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "enableNewModels": "Aktivera nya modeller som standard",
+    "enableNewModelsNote": "Medlemmar kan använda nya modeller så snart en aktiverad leverantör erbjuder dem.",
+    "disableNewModelsNote": "Nya modeller förblir inaktiverade tills en administratör aktiverar dem på fliken Modeller. Varje ny modell visas i granskningsloggen.",
+    "newModelsAutoTierRefusal": "Ersätt alla Organization Auto-nivåer som används som rutt eller reserv innan du inaktiverar nya modeller som standard.",
+    "providersFilteredEmpty": "Inga leverantörer matchar de här filtren.",
+    "providerFiltersTitle": "Leverantörsfilter",
+    "providerFiltersOpen": "Filter",
+    "providerFilterNoTraining": "Ingen träning",
+    "providerFilterZdr": "Ingen datalagring (ZDR)",
+    "providerFilterReported": "Rapporterat",
+    "providerFilterNotGuaranteed": "Inte garanterat",
+    "providerFilterLocation": "Huvudkontor",
+    "providerFilterLocationEmpty": "Ingen information om huvudkontor är tillgänglig.",
+    "providerFilterChipNoTraining": "Ingen träning: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Plats: {{value}}",
+    "providerFilterRemove": "Ta bort {{filter}}",
+    "providerMetadataError": "Leverantörsdetaljer kunde inte läsas in.",
+    "providerMetadataErrorDescription": "Försök igen för att se policymärken och huvudkontorsfilter.",
+    "providerBadgeSafetyOnly": "Endast säkerhet",
+    "providerBadgeByokRequired": "BYOK krävs"
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",
@@ -5496,7 +5562,14 @@
     "billingDateRenewsAt": "Förnyas den",
     "attentionPastDue": "Betalningen måste regleras före {{date}}.",
     "attentionPendingCancellation": "Åtkomsten är aktiv till och med {{date}}.",
-    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner."
+    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner.",
+    "cancelDialogTitle": "Avbryta {{plan}}?",
+    "cancelDialogMessage": "Ditt {{plan}}-abonnemang är aktivt till och med {{date}}. Därefter upphör faktureringen, Kilo tar bort den installerade {{provider}}-nyckeln om du inte har ersatt den, och återkallar autentiseringsuppgiften som utfärdats för det här abonnemanget.",
+    "cancelAtPeriodEnd": "Avbryt vid periodens slut",
+    "keepSubscription": "Behåll abonnemanget",
+    "cancelled": "Kodningsplansabonnemanget avbryts vid periodens slut",
+    "detailEmptyTitle": "Abonnemanget hittades inte",
+    "detailEmptyDescription": "Det här kodningsplansabonnemanget är inte längre tillgängligt."
   },
   "ssh": {
     "title": "SSH",

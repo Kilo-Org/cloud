@@ -17,6 +17,7 @@ import {
   githubTaskGrantSchema,
   type GitHubTaskGrant,
 } from '@kilocode/worker-utils/github-task-grant';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 
 const BOUND_CAPABILITY_PREFIX = CURRENT_CAPABILITY_PREFIX.github;
 const TASK_CAPABILITY_PREFIX = GITHUB_TASK_CAPABILITY_PREFIX;
@@ -47,7 +48,7 @@ const GitHubSessionIdentitySchema = z
   .object({
     installationId: z.string().min(1),
     accountLogin: z.string().min(1),
-    appType: z.enum(['standard', 'lite']),
+    appType: GitHubAppTypeSchema,
     gitAuthor: GitAuthorSchema,
     commitCoAuthor: GitAuthorSchema.optional(),
   })

@@ -15,6 +15,8 @@ import { isNarrowLayout } from '@/lib/narrow-layout';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
+const KILO_PASS_STATE_STALE_TIME_MS = 5 * 60 * 1000;
+
 export function KiloPassSubscriptionCard({
   hideLoadingSkeleton = false,
 }: Readonly<{
@@ -35,7 +37,10 @@ export function KiloPassSubscriptionCard({
   // Dynamic Type scale hands the copy the row's full width, so the loading row
   // and the description's line cap follow it.
   const stack = fontScale >= LARGE_FONT_SCALE || isNarrowLayout(width);
-  const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
+  const stateQuery = useQuery({
+    ...trpc.kiloPass.getState.queryOptions(),
+    staleTime: KILO_PASS_STATE_STALE_TIME_MS,
+  });
   const contentState = getKiloPassCardContentState({
     subscription: stateQuery.data?.subscription,
     isError: stateQuery.isError,

@@ -894,7 +894,8 @@
       "cancelReasonBitbucketReviewerDisabled": "تم إيقاف Code Reviewer لـ Bitbucket، لذلك تم إلغاء هذه المراجعة. فعّله مرة أخرى، ثم أعد تشغيل المراجعة.",
       "cancelReasonBitbucketPullRequestChanged": "تغيّر طلب السحب في Bitbucket، لذلك تم استبدال هذه المراجعة.",
       "cancelReasonCancelled": "تم إلغاء هذه المراجعة.",
-      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة."
+      "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة.",
+      "gitlabCredentialRejected": "رفض GitLab بيانات الاعتماد المتصلة أثناء تحضير هذه المراجعة."
     },
     "reviewList": {
       "configureProvider": "إعداد المزوّد",
@@ -1146,12 +1147,58 @@
       "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
       "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "تعذّرت إزالة خطاف الويب المُدار تلقائيًا؛ احذفه في GitLab أو أعد مزامنة خطافات الويب.",
+      "followUp": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدها مرة أخرى واحفظ.",
+      "toast_zero": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعات. راجع التفاصيل أدناه.",
+      "toast_two": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعين. راجع التفاصيل أدناه.",
+      "toast_few": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعات. راجع التفاصيل أدناه.",
+      "toast_many": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودعًا. راجع التفاصيل أدناه.",
+      "toast_other": "تم تمكين مراجع الكود؛ تم إيقاف {{count}} مستودع. راجع التفاصيل أدناه.",
+      "title_zero": "لم يتم إيقاف أي مستودع ({{count}}) أثناء تفعيل Code Reviewer",
+      "title_two": "تم إيقاف مستودعين ({{count}}) أثناء تفعيل Code Reviewer",
+      "title_few": "تم إيقاف {{count}} مستودعات أثناء تفعيل Code Reviewer",
+      "title_many": "تم إيقاف {{count}} مستودعًا أثناء تفعيل Code Reviewer",
+      "title_other": "تم إيقاف {{count}} مستودع أثناء تفعيل Code Reviewer",
+      "description_zero": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_one": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودع أدناه وتمت إزالته من اختيارك:",
+      "description_two": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_few": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_many": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_other": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "toast_one": "تم تفعيل مراجع الكود؛ تم إيقاف {{count}} من المستودعات. راجع التفاصيل أدناه.",
+      "title_one": "تم إيقاف {{count}} من المستودعات أثناء تفعيل مراجع الكود"
+    },
     "compute": {
-      "description": "اختر الجهاز الذي تعمل عليه كل مراجعة كود. يستخدم إعداد Kilo الافتراضي موارد الحوسبة المخصصة للمراجعة.",
-      "loadFailed": "تعذّر تحميل عروض الحوسبة.",
-      "emptyDescription": "تستخدم مراجعات الكود موارد الحوسبة المخصصة للمراجعة لدى Kilo إلى حين توفر تخصيص BYOC يدعم المراجعة.",
-      "emptyTitle": "لا تتوفر موارد حوسبة BYOC",
-      "readOnly": "يمكن لمالكي المؤسسة والمشرفين ومديري الفوترة فقط تغيير موارد الحوسبة."
+      "description": "اختر الجهاز الذي تُشغّل عليه كل مراجعة كود. $t(organization.auditLog.detail.dataCollection.followSetting) يستخدم موارد الحوسبة المخصصة للمراجعة.",
+      "kiloDefaultDescription": "حوسبة المراجعة المخصصة",
+      "rowTitle": "التخصيص",
+      "rowLabel": "الحوسبة: {{value}}",
+      "savedUnavailable": "تخصيص الحوسبة المحفوظ غير متاح. اختر الإعداد الافتراضي لـ Kilo أو خيارًا آخر.",
+      "loadFailed": "تعذّر تحميل خيارات الحوسبة.",
+      "reason": {
+        "kiloHosted": "أحجام الحاويات المستضافة لدى Kilo غير متاحة لمراجعات الشفرة. اختر الإعداد الافتراضي لـ Kilo أو تخصيص BYOC.",
+        "unsupportedProvider": "مزوّد الحوسبة هذا غير متاح لمراجعات الشفرة. اختر الإعداد الافتراضي لـ Kilo أو تخصيص BYOC مدعومًا.",
+        "disabled": "اختيار الحوسبة غير مفعّل لهذه المؤسسة.",
+        "notOffered": "لم يعد تخصيص الحوسبة هذا متاحًا."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "الحوسبة المحددة غير متاحة",
+      "fallbackDefaultReason": "تخصيص الحوسبة المحدد غير متاح.",
+      "fallbackRunsOnDefault": "تعمل مراجعات الكود على الحوسبة الافتراضية لـ Kilo.",
+      "byocTitle": "تستخدم مراجعات الكود الحوسبة السحابية الخاصة بك",
+      "byocDescription": "تعمل كل مراجعة كود على {{compute}}. يفوتر مزوّد السحابة الخاص بك تلك الحوسبة على حسابك؛ بينما تغطي أرصدة Kilo استخدام النماذج فقط.",
+      "errorTitle": "تسعير Cloud Agent غير متاح",
+      "errorDescription": "تستخدم مراجعات الكود Cloud Agents. تعذّر علينا التحقق من فوترة الحوسبة لهذا الحساب.",
+      "policyTitle": "حوسبة مراجعة الكود",
+      "policyIncluded": "مشمول",
+      "policyRollout": "دون رسوم (إطلاق تدريجي)",
+      "policyUnavailable": "غير متاح لمراجعات الكود",
+      "paidTitle": "تستخدم مراجعات الكود Cloud Agents المدفوعة",
+      "paidDescription": "تستخدم كل مراجعة كود حوسبة Cloud Agent، وهي مورد مدفوع.",
+      "paidUsage": "استخدام الحوسبة: {{rate}}. تُحتسب تكاليف الحوسبة من أرصدة Kilo الخاصة بك، بشكل منفصل عن استخدام النماذج.",
+      "priceUnavailable": "السعر غير متاح"
     }
   },
   "securityAgent": {
@@ -5468,7 +5515,8 @@
     "metadataFailureProvider": "خطأ في المزوّد",
     "metadataFailureTool": "خطأ في الأداة",
     "metadataStopped": "تم إيقاف الدور الأخير",
-    "metadataFailureOther": "خطأ غير محدد"
+    "metadataFailureOther": "خطأ غير محدد",
+    "capped": "يتم عرض أحدث التقارير."
   },
   "systemSearch": {
     "couldNotOpenResult": "تعذّر فتح نتيجة البحث هذه"
@@ -5638,6 +5686,7 @@
     "triggers": {
       "title": "المشغلات والويب هوك",
       "subtitle": "أتمت تشغيل Cloud Agent من استدعاء ويب هوك أو جدول زمني.",
+      "capped": "يتم عرض أحدث المشغلات.",
       "new": "مشغل جديد",
       "create": "أنشئ مشغلاً",
       "emptyTitle": "لا توجد مشغلات بعد",
@@ -5718,7 +5767,15 @@
       },
       "skipIfRunning": "تخطَّ إذا كان هناك تشغيل سابق لا يزال قيد التقدم",
       "skipIfRunningDescriptionWebhook": "يتم الإقرار بطلبات الويب هوك وتخطيها أثناء وجود تشغيل قيد التقدم.",
-      "skipIfRunningDescriptionScheduled": "تُتخطى التشغيلات المجدولة حتى ينتهي التشغيل الحالي."
+      "skipIfRunningDescriptionScheduled": "تُتخطى التشغيلات المجدولة حتى ينتهي التشغيل الحالي.",
+      "sandboxHelp": "يستخدم الوضع التلقائي إعدادات مستودع Cloud Agent والمؤسسة الافتراضية. قد يؤثر اختيار الصندوق الرملي على رسوم الحوسبة.",
+      "sandboxLoading": "جارٍ تحميل خيارات الصندوق الرملي...",
+      "sandboxLoadFailed": "تعذّر تحميل خيارات الصندوق الرملي. أعد المحاولة لتغيير الصندوق الرملي، أو اختر الوضع التلقائي.",
+      "sandboxUnavailableSaved": "لم يعد الصندوق الرملي المحفوظ متاحًا. يُحتفظ به ما لم تختر صندوقًا رمليًا آخر أو الوضع التلقائي.",
+      "sandboxUnavailableSelected": "الصندوق الرملي المحدد غير متاح. اختر صندوقًا رمليًا آخر أو الوضع التلقائي.",
+      "sandboxRetry": "إعادة محاولة خيارات الصندوق الرملي",
+      "sandboxDedicatedLegacy": "قياسي مخصص (قديم)",
+      "sandboxUnavailableSuffix": "(غير متاح)"
     }
   },
   "sessionShare": {
@@ -5847,7 +5904,28 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "enableNewModels": "تفعيل النماذج الجديدة افتراضيًا",
+    "enableNewModelsNote": "يمكن للأعضاء استخدام النماذج الجديدة بمجرد أن يوفّرها مزوّد مفعّل.",
+    "disableNewModelsNote": "تبقى النماذج الجديدة معطّلة حتى يفعّلها أحد المشرفين من تبويب النماذج. يُدرج كل نموذج جديد في سجل التدقيق.",
+    "newModelsAutoTierRefusal": "استبدل أي مستوى Organization Auto يُستخدم كمسار أو بديل قبل إيقاف تفعيل النماذج الجديدة افتراضيًا.",
+    "providersFilteredEmpty": "لا يوجد مزوّدون يطابقون عوامل التصفية هذه.",
+    "providerFiltersTitle": "عوامل تصفية المزوّدين",
+    "providerFiltersOpen": "عوامل التصفية",
+    "providerFilterNoTraining": "بدون تدريب",
+    "providerFilterZdr": "الاحتفاظ الصفري بالبيانات (ZDR)",
+    "providerFilterReported": "مُبلَّغ عنه",
+    "providerFilterNotGuaranteed": "غير مضمون",
+    "providerFilterLocation": "المقر الرئيسي",
+    "providerFilterLocationEmpty": "لا تتوفر معلومات عن المقر الرئيسي.",
+    "providerFilterChipNoTraining": "بدون تدريب: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "الموقع: {{value}}",
+    "providerFilterRemove": "إزالة {{filter}}",
+    "providerMetadataError": "تعذّر تحميل تفاصيل المزوّد.",
+    "providerMetadataErrorDescription": "أعد المحاولة لعرض شارات السياسات وعوامل تصفية المقر الرئيسي.",
+    "providerBadgeSafetyOnly": "السلامة فقط",
+    "providerBadgeByokRequired": "BYOK مطلوب"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",
@@ -5880,7 +5958,14 @@
     "billingDateRenewsAt": "يتجدد في",
     "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
     "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
-    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك.",
+    "cancelDialogTitle": "إلغاء {{plan}}؟",
+    "cancelDialogMessage": "يظل اشتراكك في {{plan}} نشطًا حتى {{date}}. عند هذه النقطة، تتوقف الفوترة، وتحذف Kilo مفتاح {{provider}} المثبّت إذا لم تستبدله، وتلغي بيانات الاعتماد الصادرة لهذا الاشتراك.",
+    "cancelAtPeriodEnd": "إلغاء في نهاية الفترة",
+    "keepSubscription": "الاحتفاظ بالاشتراك",
+    "cancelled": "سيُلغى اشتراك خطة البرمجة في نهاية الفترة",
+    "detailEmptyTitle": "الاشتراك غير موجود",
+    "detailEmptyDescription": "لم يعد هذا الاشتراك في خطة البرمجة متاحًا."
   },
   "ssh": {
     "title": "SSH",

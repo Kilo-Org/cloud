@@ -55,7 +55,7 @@ type VoiceInputActionsConfig = {
   getDisabled: () => boolean;
   getDraft: () => string;
   getLanguageTag?: () => string | null;
-  getOnDraftChange: () => (draft: string) => void;
+  getOnTranscript: () => (transcript: string) => void;
   getOwner: () => string;
   getUserId: () => string | undefined;
   // Whether the surface that raised an alert is still mounted.
@@ -191,7 +191,7 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     getDisabled,
     getDraft,
     getLanguageTag,
-    getOnDraftChange,
+    getOnTranscript,
     getOwner,
     getUserId,
     isOwnerAlive,
@@ -260,10 +260,11 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     const languageTag = await resolveVoiceInputSessionLanguageTag(storedTag, engine, i18n.language);
 
     const startWith = async (requiresOnDeviceRecognition: boolean): Promise<void> => {
+      // Capture the draft and prepare the surface's insertion cuts at session start.
+      getDraft();
       const startOptions: VoiceInputStartOptions = {
-        baseDraft: getDraft(),
         languageTag,
-        onDraftChange: getOnDraftChange(),
+        onDraftChange: getOnTranscript(),
         onFeedback: feedback => {
           showFeedback(feedback, feedbackNavigation);
         },

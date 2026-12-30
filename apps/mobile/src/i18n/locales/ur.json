@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket کے لیے Code Reviewer بند کر دیا گیا تھا، اس لیے یہ جائزہ منسوخ کر دیا گیا۔ اسے دوبارہ فعال کریں، پھر جائزے کی دوبارہ کوشش کریں۔",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket کا پُل ریکویسٹ تبدیل ہو گیا، اس لیے یہ جائزہ بدل دیا گیا۔",
       "cancelReasonCancelled": "یہ جائزہ منسوخ کر دیا گیا۔",
-      "cancelReasonInterrupted": "یہ جائزہ درمیان میں بند ہو گیا۔"
+      "cancelReasonInterrupted": "یہ جائزہ درمیان میں بند ہو گیا۔",
+      "gitlabCredentialRejected": "اس جائزے کی تیاری کے دوران GitLab نے منسلک اسناد مسترد کر دیں۔"
     },
     "reviewMemory": {
       "title": "جائزے کی یادداشت",
@@ -1688,12 +1689,46 @@
       "disconnectMessage": "Kilo اس تنظیم کے لیے Bitbucket پل ریکویسٹ کا جائزہ لینا بند کر دے گا۔ آپ کسی بھی وقت دوبارہ جوڑ سکتے ہیں۔",
       "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "زیرِ انتظام ویب ہک خودکار طور پر ہٹایا نہیں جا سکا؛ اسے GitLab میں حذف کریں یا ویب ہکس کو دوبارہ ہم آہنگ کریں۔",
+      "followUp": "GitLab میں رسائی یا پروجیکٹ کی ترتیبات درست کریں، پھر انہیں دوبارہ منتخب کریں اور محفوظ کریں۔",
+      "toast_other": "کوڈ کا جائزہ کار فعال ہو گیا؛ {{count}} ریپوزٹریز بند کر دی گئیں۔ نیچے دی گئی تفصیلات کا جائزہ لیں۔",
+      "title_other": "کوڈ کا جائزہ کار فعال کرتے وقت {{count}} ریپوزٹریز بند کر دی گئیں",
+      "description_one": "کوڈ کا جائزہ کار آپ کی دیگر منتخب کردہ ریپوزٹریز کے لیے فعال ہے۔ نیچے دی گئی ریپوزٹری سیٹ اپ نہیں ہو سکی اور اسے آپ کے انتخاب سے ہٹا دیا گیا:",
+      "description_other": "کوڈ کا جائزہ کار آپ کی دیگر منتخب کردہ ریپوزٹریز کے لیے فعال ہے۔ نیچے دی گئی ریپوزٹریز سیٹ اپ نہیں ہو سکیں اور انہیں آپ کے انتخاب سے ہٹا دیا گیا:",
+      "toast_one": "کوڈ کا جائزہ کار فعال کر دیا گیا؛ {{count}} ریپوزٹری بند کر دی گئی۔ نیچے تفصیلات دیکھیں۔",
+      "title_one": "کوڈ کا جائزہ کار فعال کرنے کے دوران {{count}} ریپوزٹری بند کر دی گئی تھی"
+    },
     "compute": {
-      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ کا جائزہ چلتا ہے۔ Kilo کا ڈیفالٹ جائزے کے لیے مخصوص کمپیوٹ استعمال کرتا ہے۔",
-      "loadFailed": "کمپیوٹ آفرز لوڈ نہیں ہو سکیں۔",
-      "emptyDescription": "کوڈ جائزے Kilo کا مخصوص جائزہ کمپیوٹ استعمال کرتے ہیں جب تک کہ جائزے کے قابل BYOC تخصیص دستیاب نہ ہو۔",
-      "emptyTitle": "کوئی BYOC کمپیوٹ دستیاب نہیں",
-      "readOnly": "صرف تنظیم کے مالکان، ایڈمنز، اور بلنگ مینیجرز ہی کمپیوٹ تبدیل کر سکتے ہیں۔"
+      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ جائزہ چلتا ہے۔ $t(organization.auditLog.detail.dataCollection.followSetting) مخصوص جائزہ کمپیوٹ استعمال کرتا ہے۔",
+      "kiloDefaultDescription": "مخصوص جائزہ کمپیوٹ",
+      "rowTitle": "ایلوکیشن",
+      "rowLabel": "کمپیوٹ: {{value}}",
+      "savedUnavailable": "محفوظ کردہ کمپیوٹ ایلوکیشن دستیاب نہیں ہے۔ Kilo کا ڈیفالٹ یا کوئی دوسرا اختیار منتخب کریں۔",
+      "loadFailed": "کمپیوٹ آپشنز لوڈ نہیں ہو سکے۔",
+      "reason": {
+        "kiloHosted": "Kilo ہوسٹڈ کنٹینر سائز کوڈ جائزوں کے لیے دستیاب نہیں ہیں۔ Kilo ڈیفالٹ یا BYOC ایلوکیشن منتخب کریں۔",
+        "unsupportedProvider": "یہ کمپیوٹ پرووائیڈر کوڈ جائزوں کے لیے دستیاب نہیں ہے۔ Kilo ڈیفالٹ یا معاون BYOC ایلوکیشن منتخب کریں۔",
+        "disabled": "اس تنظیم کے لیے کمپیوٹ کا انتخاب فعال نہیں ہے۔",
+        "notOffered": "یہ کمپیوٹ ایلوکیشن اب پیش نہیں کی جاتی۔"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "منتخب کردہ کمپیوٹ دستیاب نہیں ہے",
+      "fallbackDefaultReason": "منتخب کردہ کمپیوٹ الاٹمنٹ دستیاب نہیں ہے۔",
+      "fallbackRunsOnDefault": "کوڈ جائزے Kilo کے ڈیفالٹ کمپیوٹ پر چلتے ہیں۔",
+      "byocTitle": "کوڈ جائزے آپ کے کلاؤڈ کمپیوٹ کا استعمال کرتے ہیں",
+      "byocDescription": "ہر کوڈ جائزہ {{compute}} پر چلتا ہے۔ آپ کا کلاؤڈ فراہم کنندہ وہ کمپیوٹ آپ کے اکاؤنٹ کو بل کرتا ہے؛ Kilo کریڈٹس صرف ماڈل کے استعمال کی لاگت پورا کرتے ہیں۔",
+      "errorTitle": "Cloud Agent کی قیمت دستیاب نہیں ہے",
+      "errorDescription": "کوڈ جائزے Cloud Agents استعمال کرتے ہیں۔ ہم اس اکاؤنٹ کے لیے کمپیوٹ بلنگ کی تصدیق نہیں کر سکے۔",
+      "policyTitle": "کوڈ جائزے کا کمپیوٹ",
+      "policyIncluded": "شامل ہے",
+      "policyRollout": "کوئی چارج نہیں (رول آؤٹ)",
+      "policyUnavailable": "کوڈ جائزوں کے لیے دستیاب نہیں",
+      "paidTitle": "کوڈ جائزے بامعاوضہ Cloud Agents استعمال کرتے ہیں",
+      "paidDescription": "ہر کوڈ جائزہ Cloud Agent کمپیوٹ استعمال کرتا ہے، جو ایک بامعاوضہ وسیلہ ہے۔",
+      "paidUsage": "کمپیوٹ استعمال: {{rate}}۔ کمپیوٹ کی لاگت آپ کے Kilo کریڈٹس سے وصول کی جاتی ہے، ماڈل کے استعمال سے الگ۔",
+      "priceUnavailable": "قیمت دستیاب نہیں"
     }
   },
   "securityAgent": {
@@ -5088,7 +5123,8 @@
     "metadataFailureProvider": "پرووائیڈر کی خرابی",
     "metadataFailureTool": "ٹول کی خرابی",
     "metadataStopped": "پچھلا ٹرن روک دیا گیا",
-    "metadataFailureOther": "غیر متعین خرابی"
+    "metadataFailureOther": "غیر متعین خرابی",
+    "capped": "حالیہ ترین بریفنگز دکھائی جا رہی ہیں۔"
   },
   "systemSearch": {
     "couldNotOpenResult": "یہ تلاش کا نتیجہ کھولا نہیں جا سکا"
@@ -5254,6 +5290,7 @@
     "triggers": {
       "title": "ٹرگرز اور ویب ہکس",
       "subtitle": "ویب ہک کال یا شیڈول سے Cloud Agent رنز کو خودکار بنائیں۔",
+      "capped": "حالیہ ترین ٹرگرز دکھائے جا رہے ہیں۔",
       "new": "نیا ٹرگر",
       "create": "ٹرگر بنائیں",
       "emptyTitle": "ابھی کوئی ٹرگر نہیں",
@@ -5334,7 +5371,15 @@
       },
       "skipIfRunning": "اگر پچھلا رن ابھی جاری ہو تو نظر انداز کریں",
       "skipIfRunningDescriptionWebhook": "رن جاری ہونے کے دوران ویب ہک درخواستوں کی تصدیق کر کے انہیں نظر انداز کر دیا جاتا ہے۔",
-      "skipIfRunningDescriptionScheduled": "موجودہ رن مکمل ہونے تک شیڈول شدہ رنز نظر انداز کیے جاتے ہیں۔"
+      "skipIfRunningDescriptionScheduled": "موجودہ رن مکمل ہونے تک شیڈول شدہ رنز نظر انداز کیے جاتے ہیں۔",
+      "sandboxHelp": "خودکار آپ کے Cloud Agent ریپوزٹری اور تنظیم کے ڈیفالٹس استعمال کرتا ہے۔ سینڈ باکس کا انتخاب کمپیوٹ چارجز کو متاثر کر سکتا ہے۔",
+      "sandboxLoading": "سینڈ باکس کے آپشنز لوڈ ہو رہے ہیں...",
+      "sandboxLoadFailed": "سینڈ باکس کے آپشنز لوڈ نہیں ہو سکے۔ سینڈ باکس تبدیل کرنے کے لیے دوبارہ کوشش کریں، یا خودکار منتخب کریں۔",
+      "sandboxUnavailableSaved": "محفوظ کردہ سینڈ باکس اب پیش کش نہیں کیا جاتا۔ جب تک آپ کوئی دوسرا سینڈ باکس یا خودکار منتخب نہ کریں، یہ برقرار رہے گا۔",
+      "sandboxUnavailableSelected": "منتخب کردہ سینڈ باکس دستیاب نہیں ہے۔ کوئی دوسرا سینڈ باکس یا خودکار منتخب کریں۔",
+      "sandboxRetry": "سینڈ باکس آپشنز کی دوبارہ کوشش کریں",
+      "sandboxDedicatedLegacy": "ڈیڈیکیٹڈ اسٹینڈرڈ (لیگیسی)",
+      "sandboxUnavailableSuffix": "(دستیاب نہیں)"
     }
   },
   "sessionShare": {
@@ -5463,7 +5508,28 @@
     "autoRoutingModeDescription": "فی ڈالر بہترین درستگی، بہترین درستگی، یا سب سے سستا منتخب کریں، یا ہر رکن کا موڈ وراثت میں لیں۔",
     "customRoutersTitle": "حسب ضرورت روٹرز",
     "customRoutersDescription": "آپ کے منتخب کردہ ماڈلز کے پول میں درخواستیں روٹ کریں، انٹری اسٹیٹس اور بینچ مارک کی پیش رفت کے ساتھ۔",
-    "openAutoRouting": "خودکار روٹنگ کھولیں"
+    "openAutoRouting": "خودکار روٹنگ کھولیں",
+    "enableNewModels": "نئے ماڈلز کو بطور ڈیفالٹ فعال کریں",
+    "enableNewModelsNote": "ممبرز نئے ماڈلز کا استعمال اسی وقت کر سکتے ہیں جیسے ہی کوئی فعال پرووائیڈر انہیں پیش کرے۔",
+    "disableNewModelsNote": "نئے ماڈلز غیر فعال رہتے ہیں جب تک کوئی منتظم انہیں ماڈلز ٹیب پر فعال نہیں کرتا۔ ہر نیا ماڈل آڈٹ لاگ میں درج ہوتا ہے۔",
+    "newModelsAutoTierRefusal": "نئے ماڈلز کو بطور ڈیفالٹ غیر فعال کرنے سے پہلے روٹ یا فال بیک کے طور پر استعمال ہونے والا کوئی بھی Organization Auto ٹیر تبدیل کریں۔",
+    "providersFilteredEmpty": "ان فلٹرز سے کوئی پرووائیڈر مطابقت نہیں رکھتا۔",
+    "providerFiltersTitle": "پرووائیڈر فلٹرز",
+    "providerFiltersOpen": "فلٹرز",
+    "providerFilterNoTraining": "کوئی ٹریننگ نہیں",
+    "providerFilterZdr": "زیرو ڈیٹا ریٹینشن (ZDR)",
+    "providerFilterReported": "رپورٹ شدہ",
+    "providerFilterNotGuaranteed": "ضمانت نہیں",
+    "providerFilterLocation": "صدر دفتر",
+    "providerFilterLocationEmpty": "صدر دفتر کی کوئی معلومات دستیاب نہیں ہیں۔",
+    "providerFilterChipNoTraining": "کوئی ٹریننگ نہیں: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "مقام: {{value}}",
+    "providerFilterRemove": "{{filter}} ہٹائیں",
+    "providerMetadataError": "پرووائیڈر کی تفصیلات لوڈ نہیں ہو سکیں۔",
+    "providerMetadataErrorDescription": "پالیسی بیجز اور صدر دفتر کے فلٹرز دیکھنے کے لیے دوبارہ کوشش کریں۔",
+    "providerBadgeSafetyOnly": "صرف سیفٹی",
+    "providerBadgeByokRequired": "BYOK درکار ہے"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",
@@ -5496,7 +5562,14 @@
     "billingDateRenewsAt": "تجدید کی تاریخ",
     "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
     "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
-    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
+    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔",
+    "cancelDialogTitle": "{{plan}} منسوخ کریں؟",
+    "cancelDialogMessage": "آپ کی {{plan}} سبسکرپشن {{date}} تک فعال رہے گی۔ اس وقت بلنگ بند ہو جائے گی، اگر آپ نے انسٹال شدہ {{provider}} کی کو تبدیل نہیں کیا تو Kilo اسے حذف کر دے گا، اور اس سبسکرپشن کے لیے جاری کردہ کریڈینشل منسوخ کر دے گا۔",
+    "cancelAtPeriodEnd": "مدت کے اختتام پر منسوخ کریں",
+    "keepSubscription": "سبسکرپشن برقرار رکھیں",
+    "cancelled": "کوڈنگ پلان سبسکرپشن مدت کے اختتام پر منسوخ ہو جائے گی",
+    "detailEmptyTitle": "سبسکرپشن نہیں ملی",
+    "detailEmptyDescription": "یہ کوڈنگ پلان سبسکرپشن اب دستیاب نہیں ہے۔"
   },
   "ssh": {
     "title": "SSH",

@@ -4,11 +4,13 @@ import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
-import { resolveApiMetricsSender } from './api-metrics-sender';
+import { resolveApiMetricsSender, type ApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
 import {
   API_METRICS_INGEST_PATH,
+  API_METRICS_MAX_BATCH_BYTES,
+  API_METRICS_MAX_BATCH_RECORDS,
   ApiMetricsParamsSchema,
   STREAM_OUTCOMES,
   type ApiMetricsParams,
@@ -312,6 +314,190 @@ async function stsAuthorization(
   return token === null ? null : { authorization: `Bearer ${token}` };
 }
 
+type QueuedApiMetric = {
+  body: string;
+  bytes: number;
+  resolve: () => void;
+};
+
+type MetricBatch =
+  | { kind: 'single'; item: QueuedApiMetric }
+  | { kind: 'batch'; items: QueuedApiMetric[]; body: string };
+
+type PostOutcome = 'ok' | 'rejected' | 'legacy_rejected' | 'failed';
+
+const utf8Encoder = new TextEncoder();
+const pendingMetricsByCredential = new Map<string, QueuedApiMetric[]>();
+let flushScheduled = false;
+
+function planMetricBatches(items: QueuedApiMetric[]): MetricBatch[] {
+  const batches: MetricBatch[] = [];
+  let current: QueuedApiMetric[] = [];
+  let currentBytes = 2; // "[]"
+  const flushCurrent = () => {
+    if (current.length === 0) return;
+    if (current.length === 1) {
+      batches.push({ kind: 'single', item: current[0] });
+    } else {
+      batches.push({
+        kind: 'batch',
+        items: current,
+        body: `[${current.map(item => item.body).join(',')}]`,
+      });
+    }
+    current = [];
+    currentBytes = 2;
+  };
+
+  for (const item of items) {
+    if (item.bytes > API_METRICS_MAX_BATCH_BYTES) {
+      flushCurrent();
+      batches.push({ kind: 'single', item });
+      continue;
+    }
+    if (
+      current.length >= API_METRICS_MAX_BATCH_RECORDS ||
+      (current.length > 0 && currentBytes + 1 + item.bytes > API_METRICS_MAX_BATCH_BYTES)
+    ) {
+      flushCurrent();
+    }
+    currentBytes += item.bytes + (current.length > 0 ? 1 : 0);
+    current.push(item);
+  }
+  flushCurrent();
+  return batches;
+}
+
+function isLegacyArrayRejection(responseBody: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(responseBody);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return false;
+  const body = parsed as Record<string, unknown>;
+  if (body.error !== 'Invalid request body' || !Array.isArray(body.issues)) return false;
+  return body.issues.some(issue => {
+    if (typeof issue !== 'object' || issue === null) return false;
+    const entry = issue as Record<string, unknown>;
+    return (
+      entry.code === 'invalid_type' &&
+      entry.expected === 'object' &&
+      Array.isArray(entry.path) &&
+      entry.path.length === 0
+    );
+  });
+}
+
+async function postMetricBody(
+  sender: Extract<ApiMetricsSender, { kind: 'sts' }>,
+  authorization: string,
+  body: string,
+  inspectLegacyRejection: boolean
+): Promise<PostOutcome> {
+  try {
+    const response = await fetch(sender.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization,
+      },
+      body,
+      // The credential is for this origin only; a redirect never carries it elsewhere.
+      redirect: 'error',
+    });
+    if (response.ok) return 'ok';
+    if (inspectLegacyRejection && response.status === 400) {
+      const responseText = await response.text().catch(() => null);
+      if (responseText !== null && isLegacyArrayRejection(responseText)) {
+        return 'legacy_rejected';
+      }
+      console.error('o11y api metrics: ingest rejected metric', { status: response.status });
+      return 'rejected';
+    }
+    await response.body?.cancel().catch(() => {});
+    console.error('o11y api metrics: ingest rejected metric', { status: response.status });
+    return 'rejected';
+  } catch (error) {
+    // Best-effort only; never fail the caller request.
+    console.error('o11y api metrics: send failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    return 'failed';
+  }
+}
+
+const API_METRICS_LEGACY_FALLBACK_CONCURRENCY = 4;
+
+async function sendMetricBatch(authorization: string, batch: MetricBatch): Promise<void> {
+  const sender = apiMetricsSender;
+  if (sender.kind !== 'sts') return;
+
+  if (batch.kind === 'single') {
+    await postMetricBody(sender, authorization, batch.item.body, false);
+    return;
+  }
+
+  const outcome = await postMetricBody(sender, authorization, batch.body, true);
+  if (outcome !== 'legacy_rejected') return;
+
+  // An older receiver validates the legacy single-object contract and rejects an array before
+  // writing anything. Send the same metrics as singletons; never retry ambiguous failures. Bound
+  // the fallback concurrency so a large batch cannot burst requests at a degraded receiver.
+  console.error('o11y api metrics: ingest rejected metric', { status: 400 });
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < batch.items.length) {
+      const item = batch.items[nextIndex++];
+      await postMetricBody(sender, authorization, item.body, false);
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(API_METRICS_LEGACY_FALLBACK_CONCURRENCY, batch.items.length) },
+      () => worker()
+    )
+  );
+}
+
+function launchMetricBatch(authorization: string, batch: MetricBatch): void {
+  const items = batch.kind === 'single' ? [batch.item] : batch.items;
+  const finish = () => {
+    for (const item of items) item.resolve();
+  };
+  void sendMetricBatch(authorization, batch).then(finish, error => {
+    console.error('o11y api metrics: send failed', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    finish();
+  });
+}
+
+function flushPendingMetrics(): void {
+  flushScheduled = false;
+  const groups = [...pendingMetricsByCredential];
+  pendingMetricsByCredential.clear();
+  for (const [authorization, items] of groups) {
+    for (const batch of planMetricBatches(items)) {
+      launchMetricBatch(authorization, batch);
+    }
+  }
+}
+
+function enqueueApiMetric(body: string, bytes: number, authorization: string): Promise<void> {
+  const deferred = Promise.withResolvers<void>();
+  const item: QueuedApiMetric = { body, bytes, resolve: deferred.resolve };
+  const queued = pendingMetricsByCredential.get(authorization);
+  if (queued) queued.push(item);
+  else pendingMetricsByCredential.set(authorization, [item]);
+  if (!flushScheduled) {
+    flushScheduled = true;
+    queueMicrotask(flushPendingMetrics);
+  }
+  return deferred.promise;
+}
+
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'sts') return;
@@ -330,27 +516,10 @@ async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const credential = await stsAuthorization(sender.environment);
   if (credential === null) return;
 
-  try {
-    const response = await fetch(sender.url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...credential,
-      },
-      body: JSON.stringify(parsed.data),
-      // The credential is for this origin only; a redirect never carries it elsewhere.
-      redirect: 'error',
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      console.error('o11y api metrics: ingest rejected metric', { status: response.status });
-    }
-  } catch (error) {
-    // Best-effort only; never fail the caller request.
-    console.error('o11y api metrics: send failed', {
-      errorName: error instanceof Error ? error.name : typeof error,
-    });
-  }
+  const body = JSON.stringify(parsed.data);
+  const bytes = utf8Encoder.encode(body).byteLength;
+  // Coalesce only metrics ready in this microtask turn; no timer waits for more traffic.
+  await enqueueApiMetric(body, bytes, credential.authorization);
 }
 
 export function emitApiMetrics(params: ApiMetricsParams) {

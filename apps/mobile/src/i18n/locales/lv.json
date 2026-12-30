@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer tika izslēgts Bitbucket, tāpēc šī pārskatīšana tika atcelta. Ieslēdziet to atkārtoti un pēc tam atkārtojiet pārskatīšanu.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket izmaiņu pieprasījums tika mainīts, tāpēc šī pārskatīšana tika aizstāta.",
       "cancelReasonCancelled": "Šī pārskatīšana tika atcelta.",
-      "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta."
+      "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta.",
+      "gitlabCredentialRejected": "GitLab noraidīja pievienotos akreditācijas datus, gatavojot šo pārskatīšanu."
     },
     "reviewMemory": {
       "title": "Pārskatīšanas atmiņa",
@@ -1719,12 +1720,49 @@
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Pārvaldīto webhook neizdevās noņemt automātiski; dzēs to GitLab vai sinhronizē webhook atkārtoti.",
+      "followUp": "Izlabo piekļuvi vai projekta iestatījumus GitLab, pēc tam izvēlies tos vēlreiz un saglabā.",
+      "toast_zero": "Koda pārskatītājs iespējots; {{count}} repozitoriju tika izslēgts. Pārskatiet informāciju zemāk.",
+      "toast_other": "Koda pārskatītājs iespējots; {{count}} repozitoriji tika izslēgti. Pārskatiet informāciju zemāk.",
+      "title_zero": "{{count}} repozitoriju tika izslēgti, iespējojot Koda pārskatītāju",
+      "title_other": "{{count}} repozitoriji tika izslēgti, iespējojot Koda pārskatītāju",
+      "description_zero": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tavas atlases:",
+      "description_one": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādīto repozitoriju neizdevās iestatīt, un tas tika noņemts no tavas atlases:",
+      "description_other": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tavas atlases:",
+      "toast_one": "Koda pārskatītājs iespējots; {{count}} repozitorijs tika izslēgts. Pārskati detaļas zemāk.",
+      "title_one": "{{count}} repozitorijs tika izslēgts, iespējojot koda pārskatītāju"
+    },
     "compute": {
-      "description": "Izvēlies iekārtu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašos pārskatīšanas skaitļošanas resursus.",
-      "loadFailed": "Neizdevās ielādēt skaitļošanas piedāvājumus.",
-      "emptyDescription": "Koda pārskatīšana izmanto Kilo īpašo pārskatīšanas skaitļošanas jaudu, līdz ir pieejams pārskatīšanai piemērots BYOC piešķīrums.",
-      "emptyTitle": "Nav pieejama BYOC skaitļošanas jauda",
-      "readOnly": "Mainīt skaitļošanas jaudu var tikai organizācijas īpašnieki, administratori un norēķinu pārvaldnieki."
+      "description": "Izvēlies mašīnu, uz kuras darbojas katra koda pārskatīšana. $t(organization.auditLog.detail.dataCollection.followSetting) izmanto īpašo pārskatīšanas skaitļošanas jaudu.",
+      "kiloDefaultDescription": "Īpaša pārskatīšanas skaitļošana",
+      "rowTitle": "Piešķīrums",
+      "rowLabel": "Skaitļošana: {{value}}",
+      "savedUnavailable": "Saglabātais skaitļošanas piešķīrums nav pieejams. Izvēlies Kilo noklusējumu vai citu iespēju.",
+      "loadFailed": "Neizdevās ielādēt skaitļošanas opcijas.",
+      "reason": {
+        "kiloHosted": "Kilo mitinātie konteinera izmēri nav pieejami koda pārskatīšanai. Izvēlies Kilo noklusējumu vai BYOC piešķīrumu.",
+        "unsupportedProvider": "Šis skaitļošanas pakalpojumu sniedzējs nav pieejams koda pārskatīšanai. Izvēlies Kilo noklusējumu vai atbalstītu BYOC piešķīrumu.",
+        "disabled": "Šai organizācijai nav iespējota skaitļošanas atlase.",
+        "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izvēlētie skaitļošanas resursi nav pieejami",
+      "fallbackDefaultReason": "Izvēlētais skaitļošanas piešķīrums nav pieejams.",
+      "fallbackRunsOnDefault": "Koda pārskatīšana notiek Kilo noklusējuma skaitļošanas resursos.",
+      "byocTitle": "Koda pārskatīšana izmanto tavus mākoņa skaitļošanas resursus",
+      "byocDescription": "Katra koda pārskatīšana notiek uz {{compute}}. Tavs mākoņa pakalpojumu sniedzējs par šo skaitļošanu izraksta rēķinu tavam kontam; Kilo kredīti sedz tikai modeļa izmantošanu.",
+      "errorTitle": "Cloud Agent cenas nav pieejamas",
+      "errorDescription": "Koda pārskatīšana izmanto Cloud Agents. Mēs nevarējām pārbaudīt šī konta skaitļošanas norēķinus.",
+      "policyTitle": "Koda pārskatīšanas skaitļošana",
+      "policyIncluded": "Iekļauts",
+      "policyRollout": "Bez maksas (ieviešana)",
+      "policyUnavailable": "Nav pieejams koda pārskatīšanai",
+      "paidTitle": "Koda pārskatīšana izmanto maksas Cloud Agents",
+      "paidDescription": "Katra koda pārskatīšana izmanto Cloud Agent skaitļošanu, kas ir maksas resurss.",
+      "paidUsage": "Skaitļošanas lietojums: {{rate}}. Skaitļošanas izmaksas tiek iekasētas no taviem Kilo kredītiem, atsevišķi no modeļa lietojuma.",
+      "priceUnavailable": "Cena nav pieejama"
     }
   },
   "securityAgent": {
@@ -5183,7 +5221,8 @@
     "metadataFailureProvider": "nodrošinātāja kļūda",
     "metadataFailureTool": "rīka kļūda",
     "metadataStopped": "Pēdējais gājiens tika apturēts",
-    "metadataFailureOther": "nenorādīta kļūda"
+    "metadataFailureOther": "nenorādīta kļūda",
+    "capped": "Tiek rādītas jaunākās atskaites."
   },
   "systemSearch": {
     "couldNotOpenResult": "Neizdevās atvērt šo meklēšanas rezultātu"
@@ -5350,6 +5389,7 @@
     "triggers": {
       "title": "Trigeri un tīmekļa āķi",
       "subtitle": "Automatizējiet Cloud Agent palaišanu ar tīmekļa āķa izsaukumu vai pēc grafika.",
+      "capped": "Tiek rādīti jaunākie trigeri.",
       "new": "Jauns trigeris",
       "create": "Izveidot trigeri",
       "emptyTitle": "Vēl nav trigeru",
@@ -5430,7 +5470,15 @@
       },
       "skipIfRunning": "Izlaist, ja iepriekšējā palaišana vēl notiek",
       "skipIfRunningDescriptionWebhook": "Tīmekļa āķa pieprasījumi tiek apstiprināti un izlaisti, kamēr notiek palaišana.",
-      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas."
+      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas.",
+      "sandboxHelp": "Automātiski izmanto jūsu Cloud Agent repozitoriju un organizācijas noklusējuma iestatījumus. Smilškastes izvēle var ietekmēt maksu par skaitļošanu.",
+      "sandboxLoading": "Notiek smilškastes opciju ielāde...",
+      "sandboxLoadFailed": "Neizdevās ielādēt smilškastes opcijas. Mēģiniet vēlreiz, lai mainītu smilškasti, vai izvēlieties Automātiski.",
+      "sandboxUnavailableSaved": "Saglabātā smilškaste vairs netiek piedāvāta. Tā tiek paturēta, ja vien neizvēlaties citu smilškasti vai Automātiski.",
+      "sandboxUnavailableSelected": "Izvēlētā smilškaste nav pieejama. Izvēlieties citu smilškasti vai Automātiski.",
+      "sandboxRetry": "Mēģināt vēlreiz ielādēt smilškastes opcijas",
+      "sandboxDedicatedLegacy": "Dedicētais standarts (mantojums)",
+      "sandboxUnavailableSuffix": "(nav pieejama)"
     }
   },
   "sessionShare": {
@@ -5559,7 +5607,28 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "enableNewModels": "Iespējot jaunus modeļus pēc noklusējuma",
+    "enableNewModelsNote": "Dalībnieki var izmantot jaunus modeļus, tiklīdz iespējots nodrošinātājs tos piedāvā.",
+    "disableNewModelsNote": "Jauni modeļi paliek atspējoti, līdz administrators tos iespējo cilnē Modeļi. Katrs jaunais modelis tiek ierakstīts audita žurnālā.",
+    "newModelsAutoTierRefusal": "Aizstājiet jebkuru organizācijas automātisko līmeni, kas izmantots kā maršruts vai rezerves maršruts, pirms atspējot jaunus modeļus pēc noklusējuma.",
+    "providersFilteredEmpty": "Neviens nodrošinātājs neatbilst šiem filtriem.",
+    "providerFiltersTitle": "Nodrošinātāju filtri",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Bez apmācības",
+    "providerFilterZdr": "Nulles datu glabāšana (ZDR)",
+    "providerFilterReported": "Norādīts",
+    "providerFilterNotGuaranteed": "Nav garantēts",
+    "providerFilterLocation": "Galvenā mītne",
+    "providerFilterLocationEmpty": "Nav pieejama informācija par galveno mītni.",
+    "providerFilterChipNoTraining": "Bez apmācības: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Atrašanās vieta: {{value}}",
+    "providerFilterRemove": "Noņemt {{filter}}",
+    "providerMetadataError": "Neizdevās ielādēt nodrošinātāja informāciju.",
+    "providerMetadataErrorDescription": "Mēģiniet vēlreiz, lai redzētu politikas emblēmas un galvenās mītnes filtrus.",
+    "providerBadgeSafetyOnly": "Tikai drošība",
+    "providerBadgeByokRequired": "Nepieciešams BYOK"
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",
@@ -5592,7 +5661,14 @@
     "billingDateRenewsAt": "Atjaunojas",
     "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
     "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
-    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus.",
+    "cancelDialogTitle": "Atcelt {{plan}}?",
+    "cancelDialogMessage": "Jūsu {{plan}} abonements paliek aktīvs līdz {{date}}. Pēc tam norēķini tiek pārtraukti, Kilo dzēš instalēto {{provider}} atslēgu, ja neesat to nomainījis, un atsauc šim abonementam izsniegtos akreditācijas datus.",
+    "cancelAtPeriodEnd": "Atcelt perioda beigās",
+    "keepSubscription": "Saglabāt abonementu",
+    "cancelled": "Kodēšanas plāna abonements tiks atcelts perioda beigās",
+    "detailEmptyTitle": "Abonements nav atrasts",
+    "detailEmptyDescription": "Šis kodēšanas plāna abonements vairs nav pieejams."
   },
   "ssh": {
     "title": "SSH",

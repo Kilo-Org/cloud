@@ -2,6 +2,7 @@ import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { clearChatBackends, waitForChatBackendsClear } from './backend-store';
 import { forgetKiloMcp, forgetMcpEnabled } from './kilo-mcp';
 import { clearNativeToolSchemaCache } from './native-request';
+import { clearNativeToolOmissionCache } from './native-tool-omission-cache';
 import { forgetQuestions } from './pending';
 import { releaseEveryChat } from './registry';
 import { forgetRemoteMcp } from './remote-mcp';
@@ -9,6 +10,7 @@ import { clearRemoteMcpServers, waitForRemoteMcpServersClear } from './remote-mc
 import { forgetChatPlaces } from './scope';
 import { clearSettingsToolsEnabled, waitForSettingsToolsClear } from './settings-tools-switch';
 import { wipeChats } from './store';
+import { clearDerivedChatTextCache } from './title';
 import { forgetWebSearchEnabled } from './web-search-setting';
 
 /**
@@ -28,6 +30,7 @@ export function forgetMcpState(): void {
     clearSettingsToolsEnabled,
     clearChatBackends,
     clearNativeToolSchemaCache,
+    clearNativeToolOmissionCache,
   ] as const;
   for (const clear of clears) {
     try {
@@ -70,6 +73,7 @@ const wipeFailure = (error: unknown): string =>
  * a refusal, because they belong to the chats that survived.
  */
 export async function clearChatsForSignOut(userId: string | null): Promise<void> {
+  clearDerivedChatTextCache();
   await releaseChatsForAccountSwitch();
   let sessionIds: readonly string[] = [];
   try {
@@ -99,6 +103,7 @@ export async function clearChatsForSignOut(userId: string | null): Promise<void>
  * and group switch that token owned.
  */
 export async function releaseChatsForAccountSwitch(): Promise<void> {
+  clearDerivedChatTextCache();
   await releaseEveryChat();
   forgetChatPlaces();
   forgetMcpState();

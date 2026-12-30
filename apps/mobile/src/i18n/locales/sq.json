@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer u fik për Bitbucket, kështu që ky shqyrtim u anulua. Aktivizoje përsëri, pastaj ekzekuto përsëri shqyrtimin.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request-i i Bitbucket-it ndryshoi, kështu që ky shqyrtim u zëvendësua.",
       "cancelReasonCancelled": "Ky shqyrtim u anulua.",
-      "cancelReasonInterrupted": "Ky shqyrtim u ndërpre."
+      "cancelReasonInterrupted": "Ky shqyrtim u ndërpre.",
+      "gitlabCredentialRejected": "GitLab refuzoi kredencialin e lidhur gjatë përgatitjes së këtij shqyrtimi."
     },
     "reviewMemory": {
       "title": "Kujtesa e shqyrtimit",
@@ -1688,12 +1689,46 @@
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook-u i menaxhuar nuk mund të hiqej automatikisht; fshije atë në GitLab ose ri-sinkronizo webhook-ët.",
+      "followUp": "Rregullo qasjen ose cilësimet e projektit në GitLab, pastaj zgjidh përsëri ato dhe ruaj.",
+      "toast_other": "Shqyrtuesi i kodit u aktivizua; {{count}} depo u çaktivizuan. Shqyrto detajet më poshtë.",
+      "title_other": "{{count}} depo u çaktivizuan gjatë aktivizimit të Shqyrtuesit të kodit",
+      "description_one": "Shqyrtuesi i kodit është i aktivizuar për depot e tjera që ke zgjedhur. Depoja më poshtë nuk mund të konfigurohej dhe u hoq nga zgjedhja jote:",
+      "description_other": "Shqyrtuesi i kodit është i aktivizuar për depot e tjera që ke zgjedhur. Depot më poshtë nuk mund të konfiguroheshin dhe u hoqën nga zgjedhja jote:",
+      "toast_one": "Shqyrtuesi i kodit u aktivizua; {{count}} depo u çaktivizua. Shqyrto detajet më poshtë.",
+      "title_one": "{{count}} depo u çaktivizua gjatë aktivizimit të Shqyrtuesit të kodit"
+    },
     "compute": {
-      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar të shqyrtimit.",
-      "loadFailed": "Nuk u ngarkuan ofertat e llogaritjes.",
-      "emptyDescription": "Shqyrtimet e kodit përdorin llogaritjen e dedikuar të shqyrtimit të Kilo derisa të jetë i disponueshëm një alokim BYOC i aftë për shqyrtim.",
-      "emptyTitle": "Asnjë llogaritje BYOC nuk është e disponueshme",
-      "readOnly": "Vetëm pronarët e organizatës, administratorët dhe menaxherët e faturimit mund të ndryshojnë llogaritjen."
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. $t(organization.auditLog.detail.dataCollection.followSetting) përdor fuqinë llogaritëse të dedikuar për shqyrtimin.",
+      "kiloDefaultDescription": "Llogaritje e dedikuar për shqyrtime",
+      "rowTitle": "Alokimi",
+      "rowLabel": "Llogaritja: {{value}}",
+      "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm. Zgjidh parazgjedhjen e Kilo ose një opsion tjetër.",
+      "loadFailed": "Nuk u ngarkuan mundësitë e llogaritjes.",
+      "reason": {
+        "kiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk disponohen për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
+        "unsupportedProvider": "Ky ofrues i llogaritjes nuk disponohet për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
+        "disabled": "Zgjedhja e llogaritjes nuk është aktivizuar për këtë organizatë.",
+        "notOffered": "Ky alokim i llogaritjes nuk ofrohet më."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Llogaritja e zgjedhur nuk është e disponueshme",
+      "fallbackDefaultReason": "Alokimi i zgjedhur i llogaritjes nuk është i disponueshëm.",
+      "fallbackRunsOnDefault": "Shqyrtimet e kodit ekzekutohen në llogaritjen e parazgjedhur të Kilo.",
+      "byocTitle": "Shqyrtimet e kodit përdorin llogaritjen tënde në cloud",
+      "byocDescription": "Çdo shqyrtim kodi ekzekutohet në {{compute}}. Ofruesi yt i cloud-it e faturon atë llogaritje në llogarinë tënde; kreditë Kilo mbulojnë vetëm përdorimin e modeleve.",
+      "errorTitle": "Çmimet e Cloud Agents nuk janë të disponueshme",
+      "errorDescription": "Shqyrtimet e kodit përdorin Cloud Agents. Nuk arritëm të verifikojmë faturimin e llogaritjes për këtë llogari.",
+      "policyTitle": "Llogaritja për shqyrtimin e kodit",
+      "policyIncluded": "E përfshirë",
+      "policyRollout": "Pa pagesë (lançim)",
+      "policyUnavailable": "E padisponueshme për shqyrtimet e kodit",
+      "paidTitle": "Shqyrtimet e kodit përdorin Cloud Agents me pagesë",
+      "paidDescription": "Çdo shqyrtim kodi përdor llogaritjen e Cloud Agent, një burim me pagesë.",
+      "paidUsage": "Përdorimi i llogaritjes: {{rate}}. Kostot e llogaritjes tarifohen në kreditë e tua Kilo, veçmas nga përdorimi i modeleve.",
+      "priceUnavailable": "Çmimi nuk është i disponueshëm"
     }
   },
   "securityAgent": {
@@ -5088,7 +5123,8 @@
     "metadataFailureProvider": "gabim i ofruesit",
     "metadataFailureTool": "gabim i mjetit",
     "metadataStopped": "Raundi i fundit u ndal",
-    "metadataFailureOther": "gabim i paspecifikuar"
+    "metadataFailureOther": "gabim i paspecifikuar",
+    "capped": "Po shfaqen raportet më të fundit."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nuk u hap dot ky rezultat kërkimi"
@@ -5254,6 +5290,7 @@
     "triggers": {
       "title": "Shkaktarët dhe webhook-et",
       "subtitle": "Automatizo ekzekutimet e Cloud Agent nga një thirrje webhook ose një planifikim.",
+      "capped": "Po shfaqen shkaktarët më të fundit.",
       "new": "Shkaktar i ri",
       "create": "Krijo shkaktar",
       "emptyTitle": "Nuk ka shkaktarë ende",
@@ -5334,7 +5371,15 @@
       },
       "skipIfRunning": "Kapërce nëse një ekzekutim i mëparshëm është ende në vazhdim",
       "skipIfRunningDescriptionWebhook": "Kërkesat e webhook-ut konfirmohen dhe kapërcehen ndërsa një ekzekutim është në vazhdim.",
-      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë."
+      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë.",
+      "sandboxHelp": "Automatik përdor parazgjedhjet e depos dhe organizatës të Cloud Agent. Zgjedhja e sandbox-it mund të ndikojë në tarifat e Compute.",
+      "sandboxLoading": "Duke ngarkuar opsionet e sandbox-it...",
+      "sandboxLoadFailed": "Opsionet e sandbox-it nuk mund të ngarkoheshin. Provo përsëri për të ndryshuar sandbox-in, ose zgjidh Automatik.",
+      "sandboxUnavailableSaved": "Sandbox-i i ruajtur nuk ofrohet më. Ai mbahet nëse nuk zgjidh një sandbox tjetër ose Automatik.",
+      "sandboxUnavailableSelected": "Sandbox-i i zgjedhur nuk është i disponueshëm. Zgjidh një sandbox tjetër ose Automatik.",
+      "sandboxRetry": "Provo përsëri opsionet e sandbox-it",
+      "sandboxDedicatedLegacy": "Standard i dedikuar (trashëgimi)",
+      "sandboxUnavailableSuffix": "(i padisponueshëm)"
     }
   },
   "sessionShare": {
@@ -5463,7 +5508,28 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "enableNewModels": "Aktivizo modelet e reja si parazgjedhje",
+    "enableNewModelsNote": "Anëtarët mund t'i përdorin modelet e reja sapo një ofrues i aktivizuar t'i ofrojë ato.",
+    "disableNewModelsNote": "Modelet e reja mbeten të çaktivizuara derisa një administrator t'i aktivizojë në tab-in Modelet. Çdo model i ri renditet në regjistrin e auditimit.",
+    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje.",
+    "providersFilteredEmpty": "Nuk ka ofrues që përputhen me këta filtra.",
+    "providerFiltersTitle": "Filtrat e ofruesve",
+    "providerFiltersOpen": "Filtra",
+    "providerFilterNoTraining": "Pa trajnim",
+    "providerFilterZdr": "Ruajtje zero e të dhënave (ZDR)",
+    "providerFilterReported": "E raportuar",
+    "providerFilterNotGuaranteed": "E pagarantuar",
+    "providerFilterLocation": "Selia",
+    "providerFilterLocationEmpty": "Nuk ka informacion të disponueshëm për selinë.",
+    "providerFilterChipNoTraining": "Pa trajnim: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vendndodhja: {{value}}",
+    "providerFilterRemove": "Hiq {{filter}}",
+    "providerMetadataError": "Detajet e ofruesit nuk u ngarkuan dot.",
+    "providerMetadataErrorDescription": "Riprovo për të parë shenjat e politikës dhe filtrat e selisë.",
+    "providerBadgeSafetyOnly": "Vetëm siguri",
+    "providerBadgeByokRequired": "Kërkohet BYOK"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",
@@ -5496,7 +5562,14 @@
     "billingDateRenewsAt": "Rinovohet më",
     "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
     "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
-    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
+    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit.",
+    "cancelDialogTitle": "Të anulohet {{plan}}?",
+    "cancelDialogMessage": "Abonimi yt {{plan}} mbetet aktiv deri më {{date}}. Në atë moment, faturimi ndalon, Kilo fshin çelësin e instaluar {{provider}} nëse nuk e ke zëvendësuar, dhe revokon kredencialin e lëshuar për këtë abonim.",
+    "cancelAtPeriodEnd": "Anulo në fund të periudhës",
+    "keepSubscription": "Mbaj abonimin",
+    "cancelled": "Abonimi në Planet e Kodimit do të anulohet në fund të periudhës",
+    "detailEmptyTitle": "Abonimi nuk u gjet",
+    "detailEmptyDescription": "Ky abonim në Planet e Kodimit nuk ofrohet më."
   },
   "ssh": {
     "title": "SSH",

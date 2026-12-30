@@ -43,14 +43,21 @@ const state = vi.hoisted(() => ({
   motion: { reducedMotion: false },
   orgBoundaryCalls: [] as (string | undefined)[],
   orgBoundary: { resolved: true, resolving: false },
+  computeNoticeCalls: [] as {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+    enabled?: boolean;
+  }[],
+  computeNotice: { isLoading: false, state: null as unknown, onRetry: vi.fn() },
   save: { isPending: false, mutate: vi.fn() },
-  computeSections: [] as {
+  computeSectionCalls: [] as {
     scope?: string;
-    platform?: string;
+    repositoryType?: string;
     savedAllocation?: string | null;
     canEdit?: boolean;
     isSaving?: boolean;
-    onSave?: (patch: Record<string, unknown>) => void;
+    onSelect?: (allocation: string | null) => void;
   }[],
 }));
 
@@ -62,8 +69,10 @@ export const skeletonRenders = state.skeletonRenders;
 export const motion = state.motion;
 export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
-export const saveState = state.save;
-export const computeSections = state.computeSections;
+export const computeNoticeCalls = state.computeNoticeCalls;
+export const computeNotice = state.computeNotice;
+export const save = state.save;
+export const computeSectionCalls = state.computeSectionCalls;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -104,18 +113,17 @@ vi.mock('@/components/agents/model-selector', () => ({ openModelPicker: vi.fn() 
 vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
 }));
-vi.mock('@/components/code-reviewer/reviewer-compute-section', () => ({
-  ReviewerComputeSection: (props: {
-    scope?: string;
-    platform?: string;
-    savedAllocation?: string | null;
-    canEdit?: boolean;
-    isSaving?: boolean;
-    onSave?: (patch: Record<string, unknown>) => void;
+vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
+  useCodeReviewComputeNotice: (props: {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+    enabled?: boolean;
   }) => {
-    state.computeSections.push(props);
-    return null;
+    state.computeNoticeCalls.push(props);
+    return state.computeNotice;
   },
+  CodeReviewComputeNoticeCard: 'CodeReviewComputeNoticeCard',
 }));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
   buildOverviewRows: () => [],
@@ -148,6 +156,15 @@ vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
       integrationStatus?.method === 'oauth' &&
       (integrationStatus.status === 'workspace_selection_required' ||
         integrationStatus.status === 'reconnect_required'),
+  };
+});
+vi.mock('@/components/code-reviewer/compute-allocation-section', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    ComputeAllocationSection: (props: Record<string, unknown>) => {
+      state.computeSectionCalls.push(props as (typeof state.computeSectionCalls)[number]);
+      return h('ComputeAllocationSection', props);
+    },
   };
 });
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: () => null }));
@@ -187,7 +204,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     },
     refetch: vi.fn(),
   }),
-  useSaveReviewConfig: () => ({ isPending: state.save.isPending, mutate: state.save.mutate }),
+  useSaveReviewConfig: () => state.save,
 }));
 vi.mock('@/lib/hooks/use-bitbucket', () => ({
   useBitbucketIntegrationStatus: () => ({
@@ -231,7 +248,6 @@ export function makeConfig(over: Record<string, unknown> = {}) {
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
-    sandboxAllocation: null,
     actionRequired: null,
     ...over,
   };
@@ -291,6 +307,10 @@ export function resetHarness() {
   orgBoundaryCalls.length = 0;
   orgBoundary.resolved = true;
   orgBoundary.resolving = false;
+  state.computeNoticeCalls.length = 0;
+  state.computeNotice.isLoading = false;
+  state.computeNotice.state = null;
+  state.computeNotice.onRetry.mockReset();
   state.connectivity.known = true;
   queryError.variants = [];
   queryError.retries = [];
@@ -298,5 +318,5 @@ export function resetHarness() {
   motion.reducedMotion = false;
   state.save.isPending = false;
   state.save.mutate.mockReset();
-  state.computeSections.length = 0;
+  state.computeSectionCalls.length = 0;
 }

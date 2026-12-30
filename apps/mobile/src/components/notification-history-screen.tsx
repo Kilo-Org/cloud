@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one screen: the paged list, its state scroller with the refresh band, the chip filter and the push banner share the read state */
 import { FlashList } from '@shopify/flash-list';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,6 +32,7 @@ import {
   notificationHistoryTarget,
 } from '@/lib/notification-history';
 import { useInfiniteRetentionRefresh } from '@/lib/hooks/use-infinite-retention-refresh';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useNotificationMasterGate } from '@/lib/hooks/use-notification-master-gate';
 import { isRetiredPushType, RETIRED_PUSH_TYPE_LIST } from '@/lib/retired-push-types';
 import { type HistoryRow, HistoryRowView } from '@/components/notification-history-row';
@@ -42,6 +43,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import {
   hasRetentionBudget,
+  reconcileFirstPage,
   stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
@@ -189,6 +191,7 @@ function NotificationHistoryView({
   const { t } = useTranslation();
   const now = useRelativeTimeNow();
   const paddingBottom = useTabBarBottomPadding();
+  const queryClient = useQueryClient();
   const queryKey = useMemo(
     () =>
       trpc.user.getNotificationHistory.infiniteQueryKey({
@@ -241,6 +244,13 @@ function NotificationHistoryView({
     exact: true,
     staleOnly: true,
     enabled: hasSession,
+  });
+  // Foreground and focus regain refresh page one of the visible category rather
+  // than invalidating the whole procedure prefix (which would refetch every
+  // retained page). The profile layout's recovery scope still covers this read.
+  useRouteForegroundRefresh([[['user', 'getNotificationHistory']]], {
+    recoveryScope: false,
+    onRefresh: () => reconcileFirstPage(queryClient, queryKey, { exact: true }),
   });
 
   const flatItems = useMemo(

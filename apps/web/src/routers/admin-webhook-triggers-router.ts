@@ -70,8 +70,12 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       .select({
         id: cloud_agent_webhook_triggers.id,
         triggerId: cloud_agent_webhook_triggers.trigger_id,
+        targetType: cloud_agent_webhook_triggers.target_type,
         githubRepo: cloud_agent_webhook_triggers.github_repo,
         isActive: cloud_agent_webhook_triggers.is_active,
+        activationMode: cloud_agent_webhook_triggers.activation_mode,
+        cronExpression: cloud_agent_webhook_triggers.cron_expression,
+        cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
         createdAt: cloud_agent_webhook_triggers.created_at,
         updatedAt: cloud_agent_webhook_triggers.updated_at,
       })
@@ -81,6 +85,8 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
 
     return triggers.map(trigger => ({
       ...trigger,
+      activationMode:
+        trigger.activationMode === 'scheduled' ? ('scheduled' as const) : ('webhook' as const),
       inboundUrl: buildInboundUrl(
         scope === 'user' ? id : undefined,
         scope === 'org' ? id : undefined,
@@ -127,7 +133,11 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   getRequestLogs: sessionViewerProcedure
     .input(
       AdminTriggerGetInput.and(
-        z.object({ requestId: z.string().uuid(), cursor: z.string().optional() })
+        z.object({
+          requestId: z.string().uuid(),
+          cursor: z.string().optional(),
+          errorsOnly: z.boolean().optional(),
+        })
       )
     )
     .query(async ({ input, ctx }) => {
@@ -155,20 +165,26 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
         message: 'Viewed webhook trigger request logs',
         metadata: { triggerId: input.triggerId, requestId: input.requestId },
       });
-      return input.cursor !== undefined
-        ? getWebhookRequestLogs(
-            scope === 'user' ? id : undefined,
-            scope === 'org' ? id : undefined,
-            input.triggerId,
-            input.requestId,
-            { cursor: input.cursor }
-          )
-        : getWebhookRequestLogs(
-            scope === 'user' ? id : undefined,
-            scope === 'org' ? id : undefined,
-            input.triggerId,
-            input.requestId
-          );
+      const logOptions: { cursor?: string; errorsOnly?: boolean } = {};
+      if (input.cursor !== undefined) logOptions.cursor = input.cursor;
+      if (input.errorsOnly !== undefined) logOptions.errorsOnly = input.errorsOnly;
+      const scopeUserId = scope === 'user' ? id : undefined;
+      const scopeOrganizationId = scope === 'org' ? id : undefined;
+      if (Object.keys(logOptions).length === 0) {
+        return getWebhookRequestLogs(
+          scopeUserId,
+          scopeOrganizationId,
+          input.triggerId,
+          input.requestId
+        );
+      }
+      return getWebhookRequestLogs(
+        scopeUserId,
+        scopeOrganizationId,
+        input.triggerId,
+        input.requestId,
+        logOptions
+      );
     }),
 
   listRequests: sessionViewerProcedure

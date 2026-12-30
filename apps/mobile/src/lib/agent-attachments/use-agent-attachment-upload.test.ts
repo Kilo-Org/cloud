@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- the Row 3.3 hook FSM suite shares this single owned test file with the pure upload-contract helpers */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ImageResult } from 'expo-image-manipulator';
 
 import { i18n } from '@/i18n';
@@ -50,7 +50,9 @@ const hoisted = vi.hoisted(() => {
   return {
     randomUUID: vi.fn(() => `uuid-${(idCounter += 1)}`),
     uploadOne: vi.fn(),
-    releasePendingUploads: vi.fn(() => undefined),
+    releasePendingUploads: vi.fn<
+      (args: { organizationId?: string; objectKeys: string[] }) => Promise<void> | undefined
+    >(() => undefined),
     announceForA11y: vi.fn(),
     announcingToastError: vi.fn(),
     announcingToastWarning: vi.fn(),
@@ -466,9 +468,10 @@ let rejectUpload: ((reason?: unknown) => void) | undefined = undefined;
 type HookApi = ReturnType<typeof useAgentAttachmentUpload>;
 
 const hookRef: { current: HookApi | undefined } = { current: undefined };
+let mountedOptions: Parameters<typeof useAgentAttachmentUpload>[0] = undefined;
 
 function Harness() {
-  hookRef.current = useAgentAttachmentUpload();
+  hookRef.current = useAgentAttachmentUpload(mountedOptions);
   return null;
 }
 
@@ -480,7 +483,10 @@ function hookApi(): HookApi {
   return current;
 }
 
-async function mountHook(): Promise<TestRenderer.ReactTestRenderer> {
+async function mountHook(
+  options?: Parameters<typeof useAgentAttachmentUpload>[0]
+): Promise<TestRenderer.ReactTestRenderer> {
+  mountedOptions = options;
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
@@ -500,6 +506,15 @@ async function addDocument(): Promise<void> {
 }
 
 async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
@@ -1205,6 +1220,360 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     // The restored set replaces the seeded chip: no merge, no cap overrun.
     expect(hookApi().attachments.map(item => item.filename)).toEqual([restoredName]);
     expect(hookApi().attachments[0]?.id).not.toBe('existing');
+    renderer.unmount();
+  });
+});
+
+describe('restoreFileParts — releasing displaced admitted uploads', () => {
+  type UploadCall = {
+    resolve: (value: { key: string }) => void;
+    reject: (reason?: unknown) => void;
+  };
+
+  function armAdmittedUploads(keys: readonly string[]): UploadCall[] {
+    const calls: UploadCall[] = [];
+    hoisted.uploadOne.mockImplementation(
+      (args: {
+        onAdmitted?: (key: string) => void;
+        onTask?: (task: { cancel: () => void }) => void;
+      }) => {
+        const key = keys[calls.length];
+        if (key !== undefined) {
+          args.onAdmitted?.(key);
+        }
+        args.onTask?.({ cancel: hoisted.cancel });
+        const { promise, resolve, reject } = Promise.withResolvers<{ key: string }>();
+        calls.push({ resolve, reject });
+        return promise;
+      }
+    );
+    return calls;
+  }
+
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.releasePendingUploads.mockReset();
+    hoisted.releasePendingUploads.mockReturnValue(undefined);
+    hoisted.announceForA11y.mockReset();
+    hoisted.announcingToastError.mockReset();
+    hoisted.announcingToastWarning.mockReset();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.deletedUris.clear();
+    resolveUpload = undefined;
+    rejectUpload = undefined;
+  });
+
+  it('releases displaced uploaded, failed, and in-flight admitted keys in one batch', async () => {
+    const keys = [
+      'user-1/cloud-agent/msg-up/up.pdf',
+      'user-1/cloud-agent/msg-fail/fail.pdf',
+      'user-1/cloud-agent/msg-wait/wait.pdf',
+    ];
+    const [upKey, failKey, waitKey] = keys;
+    if (upKey === undefined || failKey === undefined || waitKey === undefined) {
+      throw new Error('expected admitted keys missing');
+    }
+    const calls = armAdmittedUploads(keys);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'up.pdf', uri: 'file:///cache/up.pdf' },
+        { name: 'fail.pdf', uri: 'file:///cache/fail.pdf' },
+        { name: 'wait.pdf', uri: 'file:///cache/wait.pdf' },
+      ]);
+    });
+    expect(hookApi().attachments.map(chip => chip.status)).toEqual([
+      'uploading',
+      'uploading',
+      'uploading',
+    ]);
+
+    await act(async () => {
+      calls[0]?.resolve({ key: upKey });
+      calls[1]?.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    expect(hookApi().attachments.map(chip => chip.status)).toEqual([
+      'uploaded',
+      'error',
+      'uploading',
+    ]);
+    expect(hookApi().attachments.map(chip => chip.remoteKey)).toEqual(keys);
+
+    hoisted.announceForA11y.mockClear();
+    hoisted.announcingToastError.mockClear();
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: keys,
+    });
+
+    // A stale completion of the cancelled in-flight upload must not announce
+    // or write its chip back into the restored composer.
+    await act(async () => {
+      calls[2]?.resolve({ key: waitKey });
+      await settle();
+    });
+    expect(hoisted.announceForA11y).not.toHaveBeenCalled();
+    expect(hoisted.announcingToastError).not.toHaveBeenCalled();
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    renderer.unmount();
+  });
+
+  it('uses the current organizationId for the release batch', async () => {
+    const key = 'user-1/cloud-agent/msg-org/org.pdf';
+    armAdmittedUploads([key]);
+    const renderer = await mountHook({ organizationId: 'org-123' });
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'org.pdf', uri: 'file:///cache/org.pdf' }]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: 'org-123',
+      objectKeys: [key],
+    });
+    renderer.unmount();
+  });
+
+  it('does not issue an empty release for in-flight chips without an admitted key', async () => {
+    armAdmittedUploads([]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'early.pdf', uri: 'file:///cache/early.pdf' }]);
+    });
+    expect(hookApi().attachments[0]?.remoteKey).toBeUndefined();
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('leaves the composer and admitted keys untouched when every part is unrecoverable', async () => {
+    const key = 'user-1/cloud-agent/msg-existing/existing.pdf';
+    armAdmittedUploads([key]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'existing.pdf', uri: 'file:///cache/existing.pdf' }]);
+    });
+    const existingId = hookApi().attachments[0]?.id;
+
+    await act(async () => {
+      hookApi().restoreFileParts([{ filename: 'ghost.pdf', mime: 'application/pdf', url: '' }]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.id)).toEqual([existingId]);
+    expect(hookApi().attachments[0]?.remoteKey).toBe(key);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('does not release objects still referenced by restored parts in any URL form', async () => {
+    const sandboxKey = 'user-1/cloud-agent/msg-sandbox/shared.pdf';
+    const signedKey = 'user-2/cloud-agent/msg-signed/shared.md';
+    const optimisticKey = 'user-3/cloud-agent/msg-optimistic/shared2.md';
+    const discardedKey = 'user-4/cloud-agent/msg-keep/keep.pdf';
+    armAdmittedUploads([sandboxKey, signedKey, optimisticKey, discardedKey]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'shared.pdf', uri: 'file:///cache/shared.pdf' },
+        { name: 'shared.md', uri: 'file:///cache/shared.md' },
+        { name: 'shared2.md', uri: 'file:///cache/shared2.md' },
+        { name: 'keep.pdf', uri: 'file:///cache/keep.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'shared.pdf',
+          mime: 'application/pdf',
+          url: 'file:///tmp/attachments/session-1/user-1/msg-sandbox/shared.pdf',
+        },
+        {
+          filename: 'shared.md',
+          mime: 'text/markdown',
+          url: 'https://r2.example.com/attachments/user-2/cloud-agent/msg-signed/shared.md?expires=3600&opaque=fixture',
+        },
+        {
+          filename: 'shared2.md',
+          mime: 'text/markdown',
+          url: 'cloud-agent://msg-optimistic/shared2.md',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual([
+      'shared.pdf',
+      'shared.md',
+      'shared2.md',
+    ]);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: [discardedKey],
+    });
+    renderer.unmount();
+  });
+
+  it('does not release displaced non-key references in any URL form', async () => {
+    armAdmittedUploads([
+      'https://r2.example.com/bucket/signed.pdf?expires=3600&opaque=fixture',
+      'cloud-agent://msg-optimistic/optimistic.pdf',
+      'file:///tmp/attachments/session-1/user-1/msg-sandbox/sandbox.pdf',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'signed.pdf', uri: 'file:///cache/signed.pdf' },
+        { name: 'optimistic.pdf', uri: 'file:///cache/optimistic.pdf' },
+        { name: 'sandbox.pdf', uri: 'file:///cache/sandbox.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('does not release restored markers, data URIs, or relative paths', async () => {
+    armAdmittedUploads([
+      'cloud-agent/msg-marker/marker.pdf',
+      `data:text/plain;base64,${'A'.repeat(1100)}`,
+      'relative/dir/relative.pdf',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'marker.pdf', uri: 'file:///cache/marker.pdf' },
+        { name: 'data.pdf', uri: 'file:///cache/data.pdf' },
+        { name: 'relative.pdf', uri: 'file:///cache/relative.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('releases only the credential-free key from a canonical signed URL', async () => {
+    armAdmittedUploads([
+      'https://r2.example.com/bucket/user-2/cloud-agent/msg-signed/signed.pdf?expires=3600&opaque=fixture',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'signed.pdf', uri: 'file:///cache/signed.pdf' }]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: ['user-2/cloud-agent/msg-signed/signed.pdf'],
+    });
+    renderer.unmount();
+  });
+
+  it('keeps the restore usable when the release rejects', async () => {
+    const key = 'user-1/cloud-agent/msg-reject/reject.pdf';
+    armAdmittedUploads([key]);
+    hoisted.releasePendingUploads.mockImplementationOnce(() =>
+      Promise.reject(new Error('relay down'))
+    );
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'reject.pdf', uri: 'file:///cache/reject.pdf' }]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    const result = await uploadPendingResult();
+    expect(result).toEqual(expect.objectContaining({ ok: true }));
+    if (!result.ok) {
+      throw new Error('expected restored upload to succeed');
+    }
+    expect(result.wire?.path).toBe('msg-restored');
+    expect(result.wire?.files).toEqual(['restored.pdf']);
     renderer.unmount();
   });
 });
@@ -2437,15 +2806,64 @@ describe('local delivery', () => {
     expect(local().attachments.map(chip => [chip.status, chip.progress])).toEqual([
       ['local', null],
     ]);
+    expect(local().attachments[0]).toMatchObject({
+      localUri: 'file:///cache/photo.png',
+      localFileOwned: false,
+      metadataStripFailed: undefined,
+    });
     expect(isAnyAttachmentUploading(local().attachments)).toBe(false);
+    expect(hoisted.encodeLocalImage).not.toHaveBeenCalled();
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     expect(await readLocal()).toEqual({
       ok: true,
       wire: undefined,
       submission: undefined,
       images: [{ media: 'image/jpeg', data: 'AAAA' }],
     });
-    expect(hoisted.encodeLocalImage).toHaveBeenCalledWith('file:///cache/stripped.jpg');
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledTimes(1);
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledWith('file:///cache/photo.png');
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('performs no selection-time native pass and exactly one encode per image at send', async () => {
+    hoisted.encodeLocalImage.mockImplementation(uri =>
+      Promise.resolve({ media: 'image/jpeg', data: uri })
+    );
+    const renderer = await mountLocal();
+    const candidates = ['a.png', 'b.png', 'c.png'].map(name => ({
+      name,
+      uri: `file:///cache/${name}`,
+    }));
+    await act(async () => {
+      await local().addCandidates(candidates);
+    });
+
+    // Selection happens without a native decode/strip/cache-write pass.
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.rendered).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
+    expect(hoisted.encodeLocalImage).not.toHaveBeenCalled();
+    expect(local().attachments.map(chip => chip.localUri)).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+
+    // Send performs exactly one bounded encode per image, passed the original
+    // picked URI rather than a stripped or app-owned cache copy.
+    await readLocal();
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledTimes(candidates.length);
+    expect(hoisted.encodeLocalImage.mock.calls.map(call => call[0])).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     renderer.unmount();
   });
 
@@ -2531,5 +2949,272 @@ describe('local delivery', () => {
     });
     expect(hoisted.announcingToastError).toHaveBeenCalledWith(i18n.t(key));
     renderer.unmount();
+  });
+});
+
+describe('useAgentAttachmentUpload — batched upload progress', () => {
+  type UploadCall = {
+    onProgress?: (progress: number) => void;
+    onAdmitted?: (key: string) => void;
+    resolve: (value: { key: string }) => void;
+    reject: (reason?: unknown) => void;
+  };
+
+  const batchHookRef: { current: HookApi | undefined } = { current: undefined };
+  let renderCount = 0;
+  let uploadCalls: UploadCall[] = [];
+  let frames = new Map<number, () => void>();
+  let nextFrameId = 0;
+  let frameScheduleCount = 0;
+
+  function BatchHarness() {
+    renderCount += 1;
+    batchHookRef.current = useAgentAttachmentUpload();
+    return null;
+  }
+
+  function batchHook(): HookApi {
+    const current = batchHookRef.current;
+    if (!current) {
+      throw new Error('batch hook was not mounted');
+    }
+    return current;
+  }
+
+  async function mountBatch(): Promise<TestRenderer.ReactTestRenderer> {
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(() => {
+      ref.current = TestRenderer.create(createElement(BatchHarness));
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    return renderer;
+  }
+
+  async function addTwoDocuments(): Promise<void> {
+    await act(async () => {
+      await batchHook().addCandidates([
+        { name: 'a.pdf', uri: 'file:///cache/a.pdf' },
+        { name: 'b.pdf', uri: 'file:///cache/b.pdf' },
+      ]);
+    });
+  }
+
+  async function runScheduledFrames(): Promise<void> {
+    const pending = [...frames.values()];
+    frames = new Map();
+    await act(() => {
+      for (const frame of pending) {
+        frame();
+      }
+    });
+  }
+
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.releasePendingUploads.mockReset();
+    hoisted.releasePendingUploads.mockReturnValue(undefined);
+    hoisted.announceForA11y.mockReset();
+    hoisted.announcingToastError.mockReset();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.deletedUris.clear();
+    batchHookRef.current = undefined;
+    renderCount = 0;
+    uploadCalls = [];
+    frames = new Map();
+    nextFrameId = 0;
+    frameScheduleCount = 0;
+    vi.stubGlobal('requestAnimationFrame', (onFrame: FrameRequestCallback) => {
+      const id = (nextFrameId += 1);
+      frameScheduleCount += 1;
+      frames.set(id, () => {
+        onFrame(0);
+      });
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id);
+    });
+    hoisted.uploadOne.mockImplementation(
+      (args: {
+        onProgress?: (progress: number) => void;
+        onTask?: (task: { cancel: () => void }) => void;
+        onAdmitted?: (key: string) => void;
+      }) => {
+        const { promise, resolve, reject } = Promise.withResolvers<{ key: string }>();
+        uploadCalls.push({
+          onProgress: args.onProgress,
+          onAdmitted: args.onAdmitted,
+          resolve,
+          reject,
+        });
+        args.onAdmitted?.('org/2026/08/uuid/file.pdf');
+        args.onTask?.({ cancel: hoisted.cancel });
+        return promise;
+      }
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('batches concurrent progress into one frame and one commit while preserving unchanged refs', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    expect(uploadCalls).toHaveLength(2);
+    const beforeProgressRenders = renderCount;
+    const beforeFrames = frameScheduleCount;
+    const beforeAttachments = batchHook().attachments;
+
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.25);
+      uploadCalls[0]?.onProgress?.(0.5);
+      uploadCalls[1]?.onProgress?.(0.4);
+    });
+
+    expect(frameScheduleCount - beforeFrames).toBe(1);
+    expect(batchHook().attachments).toBe(beforeAttachments);
+    expect(renderCount).toBe(beforeProgressRenders);
+
+    await runScheduledFrames();
+
+    expect(renderCount).toBe(beforeProgressRenders + 1);
+    expect(batchHook().attachments.map(item => item.progress)).toEqual([0.5, 0.4]);
+
+    const settledAttachments = batchHook().attachments;
+    const settledChips = [...settledAttachments];
+    const rendersBeforeUnchanged = renderCount;
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.5);
+      uploadCalls[1]?.onProgress?.(0.4);
+    });
+    await runScheduledFrames();
+
+    expect(renderCount).toBe(rendersBeforeUnchanged);
+    expect(batchHook().attachments).toBe(settledAttachments);
+    expect(batchHook().attachments[0]).toBe(settledChips[0]);
+    expect(batchHook().attachments[1]).toBe(settledChips[1]);
+
+    await act(() => {
+      uploadCalls[0]?.onAdmitted?.('org/2026/08/uuid/file.pdf');
+    });
+    expect(renderCount).toBe(rendersBeforeUnchanged);
+    expect(batchHook().attachments).toBe(settledAttachments);
+    renderer.unmount();
+  });
+
+  it('keeps another upload queued when one upload is removed', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.3);
+      uploadCalls[1]?.onProgress?.(0.6);
+      batchHook().removeAttachment(first.id);
+    });
+    await runScheduledFrames();
+
+    expect(batchHook().attachments).toHaveLength(1);
+    expect(batchHook().attachments[0]?.id).toBe(second.id);
+    expect(batchHook().attachments[0]?.progress).toBe(0.6);
+    renderer.unmount();
+  });
+
+  it('never lets queued progress overwrite a terminal outcome or a cancellation', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+
+    await act(() => {
+      uploadCalls[1]?.onProgress?.(0.8);
+    });
+    expect(frames.size).toBe(1);
+
+    // Removing the only attachment with pending progress cancels its frame and
+    // drops the queued value, so a late progress callback cannot revive it.
+    await act(async () => {
+      batchHook().removeAttachment(second.id);
+      await settle();
+    });
+    expect(frames.size).toBe(0);
+    uploadCalls[1]?.onProgress?.(0.9);
+    expect(frames.size).toBe(0);
+
+    await act(async () => {
+      uploadCalls[0]?.onProgress?.(0.7);
+      uploadCalls[0]?.resolve({ key: 'org/2026/08/uuid/file.pdf' });
+      await settle();
+    });
+    expect(frames.size).toBe(0);
+    uploadCalls[0]?.onProgress?.(0.2);
+    uploadCalls[1]?.onProgress?.(0.9);
+    await runScheduledFrames();
+
+    expect(batchHook().attachments).toHaveLength(1);
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'uploaded', progress: 1 });
+    renderer.unmount();
+  });
+
+  it('ignores progress from an earlier failed attempt after retry starts', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const first = batchHook().attachments[0];
+    if (!first) {
+      throw new Error('attachment missing');
+    }
+
+    await act(async () => {
+      uploadCalls[0]?.onProgress?.(0.4);
+      uploadCalls[0]?.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    await runScheduledFrames();
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'error', progress: null });
+
+    await act(async () => {
+      batchHook().retryAttachment(first.id);
+      await settle();
+    });
+    expect(uploadCalls).toHaveLength(3);
+
+    await act(() => {
+      uploadCalls[2]?.onProgress?.(0.2);
+      uploadCalls[0]?.onProgress?.(0.95);
+    });
+    await runScheduledFrames();
+
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'uploading', progress: 0.2 });
+    renderer.unmount();
+  });
+
+  it('drops pending progress on unmount without publishing or scheduling a late frame', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.4);
+      uploadCalls[1]?.onProgress?.(0.5);
+    });
+    expect(frames.size).toBe(1);
+
+    await act(() => {
+      renderer.unmount();
+    });
+    expect(frames.size).toBe(0);
+
+    uploadCalls[0]?.onProgress?.(0.8);
+    expect(frames.size).toBe(0);
   });
 });

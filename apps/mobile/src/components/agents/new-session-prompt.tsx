@@ -68,7 +68,8 @@ import { resolveAlphaColor } from '@/lib/theme-color';
 import { cn } from '@/lib/utils';
 import {
   applyVoiceDraftAtSelection,
-  type VoiceInputSelection,
+  type PreparedVoiceInsertion,
+  prepareVoiceInsertion,
 } from '@/lib/voice-input/voice-input-draft';
 import { useVoiceInput } from '@/lib/voice-input/use-voice-input';
 import { describeClassificationFailure } from '@/lib/agent-attachments/validate';
@@ -247,13 +248,12 @@ export function NewSessionPrompt({
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);
-  // Selection-aware dictation state: the caret captured at session start, the
-  // draft the last speech result produced, and the abort trigger. A user edit
-  // (including an IME edit, which fires onChangeText) diverges the live draft
-  // from the expected draft, so the next speech result aborts instead of
-  // inserting into the edit.
-  const voiceBaseDraftRef = useRef('');
-  const voiceBaseSelectionRef = useRef<VoiceInputSelection | null>(null);
+  // Selection-aware dictation state: the insertion cuts prepared once at
+  // session start, the draft the last speech result produced, and the abort
+  // trigger. A user edit (including an IME edit, which fires onChangeText)
+  // diverges the live draft from the expected draft, so the next speech result
+  // aborts instead of inserting into the edit.
+  const voicePreparedInsertionRef = useRef<PreparedVoiceInsertion | null>(null);
   const voiceExpectedDraftRef = useRef('');
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const promptLineHeight = NEW_SESSION_PROMPT_LINE_HEIGHT * fontScale;
@@ -404,23 +404,29 @@ export function NewSessionPrompt({
   const voiceInput = useVoiceInput({
     disabled: isCloneEntry || isCreating,
     getDraft: () => {
-      // The controller calls getDraft exactly once, at session start, to
-      // snapshot the base draft. Capture the caret at the same instant so the
-      // selection-aware insert path knows where to splice the transcript.
-      voiceBaseDraftRef.current = promptRef.current;
-      voiceBaseSelectionRef.current = promptSelectionRef.current;
-      voiceExpectedDraftRef.current = promptRef.current;
-      return promptRef.current;
+      // Voice input calls getDraft once at session start to snapshot the base
+      // draft. Capture the caret and prepare the insertion cuts at the same
+      // instant so each result reuses them.
+      const baseDraft = promptRef.current;
+      voicePreparedInsertionRef.current = prepareVoiceInsertion({
+        baseDraft,
+        baseSelection: promptSelectionRef.current,
+        maxLength: PROMPT_INPUT_MAX_CHARS,
+      });
+      voiceExpectedDraftRef.current = baseDraft;
+      return baseDraft;
     },
-    onDraftChange: draft => {
+    onTranscript: transcript => {
+      const preparedInsertion = voicePreparedInsertionRef.current;
+      if (preparedInsertion === null) {
+        return;
+      }
       const result = applyVoiceDraftAtSelection({
-        baseDraft: voiceBaseDraftRef.current,
-        baseSelection: voiceBaseSelectionRef.current,
+        preparedInsertion,
         currentDraft: promptRef.current,
         expectedDraft: voiceExpectedDraftRef.current,
-        mergedDraft: draft,
+        transcript,
         input: promptInputRef.current,
-        maxLength: PROMPT_INPUT_MAX_CHARS,
         onChangeText: handlePromptChange,
       });
       if (result.kind === 'aborted') {

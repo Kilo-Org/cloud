@@ -1361,7 +1361,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer telah dimatikan untuk Bitbucket, jadi semakan ini telah dibatalkan. Aktifkannya semula, kemudian jalankan semula semakan.",
       "cancelReasonBitbucketPullRequestChanged": "Permintaan tarik Bitbucket telah berubah, jadi semakan ini telah diganti.",
       "cancelReasonCancelled": "Semakan ini telah dibatalkan.",
-      "cancelReasonInterrupted": "Semakan ini telah terganggu."
+      "cancelReasonInterrupted": "Semakan ini telah terganggu.",
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang disambungkan semasa menyediakan semakan ini."
     },
     "reviewMemory": {
       "title": "Memori semakan",
@@ -1661,12 +1662,43 @@
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook terurus tidak dapat dibuang secara automatik; padamkannya di GitLab atau selaraskan semula webhook.",
+      "followUp": "Betulkan akses atau tetapan projek di GitLab, kemudian pilihnya semula dan simpan.",
+      "toast_other": "Penyemak kod diaktifkan; {{count}} repositori telah dimatikan. Semak butiran di bawah.",
+      "title_other": "{{count}} repositori telah dimatikan semasa mendayakan Penyemak kod",
+      "description_other": "Penyemak kod didayakan untuk repositori lain yang anda pilih. Repositori di bawah tidak dapat disediakan dan telah dibuang daripada pilihan anda:"
+    },
     "compute": {
-      "description": "Pilih mesin untuk menjalankan setiap semakan kod. Lalai Kilo menggunakan pengiraan semakan khusus.",
-      "loadFailed": "Tidak dapat memuatkan tawaran pengiraan.",
-      "emptyDescription": "Semakan kod menggunakan pengkomputeran semakan khusus Kilo sehingga peruntukan BYOC yang mampu menyemak tersedia.",
-      "emptyTitle": "Tiada pengkomputeran BYOC tersedia",
-      "readOnly": "Hanya pemilik organisasi, pentadbir dan pengurus bil boleh menukar pengkomputeran."
+      "description": "Pilih mesin yang digunakan untuk menjalankan setiap semakan kod. $t(organization.auditLog.detail.dataCollection.followSetting) menggunakan pengiraan semakan khusus.",
+      "kiloDefaultDescription": "Komputasi semakan khusus",
+      "rowTitle": "Peruntukan",
+      "rowLabel": "Komputasi: {{value}}",
+      "savedUnavailable": "Peruntukan pengiraan yang disimpan tidak tersedia. Pilih lalai Kilo atau pilihan lain.",
+      "loadFailed": "Tidak dapat memuatkan pilihan komputasi.",
+      "reason": {
+        "kiloHosted": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC.",
+        "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC yang disokong.",
+        "disabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini.",
+        "notOffered": "Peruntukan komputasi ini tidak lagi ditawarkan."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Pengkomputeran yang dipilih tidak tersedia",
+      "fallbackDefaultReason": "Peruntukan pengkomputeran yang dipilih tidak tersedia.",
+      "fallbackRunsOnDefault": "Semakan kod dijalankan pada pengkomputeran lalai Kilo.",
+      "byocTitle": "Semakan kod menggunakan pengkomputeran awan anda",
+      "byocDescription": "Setiap semakan kod dijalankan pada {{compute}}. Pembekal awan anda mengebilkan pengkomputeran itu ke akaun anda; kredit Kilo hanya meliputi penggunaan model.",
+      "errorTitle": "Harga Ejen Awan tidak tersedia",
+      "errorDescription": "Semakan kod menggunakan Ejen Awan. Kami tidak dapat mengesahkan pengebilan pengkomputeran untuk akaun ini.",
+      "policyTitle": "Pengkomputeran semakan kod",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tiada caj (pelancaran)",
+      "policyUnavailable": "Tidak tersedia untuk semakan kod",
+      "paidTitle": "Semakan kod menggunakan Ejen Awan berbayar",
+      "paidDescription": "Setiap semakan kod menggunakan pengkomputeran Ejen Awan, sumber berbayar.",
+      "paidUsage": "Penggunaan pengkomputeran: {{rate}}. Kos pengkomputeran dicaj ke kredit Kilo anda, berasingan daripada penggunaan model.",
+      "priceUnavailable": "Harga tidak tersedia"
     }
   },
   "securityAgent": {
@@ -5001,7 +5033,8 @@
     "metadataFailureProvider": "ralat pembekal",
     "metadataFailureTool": "ralat alat",
     "metadataStopped": "Pusingan terakhir dihentikan",
-    "metadataFailureOther": "ralat tidak dinyatakan"
+    "metadataFailureOther": "ralat tidak dinyatakan",
+    "capped": "Memaparkan laporan terkini."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil carian ini"
@@ -5166,6 +5199,7 @@
     "triggers": {
       "title": "Pencetus & webhook",
       "subtitle": "Automatkan larian Cloud Agent daripada panggilan webhook atau jadual.",
+      "capped": "Memaparkan pencetus terkini.",
       "new": "Pencetus baharu",
       "create": "Cipta pencetus",
       "emptyTitle": "Belum ada pencetus",
@@ -5246,7 +5280,15 @@
       },
       "skipIfRunning": "Langkau jika larian sebelumnya masih berjalan",
       "skipIfRunningDescriptionWebhook": "Permintaan webhook diakui dan dilangkau semasa larian sedang berjalan.",
-      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai."
+      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai.",
+      "sandboxHelp": "Automatik menggunakan repositori dan pilihan lalai organisasi Cloud Agent anda. Pemilihan kotak pasir mungkin mempengaruhi caj pengkomputeran.",
+      "sandboxLoading": "Memuatkan pilihan kotak pasir...",
+      "sandboxLoadFailed": "Pilihan kotak pasir tidak dapat dimuatkan. Cuba lagi untuk menukar kotak pasir, atau pilih Automatik.",
+      "sandboxUnavailableSaved": "Kotak pasir yang disimpan tidak lagi ditawarkan. Ia dikekalkan melainkan anda memilih kotak pasir lain atau Automatik.",
+      "sandboxUnavailableSelected": "Kotak pasir yang dipilih tidak tersedia. Pilih kotak pasir lain atau Automatik.",
+      "sandboxRetry": "Cuba lagi pilihan kotak pasir",
+      "sandboxDedicatedLegacy": "Standard Berdedikasi (warisan)",
+      "sandboxUnavailableSuffix": "(tidak tersedia)"
     }
   },
   "sessionShare": {
@@ -5375,7 +5417,28 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "enableNewModels": "Hidupkan model baharu secara lalai",
+    "enableNewModelsNote": "Ahli boleh menggunakan model baharu sebaik sahaja pembekal yang dihidupkan menawarkannya.",
+    "disableNewModelsNote": "Model baharu kekal dimatikan sehingga pentadbir menghidupkannya pada tab Model. Setiap model baharu disenaraikan dalam log audit.",
+    "newModelsAutoTierRefusal": "Gantikan mana-mana tier Auto Organisasi yang digunakan sebagai laluan atau sandaran sebelum mematikan model baharu secara lalai.",
+    "providersFilteredEmpty": "Tiada pembekal sepadan dengan penapis ini.",
+    "providerFiltersTitle": "Penapis pembekal",
+    "providerFiltersOpen": "Penapis",
+    "providerFilterNoTraining": "Tiada latihan",
+    "providerFilterZdr": "Pengekalan data sifar (ZDR)",
+    "providerFilterReported": "Dilaporkan",
+    "providerFilterNotGuaranteed": "Tidak dijamin",
+    "providerFilterLocation": "Ibu pejabat",
+    "providerFilterLocationEmpty": "Tiada maklumat ibu pejabat tersedia.",
+    "providerFilterChipNoTraining": "Tiada latihan: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasi: {{value}}",
+    "providerFilterRemove": "Buang {{filter}}",
+    "providerMetadataError": "Butiran pembekal tidak dapat dimuatkan.",
+    "providerMetadataErrorDescription": "Cuba semula untuk melihat lencana dasar dan penapis ibu pejabat.",
+    "providerBadgeSafetyOnly": "Keselamatan sahaja",
+    "providerBadgeByokRequired": "BYOK diperlukan"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",
@@ -5408,7 +5471,14 @@
     "billingDateRenewsAt": "Diperbaharui pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
+    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda.",
+    "cancelDialogTitle": "Batalkan {{plan}}?",
+    "cancelDialogMessage": "Langganan {{plan}} anda kekal aktif sehingga {{date}}. Pada ketika itu, pengebilan berhenti, Kilo memadam kunci {{provider}} yang dipasang jika anda belum menggantikannya, dan membatalkan kredensial yang dikeluarkan untuk langganan ini.",
+    "cancelAtPeriodEnd": "Batalkan pada akhir tempoh",
+    "keepSubscription": "Kekalkan langganan",
+    "cancelled": "Langganan Pelan Pengekodan akan dibatalkan pada akhir tempoh",
+    "detailEmptyTitle": "Langganan tidak ditemui",
+    "detailEmptyDescription": "Langganan Pelan Pengekodan ini tidak lagi tersedia."
   },
   "ssh": {
     "title": "SSH",

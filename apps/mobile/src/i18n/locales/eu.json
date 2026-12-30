@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kode-berrikuslea desgaitu da Bitbucket-erako, beraz berrikuspen hau bertan behera utzi da. Gaitu berriro, eta exekutatu berrikuspena berriro.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-eko bateratze-eskaera aldatu da, beraz berrikuspen hau ordeztu da.",
       "cancelReasonCancelled": "Berrikuspen hau bertan behera utzi da.",
-      "cancelReasonInterrupted": "Berrikuspen hau eten da."
+      "cancelReasonInterrupted": "Berrikuspen hau eten da.",
+      "gitlabCredentialRejected": "GitLab-ek baztertu egin zuen konektatutako kredentziala berrikuspen hau prestatzen ari zenean."
     },
     "reviewMemory": {
       "title": "Berrikuspen-memoria",
@@ -1688,12 +1689,46 @@
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Kudeatutako webhook-a ezin izan da automatikoki kendu; ezabatu GitLab-en edo sinkronizatu webhook-ak berriro.",
+      "followUp": "Konpondu sarbidea edo proiektuaren ezarpenak GitLab-en, eta gero hautatu berriro eta gorde.",
+      "toast_other": "Kode-berrikuslea gaituta; {{count}} biltegi desaktibatu dira. Ikusi xehetasunak behean.",
+      "title_other": "Kode-berrikuslea gaitzean {{count}} biltegi desaktibatu ziren",
+      "description_one": "Kode-berrikuslea gaituta dago zuk hautatutako gainerako biltegietarako. Beheko biltegia ezin izan da konfiguratu eta zure hautaketatik kendu da:",
+      "description_other": "Kode-berrikuslea gaituta dago zuk hautatutako gainerako biltegietarako. Beheko biltegiak ezin izan dira konfiguratu eta zure hautaketatik kendu dira:",
+      "toast_one": "Kode-berrikuslea gaituta; {{count}} biltegi desaktibatu da. Egiaztatu xehetasunak behean.",
+      "title_one": "{{count}} biltegi desaktibatu zen Kode-berrikuslea gaitzean"
+    },
     "compute": {
-      "description": "Aukeratu kode-berrikuspen bakoitza zein makinatan exekutatzen den. Kiloren lehenetsiak berrikuspenerako konputazio dedikatua erabiltzen du.",
-      "loadFailed": "Ezin izan dira konputazio-eskaintzak kargatu.",
-      "emptyDescription": "Kode-berrikuspenek Kiloren berrikuspen-konputazio dedikatua erabiltzen dute, BYOC esleipen berrikuspen-gai bat erabilgarri egon arte.",
-      "emptyTitle": "Ez dago BYOC konputaziorik erabilgarri",
-      "readOnly": "Erakundearen jabeek, administratzaileek eta fakturazio-kudeatzaileek soilik alda dezakete konputazioa."
+      "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. $t(organization.auditLog.detail.dataCollection.followSetting) berrikuspen-konputazio dedikatua erabiltzen du.",
+      "kiloDefaultDescription": "Berrikuspen-konputazio dedikatua",
+      "rowTitle": "Esleipena",
+      "rowLabel": "Konputazioa: {{value}}",
+      "savedUnavailable": "Gordetako konputazio-esleipena ez dago erabilgarri. Hautatu Kilo lehenetsia edo beste aukera bat.",
+      "loadFailed": "Ezin izan dira konputazio-aukerak kargatu.",
+      "reason": {
+        "kiloHosted": "Kilok ostatutako edukiontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako. Aukeratu Kilo lehenetsia edo BYOC esleipen bat.",
+        "unsupportedProvider": "Konputazio-hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako. Aukeratu Kilo lehenetsia edo onartutako BYOC esleipen bat.",
+        "disabled": "Konputazio-hautaketa ez dago gaituta erakunde honetan.",
+        "notOffered": "Konputazio-esleipen hau jada ez da eskaintzen."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hautatutako konputazioa ez dago erabilgarri",
+      "fallbackDefaultReason": "Hautatutako konputazio-esleipena ez dago erabilgarri.",
+      "fallbackRunsOnDefault": "Kode-berrikuspenak Kilo lehenetsiko konputazioan exekutatzen dira.",
+      "byocTitle": "Kode-berrikuspenek zure hodeiko konputazioa erabiltzen dute",
+      "byocDescription": "Kode-berrikuspen bakoitza {{compute}} gainean exekutatzen da. Zure hodei-hornitzaileak zure kontuari fakturatzen dio konputazio hori; Kilo kredituak modeloen erabilerarako soilik dira.",
+      "errorTitle": "Cloud Agent-en prezioak ez daude erabilgarri",
+      "errorDescription": "Kode-berrikuspenek Cloud Agents erabiltzen dituzte. Ezin izan dugu kontu honen konputazio-fakturazioa egiaztatu.",
+      "policyTitle": "Kode-berrikuspenaren konputazioa",
+      "policyIncluded": "Barne",
+      "policyRollout": "Kargurik gabe (hedapena)",
+      "policyUnavailable": "Ez dago erabilgarri kode-berrikuspenetarako",
+      "paidTitle": "Kode-berrikuspenek Cloud Agent ordainduak erabiltzen dituzte",
+      "paidDescription": "Kode-berrikuspen bakoitzak Cloud Agent konputazioa erabiltzen du, ordaindutako baliabidea.",
+      "paidUsage": "Konputazio-erabilera: {{rate}}. Konputazio-kostuak zure Kilo kredituei kargatzen zaizkie, modeloen erabileratik bereizita.",
+      "priceUnavailable": "Prezioa ez dago erabilgarri"
     }
   },
   "securityAgent": {
@@ -5088,7 +5123,8 @@
     "metadataFailureProvider": "hornitzailearen errorea",
     "metadataFailureTool": "tresnaren errorea",
     "metadataStopped": "Azken txanda gelditu egin da",
-    "metadataFailureOther": "zehaztu gabeko errorea"
+    "metadataFailureOther": "zehaztu gabeko errorea",
+    "capped": "Azken txostenak erakusten dira."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ezin izan da bilaketa-emaitza hau ireki"
@@ -5254,6 +5290,7 @@
     "triggers": {
       "title": "Abiarazleak eta webhookak",
       "subtitle": "Automatizatu Cloud Agent exekuzioak webhook dei batetik edo ordutegi baten arabera.",
+      "capped": "Azken abiarazleak erakusten dira.",
       "new": "Abiarazle berria",
       "create": "Sortu abiarazlea",
       "emptyTitle": "Oraindik ez dago abiarazlerik",
@@ -5334,7 +5371,15 @@
       },
       "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
       "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
-      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte.",
+      "sandboxHelp": "Automatikoak zure Cloud Agent biltegiaren eta erakundearen lehenetsiak erabiltzen ditu. Sandbox aukeraketak konputazio-kobrantzetan eragin dezake.",
+      "sandboxLoading": "Sandbox aukerak kargatzen...",
+      "sandboxLoadFailed": "Ezin izan dira sandbox aukerak kargatu. Saiatu berriro sandboxa aldatzeko, edo aukeratu Automatikoa.",
+      "sandboxUnavailableSaved": "Gordetako sandboxa ez da jada eskaintzen. Mantendu egingo da beste sandbox bat edo Automatikoa aukeratu ezean.",
+      "sandboxUnavailableSelected": "Hautatutako sandboxa ez dago eskuragarri. Aukeratu beste sandbox bat edo Automatikoa.",
+      "sandboxRetry": "Saiatu berriro sandbox aukerak kargatzen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (zaharkitua)",
+      "sandboxUnavailableSuffix": "(ez dago eskuragarri)"
     }
   },
   "sessionShare": {
@@ -5463,7 +5508,28 @@
     "autoRoutingModeDescription": "Aukeratu Zehaztasunik onena dolar bakoitzeko, Zehaztasunik onena edo Merkeena, edo heredatu kide bakoitzaren modua.",
     "customRoutersTitle": "Bideratzaile pertsonalizatuak",
     "customRoutersDescription": "Bideratu eskaerak aukeratzen dituzun eredu-multzo baten artean, sarrera-egoerarekin eta benchmarkaren aurrerapenarekin.",
-    "openAutoRouting": "Ireki bideratze automatikoa"
+    "openAutoRouting": "Ireki bideratze automatikoa",
+    "enableNewModels": "Aktibatu eredu berriak lehenespenez",
+    "enableNewModelsNote": "Kideek eredu berriak erabil ditzakete gaitutako hornitzaile batek eskaintzen dituen bezain laster.",
+    "disableNewModelsNote": "Eredu berriak desaktibatuta egongo dira administratzaile batek Ereduak fitxan aktibatu arte. Eredu berri bakoitza auditoretza-erregistroan zerrendatzen da.",
+    "newModelsAutoTierRefusal": "Ordeztu ibilbide edo ordezko gisa erabiltzen den Erakundearen Auto maila edozein, eredu berriak lehenespenez desaktibatu aurretik.",
+    "providersFilteredEmpty": "Ez dago iragazki hauekin bat datorren hornitzailerik.",
+    "providerFiltersTitle": "Hornitzaile-iragazkiak",
+    "providerFiltersOpen": "Iragazkiak",
+    "providerFilterNoTraining": "Entrenamendurik ez",
+    "providerFilterZdr": "Zero datu atxikipena (ZDR)",
+    "providerFilterReported": "Adierazia",
+    "providerFilterNotGuaranteed": "Bermatuta ez",
+    "providerFilterLocation": "Egoitza nagusia",
+    "providerFilterLocationEmpty": "Ez dago egoitza nagusiaren informaziorik erabilgarri.",
+    "providerFilterChipNoTraining": "Entrenamendurik ez: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Kokapena: {{value}}",
+    "providerFilterRemove": "Kendu {{filter}}",
+    "providerMetadataError": "Ezin izan dira hornitzailearen xehetasunak kargatu.",
+    "providerMetadataErrorDescription": "Saiatu berriro politika-bereizgarriak eta egoitza nagusiaren iragazkiak ikusteko.",
+    "providerBadgeSafetyOnly": "Segurtasuna soilik",
+    "providerBadgeByokRequired": "BYOK beharrezkoa"
   },
   "settingsSearch": {
     "placeholder": "Hobespenen bilaketa",
@@ -5496,7 +5562,14 @@
     "billingDateRenewsAt": "Berritzen da",
     "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
     "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
-    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
+    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu.",
+    "cancelDialogTitle": "{{plan}} ezeztatu?",
+    "cancelDialogMessage": "Zure {{plan}} harpidetza aktibo mantenduko da {{date}} arte. Orduan, fakturazioa gelditu egingo da, Kilok instalatutako {{provider}} gakoa ezabatu egingo du ez baduzu ordezkatu, eta harpidetza honetarako emandako kredentziala baliogabetuko du.",
+    "cancelAtPeriodEnd": "Ezeztatu epearen amaieran",
+    "keepSubscription": "Mantendu harpidetza",
+    "cancelled": "Kodeketa-planaren harpidetza epearen amaieran ezeztatuko da",
+    "detailEmptyTitle": "Ez da harpidetza aurkitu",
+    "detailEmptyDescription": "Kodeketa-planaren harpidetza hau jada ez dago erabilgarri."
   },
   "ssh": {
     "title": "SSH",

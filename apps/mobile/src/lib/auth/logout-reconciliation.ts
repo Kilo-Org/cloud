@@ -6,6 +6,7 @@ import {
   hasLogoutCleanupObligation,
   type LogoutCleanupRecord,
   readLogoutCleanupStore,
+  readLogoutCleanupStoreReadOnly,
   writeLogoutCleanupRecords,
 } from '@/lib/auth/logout-cleanup';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -187,7 +188,7 @@ export async function awaitLogoutReconciliationSettled(): Promise<void> {
  */
 export async function hasPendingActivityUnregister(userId: string | null): Promise<boolean> {
   await awaitActivityCleanupSettled();
-  const read = await readLogoutCleanupStore();
+  const read = await readLogoutCleanupStoreReadOnly();
   if (read.status === 'unreadable') {
     return true;
   }
@@ -209,7 +210,7 @@ export async function hasPendingActivityUnregister(userId: string | null): Promi
  * store answers follow `hasPendingActivityUnregister`.
  */
 export async function hasPendingPushUnregister(userId: string, token: string): Promise<boolean> {
-  const read = await readLogoutCleanupStore();
+  const read = await readLogoutCleanupStoreReadOnly();
   if (read.status === 'unreadable') {
     return true;
   }

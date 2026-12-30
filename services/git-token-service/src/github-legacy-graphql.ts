@@ -1,7 +1,7 @@
 import { Kind, OperationTypeNode, type FieldNode, type SelectionSetNode } from 'graphql';
 import { z } from 'zod';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
-import { normalizeSafePathname } from './github-legacy-policy.js';
+import { parseGitHubCapabilityRequest } from './github-legacy-policy.js';
 import { decodeGitHubGraphqlRequest } from './github-graphql-request.js';
 
 export type LegacyGitHubGraphqlFailureReason =
@@ -198,19 +198,9 @@ function isRepositoryResourceUrl(
   repository: { owner: string; repo: string }
 ): boolean {
   if (typeof value !== 'string') return false;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port !== '') return false;
-  if (url.username || url.password || url.hash) return false;
-  const decoded = normalizeSafePathname(url.pathname);
-  if (decoded === null) {
-    return false;
-  }
-  const normalized = decoded.toLowerCase();
+  const parsed = parseGitHubCapabilityRequest('GET', value);
+  if (parsed.failure || parsed.request.url.hostname !== 'github.com') return false;
+  const normalized = parsed.request.path;
   const prefix = `/${repository.owner}/${repository.repo}`;
   return normalized === prefix || normalized.startsWith(`${prefix}/`);
 }

@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "BitbucketでCode Reviewerがオフになったため、このレビューはキャンセルされました。再度有効にしてから、レビューを再実行してください。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketのプルリクエストが変更されたため、このレビューは置き換えられました。",
       "cancelReasonCancelled": "このレビューはキャンセルされました。",
-      "cancelReasonInterrupted": "このレビューは中断されました。"
+      "cancelReasonInterrupted": "このレビューは中断されました。",
+      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。"
     },
     "reviewList": {
       "configureProvider": "プロバイダーを設定",
@@ -1121,12 +1122,43 @@
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "管理対象のWebhookを自動で削除できませんでした。GitLabで削除するか、Webhookを再同期してください。",
+      "followUp": "GitLabでアクセス権またはプロジェクト設定を修正してから、それらを再度選択して保存してください。",
+      "toast_other": "コードレビュアーが有効になりました。{{count}}件のリポジトリがオフになりました。詳細を以下で確認してください。",
+      "title_other": "Code Reviewerを有効にしている間に{{count}}件のリポジトリがオフになりました",
+      "description_other": "Code Reviewerは選択した他のリポジトリで有効になっています。以下のリポジトリはセットアップできなかったため、選択から削除されました:"
+    },
     "compute": {
-      "description": "各コードレビューが実行されるマシンを選択してください。Kiloのデフォルトでは、レビュー専用のコンピュートが使用されます。",
-      "loadFailed": "コンピュートオファーを読み込めませんでした。",
-      "emptyDescription": "レビュー可能なBYOC割り当てが利用可能になるまで、コードレビューはKiloの専用レビューコンピュートを使用します。",
-      "emptyTitle": "利用可能なBYOCコンピュートがありません",
-      "readOnly": "コンピュートを変更できるのは、組織のオーナー、管理者、請求管理者のみです。"
+      "description": "各コードレビューが実行されるマシンを選択してください。$t(organization.auditLog.detail.dataCollection.followSetting)は専用のレビューコンピュートを使用します。",
+      "kiloDefaultDescription": "専用のレビューコンピュート",
+      "rowTitle": "割り当て",
+      "rowLabel": "コンピュート: {{value}}",
+      "savedUnavailable": "保存されたコンピュート割り当ては利用できません。Kiloのデフォルトまたは別のオプションを選択してください。",
+      "loadFailed": "コンピュートオプションを読み込めませんでした。",
+      "reason": {
+        "kiloHosted": "Kiloホスト型のコンテナサイズはコードレビューでは利用できません。KiloのデフォルトまたはBYOC割り当てを選択してください。",
+        "unsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません。KiloのデフォルトまたはサポートされているBYOC割り当てを選択してください。",
+        "disabled": "この組織ではコンピュートの選択が有効になっていません。",
+        "notOffered": "このコンピュート割り当ては提供されなくなりました。"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "選択したコンピュートは利用できません",
+      "fallbackDefaultReason": "選択したコンピュートアロケーションは利用できません。",
+      "fallbackRunsOnDefault": "コードレビューはKiloデフォルトのコンピュートで実行されます。",
+      "byocTitle": "コードレビューにはあなたのクラウドコンピュートを使用します",
+      "byocDescription": "各コードレビューは{{compute}}で実行されます。そのコンピュートの料金はクラウドプロバイダーからあなたのアカウントに請求されます。Kiloクレジットはモデル利用分のみをカバーします。",
+      "errorTitle": "Cloud Agentの料金情報を利用できません",
+      "errorDescription": "コードレビューにはCloud Agentsを使用します。このアカウントのコンピュート請求を確認できませんでした。",
+      "policyTitle": "コードレビューのコンピュート",
+      "policyIncluded": "含まれる",
+      "policyRollout": "無料（ロールアウト）",
+      "policyUnavailable": "コードレビューでは利用できません",
+      "paidTitle": "コードレビューには有料のCloud Agentsを使用します",
+      "paidDescription": "各コードレビューでは、有料リソースであるCloud Agentコンピュートを使用します。",
+      "paidUsage": "コンピュート使用量: {{rate}}。コンピュートの費用は、モデル利用とは別にKiloクレジットに請求されます。",
+      "priceUnavailable": "料金情報を利用できません"
     }
   },
   "securityAgent": {
@@ -5000,7 +5032,8 @@
     "metadataFailureProvider": "プロバイダーエラー",
     "metadataFailureTool": "ツールエラー",
     "metadataStopped": "前回のターンが停止されました",
-    "metadataFailureOther": "不明なエラー"
+    "metadataFailureOther": "不明なエラー",
+    "capped": "最新のブリーフィングを表示しています。"
   },
   "systemSearch": {
     "couldNotOpenResult": "この検索結果を開けませんでした"
@@ -5165,6 +5198,7 @@
     "triggers": {
       "title": "トリガーとウェブフック",
       "subtitle": "ウェブフック呼び出しまたはスケジュールからCloud Agentの実行を自動化します。",
+      "capped": "最新のトリガーを表示しています。",
       "new": "新規トリガー",
       "create": "トリガーを作成",
       "emptyTitle": "トリガーはまだありません",
@@ -5245,7 +5279,15 @@
       },
       "skipIfRunning": "前の実行がまだ進行中の場合はスキップ",
       "skipIfRunningDescriptionWebhook": "実行が進行中の間、ウェブフックリクエストは確認応答され、スキップされます。",
-      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。"
+      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。",
+      "sandboxHelp": "自動では、Cloud Agentのリポジトリと組織のデフォルトが使用されます。サンドボックスの選択により、コンピュート料金が変わる場合があります。",
+      "sandboxLoading": "サンドボックスのオプションを読み込み中...",
+      "sandboxLoadFailed": "サンドボックスのオプションを読み込めませんでした。サンドボックスを変更するには再試行するか、自動を選択してください。",
+      "sandboxUnavailableSaved": "保存されたサンドボックスは提供されなくなりました。別のサンドボックスまたは自動を選択しない限り、そのまま保持されます。",
+      "sandboxUnavailableSelected": "選択したサンドボックスは利用できません。別のサンドボックスまたは自動を選択してください。",
+      "sandboxRetry": "サンドボックスのオプションを再試行",
+      "sandboxDedicatedLegacy": "Dedicated Standard（レガシー）",
+      "sandboxUnavailableSuffix": "（利用不可）"
     }
   },
   "sessionShare": {
@@ -5374,7 +5416,28 @@
     "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
     "customRoutersTitle": "カスタムルーター",
     "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
-    "openAutoRouting": "自動ルーティングを開く"
+    "openAutoRouting": "自動ルーティングを開く",
+    "enableNewModels": "新しいモデルをデフォルトで有効にする",
+    "enableNewModelsNote": "有効なプロバイダーが新しいモデルを提供すると、メンバーはすぐに使用できます。",
+    "disableNewModelsNote": "新しいモデルは、管理者が「モデル」タブで有効にするまで無効のままです。新しいモデルはそれぞれ監査ログに記録されます。",
+    "newModelsAutoTierRefusal": "新しいモデルをデフォルトで無効にする前に、ルートまたはフォールバックとして使用されている組織の Auto ティアを置き換えてください。",
+    "providersFilteredEmpty": "このフィルターに一致するプロバイダーはありません。",
+    "providerFiltersTitle": "プロバイダーフィルター",
+    "providerFiltersOpen": "フィルター",
+    "providerFilterNoTraining": "トレーニングなし",
+    "providerFilterZdr": "ゼロデータ保持（ZDR）",
+    "providerFilterReported": "報告あり",
+    "providerFilterNotGuaranteed": "保証なし",
+    "providerFilterLocation": "本社",
+    "providerFilterLocationEmpty": "本社情報はありません。",
+    "providerFilterChipNoTraining": "トレーニングなし：{{value}}",
+    "providerFilterChipZdr": "ZDR：{{value}}",
+    "providerFilterChipLocation": "所在地：{{value}}",
+    "providerFilterRemove": "{{filter}}を削除",
+    "providerMetadataError": "プロバイダーの詳細を読み込めませんでした",
+    "providerMetadataErrorDescription": "ポリシーバッジと本社フィルターを表示するには、再試行してください。",
+    "providerBadgeSafetyOnly": "安全性のみ",
+    "providerBadgeByokRequired": "BYOK必須"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",
@@ -5407,7 +5470,14 @@
     "billingDateRenewsAt": "更新日",
     "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
     "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
-    "staleRefresh": "コーディングプランを更新できませんでした。"
+    "staleRefresh": "コーディングプランを更新できませんでした。",
+    "cancelDialogTitle": "{{plan}}をキャンセルしますか？",
+    "cancelDialogMessage": "{{plan}} サブスクリプションは {{date}} まで有効です。その時点で請求は停止し、{{provider}} キーを置き換えていない場合、Kilo はインストール済みのキーを削除し、このサブスクリプション用に発行された認証情報を取り消します。",
+    "cancelAtPeriodEnd": "期間終了時にキャンセル",
+    "keepSubscription": "サブスクリプションを維持",
+    "cancelled": "コーディングプランのサブスクリプションは期間終了時にキャンセルされます",
+    "detailEmptyTitle": "サブスクリプションが見つかりません",
+    "detailEmptyDescription": "このコーディングプランのサブスクリプションは利用できなくなりました。"
   },
   "ssh": {
     "title": "SSH",

@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket 的 Code Reviewer 已關閉，因此此審查已取消。請重新啟用，然後再次執行審查。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 提取要求已變更，因此此審查已被取代。",
       "cancelReasonCancelled": "此審查已取消。",
-      "cancelReasonInterrupted": "此審查已中斷。"
+      "cancelReasonInterrupted": "此審查已中斷。",
+      "gitlabCredentialRejected": "GitLab 在準備此審查時拒絕了已連線的憑證。"
     },
     "reviewList": {
       "configureProvider": "設定平台",
@@ -1121,12 +1122,43 @@
       "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
       "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
     },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "無法自動移除受管理的 Webhook；請在 GitLab 中將其刪除，或重新同步 Webhook。",
+      "followUp": "請在 GitLab 中修正存取權限或專案設定，然後重新選取並儲存。",
+      "toast_other": "程式碼審查工具已啟用；有 {{count}} 個存放庫已停用。請查看下方詳細資訊。",
+      "title_other": "啟用 Code Reviewer 時，有 {{count}} 個存放庫已停用",
+      "description_other": "Code Reviewer 已為你選取的其他存放庫啟用。下列存放庫無法完成設定，且已從你的選取項目中移除："
+    },
     "compute": {
-      "description": "選擇每次程式碼審查執行的機器。Kilo 預設使用專用的審查運算資源。",
-      "loadFailed": "無法載入運算資源選項。",
-      "emptyDescription": "在具備審查能力的 BYOC 配置可用之前，程式碼審查會使用 Kilo 專用的審查運算資源。",
-      "emptyTitle": "沒有可用的 BYOC 運算資源",
-      "readOnly": "只有組織擁有者、管理員和帳單管理員可以變更運算資源。"
+      "description": "選擇每次程式碼審查執行所用的機器。$t(organization.auditLog.detail.dataCollection.followSetting) 使用專用的審查運算。",
+      "kiloDefaultDescription": "專用審查運算資源",
+      "rowTitle": "運算配置",
+      "rowLabel": "運算：{{value}}",
+      "savedUnavailable": "儲存的運算配置無法使用。請選擇 Kilo 預設值或其他選項。",
+      "loadFailed": "無法載入運算選項。",
+      "reason": {
+        "kiloHosted": "Kilo 託管的容器大小不適用於程式碼審查。請選擇 Kilo 預設或 BYOC 配置。",
+        "unsupportedProvider": "此運算供應商不適用於程式碼審查。請選擇 Kilo 預設或支援的 BYOC 配置。",
+        "disabled": "此組織尚未啟用運算選擇功能。",
+        "notOffered": "此運算配置已不再提供。"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "所選的運算資源無法使用",
+      "fallbackDefaultReason": "所選的運算資源配置無法使用。",
+      "fallbackRunsOnDefault": "程式碼審查會在 Kilo 預設運算資源上執行。",
+      "byocTitle": "程式碼審查使用你的雲端運算資源",
+      "byocDescription": "每次程式碼審查會在 {{compute}} 上執行。你的雲端供應商會將該運算資源的費用計入你的帳戶；Kilo 點數僅涵蓋模型使用量。",
+      "errorTitle": "Cloud Agent 定價無法取得",
+      "errorDescription": "程式碼審查使用 Cloud Agents。我們無法驗證此帳戶的運算資源計費。",
+      "policyTitle": "程式碼審查運算資源",
+      "policyIncluded": "已包含",
+      "policyRollout": "不收費（推出期間）",
+      "policyUnavailable": "無法用於程式碼審查",
+      "paidTitle": "程式碼審查使用付費的 Cloud Agents",
+      "paidDescription": "每次程式碼審查都會使用 Cloud Agent 運算資源，這是付費資源。",
+      "paidUsage": "運算資源用量：{{rate}}。運算資源費用會從你的 Kilo 點數扣除，與模型使用量分開計費。",
+      "priceUnavailable": "無法取得價格"
     }
   },
   "securityAgent": {
@@ -5000,7 +5032,8 @@
     "metadataFailureProvider": "提供者錯誤",
     "metadataFailureTool": "工具錯誤",
     "metadataStopped": "上一輪已停止",
-    "metadataFailureOther": "未指定錯誤"
+    "metadataFailureOther": "未指定錯誤",
+    "capped": "顯示最近的簡報。"
   },
   "systemSearch": {
     "couldNotOpenResult": "無法開啟此搜尋結果"
@@ -5165,6 +5198,7 @@
     "triggers": {
       "title": "觸發器與網路鉤子",
       "subtitle": "透過網路鉤子呼叫或排程自動執行 Cloud Agent。",
+      "capped": "顯示最近的觸發器。",
       "new": "新增觸發器",
       "create": "建立觸發器",
       "emptyTitle": "尚無觸發器",
@@ -5245,7 +5279,15 @@
       },
       "skipIfRunning": "若先前的執行仍在進行中，則跳過",
       "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
-      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。",
+      "sandboxHelp": "「自動」會使用你的 Cloud Agent 儲存庫與組織預設值。沙箱選擇可能會影響運算費用。",
+      "sandboxLoading": "正在載入沙箱選項…",
+      "sandboxLoadFailed": "無法載入沙箱選項。請重試以變更沙箱，或選擇「自動」。",
+      "sandboxUnavailableSaved": "已儲存的沙箱不再提供。除非你選擇其他沙箱或「自動」，否則會保留此設定。",
+      "sandboxUnavailableSelected": "選取的沙箱無法使用。請選擇其他沙箱或「自動」。",
+      "sandboxRetry": "重試載入沙箱選項",
+      "sandboxDedicatedLegacy": "專用標準（舊版）",
+      "sandboxUnavailableSuffix": "（無法使用）"
     }
   },
   "sessionShare": {
@@ -5374,7 +5416,28 @@
     "autoRoutingModeDescription": "選擇「每美元最佳準確度」、「最佳準確度」或「最便宜」，或沿用各成員的模式。",
     "customRoutersTitle": "自訂路由器",
     "customRoutersDescription": "將請求路由至您選擇的模型池，並顯示項目狀態與基準測試進度。",
-    "openAutoRouting": "開啟自動路由"
+    "openAutoRouting": "開啟自動路由",
+    "enableNewModels": "預設啟用新模型",
+    "enableNewModelsNote": "一旦已啟用的供應商提供新模型，成員即可使用。",
+    "disableNewModelsNote": "新模型會保持停用，直到管理員在「模型」分頁中啟用。每個新模型都會列於稽核記錄中。",
+    "newModelsAutoTierRefusal": "在停用預設啟用新模型前，請先更換任何用作路由或備援的組織自動層級。",
+    "providersFilteredEmpty": "沒有供應商符合這些篩選條件。",
+    "providerFiltersTitle": "供應商篩選條件",
+    "providerFiltersOpen": "篩選",
+    "providerFilterNoTraining": "不進行訓練",
+    "providerFilterZdr": "零資料保留 (ZDR)",
+    "providerFilterReported": "已回報",
+    "providerFilterNotGuaranteed": "不保證",
+    "providerFilterLocation": "總部",
+    "providerFilterLocationEmpty": "沒有可用的總部資訊。",
+    "providerFilterChipNoTraining": "不進行訓練：{{value}}",
+    "providerFilterChipZdr": "ZDR：{{value}}",
+    "providerFilterChipLocation": "位置：{{value}}",
+    "providerFilterRemove": "移除 {{filter}}",
+    "providerMetadataError": "無法載入供應商詳細資料。",
+    "providerMetadataErrorDescription": "重試即可查看政策徽章與總部篩選條件。",
+    "providerBadgeSafetyOnly": "僅安全性",
+    "providerBadgeByokRequired": "需要 BYOK"
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",
@@ -5407,7 +5470,14 @@
     "billingDateRenewsAt": "續訂於",
     "attentionPastDue": "必須在 {{date}} 前恢復付款。",
     "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
-    "staleRefresh": "無法重新整理你的 Coding 方案。"
+    "staleRefresh": "無法重新整理你的 Coding 方案。",
+    "cancelDialogTitle": "取消 {{plan}}？",
+    "cancelDialogMessage": "你的 {{plan}} 訂閱會持續有效至 {{date}}。屆時會停止計費，若你尚未更換已安裝的 {{provider}} 金鑰，Kilo 會將其刪除，並撤銷為此訂閱發行的憑證。",
+    "cancelAtPeriodEnd": "在週期結束時取消",
+    "keepSubscription": "保留訂閱",
+    "cancelled": "Coding 方案訂閱將於週期結束時取消",
+    "detailEmptyTitle": "找不到訂閱",
+    "detailEmptyDescription": "此 Coding 方案訂閱已無法使用。"
   },
   "ssh": {
     "title": "SSH",

@@ -5,16 +5,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
-export type CloudAgentSettingsRepositoryRow = {
-  repositoryFullName: string;
-  repositoryPlatform: 'github' | 'gitlab';
-  profileId: string | null;
-  profileName: string | null;
-  allocation: string | null;
-  allocationUnavailableReason?: string;
-  allocationRepositoryUnavailableReason?: string;
-};
-
 type UseCloudAgentSettingsOptions = {
   organizationId?: string;
   enabled?: boolean;
@@ -36,6 +26,8 @@ export function useCloudAgentSettings(options: UseCloudAgentSettingsOptions = {}
 }
 
 export type CloudAgentSettingsData = NonNullable<ReturnType<typeof useCloudAgentSettings>['data']>;
+
+export type CloudAgentSettingsRepositoryRow = CloudAgentSettingsData['repositories'][number];
 
 export function useBuiltinAgentSettings() {
   const trpc = useTRPC();
@@ -135,7 +127,9 @@ export function useSetBuiltinAgentsMutation(organizationId?: string) {
     trpc.cloudAgentSettings.setBuiltinAgents.mutationOptions({
       onSuccess: async ({ agents }) => {
         queryClient.setQueryData(trpc.cloudAgentSettings.getBuiltinAgents.queryKey(), agents);
-        await Promise.all([invalidateCurrent(), invalidatePersonal()]);
+        await (organizationId === undefined
+          ? invalidatePersonal()
+          : Promise.all([invalidateCurrent(), invalidatePersonal()]));
       },
     })
   );
@@ -151,12 +145,38 @@ export function useSetModelContextLimitsMutation(organizationId?: string) {
   const invalidatePersonal = useInvalidateCloudAgentSettings();
   const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const currentKey = trpc.cloudAgentSettings.get.queryKey({ organizationId });
+  const personalKey = trpc.cloudAgentSettings.get.queryKey({});
+  const keys = organizationId === undefined ? [personalKey] : [currentKey, personalKey];
 
   return useMutation(
     trpc.cloudAgentSettings.setModelContextLimits.mutationOptions({
+      onMutate: async settings => {
+        const previous = keys.map(
+          key => [key, queryClient.getQueryData<CloudAgentSettingsData>(key)] as const
+        );
+        for (const [key] of previous) {
+          queryClient.setQueryData<CloudAgentSettingsData>(key, data =>
+            data ? { ...data, modelContextLimits: settings.limits } : data
+          );
+        }
+        return { previous };
+      },
+      onError: (_error, _settings, context) => {
+        for (const [key, data] of context?.previous ?? []) {
+          if (data) queryClient.setQueryData(key, data);
+        }
+      },
       onSuccess: async ({ limits }) => {
+        for (const key of keys) {
+          queryClient.setQueryData<CloudAgentSettingsData>(key, data =>
+            data ? { ...data, modelContextLimits: limits } : data
+          );
+        }
         queryClient.setQueryData(trpc.cloudAgentSettings.getModelContextLimits.queryKey(), limits);
-        await Promise.all([invalidateCurrent(), invalidatePersonal()]);
+        await (organizationId === undefined
+          ? invalidatePersonal()
+          : Promise.all([invalidateCurrent(), invalidatePersonal()]));
       },
     })
   );
@@ -173,11 +193,12 @@ export function useSetAutoGitMutation(organizationId?: string) {
   const trpc = useTRPC();
   const currentKey = trpc.cloudAgentSettings.get.queryKey({ organizationId });
   const personalKey = trpc.cloudAgentSettings.get.queryKey({});
+  const keys = organizationId === undefined ? [personalKey] : [currentKey, personalKey];
 
   return useMutation(
     trpc.cloudAgentSettings.setAutoGit.mutationOptions({
       onMutate: async settings => {
-        const previous = [currentKey, personalKey].map(
+        const previous = keys.map(
           key => [key, queryClient.getQueryData<CloudAgentSettingsData>(key)] as const
         );
         for (const [key, data] of previous) {
@@ -196,9 +217,7 @@ export function useSetAutoGitMutation(organizationId?: string) {
         }
       },
       onSuccess: async () => {
-        await Promise.all(
-          [currentKey, personalKey].map(key => queryClient.invalidateQueries({ queryKey: key }))
-        );
+        await Promise.all(keys.map(key => queryClient.invalidateQueries({ queryKey: key })));
       },
     })
   );

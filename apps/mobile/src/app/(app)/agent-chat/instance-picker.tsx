@@ -3,7 +3,7 @@ import { FlashList } from '@shopify/flash-list';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Cloud, RefreshCw, RotateCcw, Server, Terminal } from '@/components/ui/icons';
 import { IconTile } from '@/components/ui/icon-tile';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -25,7 +25,11 @@ import {
   useSideInsetMarginStyle,
   useSideInsetStyle,
 } from '@/lib/screen-insets';
-import { resolveLiveInstance } from '@/lib/resolve-live-instance';
+import {
+  isFreshInstanceList,
+  REMOTE_INSTANCE_LIST_STALE_TIME_MS,
+  resolveLiveInstance,
+} from '@/lib/resolve-live-instance';
 import {
   type InstancePickerListItem,
   instancePickerListItems,
@@ -71,8 +75,16 @@ export default function InstancePickerScreen() {
   // (`refetchInterval`) already covers an OS-level foreground return, and
   // returning to the picker route is covered by the focus-effect refetch
   // below, so this query deliberately omits `refetchOnWindowFocus` — no
-  // second fetch is issued at the same moment as a poll tick.
+  // second fetch is issued at the same moment as a poll tick. It shares the
+  // new-session screen's stale window so opening the picker reuses a fresh
+  // cached list instead of issuing a redundant listInstances request.
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const instancesQueryOptions = trpc.activeSessions.listInstances.queryOptions(undefined, {
+    refetchInterval: POLL_INTERVAL_MS,
+    refetchIntervalInBackground: false,
+    staleTime: REMOTE_INSTANCE_LIST_STALE_TIME_MS,
+  });
   const {
     data: instancesData,
     isPending: isLoadingInstances,
@@ -80,10 +92,7 @@ export default function InstancePickerScreen() {
     isRefetching,
     refetch: refetchInstances,
   } = useQuery({
-    ...trpc.activeSessions.listInstances.queryOptions(undefined, {
-      refetchInterval: POLL_INTERVAL_MS,
-      refetchIntervalInBackground: false,
-    }),
+    ...instancesQueryOptions,
     // The listInstances procedure is personal-only; a tRPC throw here would
     // not be expected from a server-side auth decision, but the network
     // path can still fail and we want the retry CTA rather than a stale
@@ -100,15 +109,25 @@ export default function InstancePickerScreen() {
       // app foreground/background transitions, not Expo Router route
       // focus. Route focus (this screen becoming the active route, i.e.
       // the picker sheet opening) is the case AC1's "refetch on focus"
-      // actually describes, so refetch explicitly here too. Join any
-      // request already in flight (e.g. the mount fetch for a stale cache)
-      // instead of cancelling and restarting it.
-      void refetchInstances({ cancelRefetch: false });
+      // actually describes, so refetch explicitly here too, unless the
+      // shared cache holds a fresh, non-invalidated list. Read the query
+      // state at focus time so a later focus inside the 5s window skips and
+      // one after it refetches. Join any request already in flight (e.g. the
+      // mount fetch for a cold or stale cache) instead of cancelling and
+      // restarting it.
+      const queryState = queryClient.getQueryState(instancesQueryOptions.queryKey);
+      const cachedListIsFresh =
+        queryState?.data !== undefined &&
+        !queryState.isInvalidated &&
+        isFreshInstanceList(queryState.dataUpdatedAt);
+      if (!cachedListIsFresh) {
+        void refetchInstances({ cancelRefetch: false });
+      }
 
       // The bridge outlives a blur: `useRouteRegistry` clears this route's
       // slots when the route unmounts, so a return to a sheet that is still on
       // screen shows its options again instead of the "options expired" shell.
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- refetchInstances is a stable react-query function identity; including it would re-run this effect on every render because react-query does not memoize it across renders.
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- refetchInstances is a stable react-query function identity and the query key's content is stable; including them would re-run this effect on every render because react-query does not memoize refetch across renders.
     }, [])
   );
 

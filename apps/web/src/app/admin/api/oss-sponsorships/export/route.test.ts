@@ -1,13 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organizations } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  cloud_agent_code_reviews,
+  kiloclaw_instances,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { parseCsvRecords } from '@/lib/admin-csv';
 import {
+  encodeOssSponsorshipKeysetCursor,
   fetchOssSponsorshipKeysetPage,
   type OssSponsorshipKeysetCursor,
 } from '@/lib/oss-sponsorship/list-query';
@@ -80,6 +89,8 @@ function captureKeysetSelectSql<T>(
 }
 
 const insertedOrgIds: string[] = [];
+const insertedUserIds: string[] = [];
+let adminUserId = '';
 
 async function insertTiedOrganizations(
   prefix: string,
@@ -120,19 +131,32 @@ function expectedRow(org: { id: string; name: string }, createdAt: string): Spon
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   jest.clearAllMocks();
+  const adminUser = await insertTestUser({ is_admin: true });
+  adminUserId = adminUser.id;
+  insertedUserIds.push(adminUser.id);
   mockedGetUserFromAuth.mockResolvedValue({
-    user: defineTestUser({ is_admin: true }),
+    user: adminUser,
     authFailedResponse: null,
   });
 });
 
 afterEach(async () => {
   jest.restoreAllMocks();
+  if (insertedUserIds.length > 0) {
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, insertedUserIds));
+  }
   if (insertedOrgIds.length > 0) {
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, insertedOrgIds));
     await db.delete(organizations).where(inArray(organizations.id, insertedOrgIds));
     insertedOrgIds.length = 0;
+  }
+  if (insertedUserIds.length > 0) {
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, insertedUserIds));
+    insertedUserIds.length = 0;
   }
 });
 
@@ -404,6 +428,349 @@ describe('GET /admin/api/oss-sponsorships/export', () => {
     expect(collected).toEqual(expectedOrder);
   });
 
+  it('resumes after a valid encoded cursor query parameter', async () => {
+    const prefix = `oss-export-cursor-${Date.now()}-${Math.random()}`;
+    const createdAt = '2026-04-01T12:00:00.123456Z';
+    const inserted = await insertTiedOrganizations(prefix, 3, createdAt);
+    const expectedOrder = [...inserted].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+
+    const firstPage = await fetchOssSponsorshipKeysetPage({
+      limit: 1,
+      cursor: null,
+      filters: {
+        search: prefix,
+        sortField: 'createdAt',
+        sortDirection: 'desc',
+      },
+    });
+    expect(firstPage.hasMore).toBe(true);
+    expect(firstPage.items.map(item => item.organizationId)).toEqual([expectedOrder[0].id]);
+    if (!firstPage.nextCursor) throw new Error('Expected a next cursor');
+    const cursor = encodeOssSponsorshipKeysetCursor(firstPage.nextCursor);
+    const response = await GET(
+      makeRequest({
+        search: prefix,
+        sortField: 'createdAt',
+        sortDirection: 'desc',
+        cursor,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const csv = await response.text();
+    expect(csv).toBe(
+      sponsorshipsCsv(expectedOrder.slice(1).map(org => expectedRow(org, createdAt)))
+    );
+    const records = parseCsvRecords(csv);
+    expect(records).toHaveLength(3);
+    expect(records.slice(1).map(record => record.fields[1])).toEqual(
+      expectedOrder.slice(1).map(org => org.id)
+    );
+    expect(records.slice(1).map(record => record.fields[1])).not.toContain(expectedOrder[0].id);
+  });
+
+  it('maps every exported column from non-default organization records', async () => {
+    const prefix = `oss-export-fields-${Date.now()}-${Math.random()}`;
+    const createdAtA = '2026-05-01T10:00:00.000Z';
+    const createdAtB = '2026-05-01T11:00:00.000Z';
+    const createdAtC = '2026-05-01T09:00:00.000Z';
+    const lastReviewDate = '2026-06-15T08:30:00.000Z';
+    const installationBase = `${Date.now()}${Math.floor(Math.random() * 1000)
+      .toString()
+      .padStart(3, '0')}`;
+
+    const [userA, userC] = await Promise.all([
+      insertTestUser({ google_user_email: `${prefix}-owner-a@example.com` }),
+      insertTestUser({ google_user_email: `${prefix}-owner-c@example.com` }),
+    ]);
+    insertedUserIds.push(userA.id, userC.id);
+
+    const insertedOrgs = await db
+      .insert(organizations)
+      .values([
+        {
+          name: `${prefix}-a`,
+          plan: 'enterprise' as const,
+          settings: {
+            oss_sponsorship_tier: 1 as const,
+            oss_monthly_credit_amount_microdollars: 250_000_000,
+          },
+          total_microdollars_acquired: 123_450_000,
+          microdollars_used: 0,
+          created_at: createdAtA,
+        },
+        {
+          name: `${prefix}-b`,
+          plan: 'enterprise' as const,
+          settings: {
+            oss_sponsorship_tier: 2 as const,
+            oss_monthly_credit_amount_microdollars: 100_000_000,
+          },
+          total_microdollars_acquired: 0,
+          microdollars_used: 12_340_000,
+          created_at: createdAtB,
+        },
+        {
+          name: `${prefix}-c`,
+          plan: 'enterprise' as const,
+          settings: {
+            oss_sponsorship_tier: 3 as const,
+            oss_monthly_credit_amount_microdollars: 0,
+          },
+          total_microdollars_acquired: 7_500_000,
+          microdollars_used: 0,
+          created_at: createdAtC,
+        },
+      ])
+      .returning({ id: organizations.id, name: organizations.name });
+    insertedOrgIds.push(...insertedOrgs.map(row => row.id));
+    const orgA = insertedOrgs.find(row => row.name === `${prefix}-a`);
+    const orgB = insertedOrgs.find(row => row.name === `${prefix}-b`);
+    const orgC = insertedOrgs.find(row => row.name === `${prefix}-c`);
+    if (!orgA || !orgB || !orgC) throw new Error('Expected all inserted organizations');
+
+    await db.insert(organization_memberships).values([
+      { organization_id: orgA.id, kilo_user_id: userA.id, role: 'owner' },
+      { organization_id: orgC.id, kilo_user_id: userC.id, role: 'owner' },
+    ]);
+    await db.insert(platform_integrations).values([
+      {
+        owned_by_organization_id: orgA.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `${installationBase}1`,
+        integration_status: 'active',
+        github_connection_role: 'workflow',
+      },
+      {
+        owned_by_organization_id: orgB.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `${installationBase}2`,
+        integration_status: 'active',
+        github_connection_role: 'workflow',
+      },
+    ]);
+    await db.insert(agent_configs).values([
+      {
+        owned_by_organization_id: orgB.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: 'oss-export-test',
+      },
+      {
+        owned_by_organization_id: orgC.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: 'oss-export-test',
+      },
+    ]);
+    await db.insert(cloud_agent_code_reviews).values({
+      owned_by_organization_id: orgA.id,
+      repo_full_name: `${prefix}/repo`,
+      pr_number: 1,
+      pr_url: `https://github.com/example/${prefix}/pull/1`,
+      pr_title: 'Test review',
+      pr_author: 'author',
+      base_ref: 'main',
+      head_ref: 'feature',
+      head_sha: 'abcdef',
+      status: 'completed',
+      completed_at: lastReviewDate,
+    });
+    await db.insert(kiloclaw_instances).values({
+      user_id: userC.id,
+      sandbox_id: `sandbox-${prefix}`,
+    });
+
+    const response = await GET(
+      makeRequest({
+        search: prefix,
+        sortField: 'organizationName',
+        sortDirection: 'asc',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const csv = await response.text();
+    expect(csv).toBe(
+      sponsorshipsCsv([
+        {
+          organizationName: orgA.name,
+          organizationId: orgA.id,
+          email: userA.google_user_email,
+          kiloUserId: userA.id,
+          hasKiloAccount: true,
+          hasGitHubIntegration: true,
+          hasCodeReviewsEnabled: false,
+          isOnboardingComplete: false,
+          hasCompletedCodeReview: true,
+          hasKiloClawInstance: false,
+          lastCodeReviewDate: lastReviewDate,
+          tier: 1,
+          monthlyCreditsUsd: 250,
+          currentBalanceUsd: 123.45,
+          createdAt: createdAtA,
+        },
+        {
+          organizationName: orgB.name,
+          organizationId: orgB.id,
+          email: null,
+          kiloUserId: null,
+          hasKiloAccount: false,
+          hasGitHubIntegration: true,
+          hasCodeReviewsEnabled: true,
+          isOnboardingComplete: true,
+          hasCompletedCodeReview: false,
+          hasKiloClawInstance: false,
+          lastCodeReviewDate: null,
+          tier: 2,
+          monthlyCreditsUsd: 100,
+          currentBalanceUsd: -12.34,
+          createdAt: createdAtB,
+        },
+        {
+          organizationName: orgC.name,
+          organizationId: orgC.id,
+          email: userC.google_user_email,
+          kiloUserId: userC.id,
+          hasKiloAccount: true,
+          hasGitHubIntegration: false,
+          hasCodeReviewsEnabled: true,
+          isOnboardingComplete: false,
+          hasCompletedCodeReview: false,
+          hasKiloClawInstance: true,
+          lastCodeReviewDate: null,
+          tier: 3,
+          monthlyCreditsUsd: null,
+          currentBalanceUsd: 7.5,
+          createdAt: createdAtC,
+        },
+      ])
+    );
+
+    const records = parseCsvRecords(csv);
+    expect(records).toHaveLength(4);
+    expect(records.slice(1).map(record => record.fields[1])).toEqual([orgA.id, orgB.id, orgC.id]);
+  });
+
+  it('filters exported rows by tier and boolean query parameters', async () => {
+    const prefix = `oss-export-filters-${Date.now()}-${Math.random()}`;
+    const installationBase = `${Date.now()}${Math.floor(Math.random() * 1000)
+      .toString()
+      .padStart(3, '0')}`;
+
+    const [userA, userC] = await Promise.all([
+      insertTestUser({ google_user_email: `${prefix}-owner-a@example.com` }),
+      insertTestUser({ google_user_email: `${prefix}-owner-c@example.com` }),
+    ]);
+    insertedUserIds.push(userA.id, userC.id);
+
+    const insertedOrgs = await db
+      .insert(organizations)
+      .values([
+        {
+          name: `${prefix}-a`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 1 as const },
+          created_at: '2026-05-01T10:00:00.000Z',
+        },
+        {
+          name: `${prefix}-b`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 2 as const },
+          created_at: '2026-05-01T11:00:00.000Z',
+        },
+        {
+          name: `${prefix}-c`,
+          plan: 'enterprise' as const,
+          settings: { oss_sponsorship_tier: 3 as const },
+          created_at: '2026-05-01T09:00:00.000Z',
+        },
+      ])
+      .returning({ id: organizations.id, name: organizations.name });
+    insertedOrgIds.push(...insertedOrgs.map(row => row.id));
+    const orgA = insertedOrgs.find(row => row.name === `${prefix}-a`);
+    const orgB = insertedOrgs.find(row => row.name === `${prefix}-b`);
+    const orgC = insertedOrgs.find(row => row.name === `${prefix}-c`);
+    if (!orgA || !orgB || !orgC) throw new Error('Expected all inserted organizations');
+
+    await db.insert(organization_memberships).values([
+      { organization_id: orgA.id, kilo_user_id: userA.id, role: 'owner' },
+      { organization_id: orgC.id, kilo_user_id: userC.id, role: 'owner' },
+    ]);
+    await db.insert(platform_integrations).values([
+      {
+        owned_by_organization_id: orgA.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `${installationBase}1`,
+        integration_status: 'active',
+        github_connection_role: 'workflow',
+      },
+      {
+        owned_by_organization_id: orgB.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `${installationBase}2`,
+        integration_status: 'active',
+        github_connection_role: 'workflow',
+      },
+    ]);
+    await db.insert(agent_configs).values([
+      {
+        owned_by_organization_id: orgB.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: 'oss-export-test',
+      },
+      {
+        owned_by_organization_id: orgC.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: 'oss-export-test',
+      },
+    ]);
+
+    const exportedIds = async (params: Record<string, string>): Promise<string[]> => {
+      const response = await GET(
+        makeRequest({
+          search: prefix,
+          sortField: 'organizationName',
+          sortDirection: 'asc',
+          ...params,
+        })
+      );
+      expect(response.status).toBe(200);
+      return parseCsvRecords(await response.text())
+        .slice(1)
+        .map(record => record.fields[1]);
+    };
+
+    expect(await exportedIds({ tier: '1' })).toEqual([orgA.id]);
+    expect(await exportedIds({ tier: '2' })).toEqual([orgB.id]);
+    expect(await exportedIds({ tier: '3' })).toEqual([orgC.id]);
+    expect(await exportedIds({ hasKiloAccount: 'yes' })).toEqual([orgA.id, orgC.id]);
+    expect(await exportedIds({ hasKiloAccount: 'no' })).toEqual([orgB.id]);
+    expect(await exportedIds({ hasGitHubIntegration: 'yes' })).toEqual([orgA.id, orgB.id]);
+    expect(await exportedIds({ hasGitHubIntegration: 'no' })).toEqual([orgC.id]);
+    expect(await exportedIds({ hasCodeReviewsEnabled: 'yes' })).toEqual([orgB.id, orgC.id]);
+    expect(await exportedIds({ hasCodeReviewsEnabled: 'no' })).toEqual([orgA.id]);
+    expect(await exportedIds({ isOnboardingComplete: 'yes' })).toEqual([orgB.id]);
+    expect(await exportedIds({ isOnboardingComplete: 'no' })).toEqual([orgA.id, orgC.id]);
+    expect(await exportedIds({ hasKiloAccount: 'yes', hasCodeReviewsEnabled: 'yes' })).toEqual([
+      orgC.id,
+    ]);
+  });
+
   it('stops querying after the stream is cancelled', async () => {
     const prefix = `oss-export-cancel-${Date.now()}-${Math.random()}`;
     await insertTiedOrganizations(prefix, 201);
@@ -437,6 +804,48 @@ describe('GET /admin/api/oss-sponsorships/export', () => {
 
     expect(text).toBe('');
     expect(selectSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops streaming when admin access is revoked mid-export', async () => {
+    const prefix = `oss-export-revoked-${Date.now()}-${Math.random()}`;
+    await insertTiedOrganizations(prefix, 201);
+    const originalFindFirst = db.query.kilocode_users.findFirst.bind(db.query.kilocode_users);
+    const findFirst = originalFindFirst as (
+      ...args: unknown[]
+    ) => ReturnType<typeof originalFindFirst>;
+    let authChecks = 0;
+    jest.spyOn(db.query.kilocode_users, 'findFirst').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const currentUser = await findFirst(...args);
+      authChecks += 1;
+      if (authChecks === 1) {
+        await db
+          .update(kilocode_users)
+          .set({ is_admin: false })
+          .where(eq(kilocode_users.id, adminUserId));
+      }
+      return currentUser;
+    }) as never);
+
+    const response = await GET(makeRequest({ search: prefix }));
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Response body missing');
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    await expect(
+      (async () => {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(decoder.decode(value));
+        }
+      })()
+    ).rejects.toThrow('Admin access required');
+
+    const records = parseCsvRecords(chunks.join(''));
+    expect(records).toHaveLength(201);
+    expect(records.slice(1).every(record => record.fields[0].includes(prefix))).toBe(true);
   });
 
   it('errors the stream instead of closing cleanly when a later batch fails', async () => {

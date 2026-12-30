@@ -12,7 +12,7 @@ let mockMembers: Array<{
 }> = [];
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: { members: mockMembers } }),
+  useOrganizationPublicMembers: () => ({ data: mockMembers }),
 }));
 
 jest.mock('@/components/ui/select', () => {

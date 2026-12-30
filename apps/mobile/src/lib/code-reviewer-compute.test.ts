@@ -1,259 +1,271 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  type AWS_EC2_ALLOCATION_META,
-  buildReviewComputeChoices,
-  findReviewComputeOption,
-  formatReviewComputeLabel,
-  resolveReviewComputeState,
+  isReviewComputeAllocation,
   type ReviewComputeCapabilities,
+  reviewComputeChoices,
+  reviewComputeModel,
+  reviewComputeOptionLabel,
   reviewComputeOptionReason,
+  savedReviewComputeChoice,
   savedReviewComputeReason,
 } from './code-reviewer-compute';
 
-type Option = ReviewComputeCapabilities['options'][number];
-type AwsInstanceType = keyof typeof AWS_EC2_ALLOCATION_META;
+const ALLOCATION_REQUESTS = {
+  'aws-ec2-4g': {
+    provider: { id: 'aws-ec2', account: 'byoc' },
+    instanceType: 'c7i.large',
+  },
+  'aws-ec2-8g': {
+    provider: { id: 'aws-ec2', account: 'byoc' },
+    instanceType: 'm7i.large',
+  },
+  'aws-ec2-8g-4vcpu': {
+    provider: { id: 'aws-ec2', account: 'byoc' },
+    instanceType: 'c7i.xlarge',
+  },
+  'aws-ec2-16g': {
+    provider: { id: 'aws-ec2', account: 'byoc' },
+    instanceType: 'm7i.xlarge',
+  },
+  'cloudflare-containers-standard-3': {
+    provider: { id: 'cloudflare-containers', account: 'kilo' },
+    instanceType: 'standard-3',
+  },
+} as const;
 
-function awsOption(
-  instanceType: AwsInstanceType,
-  reasons: { unavailableReason?: string; repositoryUnavailableReason?: string } = {}
-): Option {
-  return {
-    allocation: {
-      provider: { id: 'aws-ec2', account: 'byoc' },
-      instanceType,
-    },
-    ...reasons,
-  };
-}
+type TestAllocation = keyof typeof ALLOCATION_REQUESTS;
+type TestOption = ReviewComputeCapabilities['options'][number];
 
-function containersOption(
-  instanceType: 'standard-3' | 'standard-4',
-  reasons: { unavailableReason?: string; repositoryUnavailableReason?: string } = {}
-): Option {
-  return {
-    allocation: {
-      provider: { id: 'cloudflare-containers', account: 'kilo' },
-      instanceType,
-    },
-    ...reasons,
-  };
+function option(
+  allocation: TestAllocation,
+  extra: Partial<Pick<TestOption, 'unavailableReason' | 'repositoryUnavailableReason'>> = {}
+): TestOption {
+  return { allocation: ALLOCATION_REQUESTS[allocation], ...extra };
 }
 
 function capabilities(
-  options: Option[],
-  { enabled = true }: { enabled?: boolean } = {}
+  options: ReviewComputeCapabilities['options'],
+  enabled = true
 ): ReviewComputeCapabilities {
   return { enabled, options };
 }
 
-describe('buildReviewComputeChoices', () => {
-  it('offers only the selectable AWS EC2 BYOC allocations and excludes Kilo-hosted containers', () => {
-    const choices = buildReviewComputeChoices(
+describe('reviewComputeChoices', () => {
+  it('lists offered BYOC allocations and keeps their unavailable reasons', () => {
+    const choices = reviewComputeChoices(
       capabilities([
-        awsOption('c7i.large'),
-        awsOption('m7i.large'),
-        awsOption('c7i.xlarge'),
-        awsOption('m7i.xlarge'),
-        containersOption('standard-3'),
-        containersOption('standard-4'),
-      ])
-    );
-
-    expect(choices).toEqual([
-      { allocation: 'aws-ec2-4g', label: 'AWS EC2 · 2 vCPU · 4 GiB' },
-      { allocation: 'aws-ec2-8g', label: 'AWS EC2 · 2 vCPU · 8 GiB' },
-      { allocation: 'aws-ec2-8g-4vcpu', label: 'AWS EC2 · 4 vCPU · 8 GiB' },
-      { allocation: 'aws-ec2-16g', label: 'AWS EC2 · 4 vCPU · 16 GiB' },
-    ]);
-    expect(choices.some(choice => choice.allocation.startsWith('cloudflare-containers'))).toBe(
-      false
-    );
-  });
-
-  it('returns no choices when selection is disabled', () => {
-    expect(
-      buildReviewComputeChoices(capabilities([awsOption('m7i.large')], { enabled: false }))
-    ).toEqual([]);
-    expect(buildReviewComputeChoices(undefined)).toEqual([]);
-  });
-
-  it('keeps an offer-reported reason on a choice', () => {
-    const choices = buildReviewComputeChoices(
-      capabilities([
-        awsOption('m7i.large', {
-          unavailableReason: 'Provider unavailable',
-          repositoryUnavailableReason: 'Repository unsupported',
+        option('aws-ec2-4g', {
+          unavailableReason: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
         }),
+        option('aws-ec2-8g'),
       ])
     );
 
     expect(choices).toEqual([
       {
-        allocation: 'aws-ec2-8g',
-        label: 'AWS EC2 · 2 vCPU · 8 GiB',
-        unavailableReason: 'Provider unavailable',
+        allocation: 'aws-ec2-4g',
+        label: 'AWS EC2 · 2 vCPU · 4 GiB',
+        unavailableReason: {
+          kind: 'offer',
+          message: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
+        },
       },
+      { allocation: 'aws-ec2-8g', label: 'AWS EC2 · 2 vCPU · 8 GiB' },
     ]);
   });
+
+  it('prefers the offer reason over the repository reason', () => {
+    const choices = reviewComputeChoices(
+      capabilities([
+        option('aws-ec2-4g', {
+          unavailableReason: 'Offer-wide reason',
+          repositoryUnavailableReason: 'Repository-only reason',
+        }),
+        option('aws-ec2-8g', { repositoryUnavailableReason: 'Repository-only reason' }),
+      ])
+    );
+
+    expect(choices.map(choice => choice.unavailableReason)).toEqual([
+      { kind: 'offer', message: 'Offer-wide reason' },
+      { kind: 'offer', message: 'Repository-only reason' },
+    ]);
+  });
+
+  it('excludes Kilo-hosted container sizes from selectable review choices', () => {
+    expect(
+      reviewComputeChoices(
+        capabilities([option('cloudflare-containers-standard-3'), option('aws-ec2-8g-4vcpu')])
+      ).map(choice => choice.allocation)
+    ).toEqual(['aws-ec2-8g-4vcpu']);
+  });
+
+  it('offers nothing when sandbox selection is disabled', () => {
+    expect(reviewComputeChoices(capabilities([option('aws-ec2-4g')], false))).toEqual([]);
+    expect(reviewComputeChoices(undefined)).toEqual([]);
+  });
 });
 
-describe('reviewComputeOptionReason', () => {
-  it('prefers the offer-reported reason over the client eligibility reason', () => {
+describe('isReviewComputeAllocation', () => {
+  it('accepts only selectable BYOC AWS EC2 allocations', () => {
+    expect(isReviewComputeAllocation('aws-ec2-4g')).toBe(true);
+    expect(isReviewComputeAllocation('aws-ec2-8g')).toBe(true);
+    expect(isReviewComputeAllocation('aws-ec2-8g-4vcpu')).toBe(true);
+    expect(isReviewComputeAllocation('aws-ec2-16g')).toBe(true);
+    expect(isReviewComputeAllocation('cloudflare-containers-standard-3')).toBe(false);
+    expect(isReviewComputeAllocation('vercel-small')).toBe(false);
+    expect(isReviewComputeAllocation(undefined)).toBe(false);
+  });
+});
+
+describe('labels and reasons', () => {
+  it('formats the provider and capacity label for BYOC and container offers', () => {
+    expect(
+      reviewComputeOptionLabel({
+        allocation: ALLOCATION_REQUESTS['aws-ec2-16g'],
+      })
+    ).toBe('AWS EC2 · 4 vCPU · 16 GiB');
+    expect(
+      reviewComputeOptionLabel({
+        allocation: ALLOCATION_REQUESTS['cloudflare-containers-standard-3'],
+      })
+    ).toBe('Cloudflare Containers · 2 vCPU / 8 GiB');
+  });
+
+  it('reports a Kilo-hosted container offer as review-ineligible even with a server reason', () => {
+    expect(
+      reviewComputeOptionReason({
+        allocation: ALLOCATION_REQUESTS['cloudflare-containers-standard-3'],
+      })
+    ).toEqual({ kind: 'kilo-hosted' });
     expect(
       reviewComputeOptionReason(
-        containersOption('standard-3', { repositoryUnavailableReason: 'Repository unsupported' })
+        option('cloudflare-containers-standard-3', {
+          unavailableReason:
+            'Kilo-hosted containers cannot publish pull request reviews. Choose a BYOC allocation.',
+          repositoryUnavailableReason: 'Repository-only reason',
+        })
       )
-    ).toBe('Repository unsupported');
+    ).toEqual({ kind: 'kilo-hosted' });
+    expect(
+      reviewComputeOptionReason(
+        option('cloudflare-containers-standard-3', {
+          repositoryUnavailableReason: 'Repository-only reason',
+        })
+      )
+    ).toEqual({ kind: 'kilo-hosted' });
+    expect(
+      reviewComputeOptionReason({
+        allocation: {
+          provider: { id: 'cloudflare-containers', account: 'kilo' },
+          instanceType: 'standard-9',
+        },
+        unavailableReason: 'Server reason',
+      })
+    ).toEqual({ kind: 'kilo-hosted' });
   });
 
-  it('returns undefined for an available AWS EC2 offer', () => {
-    expect(reviewComputeOptionReason(awsOption('m7i.large'))).toBeUndefined();
+  it('reports a saved allocation that is no longer offered', () => {
+    const offers = capabilities([option('aws-ec2-8g')]);
+
+    expect(savedReviewComputeReason(offers, 'aws-ec2-16g')).toEqual({ kind: 'not-offered' });
+    expect(savedReviewComputeReason(offers, 'vercel-small')).toEqual({ kind: 'not-offered' });
   });
 
-  it('names the client eligibility reason for a Kilo-hosted container option', () => {
-    expect(reviewComputeOptionReason(containersOption('standard-3'))).toMatch(/Kilo-hosted/);
-  });
-});
-
-describe('findReviewComputeOption and savedReviewComputeReason', () => {
-  it('finds an AWS offer by its stored allocation name', () => {
-    const option = awsOption('m7i.large');
-    const offered = capabilities([option]);
-
-    expect(findReviewComputeOption(offered, 'aws-ec2-8g')).toBe(option);
-    expect(findReviewComputeOption(offered, 'aws-ec2-16g')).toBeUndefined();
-    expect(formatReviewComputeLabel(option)).toBe('AWS EC2 · 2 vCPU · 8 GiB');
-  });
-
-  it('explains a saved allocation that is disabled, no longer offered, or unavailable', () => {
+  it('reports disabled selection and the offer reason for a saved allocation', () => {
+    expect(savedReviewComputeReason(capabilities([], false), 'aws-ec2-4g')).toEqual({
+      kind: 'disabled',
+    });
     expect(
       savedReviewComputeReason(
-        capabilities([awsOption('m7i.large')], { enabled: false }),
-        'aws-ec2-8g'
+        capabilities([option('aws-ec2-4g', { unavailableReason: 'Connect AWS BYOC' })]),
+        'aws-ec2-4g'
       )
-    ).toMatch(/not enabled/);
-    expect(savedReviewComputeReason(capabilities([awsOption('m7i.large')]), 'aws-ec2-16g')).toMatch(
-      /no longer offered/
+    ).toEqual({ kind: 'offer', message: 'Connect AWS BYOC' });
+    expect(savedReviewComputeReason(undefined, 'aws-ec2-4g')).toBeUndefined();
+  });
+
+  it('reports the shared reason for a saved Kilo-hosted allocation', () => {
+    expect(
+      savedReviewComputeReason(
+        capabilities([option('cloudflare-containers-standard-3')]),
+        'cloudflare-containers-standard-3'
+      )
+    ).toEqual({ kind: 'kilo-hosted' });
+  });
+
+  it('keeps a saved ineligible allocation visible with its real label and reason', () => {
+    const choice = savedReviewComputeChoice(
+      capabilities([option('cloudflare-containers-standard-3')]),
+      'cloudflare-containers-standard-3',
+      { kind: 'kilo-hosted' }
     );
-    expect(
-      savedReviewComputeReason(
-        capabilities([
-          awsOption('m7i.large', { repositoryUnavailableReason: 'Repository unsupported' }),
-        ]),
-        'aws-ec2-8g'
-      )
-    ).toBe('Repository unsupported');
-    expect(
-      savedReviewComputeReason(capabilities([awsOption('m7i.large')]), 'aws-ec2-8g')
-    ).toBeUndefined();
-    expect(savedReviewComputeReason(undefined, 'aws-ec2-8g')).toBeUndefined();
+
+    expect(choice.label).toBe('Cloudflare Containers · 2 vCPU / 8 GiB');
+    expect(choice.unavailableReason).toEqual({ kind: 'kilo-hosted' });
+  });
+
+  it('labels a saved allocation that is no longer an offer', () => {
+    const choice = savedReviewComputeChoice(capabilities([]), 'aws-ec2-16g', {
+      kind: 'not-offered',
+    });
+
+    expect(choice.label).toBe('AWS EC2 · 4 vCPU · 16 GiB');
+    expect(choice.unavailableReason).toEqual({ kind: 'not-offered' });
   });
 });
 
-describe('resolveReviewComputeState', () => {
-  const base = { capabilities: undefined, isLoading: false, isError: false };
-
-  it('stays hidden while loading or failing with no saved allocation', () => {
-    expect(resolveReviewComputeState({ ...base, savedAllocation: null, isLoading: true })).toEqual({
-      status: 'hidden',
+describe('reviewComputeModel', () => {
+  it('hides the section when there is no review offer and nothing saved', () => {
+    expect(reviewComputeModel(capabilities([]), null)).toEqual({
+      choices: [],
+      savedChoice: undefined,
+      hasOfferedChoice: false,
+      visible: false,
     });
-    expect(resolveReviewComputeState({ ...base, savedAllocation: null, isError: true })).toEqual({
-      status: 'hidden',
-    });
-  });
-
-  it('stays hidden when no review-capable BYOC offer exists and nothing is saved', () => {
     expect(
-      resolveReviewComputeState({
-        ...base,
-        savedAllocation: null,
-        capabilities: capabilities([containersOption('standard-3')]),
-      })
-    ).toEqual({ status: 'hidden' });
-    expect(
-      resolveReviewComputeState({
-        ...base,
-        savedAllocation: null,
-        capabilities: capabilities([], { enabled: false }),
-      })
-    ).toEqual({ status: 'hidden' });
-    expect(
-      resolveReviewComputeState({
-        ...base,
-        savedAllocation: null,
-        capabilities: capabilities([
-          awsOption('m7i.large', { unavailableReason: 'Provider unavailable' }),
-        ]),
-      })
-    ).toEqual({ status: 'hidden' });
+      reviewComputeModel(capabilities([option('cloudflare-containers-standard-3')]), null).visible
+    ).toBe(false);
   });
 
-  it('shows a loading state for a saved allocation while offers load', () => {
-    expect(
-      resolveReviewComputeState({
-        ...base,
-        savedAllocation: 'aws-ec2-8g',
-        isLoading: true,
-      })
-    ).toEqual({ status: 'loading', savedAllocation: 'aws-ec2-8g' });
+  it('keeps a saved-but-unoffered allocation in the picker model for clearing', () => {
+    const model = reviewComputeModel(capabilities([option('aws-ec2-4g')]), 'aws-ec2-16g');
+
+    expect(model.choices.map(choice => choice.allocation)).toEqual(['aws-ec2-4g', 'aws-ec2-16g']);
+    expect(model.savedChoice).toEqual({
+      allocation: 'aws-ec2-16g',
+      label: 'AWS EC2 · 4 vCPU · 16 GiB',
+      unavailableReason: { kind: 'not-offered' },
+    });
+    expect(model.visible).toBe(true);
   });
 
-  it('keeps a saved allocation visible with its reason when the offers read fails', () => {
-    const state = resolveReviewComputeState({
-      ...base,
-      savedAllocation: 'aws-ec2-8g',
-      isError: true,
-    });
+  it('keeps a saved-but-ineligible allocation in the model with its real label and reason', () => {
+    const model = reviewComputeModel(
+      capabilities([option('aws-ec2-4g'), option('cloudflare-containers-standard-3')]),
+      'cloudflare-containers-standard-3'
+    );
 
-    expect(state.status).toBe('error');
-    if (state.status === 'error') {
-      expect(state.savedAllocation).toBe('aws-ec2-8g');
-      expect(state.savedChoice.allocation).toBe('aws-ec2-8g');
-      expect(state.savedChoice.unavailableReason).toBeTruthy();
-    }
+    expect(model.choices.map(choice => choice.allocation)).toEqual([
+      'aws-ec2-4g',
+      'cloudflare-containers-standard-3',
+    ]);
+    expect(model.savedChoice).toEqual({
+      allocation: 'cloudflare-containers-standard-3',
+      label: 'Cloudflare Containers · 2 vCPU / 8 GiB',
+      unavailableReason: { kind: 'kilo-hosted' },
+    });
+    expect(model.hasOfferedChoice).toBe(true);
   });
 
-  it('lists the available choices and keeps a saved allocation that is no longer offered', () => {
-    const ready = resolveReviewComputeState({
-      ...base,
-      savedAllocation: 'aws-ec2-8g',
-      capabilities: capabilities([awsOption('m7i.large')]),
-    });
-    expect(ready.status).toBe('ready');
-    if (ready.status === 'ready') {
-      expect(ready.choices.map(choice => choice.allocation)).toEqual(['aws-ec2-8g']);
-      expect(ready.savedReason).toBeNull();
-    }
+  it('preserves a saved allocation while offers are unavailable', () => {
+    const model = reviewComputeModel(undefined, 'aws-ec2-8g');
 
-    const unavailable = resolveReviewComputeState({
-      ...base,
-      savedAllocation: 'aws-ec2-16g',
-      capabilities: capabilities([awsOption('m7i.large')]),
-    });
-    expect(unavailable.status).toBe('ready');
-    if (unavailable.status === 'ready') {
-      expect(unavailable.choices.map(choice => choice.allocation)).toEqual([
-        'aws-ec2-8g',
-        'aws-ec2-16g',
-      ]);
-      expect(unavailable.savedReason).toMatch(/no longer offered/);
-      expect(unavailable.choices[1]?.unavailableReason).toMatch(/no longer offered/);
-    }
-  });
-
-  it('keeps a retired saved allocation visible when selection itself is disabled', () => {
-    const state = resolveReviewComputeState({
-      ...base,
-      savedAllocation: 'vercel-small',
-      capabilities: capabilities([], { enabled: false }),
-    });
-
-    expect(state.status).toBe('ready');
-    if (state.status === 'ready') {
-      expect(state.choices).toHaveLength(1);
-      expect(state.choices[0]?.allocation).toBe('vercel-small');
-      expect(state.savedReason).toMatch(/not enabled/);
-    }
+    expect(model.choices).toEqual([
+      { allocation: 'aws-ec2-8g', label: 'AWS EC2 · 2 vCPU · 8 GiB' },
+    ]);
+    expect(model.savedChoice?.unavailableReason).toBeUndefined();
+    expect(model.hasOfferedChoice).toBe(false);
+    expect(model.visible).toBe(true);
   });
 });

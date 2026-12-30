@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { WorkspaceSummary } from '@/lib/cloud-agent/workspace-read-model';
 import { sidebarUserQueryKey } from './sidebar-queries';
-import { sidebarQueryInput } from './sidebar-query-scope';
+import { sidebarQueryInput, sidebarQueryMatchesScope } from './sidebar-query-scope';
 import { refreshWorkspaceTabQueries } from './workspace-refresh';
 import {
   legacyWorkspaceTabImportBatches,
@@ -33,15 +33,6 @@ type Options = {
   syncedWorktreeBySessionId?: ReadonlyMap<string, string>;
   onChanged?: (worktreeIds: readonly string[]) => void | Promise<void>;
 };
-
-function matchesScope(
-  queryKey: readonly unknown[],
-  organizationId: string | null,
-  userId?: string
-): boolean {
-  const input = sidebarQueryInput(queryKey);
-  return !!input && input.organizationId === organizationId && input.userId === userId;
-}
 
 function cachedWorkspaces(data: WorkspaceCacheData | undefined): WorkspaceSummary[] {
   if (!data) return [];
@@ -135,7 +126,7 @@ export function useClosedWorktreeChatTabs(
         predicate: query => {
           const input = sidebarQueryInput(query.queryKey);
           return (
-            matchesScope(query.queryKey, organizationId, userId) &&
+            sidebarQueryMatchesScope(query.queryKey, organizationId, userId) &&
             ids.some(id => id === input?.worktreeId)
           );
         },
@@ -162,7 +153,7 @@ export function useClosedWorktreeChatTabs(
           ]) {
             for (const [queryKey, data] of queryClient.getQueriesData<WorkspaceCacheData>(filter)) {
               if (
-                !matchesScope(queryKey, organizationId, userId) ||
+                !sidebarQueryMatchesScope(queryKey, organizationId, userId) ||
                 !data ||
                 !cachedWorkspaces(data).some(workspace => byId.has(workspace.worktreeId))
               )
@@ -206,7 +197,7 @@ export function useClosedWorktreeChatTabs(
         return;
       const input = sidebarQueryInput(event.query.queryKey);
       if (
-        !matchesScope(event.query.queryKey, organizationId, userId) ||
+        !sidebarQueryMatchesScope(event.query.queryKey, organizationId, userId) ||
         typeof input?.worktreeId !== 'string' ||
         input?.tabState !== 'open'
       )

@@ -29,6 +29,8 @@ import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTa
 import { formatDateLabel, isSeatsTerminal } from '@/components/subscriptions/helpers';
 import { useCursorPagination } from '@/components/subscriptions/useCursorPagination';
 import { useOpenBillingPortal } from '@/components/subscriptions/useOpenBillingPortal';
+import { deriveSubscriptionBillingState } from '@/components/organizations/subscription/utils';
+import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
 import { formatSeatPrice, getSeatPriceInterval } from './seat-price';
 import {
   CreditExpiryNotice,
@@ -138,7 +140,8 @@ export function SeatsDetail({
     }
   }
 
-  const subscription = subscriptionQuery.data?.subscription ?? null;
+  const subscription = (subscriptionQuery.data?.subscription ??
+    null) as SubscriptionWithPeriod | null;
   const seatUsagePercent = useMemo(() => {
     const used = subscriptionQuery.data?.seatsUsed ?? 0;
     const total = subscriptionQuery.data?.totalSeats ?? 0;
@@ -167,7 +170,8 @@ export function SeatsDetail({
   const paidSeatItemId = subscriptionQuery.data?.paidSeatItemId ?? null;
   const paidSeatItem = subscription.items.data.find(item => item.id === paidSeatItemId) ?? null;
   const currentInterval = getSeatPriceInterval(paidSeatItem) === 'year' ? 'annual' : 'monthly';
-  const hasPendingCycleChange = subscription.schedule != null;
+  const { willCancelAtPeriodEnd, hasActiveSchedule, pendingCycleChange } =
+    deriveSubscriptionBillingState(subscription, 'owner', paidSeatItemId);
   const hasKiloPass =
     kiloPassQuery.data?.commercialState === 'active' ||
     kiloPassQuery.data?.commercialState === 'cancel_at_period_end';
@@ -231,14 +235,14 @@ export function SeatsDetail({
             />
           ) : null}
 
-          {hasPendingCycleChange ? (
+          {pendingCycleChange ? (
             <Card className="border-blue-500/30 bg-blue-500/5">
               <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="font-medium">Scheduled billing cycle change</p>
                   <p className="text-muted-foreground text-sm">
-                    Switching to {currentInterval === 'annual' ? 'monthly' : 'annual'} billing at
-                    the next renewal
+                    Switching to {pendingCycleChange.targetCycleName} billing on{' '}
+                    {pendingCycleChange.effectiveDate}
                   </p>
                 </div>
                 <Button
@@ -284,11 +288,11 @@ export function SeatsDetail({
           <Button
             variant="outline"
             onClick={() => setBillingCycleDialogOpen(true)}
-            disabled={hasPendingCycleChange}
+            disabled={hasActiveSchedule || willCancelAtPeriodEnd}
           >
             Change Billing Cycle
           </Button>
-          {subscription.cancel_at_period_end ? (
+          {willCancelAtPeriodEnd ? (
             <Button
               variant="outline"
               onClick={() =>

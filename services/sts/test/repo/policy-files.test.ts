@@ -273,6 +273,45 @@ describe('policy files', () => {
     expect(checkLiteralWriteTarget([owner], path, key)).toEqual({ ok: true });
   });
 
+  it('refuses a write to an owner folder for keys declared only by a policy in another folder', () => {
+    const ownerPath = '/workloads/owner-app';
+    const otherPath = '/workloads/other-app';
+    const policies = loadPolicies({
+      'owner-app.yaml': `workload: owner-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+      'other-app.yaml': `workload: other-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets:
+  - FOREIGN_KEY
+  - FOREIGN_ALIAS
+environmentGrants:
+  production:
+    aliases:
+      FOREIGN_ALIAS: NEXTAUTH_SECRET
+`,
+    });
+    const owner = policies.get('production', 'owner-app');
+    const unrelated = policies.get('production', 'other-app');
+    if (owner === null || unrelated === null) {
+      throw new Error('missing synthetic production policies');
+    }
+    expect(bundleFolder(owner).path).toBe(ownerPath);
+    expect(bundleFolder(unrelated).path).toBe(otherPath);
+    for (const key of ['FOREIGN_KEY', 'FOREIGN_ALIAS']) {
+      expect(checkProductionWriteTarget([owner, unrelated], ownerPath, key)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([owner, unrelated], otherPath, key)).toEqual({ ok: true });
+    }
+  });
+
   describe('grant presets', () => {
     const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-private-drift.yaml'];
 
@@ -922,7 +961,7 @@ describe('policy files', () => {
     }
   });
 
-  it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
+  it('keeps the publisher cloud checks token separate from the three PR grants', () => {
     const policies = loadPolicies(shippedPolicySources());
     const policy = policies.get('production', 'kwf-publisher');
     if (policy === null) throw new Error('kwf-publisher: missing production policy');
@@ -940,8 +979,8 @@ describe('policy files', () => {
       'Kilo-Org/cloud': true,
       'Kilo-Org/bouncer': true,
     };
-    expect(githubAppTokenGrants(policy)).toEqual(
-      ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+    expect(githubAppTokenGrants(policy)).toEqual([
+      ...['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
         grant: 'github-app-token',
         installation: 'kwf-publisher',
         repositories: [repository],
@@ -949,8 +988,15 @@ describe('policy files', () => {
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
         maxPerHour: 240,
-      }))
-    );
+      })),
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-publisher',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { checks: 'write' },
+        maxPerHour: 240,
+      },
+    ]);
   });
 
   it.each([

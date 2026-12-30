@@ -6,7 +6,9 @@ import { kiloclaw_instances, kiloclaw_subscriptions, kiloclaw_cli_runs } from '@
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { User, Organization } from '@kilocode/db/schema';
-import type { createCallerForUser as createCallerForUserType } from '@/routers/test-utils';
+import type { RouterCaller } from '@/routers/router-test-caller';
+import type { kiloclawRouter as KiloclawRouterType } from './kiloclaw-router';
+import type { organizationKiloclawRouter as OrganizationKiloclawRouterType } from './organizations/organization-kiloclaw-router';
 import type { KiloClawApiError as KiloClawApiErrorType } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/init';
 
@@ -53,13 +55,32 @@ jest.mock('next/headers', () => {
 
 // ── Dynamic imports (after mocks) ──────────────────────────────────────────
 
-let createCallerForUser: typeof createCallerForUserType;
+type TestCaller = {
+  kiloclaw: RouterCaller<typeof KiloclawRouterType>;
+  organizations: { kiloclaw: RouterCaller<typeof OrganizationKiloclawRouterType> };
+};
+let createCallerForUser: (userId: string) => Promise<TestCaller>;
 let KiloClawApiError: typeof KiloClawApiErrorType;
 
 beforeAll(async () => {
-  const mod = await import('@/routers/test-utils');
-  createCallerForUser = mod.createCallerForUser;
-  const clientMod = await import('@/lib/kiloclaw/kiloclaw-internal-client');
+  const [
+    { createTRPCRouter },
+    { createCallerForRouter },
+    { kiloclawRouter },
+    { organizationKiloclawRouter },
+    clientMod,
+  ] = await Promise.all([
+    import('@kilocode/web-shared/lib/trpc/init'),
+    import('./router-test-caller'),
+    import('./kiloclaw-router'),
+    import('./organizations/organization-kiloclaw-router'),
+    import('@/lib/kiloclaw/kiloclaw-internal-client'),
+  ]);
+  const testRouter = createTRPCRouter({
+    kiloclaw: kiloclawRouter,
+    organizations: createTRPCRouter({ kiloclaw: organizationKiloclawRouter }),
+  });
+  createCallerForUser = (userId: string) => createCallerForRouter(testRouter, userId);
   KiloClawApiError = clientMod.KiloClawApiError;
 });
 

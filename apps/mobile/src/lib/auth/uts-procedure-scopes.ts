@@ -427,6 +427,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:security-agent.read
   'organizations.securityAgent': KILO_API_UTS_SCOPES.securityAgentRead,
   'organizations.securityAgent.getAnalysis': KILO_API_UTS_SCOPES.securityAgentRead,
+  'organizations.securityAgent.getAnalysisCapacity': KILO_API_UTS_SCOPES.securityAgentRead,
   'organizations.securityAgent.getAuditReport': KILO_API_UTS_SCOPES.securityAgentRead,
   'organizations.securityAgent.getCommandStatus': KILO_API_UTS_SCOPES.securityAgentRead,
   'organizations.securityAgent.getCommandStatuses': KILO_API_UTS_SCOPES.securityAgentRead,
@@ -443,6 +444,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.securityAgent.listActiveCommands': KILO_API_UTS_SCOPES.securityAgentRead,
   'organizations.securityAgent.listFindings': KILO_API_UTS_SCOPES.securityAgentRead,
   'securityAgent.getAnalysis': KILO_API_UTS_SCOPES.securityAgentRead,
+  'securityAgent.getAnalysisCapacity': KILO_API_UTS_SCOPES.securityAgentRead,
   'securityAgent.getAuditReport': KILO_API_UTS_SCOPES.securityAgentRead,
   'securityAgent.getCommandStatus': KILO_API_UTS_SCOPES.securityAgentRead,
   'securityAgent.getCommandStatuses': KILO_API_UTS_SCOPES.securityAgentRead,

@@ -128,6 +128,7 @@ function organizationVolatilePrefixKeys(trpc: ReturnType<typeof useTRPC>): (read
   return [
     agent.getFinding.queryKey(),
     agent.getAnalysis.queryKey(),
+    agent.getAnalysisCapacity.queryKey(),
     agent.getCommandStatuses.queryKey(),
     agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),

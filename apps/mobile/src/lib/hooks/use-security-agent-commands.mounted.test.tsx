@@ -41,6 +41,7 @@ const invalidationQueryKeys = [
   'listFindings',
   'getFinding',
   'getAnalysis',
+  'getAnalysisCapacity',
   'getStats',
   'getDashboardStats',
   'getLastSyncTime',

@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import { InvoiceListScreen } from '@/components/invoice-list-screen';
@@ -10,13 +10,24 @@ import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 const ORGANIZATION_INVOICES_QUERY_KEY = [['organizations', 'invoicesPage']] as const;
 
+async function reconcileStaleOrganizationInvoices(queryClient: QueryClient): Promise<void> {
+  const entries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ORGANIZATION_INVOICES_QUERY_KEY });
+  await Promise.all(
+    entries
+      .filter(query => query.isStale() && query.state.status !== 'pending' && !query.isDisabled())
+      .map(query => reconcileFirstPage(queryClient, query.queryKey, { exact: true }))
+  );
+}
+
 export function OrganizationInvoicesScreen() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { organizationId, org, isResolving } = useOrgBoundary();
   const { query, entries, hasMore, isRetentionLimited } = useOrgInvoicesPage(organizationId);
   useRouteForegroundRefresh([ORGANIZATION_INVOICES_QUERY_KEY], {
-    onRefresh: () => reconcileFirstPage(queryClient, ORGANIZATION_INVOICES_QUERY_KEY),
+    onRefresh: () => reconcileStaleOrganizationInvoices(queryClient),
   });
 
   if (isResolving || organizationId == null || org == null) {

@@ -36,6 +36,7 @@ import {
 import { verifyDoRpcAuth, type DoRpcAuthResult } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
 import { DB_MAX_HARD_BUDGET_MS } from './db/query';
+import type { WorkloadDataService } from './routes';
 import * as schema from './token-ledger/sqlite-schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1252,7 +1253,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async admitWorkloadExecution(
     input: {
       workload: string;
-      service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      service: WorkloadDataService;
       notAfterMs?: number;
       admittedEvent?: AuditEvent;
       nowMs?: number;
@@ -1301,7 +1302,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: {
       workload: string;
       leaseId: string;
-      service?: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      service?: WorkloadDataService;
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;

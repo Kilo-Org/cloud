@@ -86,7 +86,11 @@ public final class KiloGoogleSignInModule: Module {
           return
         }
 
-        guard let idToken = result?.user.idToken?.tokenString, !idToken.isEmpty else {
+        let tokenString = result?.user.idToken?.tokenString
+        // Only the ID token is needed for UTS exchange; clear the GoogleSignIn Keychain session
+        // immediately so Google OAuth tokens are never retained across Kilo sign-out.
+        GIDSignIn.sharedInstance.signOut()
+        guard let idToken = tokenString, !idToken.isEmpty else {
           continuation.resume(
             throwing: GoogleSignInFailure(
               code: "ERR_GOOGLE_SIGN_IN_MISSING_TOKEN",

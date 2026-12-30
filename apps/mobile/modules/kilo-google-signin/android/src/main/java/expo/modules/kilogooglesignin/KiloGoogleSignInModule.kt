@@ -6,7 +6,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
-import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -20,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -47,6 +47,11 @@ class KiloGoogleSignInModule : Module() {
       val activity = appContext.currentActivity
       if (activity == null) {
         promise.reject("ERR_GOOGLE_SIGN_IN_NO_ACTIVITY", "No active Activity available", null)
+        return@AsyncFunction
+      }
+
+      if (!scope.isActive) {
+        promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", null)
         return@AsyncFunction
       }
 
@@ -88,7 +93,14 @@ class KiloGoogleSignInModule : Module() {
           promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", e)
           throw e
         } catch (e: GetCredentialCancellationException) {
-          promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", e)
+          // Play Services reports `[16] Account reauth failed.` as TYPE_USER_CANCELED when account
+          // reauth or signing-fingerprint verification fails; surface that as a failure instead of
+          // silently dropping it like a user dismissal.
+          if (e.message?.contains("Account reauth failed", ignoreCase = true) == true) {
+            promise.reject("ERR_GOOGLE_SIGN_IN_FAILED", "Google account reauthentication failed", e)
+          } else {
+            promise.reject("ERR_GOOGLE_SIGN_IN_CANCELED", "Google sign-in was canceled", e)
+          }
         } catch (e: GetCredentialProviderConfigurationException) {
           promise.reject(
             "ERR_GOOGLE_SIGN_IN_UNAVAILABLE",
@@ -105,12 +117,6 @@ class KiloGoogleSignInModule : Module() {
           promise.reject(
             "ERR_GOOGLE_SIGN_IN_UNAVAILABLE",
             "Credential Manager is unsupported on this device",
-            e
-          )
-        } catch (e: GetCredentialUnknownException) {
-          promise.reject(
-            "ERR_GOOGLE_SIGN_IN_UNAVAILABLE",
-            "Google Credential Manager is unavailable on this device",
             e
           )
         } catch (e: GoogleIdTokenParsingException) {

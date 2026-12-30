@@ -1,6 +1,7 @@
 const { withInfoPlist } = require('expo/config-plugins');
 
-const GOOGLE_IOS_CLIENT_ID_PATTERN = /^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/;
+// RFC 3986 §3.1 URI schemes disallow underscores; restrict the prefix to alphanumerics and hyphens.
+const GOOGLE_IOS_CLIENT_ID_PATTERN = /^[0-9]+-[A-Za-z0-9-]+\.apps\.googleusercontent\.com$/;
 
 /**
  * Derives the reversed-DNS iOS OAuth redirect URL scheme required by

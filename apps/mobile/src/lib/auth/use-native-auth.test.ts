@@ -142,7 +142,7 @@ const { i18n } = await import('@/i18n');
 
 const mockGetAdmission = vi.mocked(getAdmission);
 
-const { useNativeAuth } = await import('@/lib/auth/use-native-auth');
+const { abortPendingNativeSignIn, useNativeAuth } = await import('@/lib/auth/use-native-auth');
 const { authenticateWithPasskey } = await import('@/lib/auth/passkey-client');
 const mockAuthenticateWithPasskey = vi.mocked(authenticateWithPasskey);
 const { requestNativeChallenge, completeNativeSignIn, startNativeEmailSignIn } =
@@ -599,6 +599,64 @@ describe('useNativeAuth google sign-in', () => {
       kind: 'provider',
       provider: 'google',
     });
+  });
+
+  it('reports native Google failure without opening the browser', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'failed' });
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
+  });
+
+  it('activates SSO recovery when native Google exchange returns sso_required', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({
+      kind: 'token',
+      idToken: 'google-id-token-sso',
+    });
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('sso_required'));
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(mounted(resultRef).ssoRecovery).not.toBeNull();
+  });
+
+  it('ignores a stale native Google token when aborted mid-ceremony', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    const { promise: nativePromise, resolve: resolveNative } = Promise.withResolvers<{
+      kind: 'token';
+      idToken: string;
+    }>();
+    mockSignInWithNativeGoogle.mockReturnValue(nativePromise);
+
+    const resultRef = await mountNativeAuth();
+    let signInPromise: Promise<void> = Promise.resolve();
+    await act(() => {
+      signInPromise = mounted(resultRef).signInWithGoogle();
+    });
+    abortPendingNativeSignIn();
+    await act(async () => {
+      resolveNative({ kind: 'token', idToken: 'stale-google-token' });
+      await signInPromise;
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('reports a failed browser fallback attempt with the refusal copy', async () => {

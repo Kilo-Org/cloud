@@ -25,10 +25,13 @@ describe('withGoogleIosUrlScheme', () => {
     ).toBe('com.googleusercontent.apps.1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4');
   });
 
-  it('throws when given a malformed Google iOS client ID', () => {
+  it('throws when given a malformed Google iOS client ID or invalid URI scheme characters', () => {
     expect(() => reverseGoogleIosClientId('not-a-google-client-id')).toThrow(
       /invalid GOOGLE_IOS_CLIENT_ID/
     );
+    expect(() =>
+      reverseGoogleIosClientId('1000529458754-bad_underscore.apps.googleusercontent.com')
+    ).toThrow(/invalid GOOGLE_IOS_CLIENT_ID/);
   });
 
   it('skips attaching an Info.plist mod when iosClientId is absent or blank', () => {

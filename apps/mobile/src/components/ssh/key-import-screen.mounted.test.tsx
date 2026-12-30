@@ -143,15 +143,24 @@ vi.mock('@/lib/temp-file-registry', () => ({
 
 let mounted: ReactTestRenderer | null = null;
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+} {
   let settle: ((value: T) => void) | undefined = undefined;
-  const promise = new Promise<T>(resolve => {
+  let fail: ((reason: unknown) => void) | undefined = undefined;
+  const promise = new Promise<T>((resolve, reject) => {
     settle = resolve;
+    fail = reject;
   });
   return {
     promise,
     resolve: (value: T) => {
       settle?.(value);
+    },
+    reject: (reason: unknown) => {
+      fail?.(reason);
     },
   };
 }
@@ -333,39 +342,30 @@ it.each([
   }
 );
 
-it('ignores a superseded file-picker result', async () => {
-  const firstPick = deferred<PickerResult>();
-  const secondPick = deferred<PickerResult>();
-  state.getDocumentAsync
-    .mockReturnValueOnce(firstPick.promise)
-    .mockReturnValueOnce(secondPick.promise);
+it('does not start a second file picker while one is pending', async () => {
+  const pick = deferred<PickerResult>();
+  state.getDocumentAsync.mockReturnValueOnce(pick.promise);
   const renderer = mountScreen();
 
   act(() => {
     (buttons(renderer)[0]?.props.onPress as (() => void) | undefined)?.();
   });
+  expect(state.getDocumentAsync).toHaveBeenCalledTimes(1);
+  const button = buttons(renderer)[0];
+  expect(button?.props.disabled).toBe(true);
+
   act(() => {
-    (buttons(renderer)[0]?.props.onPress as (() => void) | undefined)?.();
+    (button?.props.onPress as (() => void) | undefined)?.();
   });
+  expect(state.getDocumentAsync).toHaveBeenCalledTimes(1);
+
   await act(async () => {
-    secondPick.resolve({
-      canceled: false,
-      assets: [{ uri: 'file:///cache/second.pem' }],
-    });
-    await flush();
-  });
-  state.keyText = 'stale picker key';
-  await act(async () => {
-    firstPick.resolve({
-      canceled: false,
-      assets: [{ uri: 'file:///cache/first.pem' }],
-    });
+    pick.resolve(state.documentResult);
     await flush();
   });
 
-  expect(state.deletedUris).toEqual(['file:///cache/second.pem', 'file:///cache/first.pem']);
-  await pressButton(renderer, 1);
-  expect(state.parsePrivateKey).toHaveBeenCalledWith('synthetic imported key contents', null);
+  expect(state.deletedUris).toEqual([KEY_URI]);
+  expect(buttons(renderer)[0]?.props.disabled).toBe(false);
 });
 
 it('keeps typed input when an earlier file picker resolves', async () => {
@@ -438,6 +438,67 @@ it('does not save after the screen departs while parsing', async () => {
   });
   await act(async () => {
     parse.resolve(parsedKey);
+    await flush();
+  });
+
+  expect(state.importedKeyInput).not.toHaveBeenCalled();
+  expect(state.createMutateAsync).not.toHaveBeenCalled();
+  expect(state.setCreatedKeyId).not.toHaveBeenCalled();
+});
+
+it('does not publish a rejected parse after the auth epoch changes', async () => {
+  const parse = deferred<ParsedKey>();
+  state.parsePrivateKey.mockReturnValue(parse.promise);
+  const renderer = mountScreen();
+  await typeKey(renderer, 'synthetic imported key');
+  await pressButton(renderer, 1);
+  bumpAuthEpoch();
+
+  await act(async () => {
+    parse.reject(Object.assign(new Error('parse failed'), { code: 'KeyParse' }));
+    await flush();
+  });
+
+  expect(state.createMutateAsync).not.toHaveBeenCalled();
+  const status = renderer.root.find(node => (node.type as string) === 'AccessibleStatus');
+  expect(status.props.message).toBeNull();
+  const importButton = buttons(renderer)[1];
+  expect(importButton?.props.disabled).toBe(false);
+});
+
+it('does not publish a rejected save after the auth epoch changes', async () => {
+  const save = deferred<StoredKey>();
+  state.createMutateAsync.mockReturnValue(save.promise);
+  const renderer = mountScreen();
+  await typeKey(renderer, 'synthetic imported key');
+  await pressButton(renderer, 1);
+  bumpAuthEpoch();
+
+  await act(async () => {
+    save.reject(Object.assign(new Error('save failed'), { code: 'KeyParse' }));
+    await flush();
+  });
+
+  expect(state.setCreatedKeyId).not.toHaveBeenCalled();
+  const status = renderer.root.find(node => (node.type as string) === 'AccessibleStatus');
+  expect(status.props.message).toBeNull();
+  expect(buttons(renderer)[1]?.props.disabled).toBe(false);
+});
+
+it('does not publish a rejected parse after the screen departs', async () => {
+  const parse = deferred<ParsedKey>();
+  state.parsePrivateKey.mockReturnValue(parse.promise);
+  const renderer = mountScreen();
+  await typeKey(renderer, 'synthetic imported key');
+  await pressButton(renderer, 1);
+
+  await act(async () => {
+    renderer.unmount();
+    mounted = null;
+    await flush();
+  });
+  await act(async () => {
+    parse.reject(Object.assign(new Error('parse failed'), { code: 'KeyParse' }));
     await flush();
   });
 

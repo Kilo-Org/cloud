@@ -24,36 +24,23 @@ import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
+type ImportMessageKey =
+  | 'ssh.keys.unsupported'
+  | 'ssh.keys.unreadable'
+  | 'ssh.import.unreadableFile';
 type ImportFailure =
   | { readonly kind: 'wrongPassphrase' }
-  | {
-      readonly kind: 'unreadable';
-      readonly messageKey:
-        | 'ssh.keys.unsupported'
-        | 'ssh.keys.unreadable'
-        | 'ssh.import.unreadableFile';
-    };
+  | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
 
 type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
 function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null) {
+  if (failure === null || failure.kind === 'wrongPassphrase') {
     return null;
   }
-  switch (failure.kind) {
-    case 'wrongPassphrase': {
-      return null;
-    }
-    case 'unreadable': {
-      return failure.messageKey;
-    }
-    default: {
-      return assertSurfaceFailureHandled(failure);
-    }
-  }
+  return failure.messageKey;
 }
 
 /**
@@ -73,26 +60,26 @@ export function SshKeyImportScreen() {
   const passphraseRef = useRef('');
   const inputRef = useRef<TextInput | null>(null);
   const pickSequenceRef = useRef(0);
+  const pickingRef = useRef(false);
   const aliveRef = useRef(true);
   const importAction = useSurfaceFeedback<ImportFailure>();
+  const [picking, setPicking] = useState(false);
   const [hasText, setHasText] = useState(false);
   const [ready, setReady] = useState<ReadyKey | null>(null);
   const failure = importAction.failure;
   const failureMessage = failureMessageKey(failure);
   const statusMessage = failureMessage === null ? null : t(failureMessage);
-  const busy = importAction.feedback.status === 'pending' || create.isPending;
-  useEffect(
-    () => () => {
+  const importBusy = importAction.feedback.status === 'pending' || create.isPending;
+  const busy = importBusy || picking;
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
       aliveRef.current = false;
-    },
-    []
-  );
+    };
+  }, []);
 
   function recordFailure(value: ImportFailure) {
-    const attempt = importAction.begin();
-    if (attempt !== null) {
-      attempt.fail(value);
-    }
+    importAction.begin()?.fail(value);
   }
 
   function leave() {
@@ -104,9 +91,11 @@ export function SshKeyImportScreen() {
   }
 
   async function pickFile() {
-    if (busy) {
+    if (busy || pickingRef.current) {
       return;
     }
+    pickingRef.current = true;
+    setPicking(true);
     pickSequenceRef.current += 1;
     const sequence = pickSequenceRef.current;
     const authEpoch = currentAuthEpoch();
@@ -150,6 +139,9 @@ export function SshKeyImportScreen() {
       if (isCurrent()) {
         recordFailure({ kind: 'unreadable', messageKey: 'ssh.import.unreadableFile' });
       }
+    } finally {
+      pickingRef.current = false;
+      setPicking(false);
     }
   }
 
@@ -232,11 +224,11 @@ export function SshKeyImportScreen() {
               label={t('ssh.keys.name')}
               placeholder={t('ssh.editor.key')}
               defaultValue=""
-              disabled={busy}
+              disabled={importBusy}
               autoCapitalize="none"
               autoCorrect={false}
               onChangeText={value => {
-                if (busy) {
+                if (importBusy) {
                   return;
                 }
                 labelRef.current = value;
@@ -251,10 +243,10 @@ export function SshKeyImportScreen() {
                 textAlignVertical="top"
                 autoCapitalize="none"
                 autoCorrect={false}
-                editable={!busy}
+                editable={!importBusy}
                 className="min-h-40 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
                 onChangeText={value => {
-                  if (busy) {
+                  if (importBusy) {
                     return;
                   }
                   pickSequenceRef.current += 1;
@@ -272,10 +264,10 @@ export function SshKeyImportScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="off"
-                disabled={busy}
+                disabled={importBusy}
                 error={t('ssh.session.reason.wrongPassphrase')}
                 onChangeText={value => {
-                  if (busy) {
+                  if (importBusy) {
                     return;
                   }
                   passphraseRef.current = value;

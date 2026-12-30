@@ -486,6 +486,45 @@ describe('UserAdminGdprRemoval polling', () => {
     expect(dom.container.innerHTML).toContain('Request Data Removal');
   });
 
+  it('ignores a stale refresh response after the active user changes', async () => {
+    const refreshResponse = deferred<Response>();
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('requestId=')) return refreshResponse.promise;
+      if (url.includes('userId=user-2')) {
+        return Response.json({ request: null, steps: [] });
+      }
+      return Response.json(payload);
+    });
+    await renderComponent();
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    await clickButton('Refresh status');
+    expect(mockAdminFetch.mock.calls.at(-1)?.[0]).toBe(
+      '/admin/api/users/gdpr-removal?requestId=req-1'
+    );
+
+    const mountedRoot = root;
+    if (!mountedRoot) throw new Error('Missing React root');
+    await act(async () => {
+      mountedRoot.render(createElement(UserAdminGdprRemoval, userProps('user-2')));
+    });
+    expect(dom.container.innerHTML).not.toContain('Open deletion queue');
+    expect(dom.container.innerHTML).not.toContain('user@example.com');
+
+    await act(async () => {
+      refreshResponse.resolve(Response.json(payload));
+    });
+    await flush();
+    expect(dom.container.innerHTML).toContain('Request Data Removal');
+    expect(dom.container.innerHTML).not.toContain('Open deletion queue');
+
+    await advance(60_000);
+    const requestIdCalls = mockAdminFetch.mock.calls.filter(call =>
+      String(call[0]).includes('requestId=')
+    );
+    expect(requestIdCalls).toHaveLength(1);
+  });
+
   it('refreshes by userId when no deletion request is loaded', async () => {
     respondWithPayload();
     await renderComponent('user-1', 'in_progress');

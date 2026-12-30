@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import {
@@ -84,12 +84,33 @@ function getGdprPollSignature(
 
 export function UserAdminGdprRemoval(user: UserDetailProps) {
   const router = useRouter();
+  const [loadedUserId, setLoadedUserId] = useState(user.id);
   const [busy, setBusy] = useState<Busy | null>({ kind: 'load' });
   const [showGdprConfirmDialog, setShowGdprConfirmDialog] = useState(false);
   const [hasReadHandbook, setHasReadHandbook] = useState(false);
   const [request, setRequest] = useState<DeletionRequest | null>(null);
   const [steps, setSteps] = useState<DeletionStep[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
+  const activeUserIdRef = useRef(user.id);
+  const mountedRef = useRef(true);
+  activeUserIdRef.current = user.id;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  if (loadedUserId !== user.id) {
+    setLoadedUserId(user.id);
+    setBusy({ kind: 'load' });
+    setShowGdprConfirmDialog(false);
+    setHasReadHandbook(false);
+    setRequest(null);
+    setSteps([]);
+    setLoadFailed(false);
+  }
 
   const applyGetResult = useCallback(
     (result: { request: DeletionRequest | null; steps: DeletionStep[] }) => {
@@ -267,20 +288,34 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   }, [applyGetResult, fetchStatus, pollRequestId, pollSignature]);
 
   const handleRefreshStatus = async () => {
+    const userId = user.id;
+    const requestId = request?.id;
+    const isActive = () => mountedRef.current && activeUserIdRef.current === userId;
     setBusy({ kind: 'refresh' });
     try {
-      applyGetResult(await fetchStatus(request?.id));
+      const result = await fetchStatus(requestId);
+      if (!isActive()) {
+        return;
+      }
+      applyGetResult(result);
     } catch (error) {
+      if (!isActive()) {
+        return;
+      }
       toast.error('Could not refresh deletion status', {
         description: error instanceof Error ? error.message : 'Network error',
         duration: 15_000,
       });
     } finally {
-      setBusy(null);
+      if (isActive()) {
+        setBusy(null);
+      }
     }
   };
 
   const handleGdprDataRemoval = async () => {
+    const userId = user.id;
+    const isActive = () => mountedRef.current && activeUserIdRef.current === userId;
     setShowGdprConfirmDialog(false);
     setBusy({ kind: 'start' });
 
@@ -290,10 +325,13 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ userId: user.id }),
+        body: JSON.stringify({ userId }),
       });
 
       const body: unknown = await readJson(response);
+      if (!isActive()) {
+        return;
+      }
       if (response.status === 202) {
         const parsed = parseStartResponse(body);
         if (!parsed) {
@@ -303,7 +341,11 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
           });
           return;
         }
-        applyGetResult(await fetchStatus(parsed.requestId));
+        const result = await fetchStatus(parsed.requestId);
+        if (!isActive()) {
+          return;
+        }
+        applyGetResult(result);
         toast.message('User deletion queued. Recovery continues on the deletion queue.');
         return;
       }
@@ -313,12 +355,17 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
         duration: 15_000,
       });
     } catch (error) {
+      if (!isActive()) {
+        return;
+      }
       toast.error('User deletion failed', {
         description: error instanceof Error ? error.message : 'Network error',
         duration: 15_000,
       });
     } finally {
-      setBusy(null);
+      if (isActive()) {
+        setBusy(null);
+      }
     }
   };
 

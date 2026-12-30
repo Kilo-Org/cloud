@@ -610,6 +610,9 @@ export const credit_transactions = pgTable(
         sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
       )
       .concurrently(),
+    index('IDX_credit_transactions_category_stats_cover')
+      .on(table.credit_category, table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .concurrently(),
   ]
 );
 

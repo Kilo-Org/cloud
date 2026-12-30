@@ -11,6 +11,7 @@ export type SortDirection = 'asc' | 'desc';
 export const DEFAULT_PAGE_SIZE = 100;
 
 const ROW_CACHE_MIN_SIZE = 500;
+const ROW_CACHE_TTL_MS = 5 * 60 * 1000;
 const sortCollator = new Intl.Collator();
 
 export type UsageTableColumn = {
@@ -60,10 +61,15 @@ type FormattedRow = {
   cells: React.ReactNode[];
 };
 
+type CachedRow = {
+  formatted: FormattedRow;
+  lastAccessedAt: number;
+};
+
 type RowCache = {
   data: UsageTableRow[];
   columns: UsageTableColumn[];
-  rows: Map<number, FormattedRow>;
+  rows: Map<number, CachedRow>;
 };
 
 function normalizePageSize(pageSize: number | undefined): number {
@@ -106,8 +112,13 @@ export function UsageTableBase({
   const frameRef = useRef<number | null>(null);
 
   const pageCount = Math.max(1, Math.ceil(data.length / pageSize));
-  const rawPage = pageState.data === data ? pageState.page : 0;
-  const currentPage = Math.min(rawPage, pageCount - 1);
+  if (pageState.data !== data || pageState.page > pageCount - 1) {
+    setPageState({
+      page: pageState.data === data ? Math.min(pageState.page, pageCount - 1) : 0,
+      data,
+    });
+  }
+  const currentPage = pageState.data === data ? Math.min(pageState.page, pageCount - 1) : 0;
 
   const setPage = (page: number) => {
     setPageState({ page, data });
@@ -196,51 +207,68 @@ export function UsageTableBase({
 
   const formattedVisibleRows = useMemo(() => {
     const cache = rowCacheRef.current;
-    if (cache.data !== data || cache.columns !== columns) {
-      cache.data = data;
-      cache.columns = columns;
-      cache.rows.clear();
-    }
-    const maxEntries = Math.max(pageSize, ROW_CACHE_MIN_SIZE);
+    const cacheMatches = cache.data === data && cache.columns === columns;
+    const now = Date.now();
     const formattedRows: FormattedRow[] = [];
     for (const index of visibleIndices) {
-      const existing = cache.rows.get(index);
-      if (existing) {
-        cache.rows.delete(index);
-        cache.rows.set(index, existing);
-        formattedRows.push(existing);
+      const existing = cacheMatches ? cache.rows.get(index) : undefined;
+      if (existing && now - existing.lastAccessedAt <= ROW_CACHE_TTL_MS) {
+        formattedRows.push(existing.formatted);
         continue;
       }
       const row = data[index];
       const cells = columns.map(column =>
         column.render ? column.render(row[column.key], row) : (row[column.key] as React.ReactNode)
       );
-      const created: FormattedRow = { index, row, cells };
-      cache.rows.set(index, created);
-      if (cache.rows.size > maxEntries) {
-        const oldest = cache.rows.keys().next().value;
-        if (oldest !== undefined) cache.rows.delete(oldest);
-      }
-      formattedRows.push(created);
+      formattedRows.push({ index, row, cells });
     }
     return formattedRows;
-  }, [visibleIndices, data, columns, pageSize]);
+  }, [visibleIndices, data, columns]);
+
+  useEffect(() => {
+    const cache = rowCacheRef.current;
+    const now = Date.now();
+    if (cache.data !== data || cache.columns !== columns) {
+      cache.data = data;
+      cache.columns = columns;
+      cache.rows.clear();
+    }
+    for (const formatted of formattedVisibleRows) {
+      cache.rows.delete(formatted.index);
+      cache.rows.set(formatted.index, { formatted, lastAccessedAt: now });
+    }
+    for (const [index, entry] of cache.rows) {
+      if (now - entry.lastAccessedAt > ROW_CACHE_TTL_MS) {
+        cache.rows.delete(index);
+      }
+    }
+    const maxEntries = Math.max(pageSize, ROW_CACHE_MIN_SIZE);
+    while (cache.rows.size > maxEntries) {
+      const oldest = cache.rows.keys().next().value;
+      if (oldest === undefined) break;
+      cache.rows.delete(oldest);
+    }
+  }, [formattedVisibleRows, data, columns, pageSize]);
 
   const measure = useCallback(() => {
-    frameRef.current = null;
     const region = scrollRegionRef.current;
     if (!region) return;
     setHasHorizontalOverflow(region.scrollWidth > region.clientWidth + 1);
   }, []);
 
+  const runScheduledMeasure = useCallback(() => {
+    frameRef.current = null;
+    measure();
+  }, [measure]);
+
   const scheduleMeasure = useCallback(() => {
     if (frameRef.current !== null) return;
     if (typeof requestAnimationFrame === 'function') {
-      frameRef.current = requestAnimationFrame(measure);
+      frameRef.current = requestAnimationFrame(runScheduledMeasure);
     } else {
       measure();
     }
-  }, [measure]);
+  }, [measure, runScheduledMeasure]);
 
   const cancelPendingMeasure = useCallback(() => {
     if (frameRef.current !== null && typeof cancelAnimationFrame === 'function') {
@@ -269,8 +297,8 @@ export function UsageTableBase({
   }, [scheduleMeasure, cancelPendingMeasure]);
 
   useEffect(() => {
-    measure();
-  }, [columns, formattedVisibleRows, loading, measure]);
+    scheduleMeasure();
+  }, [columns, formattedVisibleRows, loading, scheduleMeasure]);
 
   const renderSortIcon = (columnKey: string, columnSortable: boolean) => {
     if (!sortable || !columnSortable) return null;

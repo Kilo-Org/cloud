@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as CreateRoot, Root } from 'react-dom/client';
@@ -304,6 +304,61 @@ describe('UsageTableBase horizontal overflow hint', () => {
     }
   });
 
+  it('keeps a pending frame cancelable when an immediate measurement runs', async () => {
+    const previousRaf = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+    const previousCancel = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      configurable: true,
+      writable: true,
+      value: (callback: FrameRequestCallback) => {
+        const id = nextFrameId++;
+        frames.set(id, callback);
+        return id;
+      },
+    });
+    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+      configurable: true,
+      writable: true,
+      value: (id: number) => {
+        frames.delete(id);
+      },
+    });
+
+    try {
+      await renderTable({});
+      act(() => MockResizeObserver.instances.at(-1)?.trigger());
+      expect(frames.size).toBe(1);
+
+      await act(async () => {
+        root?.render(
+          createElement(UsageTableBase, {
+            title: 'Usage',
+            columns: COLUMNS,
+            data: [...ROWS, { id: 'row-2', project: 'Second', cost: '$1.00' }],
+          })
+        );
+      });
+      expect(frames.size).toBe(1);
+
+      act(() => root?.unmount());
+      root = undefined;
+      expect(frames.size).toBe(0);
+    } finally {
+      if (previousRaf) {
+        Object.defineProperty(globalThis, 'requestAnimationFrame', previousRaf);
+      } else {
+        Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
+      }
+      if (previousCancel) {
+        Object.defineProperty(globalThis, 'cancelAnimationFrame', previousCancel);
+      } else {
+        Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
+      }
+    }
+  });
+
   it('falls back to window resize events when ResizeObserver is unavailable', async () => {
     Reflect.deleteProperty(globalThis, 'ResizeObserver');
 
@@ -505,6 +560,135 @@ describe('UsageTableBase pagination', () => {
       });
       expect(formats.project).toBe(150);
       expect(container.querySelector('tbody td')?.textContent).toBe('Project 1');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('resets to page 0 when data switches away and back to the same reference', async () => {
+    const rowsA = makeRows(3);
+    const rowsB = makeRows(3).map((row, index) => ({ ...row, id: `b-${index}` }));
+    const { container, window, render, unmount } = await mountTable({
+      data: rowsA,
+      pageSize: 2,
+    });
+    try {
+      const next = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent === 'Next'
+      );
+      act(() => {
+        next?.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(container.textContent).toContain('Page 2 of 2');
+
+      await render({ data: rowsB });
+      expect(container.textContent).toContain('Page 1 of 2');
+
+      await render({ data: rowsA });
+      expect(container.textContent).toContain('Page 1 of 2');
+      expect(container.querySelector('tbody td')?.textContent).toBe('Project 1');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a clamped page persisted when the same data array shrinks and expands again', async () => {
+    const rows = makeRows(4);
+    const { container, window, render, unmount } = await mountTable({
+      data: rows,
+      pageSize: 2,
+    });
+    try {
+      const next = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent === 'Next'
+      );
+      act(() => {
+        next?.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(container.textContent).toContain('Page 2 of 2');
+
+      rows.length = 1;
+      await render();
+      expect(container.textContent).not.toContain('Page 2 of 2');
+      expect(container.querySelector('tbody td')?.textContent).toBe('Project 1');
+
+      rows.push({ id: 'row-2', project: 'Project 2', cost: 2 });
+      rows.push({ id: 'row-3', project: 'Project 3', cost: 3 });
+      await render();
+      expect(container.textContent).toContain('Page 1 of 2');
+      expect(container.querySelector('tbody td')?.textContent).toBe('Project 1');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('reformats rows after the formatted-row cache TTL expires', async () => {
+    const formats = { project: 0 };
+    const columns: UsageTableColumn[] = [
+      {
+        key: 'project',
+        label: 'Project',
+        render: value => {
+          formats.project += 1;
+          return String(value);
+        },
+      },
+    ];
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    const { container, window, unmount } = await mountTable({
+      data: makeRows(4),
+      columns,
+      pageSize: 2,
+    });
+    try {
+      expect(formats.project).toBe(2);
+      const next = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent === 'Next'
+      );
+      act(() => {
+        next?.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(formats.project).toBe(4);
+
+      nowSpy.mockReturnValue(1_000 + 5 * 60 * 1000 + 1);
+      const previous = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent === 'Previous'
+      );
+      act(() => {
+        previous?.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(formats.project).toBe(6);
+    } finally {
+      nowSpy.mockRestore();
+      unmount();
+    }
+  });
+
+  it('trims the formatted-row cache when pageSize shrinks capacity', async () => {
+    const formats = { project: 0 };
+    const columns: UsageTableColumn[] = [
+      {
+        key: 'project',
+        label: 'Project',
+        render: value => {
+          formats.project += 1;
+          return String(value);
+        },
+      },
+    ];
+    const { render, unmount } = await mountTable({
+      data: makeRows(1_000),
+      columns,
+      pageSize: 1_000,
+    });
+    try {
+      expect(formats.project).toBe(1_000);
+
+      await render({ pageSize: 100 });
+      expect(formats.project).toBe(1_000);
+
+      await render({ pageSize: 1_000 });
+      expect(formats.project).toBe(1_500);
     } finally {
       unmount();
     }
@@ -834,6 +1018,59 @@ describe('UsageTableBase sorting work and cache behavior', () => {
       expect(calls).toEqual({ project: 3, cost: 3 });
     } finally {
       unmount();
+    }
+  });
+
+  it('does not seed the row cache from an uncommitted StrictMode render', async () => {
+    const calls = { project: 0 };
+    const columns: UsageTableColumn[] = [
+      {
+        key: 'project',
+        label: 'Project',
+        render: value => {
+          calls.project += 1;
+          return String(value);
+        },
+      },
+    ];
+    const firstData = [
+      { id: 'a', project: 'Alpha', cost: 1 },
+      { id: 'b', project: 'Beta', cost: 2 },
+    ];
+    const secondData = [
+      { id: 'c', project: 'Gamma', cost: 3 },
+      { id: 'd', project: 'Delta', cost: 4 },
+    ];
+    const dom = installDom();
+    const root = createRoot(dom.container);
+    const render = async (data: UsageTableRow[]) => {
+      await act(async () => {
+        root.render(
+          createElement(
+            React.StrictMode,
+            null,
+            createElement(UsageTableBase, { title: 'Usage', columns, data })
+          )
+        );
+      });
+    };
+    try {
+      await render(firstData);
+      expect(calls.project).toBe(4);
+
+      // StrictMode invokes the update render twice before commit. The first
+      // invocation is discarded, so it must not populate the row cache and let
+      // the second invocation skip the formatter.
+      await render(secondData);
+      expect(calls.project).toBe(8);
+      expect(dom.container.querySelector('tbody td')?.textContent).toBe('Gamma');
+
+      await render(firstData);
+      expect(calls.project).toBe(12);
+      expect(dom.container.querySelector('tbody td')?.textContent).toBe('Alpha');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
     }
   });
 });

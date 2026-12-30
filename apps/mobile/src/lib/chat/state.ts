@@ -233,11 +233,8 @@ function unindexWatcherIn(channel: WatcherChannel, sessionId: string): void {
   }
 }
 
-function indexWatcher(sessionId: string): void {
-  const target = resolveSessionId(sessionId);
-  for (const channel of watcherChannels) {
-    indexWatcherIn(channel, sessionId, target);
-  }
+function indexWatcher(channel: WatcherChannel, sessionId: string): void {
+  indexWatcherIn(channel, sessionId, resolveSessionId(sessionId));
 }
 
 function reindexWatchers(): void {
@@ -511,7 +508,7 @@ function subscribe(channel: WatcherChannel, sessionId: string, watcher: () => vo
   if (held === undefined) {
     held = new Set<() => void>();
     channel.watchers.set(sessionId, held);
-    indexWatcher(sessionId);
+    indexWatcher(channel, sessionId);
   }
   held.add(watcher);
   return () => {

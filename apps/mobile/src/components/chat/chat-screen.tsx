@@ -12,6 +12,7 @@ import { MessageBubble } from '@/components/agents/message-bubble';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { getHeaderPillWidth } from '@/components/agents/context-usage-display';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
+import { type MessageDeliveryStatement } from '@/components/agents/message-failure-state';
 import { PartDetailSheetHost } from '@/components/agents/part-detail-sheet-host';
 import { SessionSkeletonMessages } from '@/components/agents/session-detail-skeleton';
 import { SessionMessageList } from '@/components/agents/session-message-list';
@@ -496,16 +497,17 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         settings={mcp}
         webSearch={webSearch}
       />
-      {detailsLiveAnswer ? (
-        <LiveAnswerDetailsSheet
-          sessionId={state.sessionId}
-          visible={messageDetails.visible}
-          onClose={handleCloseDetails}
-          modelOptions={modelOptions.options}
-        />
-      ) : (
-        <MessageDetailsSheet {...messageDetails} modelOptions={modelOptions.options} />
-      )}
+      <ChatMessageDetailsSheet
+        sessionId={state.sessionId}
+        live={detailsLiveAnswer}
+        visible={messageDetails.visible}
+        message={messageDetails.message}
+        {...(messageDetails.deliveryState === undefined
+          ? {}
+          : { deliveryState: messageDetails.deliveryState })}
+        onClose={handleCloseDetails}
+        modelOptions={modelOptions.options}
+      />
       <ChatDetailsSheet {...details.sheet} organizationId={organizationId ?? undefined} />
     </View>
   );
@@ -557,25 +559,34 @@ function ChatTranscriptHost({
   );
 }
 
-function LiveAnswerDetailsSheet({
+function ChatMessageDetailsSheet({
   sessionId,
+  live,
   visible,
+  message,
+  deliveryState,
   onClose,
   modelOptions,
 }: Readonly<{
   sessionId: string;
+  live: boolean;
   visible: boolean;
+  message: StoredMessage | null;
+  deliveryState?: MessageDeliveryStatement;
   onClose: () => void;
   modelOptions: SessionModelOption[];
 }>) {
-  const answering = useChatAnswer(sessionId);
-  const message = liveAnswerMessage(sessionId, answering);
+  // The live answer subscribes only while its details are shown, and the same
+  // host stays mounted across live and settled messages so dismissal animates.
+  const answering = useChatAnswer(sessionId, live);
+  const shownMessage = live ? liveAnswerMessage(sessionId, answering) : message;
   return (
     <MessageDetailsSheet
       visible={visible}
-      message={message}
+      message={shownMessage}
       onClose={onClose}
       modelOptions={modelOptions}
+      {...(live || deliveryState === undefined ? {} : { deliveryState })}
     />
   );
 }

@@ -1,5 +1,5 @@
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { type ChatComposerControl } from '@/components/agents/chat-composer';
 import {
@@ -238,6 +238,11 @@ export function useChatMessageActions(
   // chat screen.
   const liveAnswerId = `${state.sessionId}:answering`;
   const liveAnswer = detailsId === liveAnswerId && state.status === 'working';
+  useEffect(() => {
+    if (detailsId === liveAnswerId && state.status !== 'working') {
+      setDetailsId(null);
+    }
+  }, [detailsId, liveAnswerId, state.status]);
   const shown =
     detailsId === null || liveAnswer
       ? null

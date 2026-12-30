@@ -210,9 +210,12 @@ export function useChatStatus(sessionId: string): ChatState['status'] {
  * and terminal changes notify immediately so tools, status and clearing stay
  * in step without re-rendering the settled screen.
  */
-export function useChatAnswer(sessionId: string): ChatState['answering'] {
+export function useChatAnswer(sessionId: string, subscribed = true): ChatState['answering'] {
   return useSyncExternalStore(
-    useCallback(listener => watchAnswer(sessionId, listener), [sessionId]),
+    useCallback(
+      listener => (subscribed ? watchAnswer(sessionId, listener) : () => undefined),
+      [sessionId, subscribed]
+    ),
     useCallback(() => snapshotOf(sessionId).answering, [sessionId])
   );
 }

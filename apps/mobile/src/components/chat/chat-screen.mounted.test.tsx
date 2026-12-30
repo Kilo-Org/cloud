@@ -1327,6 +1327,13 @@ type BubbleProps = {
 type RenderItem = (info: { item: unknown; index: number }) => { props: BubbleProps };
 
 /** The props the transcript hands the bubble of one message. */
+function bubbleForLive(node: ReactTestInstance | undefined): BubbleProps {
+  if (node === undefined) {
+    throw new TypeError('No live answer bubble');
+  }
+  return node.props as BubbleProps;
+}
+
 function bubbleFor(tree: ReactTestRenderer, id: string): BubbleProps {
   const list = tree.root.find(node => (node.type as string) === 'SessionMessageList');
   const renderItem = list.props.renderItem as RenderItem;
@@ -1386,6 +1393,50 @@ describe('message actions', () => {
       });
       expect(sheetOf(tree).visible).toBe(false);
     }
+  });
+
+  it('closes live-answer details when the answer ends and does not reopen them on the next send', async () => {
+    state.status = 'working';
+    state.messages = [{ info: { id: 's1:asked', role: 'user' } }];
+    state.answering = [{ id: 's1:answering:0', type: 'text', text: 'hi' }];
+    const tree = await mount();
+    const liveBubble = tree.root
+      .findAll(node => (node.type as string) === 'MessageBubble')
+      .find(
+        node =>
+          (node.props as { message?: { info?: { id?: string } } }).message?.info?.id ===
+          's1:answering'
+      );
+    const liveMessage = (liveBubble?.props as { message?: unknown } | undefined)?.message;
+    expect(liveMessage).toBeDefined();
+    act(() => {
+      bubbleForLive(liveBubble).onLongPressDetails?.(liveMessage);
+    });
+    expect(sheetOf(tree)).toMatchObject({
+      visible: true,
+      message: { info: { id: 's1:answering' } },
+    });
+
+    act(() => {
+      state.status = 'idle';
+      state.answering = [];
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    expect(sheetOf(tree).visible).toBe(false);
+
+    act(() => {
+      state.status = 'working';
+      state.answering = [{ id: 's1:answering:1', type: 'reasoning', text: 'thinking' }];
+      state.version += 1;
+      state.answerVersion += 1;
+      for (const listener of [...state.listeners, ...state.answerListeners]) {
+        listener();
+      }
+    });
+    expect(sheetOf(tree)).toMatchObject({ visible: false, message: null });
   });
 
   it('puts Retry, Copy to composer and the cause on the failed question, and nothing above the composer', async () => {

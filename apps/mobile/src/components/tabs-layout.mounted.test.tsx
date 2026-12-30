@@ -138,7 +138,16 @@ describe('Tabs layout with the keyboard raised', () => {
         listeners: screens.map(screen => screen.props.listeners),
       };
     };
+    const profileListeners = () =>
+      result.renderer.root.find(
+        item => isHostType(item, 'TabScreen') && item.props.name === '(3_profile)'
+      ).props.listeners;
     const first = read();
+    const firstProfileListeners = profileListeners();
+    // A fresh array with the same segment content: the layout must keep the
+    // Profile listener identity because the memo is keyed on content, not the
+    // array reference `useSegments()` returns.
+    segments.current = ['(app)', '(tabs)', '(0_home)'];
     act(() => {
       forceRerender?.();
     });
@@ -147,8 +156,16 @@ describe('Tabs layout with the keyboard raised', () => {
     expect(second.screenOptions).toBe(first.screenOptions);
     expect(second.options).toHaveLength(first.options.length);
     expect(second.listeners).toEqual(first.listeners);
+    expect(profileListeners()).toBe(firstProfileListeners);
     for (const [index, options] of second.options.entries()) {
       expect(options).toBe(first.options[index]);
     }
+
+    // Different segment content rebuilds the Profile listeners.
+    segments.current = ['(app)', '(tabs)', '(3_profile)'];
+    act(() => {
+      forceRerender?.();
+    });
+    expect(profileListeners()).not.toBe(firstProfileListeners);
   });
 });

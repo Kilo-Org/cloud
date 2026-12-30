@@ -281,6 +281,19 @@ describe('coalesced answer subscriptions', () => {
     expect(answer).toHaveBeenCalledTimes(2);
   });
 
+  it('schedules no answer frame for a chat watched only by settled subscribers', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-settled-only');
+    change(sessionId, { status: 'working', answering: [] });
+    const settled = vi.fn<() => void>();
+    cleanups.push(watchSettled(sessionId, settled));
+
+    change(sessionId, { answering: delta(sessionId, [], 'a') });
+
+    expect(settled).not.toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+  });
+
   it('cancels a pending frame when the last live subscriber unmounts', () => {
     const frames = installFrames();
     const sessionId = trackSession('answer-unmount');

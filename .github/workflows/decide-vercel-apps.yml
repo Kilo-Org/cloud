@@ -38,7 +38,7 @@ jobs:
   verify:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 8
     # The Vercel OIDC policy names this environment; its claims admit `main`
     # alone. The token of a called reusable workflow carries
@@ -181,7 +181,7 @@ jobs:
   # "stage both".
   decide:
     needs: verify
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 8
     permissions:
       contents: read

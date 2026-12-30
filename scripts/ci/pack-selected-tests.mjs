@@ -324,8 +324,8 @@ export function packMatrix(
   rows,
   {
     enabled = false,
-    runnerMedium = 'blacksmith-4vcpu-ubuntu-2404',
-    runnerDefault = 'blacksmith-2vcpu-ubuntu-2404',
+    runnerMedium = 'ubuntu-latest',
+    runnerDefault = 'ubuntu-latest',
     heartbeatResponsible = false,
     minPackedRows = MIN_PACKED_ROWS,
     weights = WEIGHTS,
@@ -496,8 +496,8 @@ export function packMatrix(
 export function planFromEnv(rows, env = process.env, warn = m => console.error(`::warning::${m}`)) {
   return packMatrix(rows, {
     enabled: packingEnabled(env, warn),
-    runnerMedium: env.RUNNER_MEDIUM || 'blacksmith-4vcpu-ubuntu-2404',
-    runnerDefault: env.RUNNER_DEFAULT || 'blacksmith-2vcpu-ubuntu-2404',
+    runnerMedium: env.RUNNER_MEDIUM || 'ubuntu-latest',
+    runnerDefault: env.RUNNER_DEFAULT || 'ubuntu-latest',
     heartbeatResponsible: env.TEST_SCRIPTS_DB !== 'true' && env.DATA_SESSION_INGEST !== 'true',
   });
 }

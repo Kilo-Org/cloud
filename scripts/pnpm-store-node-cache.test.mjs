@@ -348,7 +348,7 @@ test('cleanup post step skips the redundant reset on ephemeral kwf-spot runners'
 });
 
 test('cleanup post step still resets node_modules on persistent or unnamed runners', t => {
-  for (const runnerName of ['blacksmith-4vcpu-ubuntu-2404', undefined]) {
+  for (const runnerName of ['blacksmith-4vcpu-ubuntu-2404', 'GitHub Actions 123', undefined]) {
     const { workspace } = fixture(t);
     const installedPackage = join(workspace, 'node_modules', 'some-package');
     mkdirSync(installedPackage, { recursive: true });

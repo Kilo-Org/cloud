@@ -15,7 +15,7 @@ runs:
   using: composite
   steps:
     - name: Mount node_modules
-      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
+      if: ${{ env.BLACKSMITH_VM_ID != '' && !startsWith(runner.name, 'kwf-spot-') }}
       uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
       with:
         key: ${{ github.repository }}-node-modules-${{ github.repository == 'Kilo-Org/cloud' && (((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')) && 'main' || 'pr' }}-${{ runner.os }}-${{ runner.arch }}
@@ -72,7 +72,7 @@ runs:
         exit 0
 
     - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
-      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && steps.pnpm_seed.outputs.source != 'seed' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
+      if: ${{ (startsWith(runner.name, 'kwf-spot-') || env.BLACKSMITH_VM_ID == '') && steps.warm_store.outputs.populated != 'true' && steps.pnpm_seed.outputs.source != 'seed' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store

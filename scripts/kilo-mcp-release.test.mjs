@@ -463,7 +463,7 @@ function stepNamed(job, name) {
 
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 
-test('the release jobs run on Blacksmith and use the pinned checkout', () => {
+test('the release jobs run on GitHub-hosted Ubuntu and use the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
   for (const [name, count] of [
     ['prepare', 1],
@@ -471,7 +471,7 @@ test('the release jobs run on Blacksmith and use the pinned checkout', () => {
     ['tag', 3],
     ['publish', 3],
   ]) {
-    assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.equal(jobs[name]['runs-on'], 'ubuntu-latest');
     assert.deepEqual(
       jobs[name].steps.filter(step => step.uses?.includes('/checkout@')).map(step => step.uses),
       Array(count).fill(blacksmithCheckout),

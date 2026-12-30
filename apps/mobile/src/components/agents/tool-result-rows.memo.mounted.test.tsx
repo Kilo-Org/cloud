@@ -1,12 +1,44 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type ResultRow } from './tool-list-model';
+import { buildResultRowsModel, type ResultRow } from './tool-list-model';
 import { ToolResultRows } from './tool-result-rows';
 
-const { renderCount } = vi.hoisted(() => ({ renderCount: { value: 0 } }));
+const { renderCount, WINDOW_SIZE } = vi.hoisted(() => ({
+  renderCount: { value: 0 },
+  WINDOW_SIZE: 8,
+}));
 
+type FlashListProps = {
+  data?: readonly ResultRow[];
+  keyExtractor?: (item: ResultRow | undefined, index: number | undefined) => string;
+  renderItem?: (info: { item: ResultRow | undefined; index: number }) => ReactNode;
+  ListHeaderComponent?: ReactNode;
+  ListFooterComponent?: ReactNode;
+};
+
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement: create, Fragment: F } = await import('react');
+  return {
+    FlashList: (props: FlashListProps) =>
+      create(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...(props.data ?? [])
+          .slice(0, WINDOW_SIZE)
+          .map((item, index) =>
+            create(
+              F,
+              { key: props.keyExtractor?.(item, index) ?? index },
+              props.renderItem?.({ item, index }) ?? null
+            )
+          ),
+        props.ListFooterComponent
+      ),
+  };
+});
 vi.mock('react-native', () => ({
   View: 'View',
 }));
@@ -125,5 +157,17 @@ describe('ToolResultRows memo boundary', () => {
     const marker = renderer.root.findByType('Text' as never);
     expect(marker.props.accessibilityLabel).toBe('common.contentTruncated');
     expect(marker.props.children).toBe('common.truncated');
+  });
+
+  it('mounts only the viewport window for a capped 500-row result', () => {
+    const output = Array.from({ length: 600 }, (_, index) => `src/file-${index}.ts`).join('\n');
+    const model = buildResultRowsModel(output, 'list');
+    expect(model.rows).toHaveLength(500);
+
+    const renderer = mount({ rows: model.rows });
+
+    expect(renderer.root.findAllByType('SelectableText' as never)).toHaveLength(WINDOW_SIZE);
+    const list = renderer.root.findByType('FlashList' as never);
+    expect((list.props as FlashListProps).data).toHaveLength(500);
   });
 });

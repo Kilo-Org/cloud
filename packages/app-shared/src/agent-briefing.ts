@@ -137,6 +137,27 @@ export const briefingReportSchema = z.object({
   summary: briefingSummarySchema,
   expiresAt: z.string().datetime(),
 });
+/**
+ * The narrow projection returned by `agentBriefing.list`: enough to render
+ * list rows, the home card, and period labels, without the nested session and
+ * source evidence fetched by `agentBriefing.get`.
+ */
+export const briefingListItemSchema = briefingReportSchema.pick({
+  id: true,
+  createdAt: true,
+  capturedAt: true,
+  timezone: true,
+  context: true,
+  localDate: true,
+  nightStartAt: true,
+  cutoffAt: true,
+  morningEndAt: true,
+  publishedAt: true,
+  dismissedAt: true,
+  scorecard: true,
+  summary: true,
+  expiresAt: true,
+});
 export const briefingEstimateSchema = z.object({
   model: z.string(),
   estimatedCostMicrodollars: microdollarsSchema,
@@ -232,6 +253,7 @@ export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;
 export type BriefingCoverage = z.infer<typeof briefingCoverageSchema>;
 export type BriefingReport = z.infer<typeof briefingReportSchema>;
+export type BriefingListItem = z.infer<typeof briefingListItemSchema>;
 export type BriefingEstimate = z.infer<typeof briefingEstimateSchema>;
 export type BriefingPreferences = z.infer<typeof briefingPreferencesSchema>;
 export type BriefingContextPreferences = z.infer<typeof briefingContextPreferencesSchema>;
@@ -258,7 +280,10 @@ export const briefingActiveFactsSchema = z.object({
 export function briefingFactsHaveActivity(facts: unknown): boolean {
   return briefingActiveFactsSchema.safeParse(facts).success;
 }
-export function isBriefingVisible(report: BriefingReport, now = Date.now()): boolean {
+export function isBriefingVisible(
+  report: Pick<BriefingListItem, 'publishedAt' | 'dismissedAt' | 'expiresAt' | 'scorecard'>,
+  now = Date.now()
+): boolean {
   return (
     report.publishedAt !== null &&
     report.dismissedAt === null &&

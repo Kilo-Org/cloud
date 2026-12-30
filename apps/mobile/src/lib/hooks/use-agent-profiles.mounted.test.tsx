@@ -885,6 +885,29 @@ describe('useAgentProfileMutations', () => {
     unmount();
   });
 
+  it('updateSkill invalidates only skills and detail, not overview', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).updateSkill.mutateAsync({
+        profileId: 'profile-1',
+        skillId: 'skill-1',
+        name: 'renamed',
+      });
+    });
+
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'skills', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
   it('leaves organizationId off personal-context input', async () => {
     const holder: { current: MutationsResult | null } = { current: null };
     const { unmount } = await renderWithProviders(createElement(MutationsProbe, { holder }));
@@ -1356,6 +1379,66 @@ describe('useAgentProfileSectionMutations', () => {
         ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
       ])
     );
+    unmount();
+  });
+
+  it.each([
+    {
+      name: 'updateMcp',
+      procedure: 'mcpServers',
+      sectionInput: { profileId: 'profile-1', organizationId: 'org-1' },
+      mutate: (mutations: SectionMutationsResult) =>
+        mutations.updateMcp.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-1',
+          server: { name: 'docs', type: 'local', config: { command: ['npx', 'docs'] } },
+        }),
+    },
+    {
+      name: 'updateAgent',
+      procedure: 'agents',
+      sectionInput: { profileId: 'profile-1' },
+      mutate: (mutations: SectionMutationsResult) =>
+        mutations.updateAgent.mutateAsync({
+          profileId: 'profile-1',
+          agentId: 'agent-1',
+          slug: 'reviewer',
+          name: 'reviewer',
+          config: {},
+        }),
+    },
+    {
+      name: 'updateKiloCommand',
+      procedure: 'kiloCommands',
+      sectionInput: { profileId: 'profile-1', organizationId: 'org-1' },
+      mutate: (mutations: SectionMutationsResult) =>
+        mutations.updateKiloCommand.mutateAsync({
+          profileId: 'profile-1',
+          commandId: 'cmd-1',
+          template: 'deploy',
+        }),
+    },
+  ])('$name invalidates only its section and detail, not overview', async scenario => {
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(SectionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await scenario.mutate(current(holder));
+    });
+
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', scenario.procedure, scenario.sectionInput],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    expect(keys).not.toContainEqual([
+      'agentProfiles',
+      'overview',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ]);
     unmount();
   });
 
@@ -1997,20 +2080,19 @@ describe('useAgentProfileInstructionMutations', () => {
       });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 4);
     expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
       ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
       [
         'agentProfiles',
         'instructionsMetadata',
         { profileId: 'profile-1', organizationId: 'org-1' },
       ],
-      [
-        'agentProfiles',
-        'instruction',
-        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
-      ],
-      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
     ]);
     unmount();

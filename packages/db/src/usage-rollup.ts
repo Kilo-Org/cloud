@@ -161,15 +161,40 @@ export const LEADERBOARD_USAGE_MEASURES = [
 
 export type UsagePartitionDefinition = { name: string; statement: string };
 
+const RESTRICTED_PARTITION_API_ROLES = ['anon', 'authenticated', 'service_role'] as const;
+
+/**
+ * Creates the partition and revokes PUBLIC/API role privileges in one atomic
+ * PL/pgSQL statement. A leaf partition inherits default privileges rather than
+ * its parent's ACL, so creation and revocation must not be separate round trips.
+ */
+function buildRestrictedPartitionStatement(createStatement: string, name: string): string {
+  return [
+    'DO $$',
+    'DECLARE',
+    '  api_role text;',
+    'BEGIN',
+    `  ${createStatement};`,
+    `  REVOKE ALL ON TABLE "public"."${name}" FROM PUBLIC RESTRICT;`,
+    `  FOREACH api_role IN ARRAY ARRAY[${RESTRICTED_PARTITION_API_ROLES.map(role => `'${role}'`).join(', ')}]::text[] LOOP`,
+    '    IF pg_catalog.to_regrole(api_role) IS NOT NULL THEN',
+    `      EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %I.%I FROM %I RESTRICT', 'public', '${name}', api_role);`,
+    '    END IF;',
+    '  END LOOP;',
+    'END $$;',
+  ].join('\n');
+}
+
 export function buildUsageHourlyPartitionDefinition(monthStart: Date): UsagePartitionDefinition {
   const start = monthStart.toISOString();
   const nextMonthStart = new Date(
     Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1)
   );
   const name = `usage_hourly_${start.slice(0, 7).replace('-', '_')}`;
+  const createStatement = `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start}') TO ('${nextMonthStart.toISOString()}')`;
   return {
     name,
-    statement: `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start}') TO ('${nextMonthStart.toISOString()}')`,
+    statement: buildRestrictedPartitionStatement(createStatement, name),
   };
 }
 
@@ -179,9 +204,10 @@ export function buildUsageDailyPartitionDefinition(monthStart: Date): UsageParti
     Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1)
   );
   const name = `usage_daily_${start.slice(0, 7).replace('-', '_')}`;
+  const createStatement = `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.slice(0, 10)}') TO ('${nextMonthStart.toISOString().slice(0, 10)}')`;
   return {
     name,
-    statement: `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.slice(0, 10)}') TO ('${nextMonthStart.toISOString().slice(0, 10)}')`,
+    statement: buildRestrictedPartitionStatement(createStatement, name),
   };
 }
 

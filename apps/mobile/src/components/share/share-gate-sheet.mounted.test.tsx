@@ -140,6 +140,15 @@ const selectorOptionsMock = vi.hoisted(() => ({
       }
     | undefined,
 }));
+const listInstancesQueryMock = vi.hoisted(() => ({
+  current: undefined as
+    | {
+        enabled?: boolean;
+        refetchOnWindowFocus?: boolean;
+        staleTime?: number;
+      }
+    | undefined,
+}));
 const sessionsMock = vi.hoisted(() => ({
   current: {
     storedSessions: [],
@@ -175,7 +184,14 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: { instances: instanceRows }, refetch: refetchInstancesMock }),
+  useQuery: (options: {
+    enabled?: boolean;
+    refetchOnWindowFocus?: boolean;
+    staleTime?: number;
+  }) => {
+    listInstancesQueryMock.current = options;
+    return { data: { instances: instanceRows }, refetch: refetchInstancesMock };
+  },
 }));
 vi.mock('expo-crypto', () => {
   let n = 0;
@@ -359,6 +375,53 @@ describe('ShareGateSheet session selector wiring', () => {
       organizationId: null,
       enabled: false,
     });
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('ShareGateSheet listInstances query gating', () => {
+  afterEach(() => {
+    organizationMock.current = { organizationId: null, isLoaded: true };
+    listInstancesQueryMock.current = undefined;
+    __resetSharePayloadStoreForTests();
+  });
+
+  it('enables the query for a personal account in a New-session state with app defaults', async () => {
+    const shareId = putSharePayload({ text: 'hello', files: [], failedFiles: [] });
+    const renderer = await mountGate(shareId);
+    expect(listInstancesQueryMock.current?.enabled).toBe(true);
+    expect(listInstancesQueryMock.current?.refetchOnWindowFocus).toBeUndefined();
+    expect(listInstancesQueryMock.current?.staleTime).toBeUndefined();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('disables the query in an organization context', async () => {
+    organizationMock.current = { organizationId: 'org-selected', isLoaded: true };
+    const shareId = putSharePayload({ text: 'hello', files: [], failedFiles: [] });
+    const renderer = await mountGate(shareId);
+    expect(listInstancesQueryMock.current?.enabled).toBe(false);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('disables the query while the organization context is not loaded', async () => {
+    organizationMock.current = { organizationId: null, isLoaded: false };
+    const shareId = putSharePayload({ text: 'hello', files: [], failedFiles: [] });
+    const renderer = await mountGate(shareId);
+    expect(listInstancesQueryMock.current?.enabled).toBe(false);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('disables the query in a terminal gate state (stale share)', async () => {
+    const renderer = await mountGate('missing-share');
+    expect(listInstancesQueryMock.current?.enabled).toBe(false);
     act(() => {
       renderer.unmount();
     });

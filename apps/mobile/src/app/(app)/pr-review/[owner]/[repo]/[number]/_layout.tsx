@@ -1,5 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { type Href, Stack, useLocalSearchParams } from 'expo-router';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useCallback, useMemo } from 'react';
 import { Platform } from 'react-native';
 import { appScreenLayout } from '@/components/app-screen-layout';
 
@@ -16,6 +17,7 @@ import { prMergeSheetOptions } from '@/lib/pr-review/merge/merge-sheet-options';
 import { githubPrRef } from '@/lib/pr-review/provider-pr-ref';
 import { useFormSheetScreenOptions } from '@/lib/form-sheet';
 import { useStableFormSheetScreenOptions } from '@/lib/form-sheet-options';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 
 type Params = {
@@ -76,7 +78,12 @@ export default function PrReviewNumberLayout() {
     () => prMergeSheetOptions(sheetOptions, Platform.OS),
     [sheetOptions]
   );
-  useRouteForegroundRefresh([[['githubPrReview']]]);
+  const queryClient = useQueryClient();
+  const refresh = useCallback(
+    () => reconcileFirstPage(queryClient, [['githubPrReview']]),
+    [queryClient]
+  );
+  useRouteForegroundRefresh([[['githubPrReview']]], { onRefresh: refresh });
 
   // Lowercased inside the helper, like the recent-PR and viewed-file stores,
   // so the same PR reached with different owner/repo casing keeps one queue.

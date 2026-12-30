@@ -294,12 +294,16 @@ async function resolveOAuthConnectOwner(
     };
   }
 
-  await ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles);
-  await assertOAuthOrganizationSso(options.ssoContext, organizationId);
-
-  if (options.requireActiveOrganizationSubscription) {
-    await requireActiveSubscriptionOrTrial(organizationId);
-  }
+  const [membership, sso, subscription] = await Promise.allSettled([
+    ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles),
+    assertOAuthOrganizationSso(options.ssoContext, organizationId),
+    options.requireActiveOrganizationSubscription
+      ? requireActiveSubscriptionOrTrial(organizationId)
+      : undefined,
+  ]);
+  if (membership.status === 'rejected') throw membership.reason;
+  if (sso.status === 'rejected') throw sso.reason;
+  if (subscription.status === 'rejected') throw subscription.reason;
 
   return {
     owner: { type: 'org', id: organizationId },

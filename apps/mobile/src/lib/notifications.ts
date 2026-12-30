@@ -242,10 +242,18 @@ export async function applyGlanceablePushData(
     return false;
   }
 
-  const [organizationId, userId] = await Promise.all([
-    getSelectedOrganizationId(),
-    getActiveUserId(),
-  ]);
+  const restoredScope = getRestoredSignedInScope();
+  let organizationId: string | null = null;
+  let userId: string | null = null;
+  if (restoredScope?.status === 'known') {
+    // A headless handler restored the persisted state just before applying the
+    // push. The restore already read both identity hints; reuse them instead of
+    // paying for another pair of keychain round trips.
+    organizationId = restoredScope.organizationId;
+    userId = restoredScope.userId;
+  } else {
+    [organizationId, userId] = await Promise.all([getSelectedOrganizationId(), getActiveUserId()]);
+  }
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||

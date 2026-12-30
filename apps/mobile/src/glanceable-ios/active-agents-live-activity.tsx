@@ -30,6 +30,7 @@ import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceabl
 
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
+import { type WidgetButtonProps } from './active-agents-widget';
 import { withGlanceableCopy } from './layout-copy';
 import { type GlanceableLiveActivityProps } from './view-props';
 import { withWidgetLogo } from './widget-logo';
@@ -77,6 +78,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
+  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
   // layout cannot call imported helpers, so Hermes parsing semantics stay
   // local. Backend timestamps may be PostgreSQL or date-only values.
@@ -379,7 +381,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
       return null;
     }
     return (
-      <Button
+      <WidgetButton
+        openAppWhenRun
         target={approveTarget}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
@@ -387,7 +390,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           fill: scheme.primary,
           color: scheme.primaryFg,
         })}
-      </Button>
+      </WidgetButton>
     );
   };
 
@@ -558,7 +561,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
               </Text>
             ) : null}
             {!approving && canApprove ? (
-              <Button
+              <WidgetButton
+                openAppWhenRun
                 target={approveTarget}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
@@ -575,7 +579,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
                 >
                   {COPY.approve ?? 'Approve'}
                 </Text>
-              </Button>
+              </WidgetButton>
             ) : null}
           </HStack>
         )}

@@ -10,6 +10,11 @@ import {
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  readTurnComparison,
+  TurnComparisonInputSchema,
+  TurnComparisonOutputSchema,
+} from '@/lib/auto-routing-analytics/read-turn-comparison';
 import { getCachedSavingsBaselines } from '@/lib/auto-routing-analytics/savings-baseline-cache';
 import { estimateSavingsBreakdown } from '@/lib/auto-routing-analytics/savings-breakdown';
 import {
@@ -338,7 +343,7 @@ async function readSavings(
     readSavingsStart(),
     getCachedSavingsBaselines(),
   ]);
-  const read = savingsRead(built, savingsStart, split);
+  const read = savingsRead(built, savingsStart, { split });
   const rows = await queryUsage(
     {
       ctx,
@@ -381,6 +386,19 @@ async function readSavings(
  * only and does not return `taskLabelsAvailableSince`.
  */
 export const autoRoutingAnalyticsRouter = createTRPCRouter({
+  // The initial comparison is web tRPC only. MCP and UTS bearer exposure need separate admission.
+  getTurnComparison: baseProcedure
+    .meta({ mcpExcluded: true })
+    .use(({ next }) => {
+      if (process.env.AUTO_ROUTING_TURN_COMPARISON_ENABLED !== 'true') {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Turn comparison is unavailable' });
+      }
+      return next();
+    })
+    .input(TurnComparisonInputSchema)
+    .output(TurnComparisonOutputSchema)
+    .query(({ input, ctx }) => readTurnComparison(ctx, input)),
+
   /**
    * The Usage summary's totals, split by the Auto alias recorded
    * (`USAGE_SELECTION_DESCRIPTION`). One statement returns the totals and one

@@ -468,6 +468,70 @@ jobs:
         if: steps.published.outputs.published != 'true'
         run: CI=1 pnpm --filter kilo-app exec expo prebuild --platform android
 
+      # The prebuild generated gradle.properties, so the ABI list comes from
+      # there with the same default the module's build.gradle uses. The NDK
+      # resolution mirrors scripts/build-android.sh exactly: cargo-ndk compiles
+      # against ANDROID_NDK_HOME or the newest installed NDK, so the key carries
+      # the NDK directory's version name as well as the ABIs.
+      - name: Resolve the Android Rust cache key
+        id: android_rust_key
+        if: steps.published.outputs.published != 'true'
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_HOME:-}"
+          if [ -z "$ndk" ]; then
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            if [ -z "$sdk" ] && [ -d "$HOME/Library/Android/sdk" ]; then
+              sdk="$HOME/Library/Android/sdk"
+            fi
+            if [ -n "$sdk" ] && [ -d "$sdk/ndk" ]; then
+              ndk="$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            fi
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            echo "::error::No Android NDK found: set ANDROID_NDK_HOME or ANDROID_HOME"
+            exit 1
+          fi
+          ndk_version="$(basename "$ndk")"
+          abis=""
+          if [ -f apps/mobile/android/gradle.properties ]; then
+            abis="$(sed -n 's/^[[:space:]]*reactNativeArchitectures[[:space:]]*=[[:space:]]*//p' apps/mobile/android/gradle.properties | tail -n 1)"
+          fi
+          normalized=()
+          if [ -n "$abis" ]; then
+            IFS=',' read -r -a raw_abis <<< "$abis"
+            for abi in "${raw_abis[@]}"; do
+              abi="${abi//[[:space:]]/}"
+              if [ -n "$abi" ]; then
+                normalized+=("$abi")
+              fi
+            done
+          fi
+          if [ "${#normalized[@]}" -eq 0 ]; then
+            normalized=(armeabi-v7a arm64-v8a x86 x86_64)
+          fi
+          abis="$(IFS=,; echo "${normalized[*]}")"
+          abis_key="$(IFS=_; echo "${normalized[*]}")"
+          echo "ndk=$ndk_version" >> "$GITHUB_OUTPUT"
+          echo "abis=$abis" >> "$GITHUB_OUTPUT"
+          echo "abis_key=$abis_key" >> "$GITHUB_OUTPUT"
+          echo "Android Rust cache key inputs: NDK $ndk_version, ABIs $abis (key segment $abis_key)"
+
+      # The module's Rust task writes the four ABI libraries and the generated
+      # Kotlin bindings into the module tree. Those outputs are a pure function
+      # of the Rust sources, uniffi config, toolchain, build script, module
+      # build.gradle, ABIs and NDK, so an exact hit skips the cross-compile
+      # entirely. No restore-keys: a partial or stale tree must never be reused.
+      - name: Restore the Android SSH Rust core
+        id: android_rust_cache
+        if: steps.published.outputs.published != 'true'
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            apps/mobile/modules/kilo-ssh/android/src/main/jniLibs
+            apps/mobile/modules/kilo-ssh/android/src/generated/java
+          key: ${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis_key }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust/**/uniffi*.toml', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/*.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}
+
       # The Gradle build runs the SSH module's Rust task, which cross-compiles
       # libssh_core.so for the app's ABIs before the variant's preBuild. That
       # task installs the pinned toolchain, its Android targets and cargo-ndk on
@@ -502,12 +566,41 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-gradle-
 
+      # A cache hit proves the key, not the tree: verify every requested ABI's
+      # shared library is non-empty and the generated Kotlin bindings exist
+      # before excluding the Rust task. Any missing output falls back to the
+      # full Gradle build, which rebuilds the task cleanly.
       - name: Build
         if: steps.published.outputs.published != 'true'
+        env:
+          RUST_CACHE_HIT: ${{ steps.android_rust_cache.outputs.cache-hit }}
+          RUST_ABIS: ${{ steps.android_rust_key.outputs.abis }}
+          RUST_NDK: ${{ steps.android_rust_key.outputs.ndk }}
         run: |
           set -euo pipefail
+          gradle_args=(--no-daemon app:assembleDebug)
+          if [ "$RUST_CACHE_HIT" = 'true' ]; then
+            complete=true
+            IFS=',' read -r -a abis <<< "$RUST_ABIS"
+            for abi in "${abis[@]}"; do
+              library="apps/mobile/modules/kilo-ssh/android/src/main/jniLibs/$abi/libssh_core.so"
+              if [ ! -s "$library" ]; then
+                echo "::warning::Cached Android SSH Rust core is missing a non-empty $library; rebuilding"
+                complete=false
+              fi
+            done
+            bindings="$(find apps/mobile/modules/kilo-ssh/android/src/generated/java -name '*.kt' -type f -print -quit 2>/dev/null || true)"
+            if [ -z "$bindings" ]; then
+              echo "::warning::Cached Android SSH Rust core is missing generated Kotlin bindings; rebuilding"
+              complete=false
+            fi
+            if [ "$complete" = 'true' ]; then
+              echo "Restored the Android SSH Rust core for $RUST_ABIS (NDK $RUST_NDK); skipping buildRustCore"
+              gradle_args+=(-x buildRustCore)
+            fi
+          fi
           cd apps/mobile/android
-          ./gradlew --no-daemon app:assembleDebug
+          ./gradlew "${gradle_args[@]}"
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/Kilo.apk"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

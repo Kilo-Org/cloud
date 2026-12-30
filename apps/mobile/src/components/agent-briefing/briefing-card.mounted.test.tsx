@@ -153,16 +153,13 @@ describe('BriefingScorecard', () => {
   });
 });
 
-function renderCardInFrame(layer: 'drawn' | 'reserved'): ReactTestRenderer {
+function renderCardInFrame(active: 'live' | 'briefing'): ReactTestRenderer {
   const card = <BriefingCard report={briefingReport} />;
+  const live = <Text>live-card</Text>;
   const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
     ref.current = TestRenderer.create(
-      layer === 'drawn' ? (
-        <AdaptiveHomeCardFrame live={card} showBriefing={false} />
-      ) : (
-        <AdaptiveHomeCardFrame live={null} briefing={card} showBriefing={false} />
-      )
+      <AdaptiveHomeCardFrame live={live} briefing={card} showBriefing={active === 'briefing'} />
     );
   });
   if (!ref.current) {
@@ -181,7 +178,7 @@ function graphemeCount(value: string): number {
 
 describe('BriefingCard in the Home card frame', () => {
   it('names the scorecard control after its action with the three counts', () => {
-    const label = pressablesIn(renderCardInFrame('drawn'))[0]?.props.accessibilityLabel;
+    const label = pressablesIn(renderCardInFrame('briefing'))[0]?.props.accessibilityLabel;
     // The name carries the three counts, each formatted the way the scorecard
     // rows format it (same `formatNumber` call, same locale).
     const { sessions, pullRequests, blockers } = briefingReport.scorecard;
@@ -194,16 +191,21 @@ describe('BriefingCard in the Home card frame', () => {
     );
   });
 
-  it('keeps every control pressable in the layer the frame draws', () => {
-    const pressables = pressablesIn(renderCardInFrame('drawn'));
+  it('keeps every control pressable in the active briefing layer', () => {
+    const pressables = pressablesIn(renderCardInFrame('briefing'));
     expect(pressables).toHaveLength(3);
     for (const pressable of pressables) {
       expect(typeof pressable.props.onPress).toBe('function');
     }
   });
 
-  it('renders no pressable at all in the layer that only reserves height', () => {
-    expect(pressablesIn(renderCardInFrame('reserved'))).toHaveLength(0);
+  it('mounts no live subtree while the briefing is drawn', () => {
+    const renderer = renderCardInFrame('briefing');
+    const texts = renderer.root
+      .findAllByType('Text' as ElementType)
+      .map(node => String(node.props.children));
+    expect(texts).not.toContain('live-card');
+    expect(pressablesIn(renderer)).toHaveLength(3);
   });
 
   it('names the summary control with a bounded excerpt of a long summary', () => {

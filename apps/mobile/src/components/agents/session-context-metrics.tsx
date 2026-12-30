@@ -1,3 +1,5 @@
+import { memo, useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { Skeleton } from '@/components/ui/skeleton';
@@ -180,7 +182,7 @@ function PillValueSlot({
   );
 }
 
-export function SessionContextMetrics({
+export const SessionContextMetrics = memo(function SessionContextMetrics({
   info,
   totalCostMicrodollars,
   hasMessages,
@@ -189,7 +191,12 @@ export function SessionContextMetrics({
   loading = false,
   onNothingToReport = false,
 }: Readonly<SessionContextMetricsProps>) {
-  const content = getHeaderPillContent({ info, totalCostMicrodollars, hasMessages, loading });
+  const { i18n } = useTranslation();
+  const language = i18n.language;
+  const content = useMemo(
+    () => getHeaderPillContent({ info, totalCostMicrodollars, hasMessages, loading, language }),
+    [info, totalCostMicrodollars, hasMessages, loading, language]
+  );
   // This pill is the only way into the session's context sheet, which owns the
   // session's permission settings (auto-approve). The parent provides `onPress`
   // whenever the sheet can open for this session, so pressability follows that
@@ -204,12 +211,17 @@ export function SessionContextMetrics({
   // placeholder.
   const hidden =
     !pressable && (loading || (!hasMessages && !autoApproveAvailable) || onNothingToReport);
-  const accessibilityLabel = getMetricsAccessibilityLabel({
-    info,
-    totalCostMicrodollars,
-    interactive: pressable,
-    usageUnavailable: content.usageUnavailable,
-  });
+  const accessibilityLabel = useMemo(
+    () =>
+      getMetricsAccessibilityLabel({
+        info,
+        totalCostMicrodollars,
+        interactive: pressable,
+        usageUnavailable: content.usageUnavailable,
+        language,
+      }),
+    [info, totalCostMicrodollars, pressable, content.usageUnavailable, language]
+  );
 
   // A value has no placeholder glyph: the percentage paints once the session
   // reports it, and the cost paints once it is known. A slot whose value is not
@@ -224,7 +236,7 @@ export function SessionContextMetrics({
   // scale; the row itself is the correct extent at any scale, so the overlay
   // takes its size instead of naming one.
   const valueRowLoading = content.costSlot === 'loading';
-  const sizers = getPillSlotSizers();
+  const sizers = getPillSlotSizers(language);
   // Exactly one chrome is visible at a time. A pill that paints nothing at all
   // shows none of its own: on a settled empty chat an empty wide capsule reads
   // as a control that broke or never finished loading. The ring button takes
@@ -292,4 +304,4 @@ export function SessionContextMetrics({
       {body}
     </View>
   );
-}
+});

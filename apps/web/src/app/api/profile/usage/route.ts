@@ -9,98 +9,34 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { captureException } from '@sentry/nextjs';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
   type EffectiveMembershipSsoRow,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import {
-  resolveEffectiveOrganizationSsoPoliciesFromRows,
-  type OrganizationSsoPreloadedRow,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
-
-const ROUTE = '/api/profile/usage';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+import { reportProfileRouteError } from '../error-reporting';
 
 const refusalHeaders = { 'Cache-Control': 'no-store' };
 
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
-function rawErrorCode(error: unknown): unknown {
-  if (typeof error !== 'object' || error === null) return undefined;
-  if ('code' in error && error.code !== undefined) return error.code;
-  const cause = 'cause' in error ? error.cause : undefined;
-  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
-  return undefined;
-}
-
-function sanitizedErrorCode(error: unknown): string | undefined {
-  const code = rawErrorCode(error);
-  if (code === undefined || code === null) return undefined;
-  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
-}
-
 function reportScopeLookupError(error: unknown, operation: string): void {
-  const errorCode = sanitizedErrorCode(error);
-  console.error(
-    JSON.stringify({
-      event: 'profile.usage.scope_lookup_error',
-      route: ROUTE,
-      operation,
-      errorName: sanitizedErrorName(error),
-      ...(errorCode !== undefined && { errorCode }),
-    })
-  );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  reportProfileRouteError({
+    event: 'profile.usage.scope_lookup_error',
+    route: '/api/profile/usage',
+    operation,
+    error,
+  });
 }
 
 function refusal(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: refusalHeaders });
-}
-
-/**
- * Deduplicate membership rows by canonical organization id, keeping the first row: direct rows
- * precede inherited rows, so a soft-deleted parent stays classified by its direct row. The
- * resulting ids and rows line up for the combined SSO policy decision.
- */
-function dedupeMembershipSsoRows(rows: readonly EffectiveMembershipSsoRow[]): {
-  organizationIds: string[];
-  policyRows: OrganizationSsoPreloadedRow[];
-} {
-  const seen = new Set<string>();
-  const organizationIds: string[] = [];
-  const policyRows: OrganizationSsoPreloadedRow[] = [];
-  for (const row of rows) {
-    const organizationId = row.organizationId.toLowerCase();
-    if (seen.has(organizationId)) continue;
-    seen.add(organizationId);
-    organizationIds.push(organizationId);
-    policyRows.push({
-      id: organizationId,
-      deletedAt: row.deletedAt,
-      domains: row.domains,
-      parentOrganizationId: row.parentOrganizationId,
-      parentId: row.parentId,
-      parentDeletedAt: row.parentDeletedAt,
-      parentDomains: row.parentDomains,
-      parentParentOrganizationId: row.parentParentOrganizationId,
-      workosOrganizationId: row.workosOrganizationId,
-      parentWorkosOrganizationId: row.parentWorkosOrganizationId,
-      authorityRows: row.authorityRows,
-    });
-  }
-  return { organizationIds, policyRows };
 }
 
 export async function GET(request: NextRequest) {
@@ -175,7 +111,7 @@ export async function GET(request: NextRequest) {
         reportScopeLookupError(error, 'load_user_memberships');
         return refusal('Organization membership is unavailable', 503);
       }
-      const { organizationIds, policyRows } = dedupeMembershipSsoRows(rows);
+      const { organizationIds, policyRows } = projectMembershipSsoPolicyRows(rows);
       let policies: Map<string, EffectiveOrganizationSsoPolicy>;
       if (organizationIds.length === 0) {
         policies = new Map();
@@ -217,7 +153,7 @@ export async function GET(request: NextRequest) {
     }
     if (rows.length === 0) return refusal('Access denied', 403);
 
-    const { organizationIds, policyRows } = dedupeMembershipSsoRows(rows);
+    const { organizationIds, policyRows } = projectMembershipSsoPolicyRows(rows);
     let policy: EffectiveOrganizationSsoPolicy;
     try {
       const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(

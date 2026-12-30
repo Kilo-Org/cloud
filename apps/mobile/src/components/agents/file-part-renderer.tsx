@@ -317,6 +317,27 @@ async function shareFilePart(url: string, part: FilePart, untrusted = false): Pr
   const fence = captureFilePartCacheFence(epoch);
   const attempt = nextShareTransferToken();
   const shared = await runFencedFilePartCacheShare({ fence }, async () => {
+    const cached = isAllowedArtifactUrl(url)
+      ? findPreviewCopy({ partId: part.id, url, epoch, untrusted })
+      : undefined;
+    if (cached !== undefined) {
+      try {
+        const outcome = await shareLocalFile(cached.file.uri, { mimeType: part.mime });
+        if (outcome === 'cancelled') {
+          return 'stale' as const;
+        }
+        registerTempFile(cached.file.uri);
+        if (!isFilePartCacheFenceCurrent(fence)) {
+          return 'stale' as const;
+        }
+        return 'shared' as const;
+      } catch (error) {
+        if (!isFilePartCacheFenceCurrent(fence)) {
+          return 'stale' as const;
+        }
+        throw error;
+      }
+    }
     const downloaded = await downloadFilePartCacheFile({
       fence,
       cacheFilename: generation =>

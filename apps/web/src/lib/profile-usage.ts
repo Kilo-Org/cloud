@@ -28,6 +28,9 @@ export type ProfileUsageGrouping = {
   organization?: boolean;
 };
 
+/** The UTC time bucket each row's usage is grouped into. */
+export type ProfileUsageTimeBucket = 'day' | 'week' | 'month' | 'total';
+
 export type ProfileUsageRow = {
   date: string;
   model?: string | null;
@@ -83,12 +86,23 @@ export async function readProfileUsage(
     since,
     groupBy,
     coverage,
+    timeBucket = 'day',
+    limit,
+    orderBy = ['model', 'feature', 'organization'],
   }: {
     userId: string;
     scope: ProfileUsageScope;
     since: string | null;
     groupBy: ProfileUsageGrouping;
     coverage: UsageCoverage | null;
+    timeBucket?: ProfileUsageTimeBucket;
+    /** Maximum number of grouped rows to return. Unbounded when omitted. */
+    limit?: number;
+    /**
+     * Order of the enabled grouping dimensions in the result's ordering. Enabled dimensions
+     * omitted here are still grouped, after the listed ones.
+     */
+    orderBy?: readonly (keyof ProfileUsageGrouping)[];
   }
 ): Promise<ProfileUsageRow[]> {
   const window = rollupWindow(since, coverage);
@@ -120,23 +134,24 @@ export async function readProfileUsage(
   const { from } = usageSourceSql({ rollup: segments, live: null }, () => conditions);
 
   // Each dimension as the id column it groups by, then how its label is selected and joined.
-  const groups: { id: SQL; label: SQL; join: SQL }[] = [];
-  if (groupBy.model) {
-    groups.push({
+  const dimensionDefinitions: Record<
+    keyof ProfileUsageGrouping,
+    { enabled: boolean; id: SQL; label: SQL; join: SQL }
+  > = {
+    model: {
+      enabled: groupBy.model !== undefined,
       id: sql`${groupBy.model === 'served' ? sql`u.model_id` : sql`COALESCE(u.requested_model_id, u.model_id)`} AS model_id`,
       label: sql`m.usage_model AS model`,
       join: sql`LEFT JOIN usage_model m ON m.usage_model_id = agg.model_id`,
-    });
-  }
-  if (groupBy.feature) {
-    groups.push({
+    },
+    feature: {
+      enabled: groupBy.feature === true,
       id: sql`u.feature_id AS feature_id`,
       label: sql`f.feature AS feature`,
       join: sql`LEFT JOIN feature f ON f.feature_id = agg.feature_id`,
-    });
-  }
-  if (groupBy.organization) {
-    groups.push({
+    },
+    organization: {
+      enabled: groupBy.organization === true,
       id: sql`u.organization_numeric_id`,
       label: sql`CASE
         WHEN agg.organization_numeric_id IS NULL THEN NULL
@@ -144,8 +159,35 @@ export async function readProfileUsage(
         ELSE o.name || ' (' || o.id::text || ')'
       END AS organization`,
       join: sql`LEFT JOIN organizations o ON o.organization_numeric_id = agg.organization_numeric_id`,
-    });
-  }
+    },
+  };
+  const dimensions = Object.keys(dimensionDefinitions) as (keyof ProfileUsageGrouping)[];
+  const indexedByOrder = orderBy
+    .map((dimension, index) => ({ dimension, index }))
+    .filter(({ dimension }) => dimensions.includes(dimension));
+  const orderedDimensions = dimensions
+    .filter(dimension => dimensionDefinitions[dimension].enabled)
+    .map((dimension, index) => ({
+      dimension,
+      rank:
+        indexedByOrder.find(entry => entry.dimension === dimension)?.index ??
+        orderBy.length + index,
+    }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ dimension }) => dimension);
+  const groups = orderedDimensions.map(dimension => {
+    const { id, label, join } = dimensionDefinitions[dimension];
+    return { id, label, join };
+  });
+  const bucketExpr =
+    timeBucket === 'total'
+      ? sql`NULL::date`
+      : timeBucket === 'week'
+        ? sql`date_trunc('week', u.hour AT TIME ZONE 'UTC')::date`
+        : timeBucket === 'month'
+          ? sql`date_trunc('month', u.hour AT TIME ZONE 'UTC')::date`
+          : sql`(u.hour AT TIME ZONE 'UTC')::date`;
+
   const groupColumns = sql.raw(
     Array.from({ length: groups.length + 1 }, (_, i) => String(i + 1)).join(', ')
   );
@@ -168,7 +210,7 @@ export async function readProfileUsage(
       agg.total_cache_hit_tokens::float AS total_cache_hit_tokens
     FROM (
       SELECT
-        (u.hour AT TIME ZONE 'UTC')::date AS date,
+        ${bucketExpr} AS date,
         ${sql.join(
           groups.map(group => sql`${group.id}, `),
           sql``
@@ -187,6 +229,7 @@ export async function readProfileUsage(
       sql` `
     )}
     ORDER BY 1 DESC${labelOrder}
+    ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}
   `);
   return result.rows;
 }

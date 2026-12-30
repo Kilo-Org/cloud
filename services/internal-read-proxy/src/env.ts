@@ -14,6 +14,12 @@ export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: 
 /** Cloudflare account that hosts this Worker and all account-scoped upstream APIs. */
 export const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 
+/** Durable Object bindings declared in wrangler.jsonc and wrangler.test.jsonc. */
+export const DO_BINDINGS = {
+  tokenLedger: { name: 'TOKEN_LEDGER_DO', className: 'TokenLedgerDO' },
+  audit: { name: 'AUDIT_DO', className: 'AuditDO' },
+} as const;
+
 export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
   'internal-read-proxy',
   env => env.ENVIRONMENT
@@ -120,8 +126,8 @@ export function tokenLedgerStub(
   config: ProxyConfig,
   service: InternalReadProxyKnownService
 ): DurableObjectStub<TokenLedgerDO> {
-  const ns =
-    config.doJurisdiction === 'eu' ? env.TOKEN_LEDGER_DO.jurisdiction('eu') : env.TOKEN_LEDGER_DO;
+  const binding = env[DO_BINDINGS.tokenLedger.name];
+  const ns = config.doJurisdiction === 'eu' ? binding.jurisdiction('eu') : binding;
   return ns.get(ns.idFromName(`${config.environment}:ledger:${service}`));
 }
 
@@ -130,6 +136,7 @@ export function auditShardStub(
   config: ProxyConfig,
   shard: InternalReadProxyQueryAuditShard
 ): DurableObjectStub<AuditDO> {
-  const ns = config.doJurisdiction === 'eu' ? env.AUDIT_DO.jurisdiction('eu') : env.AUDIT_DO;
+  const binding = env[DO_BINDINGS.audit.name];
+  const ns = config.doJurisdiction === 'eu' ? binding.jurisdiction('eu') : binding;
   return ns.get(ns.idFromName(`${config.environment}:query:${shard}`));
 }

@@ -111,11 +111,19 @@ internal class MlKitPromptBackend : PromptBackend {
     request: ModelRequest,
     emit: (String) -> Unit
   ): Map<String, Any> {
-    requireAvailable()
-    val image = imageOf(request)
-    // countTokens measures input only, so the output ceiling does not change it.
-    val inputTokens = model.countTokens(nativeRequest(request, request.maxTokens, image)).totalTokens
-    val room = model.getTokenLimit().toLong() - inputTokens
+    // Availability, token-limit metadata, image decoding, and token counting are
+    // independent ML Kit calls. Launch them concurrently, gated on availability,
+    // so a model status failure remains authoritative and skips speculative work.
+    val (image, inputTokens, tokenLimit) = runPreflight(
+      availability = { requireAvailable() },
+      decode = { imageOf(request) },
+      count = { decoded ->
+        // countTokens measures input only, so the output ceiling does not change it.
+        model.countTokens(nativeRequest(request, request.maxTokens, decoded)).totalTokens
+      },
+      limit = { model.getTokenLimit() }
+    )
+    val room = tokenLimit.toLong() - inputTokens
     if (inputTokens > MAX_INPUT_TOKENS || room < 1) throw ModelFailure("context_exceeded")
     // The requested ceiling is a wall, not a target: fit the answer in what the
     // total limit leaves after this input instead of refusing the request.

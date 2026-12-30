@@ -759,6 +759,11 @@ const itemsRouter = createTRPCRouter({
         ...item,
         listName: list.name,
         listEmoji: list.emoji,
+        organizationId: list.organization_id,
+        gitUrl: list.git_url,
+        mode: list.mode,
+        model: list.model,
+        variant: list.variant,
       }));
     }),
 

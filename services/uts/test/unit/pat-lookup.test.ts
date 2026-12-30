@@ -8,6 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
+import { resetObservePersonalDomainSsoCache } from '../../src/grants/personal-sso';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import {
   MAX_LOOKUP_CHAINS,
@@ -122,6 +123,7 @@ function waitUntilCollector(): {
 afterEach(() => {
   pgMock.reset();
   identityStoreMock.calls.length = 0;
+  resetObservePersonalDomainSsoCache();
 });
 
 function patRow(patId = crypto.randomUUID()): PatRow {
@@ -1136,6 +1138,147 @@ describe('the credential hash lookup', () => {
     }
   });
 
+  /**
+   * Observe-mode PAT probes reuse the shared by-domain observe cache and single-flight coalescing,
+   * and still keep enforce-mode reads live and fail closed.
+   */
+  it('reuses observe-mode domain SSO cache and coalesces concurrent PAT probes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-cache'), primaryEmail: 'alice@cache.example' };
+      const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+      const started = Promise.withResolvers<void>();
+      const sso = vi.fn(async () => {
+        started.resolve();
+        return await gate.promise;
+      });
+      const first = lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe' }
+      );
+      await started.promise;
+      const second = lookupPatHash(
+        'cd'.repeat(32),
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe' }
+      );
+      gate.resolve(liveSso());
+      const [firstResult, secondResult] = await Promise.all([first, second]);
+      expect(firstResult.status).toBe('found');
+      expect(secondResult.status).toBe('found');
+      expect(sso).toHaveBeenCalledTimes(1);
+
+      const cachedSso = vi.fn(async () => {
+        throw new Error('observe cache should avoid a live lookup');
+      });
+      const cached = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        cachedSso,
+        { personalDomainSsoMode: 'observe' }
+      );
+      expect(cached.status).toBe('found');
+      expect(cachedSso).not.toHaveBeenCalled();
+
+      const allowSso = vi.fn<SsoAuthority>(async () => ({ ...liveSso(), enforcement: 'off' }));
+      const enforceWarm = await lookupPatHash(
+        HASH,
+        async () => ({ ...row, primaryEmail: 'alice@enforce.example' }),
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        allowSso,
+        { personalDomainSsoMode: 'observe' }
+      );
+      expect(enforceWarm.status).toBe('found');
+      expect(allowSso).toHaveBeenCalledTimes(1);
+
+      const liveRequired: SsoAuthority = async () => liveSso();
+      const enforced = await lookupPatHash(
+        HASH,
+        async () => patRow('pat-enforce-live'),
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        liveRequired,
+        {
+          personalDomainSsoMode: 'enforce',
+          primaryEmailLookup: async () => 'alice@enforce.example',
+        }
+      );
+      expect(enforced).toEqual({ status: 'not_found' });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('backs off observe-mode PAT domain probes after a timeout', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-backoff'), primaryEmail: 'alice@backoff.example' };
+      const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+      const sso = vi.fn(async () => await stalled.promise);
+      const first = lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', observeTimeoutMs: 20 }
+      );
+      await vi.advanceTimersByTimeAsync(20);
+      expect((await first).status).toBe('found');
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'pat_lookup',
+        timeoutMs: 20,
+      });
+
+      warn.mockClear();
+      const liveSsoSpy = vi.fn(async () => liveSso());
+      const second = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        liveSsoSpy,
+        { personalDomainSsoMode: 'observe' }
+      );
+      expect(second.status).toBe('found');
+      expect(liveSsoSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_unavailable',
+        flow: 'pat_lookup',
+      });
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('checks personal PAT primary-email domain SSO honoring mode (observe logs and allows, enforce blocks)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const domainRequests: Array<{ domain: string; options?: Parameters<SsoAuthority>[1] }> = [];
@@ -1228,6 +1371,7 @@ describe('the credential hash lookup', () => {
 
       // Throwing SSO authority in observe mode admits the personal PAT (never 503); enforce fails closed.
       warn.mockClear();
+      resetObservePersonalDomainSsoCache();
       const throwingSso: SsoAuthority = async () => {
         throw new Error('web sso outage');
       };
@@ -1263,6 +1407,7 @@ describe('the credential hash lookup', () => {
       // Slow/hanging SSO authority in observe mode never hits the 5s lookup deadline:
       // 1) With waitUntil, lookupPatHash returns found immediately without waiting on SSO.
       warn.mockClear();
+      resetObservePersonalDomainSsoCache();
       const slowGate = Promise.withResolvers<UtsSsoResolveResponse>();
       const slowSso: SsoAuthority = () => slowGate.promise;
       const collector = waitUntilCollector();
@@ -1290,6 +1435,7 @@ describe('the credential hash lookup', () => {
 
       // 2) Without waitUntil, observe mode bounds the probe under observeTimeoutMs and still admits.
       warn.mockClear();
+      resetObservePersonalDomainSsoCache();
       const observedBounded = await lookupPatHash(
         HASH,
         async () => ({ ...row, primaryEmail: 'alice@corp.example' }),
@@ -1428,6 +1574,31 @@ describe('the credential hash lookup', () => {
         clientKind: 'first_party',
         timeoutMs: 0,
       });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('emits no observe timeout when there is no email or domain lookup to run', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-no-work'), primaryEmail: null };
+      const sso = vi.fn(async () => liveSso());
+      const collector = waitUntilCollector();
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', waitUntil: collector.context, observeTimeoutMs: 0 }
+      );
+      expect(observed.status).toBe('found');
+      await Promise.all(collector.promises);
+      expect(sso).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
     }

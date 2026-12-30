@@ -28,7 +28,7 @@ import {
 import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
 import { selectFixReviewCommentsForReview } from '@/lib/code-reviews/fix-review/select-comments';
 import { resolveBotModelSlug } from '@/lib/bot/model';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import { getIntegrationForFixSession } from '@/lib/integrations/db/platform-integrations';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { getCodeReviewForFixSession } from '@/lib/code-reviews/db/code-reviews';
 import {
@@ -162,7 +162,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const organizationId = review.owned_by_organization_id;
     const integration = review.platform_integration_id
-      ? await getIntegrationById(review.platform_integration_id)
+      ? await getIntegrationForFixSession(review.platform_integration_id)
       : null;
 
     if (
@@ -200,6 +200,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     });
 
     const sessionInput = {
+      ...(integration ? { githubIntegrationId: integration.id } : {}),
       githubRepo: review.repo_full_name,
       prompt: buildFixReviewPrompt({
         prUrl: review.pr_url,

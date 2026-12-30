@@ -97,6 +97,12 @@ type ExportRow = {
   current_outbox_sent_at: string | null;
 };
 
+type NeedsAttentionListRow = Omit<ExportRow, 'id'> & {
+  id: string | null;
+  as_of: string;
+  total: number | string;
+};
+
 type DetailRow = ExportRow & {
   as_of: string;
   has_other_usable_export: boolean;
@@ -437,60 +443,123 @@ export function buildExportSummarySql(): SQL {
   `;
 }
 
-export function buildNeedsAttentionCountSql(input: z.infer<typeof ListInputSchema>): SQL {
+function pagedExportIdsCte(input: z.infer<typeof ListInputSchema>, columns: SQL): SQL {
+  const limitLiteral = sql.raw(String(input.limit));
+  if (input.page === 1) {
+    return sql`
+      paged_ids AS MATERIALIZED (
+        SELECT ${columns}
+        FROM filtered
+        ORDER BY created_at DESC, id DESC
+        LIMIT ${limitLiteral}
+      )
+    `;
+  }
+  const offsetLiteral = sql.raw(String((input.page - 1) * input.limit));
+  return sql`
+    paged_ids AS MATERIALIZED (
+      (
+        SELECT ${columns}
+        FROM filtered
+        WHERE ${offsetLiteral}::bigint < (SELECT m.total FROM meta m)
+        ORDER BY created_at DESC, id DESC
+        LIMIT ${limitLiteral} OFFSET ${offsetLiteral}
+      )
+      UNION ALL
+      (
+        SELECT ${columns}
+        FROM filtered
+        WHERE ${offsetLiteral}::bigint >= (SELECT m.total FROM meta m)
+        ORDER BY created_at DESC, id DESC
+        LIMIT ${limitLiteral} OFFSET 0
+      )
+    )
+  `;
+}
+
+export function buildNeedsAttentionListSql(input: z.infer<typeof ListInputSchema>): SQL {
   if (input.status === 'failed') {
     const filters: SQL[] = [sql`e.status = 'failed'`];
     if (input.emailStatus) filters.push(sql`e.email_status = ${input.emailStatus}`);
     return sql`
-      SELECT now() AS as_of, count(*)::text AS total
-      FROM user_data_exports e
-      WHERE ${sql.join(filters, sql` AND `)}
+      WITH clock AS (SELECT now() AS as_of),
+      filtered AS MATERIALIZED (
+        SELECT e.id, e.created_at
+        FROM user_data_exports e
+        WHERE ${sql.join(filters, sql` AND `)}
+      ),
+      meta AS (SELECT count(*)::bigint AS total FROM filtered),
+      ${pagedExportIdsCte(input, sql`id, created_at`)},
+      page_rows AS (
+        SELECT ${baseSelectColumns},
+          EXISTS (
+            SELECT 1 FROM user_data_export_parts persisted_parts
+            WHERE persisted_parts.export_id = e.id
+          ) AS has_persisted_parts
+        FROM paged_ids p
+        INNER JOIN user_data_exports e ON e.id = p.id
+        INNER JOIN kilocode_users u ON u.id = e.kilo_user_id
+        LEFT JOIN organizations org ON org.id = e.organization_id
+        ${outboxJoinSql}
+      )
+      SELECT clock.as_of, meta.total::text AS total, page_rows.*
+      FROM clock
+      CROSS JOIN meta
+      LEFT JOIN page_rows ON true
+      ORDER BY page_rows.created_at DESC, page_rows.id DESC
     `;
   }
+
   const asOf = sql`clock.as_of`;
   const queryHealth = buildExportHealthSql(asOf, {
-    hasPersistedPartsSql: legacyPartExportsPredicate,
+    hasPersistedPartsSql: sql`lp.export_id IS NOT NULL`,
   });
   const includeActive = !input.status || isActiveUserDataExportStatus(input.status);
   const includeInactive = !input.status || !isActiveUserDataExportStatus(input.status);
   const statusFilter = input.status ? sql` AND e.status = ${input.status}` : sql``;
   const emailFilter = input.emailStatus ? sql` AND e.email_status = ${input.emailStatus}` : sql``;
-  const branchCtes: SQL[] = [];
+  const branches: SQL[] = [];
   if (includeActive) {
-    branchCtes.push(sql`
-      active_count AS (
-        SELECT count(*)::text AS c
-        FROM user_data_exports e
-        CROSS JOIN clock
-        ${outboxJoinSql}
-        WHERE ${activeSubjectScopeSql}${statusFilter}${emailFilter}
-          AND ${activeNeedsAttentionSql(queryHealth)}
-      )
+    branches.push(sql`
+      SELECT e.id, e.created_at, (lp.export_id IS NOT NULL) AS has_persisted_parts
+      FROM user_data_exports e
+      CROSS JOIN clock
+      ${outboxJoinSql}
+      LEFT JOIN legacy_part_exports lp ON lp.export_id = e.id
+      WHERE ${activeSubjectScopeSql}${statusFilter}${emailFilter}
+        AND ${activeNeedsAttentionSql(queryHealth)}
     `);
   }
   if (includeInactive) {
-    branchCtes.push(sql`
-      inactive_count AS (
-        SELECT count(*)::text AS c
-        FROM user_data_exports e
-        CROSS JOIN clock
-        WHERE e.status NOT IN (${activeStatusesSql})${statusFilter}${emailFilter}
-          AND ${inactiveNeedsAttentionSql(queryHealth)}
-      )
+    branches.push(sql`
+      SELECT e.id, e.created_at, (lp.export_id IS NOT NULL) AS has_persisted_parts
+      FROM user_data_exports e
+      CROSS JOIN clock
+      LEFT JOIN legacy_part_exports lp ON lp.export_id = e.id
+      WHERE e.status NOT IN (${activeStatusesSql})${statusFilter}${emailFilter}
+        AND ${inactiveNeedsAttentionSql(queryHealth)}
     `);
   }
-  const totalSql =
-    includeActive && includeInactive
-      ? sql`((SELECT c FROM active_count)::bigint + (SELECT c FROM inactive_count)::bigint)::text`
-      : includeActive
-        ? sql`(SELECT c FROM active_count)`
-        : sql`(SELECT c FROM inactive_count)`;
+
   return sql`
     WITH RECURSIVE clock AS (SELECT now() AS as_of),
     ${legacyPartExportsCte},
-    ${sql.join(branchCtes, sql`, `)}
-    SELECT clock.as_of, ${totalSql} AS total
+    filtered AS MATERIALIZED (${sql.join(branches, sql` UNION ALL `)}),
+    meta AS (SELECT count(*)::bigint AS total FROM filtered),
+    ${pagedExportIdsCte(input, sql`id, created_at, has_persisted_parts`)},
+    page_rows AS (
+      SELECT ${baseSelectColumns}, p.has_persisted_parts
+      FROM paged_ids p
+      INNER JOIN user_data_exports e ON e.id = p.id
+      INNER JOIN kilocode_users u ON u.id = e.kilo_user_id
+      LEFT JOIN organizations org ON org.id = e.organization_id
+      ${outboxJoinSql}
+    )
+    SELECT clock.as_of, meta.total::text AS total, page_rows.*
     FROM clock
+    CROSS JOIN meta
+    LEFT JOIN page_rows ON true
+    ORDER BY page_rows.created_at DESC, page_rows.id DESC
   `;
 }
 
@@ -593,11 +662,25 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     let asOf: string;
     let total: number;
     if (needsAttention && !input.search) {
-      const totalResult = await readDb.execute<{ as_of: string; total: number | string }>(
-        buildNeedsAttentionCountSql(input)
+      const result = await readDb.execute<NeedsAttentionListRow>(buildNeedsAttentionListSql(input));
+      const firstRow = result.rows[0];
+      asOf = iso(firstRow?.as_of ?? new Date().toISOString());
+      total = number(firstRow?.total ?? 0) ?? 0;
+      const totalPages = Math.ceil(total / input.limit);
+      const page = totalPages === 0 || input.page > totalPages ? 1 : input.page;
+      const rows = result.rows.filter(
+        (row): row is NeedsAttentionListRow & { id: string } => row.id !== null
       );
-      asOf = iso(totalResult.rows[0]?.as_of ?? new Date().toISOString());
-      total = number(totalResult.rows[0]?.total ?? 0) ?? 0;
+      return {
+        asOf,
+        rows: rows.map(row => serialize(row, asOf)),
+        pagination: {
+          page,
+          limit: input.limit,
+          total,
+          totalPages,
+        },
+      };
     } else {
       const countJoins =
         needsAttention && (!input.status || isActiveUserDataExportStatus(input.status))

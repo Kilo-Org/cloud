@@ -438,6 +438,12 @@ export function redirectSystemPath({
     if (codeReviewerExcludedBranchesFixture) {
       return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
     }
+    // Dev-only Code Reviewer compute notice states.
+    const codeReviewerComputeNoticeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-notice-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeNoticeFixture) {
+      return `/(auth)/code-reviewer-compute-notice-fixture?state=${codeReviewerComputeNoticeFixture[1]}`;
+    }
     // Dev-only Code Reviewer GitLab partial-enable skipped-repository states
     // (`kiloapp:///dev/code-reviewer-gitlab-skipped-fixture/<state>`).
     const codeReviewerGitLabSkippedFixture =

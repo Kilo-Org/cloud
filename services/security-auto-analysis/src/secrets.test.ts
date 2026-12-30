@@ -135,102 +135,20 @@ describe('readSecurityAutoAnalysisSecret', () => {
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
-    const sts = stsBinding(okBundle({ CALLBACK_TOKEN_SECRET: 'bundle-callback' }));
+    const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' }));
     const env = {
       STS: sts.binding,
       ENVIRONMENT: 'production',
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
     };
 
-    expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
-      'bundle-callback'
-    );
-    expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
-      'bundle-callback'
-    );
+    expect(await readSecurityAutoAnalysisSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
+    expect(await readSecurityAutoAnalysisSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
-  it('prefers the canonical callback secret over the legacy row', async () => {
-    const sts = stsBinding(
-      okBundle({
-        CALLBACK_TOKEN_SECRET: 'legacy-callback',
-        CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'canonical-callback',
-      })
-    );
-    const env = {
-      STS: sts.binding,
-      ENVIRONMENT: 'production',
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
-    };
-
-    expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
-      'canonical-callback'
-    );
-    expect(sts.getBundle).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ['not granted', okBundle({ CALLBACK_TOKEN_SECRET: 'legacy-callback' })],
-    [
-      'granted but missing',
-      okBundle({ CALLBACK_TOKEN_SECRET: 'legacy-callback' }, ['CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
-    ],
-  ])(
-    'falls back to the legacy callback secret when the canonical row is %s',
-    async (_case, bundle) => {
-      const sts = stsBinding(bundle);
-      const env = {
-        STS: sts.binding,
-        ENVIRONMENT: 'production',
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
-      };
-
-      expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
-        'legacy-callback'
-      );
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-    }
-  );
-
-  it.each([
-    [
-      'both callback names are granted but missing',
-      okBundle({}, ['CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
-      {
-        reason: 'missing',
-        message:
-          'Secret "CODE_REVIEW_CALLBACK_TOKEN_SECRET" is missing from the bundle: the policy grants it and the manager holds no value',
-      },
-    ],
-    [
-      'the canonical row is granted but missing and the legacy row is not granted',
-      okBundle({}, ['CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
-      {
-        reason: 'missing',
-        message:
-          'Secret "CODE_REVIEW_CALLBACK_TOKEN_SECRET" is missing from the bundle: the policy grants it and the manager holds no value',
-      },
-    ],
-    [
-      'the canonical row is not granted and the legacy row is granted but missing',
-      okBundle({}, ['CALLBACK_TOKEN_SECRET']),
-      {
-        reason: 'missing',
-        message:
-          'Secret "CALLBACK_TOKEN_SECRET" is missing from the bundle: the policy grants it and the manager holds no value',
-      },
-    ],
-    [
-      'neither callback name is granted',
-      okBundle({}),
-      {
-        reason: 'not_granted',
-        message: 'Secret "CALLBACK_TOKEN_SECRET" is not granted to this workload',
-      },
-    ],
-  ])('fails closed when %s', async (_case, bundle, expected) => {
-    const sts = stsBinding(bundle);
+  it('fails closed when CALLBACK_TOKEN_SECRET is requested from STS in production', async () => {
+    const sts = stsBinding(okBundle({}));
     const env = {
       STS: sts.binding,
       ENVIRONMENT: 'production',
@@ -239,7 +157,11 @@ describe('readSecurityAutoAnalysisSecret', () => {
 
     await expect(
       readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')
-    ).rejects.toMatchObject(expected);
+    ).rejects.toMatchObject({
+      reason: 'not_granted',
+      message: 'Secret "CALLBACK_TOKEN_SECRET" is not granted to this workload',
+    });
+    expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('does not fall back to the legacy callback secret when the bundle read is denied', async () => {
@@ -257,17 +179,18 @@ describe('readSecurityAutoAnalysisSecret', () => {
 
   it('keeps reading the local CALLBACK_TOKEN_SECRET binding in development', async () => {
     const store = storeSecret('local-callback');
+    const sts = stsBinding(okBundle({}));
     const env: SecurityAutoAnalysisSecretsEnv = {
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: store.secret,
-      STS: stsBinding(okBundle({ CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'canonical-callback' }))
-        .binding,
+      STS: sts.binding,
     };
 
     expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
       'local-callback'
     );
     expect(store.get).toHaveBeenCalledOnce();
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });
 

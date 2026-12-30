@@ -66,8 +66,8 @@ export const WORKER_SECRET_POLICY_GRANTS = {
     localOnlySecrets: [],
   },
   'security-auto-analysis': {
-    baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
-    productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
     aliases: {},
     localOnlySecrets: [],
   },

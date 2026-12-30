@@ -20,13 +20,13 @@ import {
   BitbucketWorkspaceSlugSchema,
   hasBitbucketAccessTokenFamilyPrefix,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
+  normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, lte, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import {
   decryptGitTokenKmsEnvelope,
   gitTokenKmsDekCacheScope,

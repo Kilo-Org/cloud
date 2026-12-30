@@ -3,14 +3,17 @@ import {
   isBitbucketCodeReviewSummaryBody,
   parseBitbucketCodeReviewWebhookCallbackPath,
 } from '@kilocode/worker-utils';
-import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BitbucketWorkspaceSlugSchema,
+  CanonicalBitbucketUuidSchema,
+  normalizeBitbucketUuid,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorization,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
 } from './bitbucket-workspace-access-token-authorization-service.js';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import { ResponseTooLargeError, readBoundedJsonBody } from './lib/bounded-read.js';
 
 const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
@@ -40,10 +43,6 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:rejected',
 ] as const;
 
-const CanonicalBitbucketUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => normalizeBitbucketUuid(value) === value);
 const BitbucketPathSegmentSchema = BitbucketWorkspaceSlugSchema;
 const BitbucketRepositoryFullNameSchema = z
   .string()

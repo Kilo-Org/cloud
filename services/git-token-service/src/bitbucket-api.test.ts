@@ -31,7 +31,7 @@ function repositoryPayload(overrides: Record<string, unknown> = {}): Record<stri
 }
 
 function numberedUuid(index: number): string {
-  return `00000000-0000-0000-0000-${index.toString(16).padStart(12, '0')}`;
+  return `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
 }
 
 describe('listBitbucketWorkspaceRepositories', () => {
@@ -349,7 +349,7 @@ describe('listBitbucketWorkspaceRepositories', () => {
 
   it.each([
     repositoryPayload({
-      workspace: { uuid: '{00000000-0000-0000-0000-000000000001}', slug: 'acme' },
+      workspace: { uuid: '{00000000-0000-4000-8000-000000000001}', slug: 'acme' },
     }),
     repositoryPayload({ workspace: { uuid: `{${workspaceUuid}}`, slug: 'other' } }),
     repositoryPayload({ full_name: 'other/widgets' }),

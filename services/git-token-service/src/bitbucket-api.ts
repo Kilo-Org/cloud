@@ -2,10 +2,10 @@ import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BitbucketWorkspaceSlugSchema,
   isValidBitbucketRepositoryPaginationUrl,
+  normalizeBitbucketUuid,
   type BitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
-import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import { ResponseTooLargeError, readBoundedJsonBody } from './lib/bounded-read.js';
 
 const BITBUCKET_REPOSITORY_PAGE_LENGTH = 50;

@@ -594,7 +594,7 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
   assert.equal(outRemovingImportPatch.reused, false);
   assert.equal(outRemovingImportPatch.reason, 'missing-required-scope');
 
-  const importing = 'apps/web/src/components/cloud-agent-next/sandbox-descriptor.ts';
+  const importing = 'apps/web/src/components/cloud-agent-next/environment-build-display.ts';
   const affectedB = computeAffected([importing]);
   assert.deepEqual(affectedB.test_only_dirs, ['services/cloud-agent-next']);
   const outB = await verifyKwfReceipt(

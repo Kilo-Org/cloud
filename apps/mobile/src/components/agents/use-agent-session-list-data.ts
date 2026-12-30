@@ -52,6 +52,7 @@ export function useAgentSessionListData(options: {
     isFetchNextPageError,
     fetchNextPage,
     refetch,
+    refetchStored,
   } = useAgentSessions({
     createdOnPlatform,
     gitUrl,
@@ -112,8 +113,8 @@ export function useAgentSessionListData(options: {
       await search.refetch();
       return;
     }
-    await refetch();
-  }, [isSearching, refetch, search]);
+    await refetchStored();
+  }, [isSearching, refetchStored, search]);
   const effectiveSearchQuery = selectEffectiveSearchQuery({
     isSearching,
     isPending: search.isPending,

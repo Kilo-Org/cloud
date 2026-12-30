@@ -1,4 +1,9 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationsRouter } from './organization-router';
 import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -88,6 +93,10 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+
+const testRouter = createTRPCRouter({ organizations: organizationsRouter });
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);

@@ -43,6 +43,7 @@ import {
   findExistingReview,
   findReviewCoveringHeads,
   getCodeReviewAttemptForReview,
+  getCodeReviewCallbackContext,
   getCodeReviewCouncilResult,
   getSessionUsageFromBilling,
   listCodeReviewAttempts,
@@ -5300,6 +5301,118 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     expect(stored?.error_message).toBe('startup failed');
     expect(stored?.terminal_reason).toBe('sandbox_error');
     expect(stored?.completed_at).toBe(terminalAttempt.completed_at);
+  });
+});
+
+describe('getCodeReviewCallbackContext', () => {
+  let testUser: User;
+  const reviewIds: string[] = [];
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
+
+  afterEach(async () => {
+    if (reviewIds.length === 0) return;
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, reviewIds));
+    reviewIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function insertReview(heavyFields = false) {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_user_id: testUser.id,
+        repo_full_name: REPO,
+        pr_number: 1,
+        pr_url: `https://github.com/${REPO}/pull/1`,
+        pr_title: 'Test PR',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/test',
+        head_sha: `sha-${crypto.randomUUID()}`,
+        status: 'running',
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+    reviewIds.push(review.id);
+    if (heavyFields) {
+      await db
+        .update(cloud_agent_code_reviews)
+        .set({
+          council_result: {
+            decision: 'pass',
+            aggregationStrategy: 'unanimous',
+            specialists: [],
+          } as CodeReviewCouncilResult,
+          repository_review_instructions_imports: [
+            { source: 'REVIEW.md', sha: null, status: 'imported' },
+          ],
+        })
+        .where(eq(cloud_agent_code_reviews.id, review.id));
+    }
+    return review.id;
+  }
+
+  it('reads the context in one query and omits heavy review JSONB columns', async () => {
+    const reviewId = await insertReview(true);
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const context = await getCodeReviewCallbackContext(reviewId, attempt.id);
+
+      expect(context).not.toBeNull();
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(context?.review.id).toBe(reviewId);
+      expect(context?.review.council_result).toBeNull();
+      expect(context?.review.repository_review_instructions_imports).toBeNull();
+      expect(context?.proofAttempt.id).toBe(attempt.id);
+      expect(context?.latestAttempt).toBe(context?.proofAttempt);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('returns null for a missing or foreign proof attempt', async () => {
+    const reviewId = await insertReview();
+    const otherReviewId = await insertReview();
+    const foreignAttempt = await createCodeReviewAttempt({
+      codeReviewId: otherReviewId,
+      status: 'running',
+    });
+
+    await expect(
+      getCodeReviewCallbackContext(reviewId, '00000000-0000-4000-8000-000000000999')
+    ).resolves.toBeNull();
+    await expect(getCodeReviewCallbackContext(reviewId, foreignAttempt.id)).resolves.toBeNull();
+  });
+
+  it('selects the highest newer attempt while keeping the proof attempt', async () => {
+    const reviewId = await insertReview();
+    const firstAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+    await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+    const latestAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    const context = await getCodeReviewCallbackContext(reviewId, firstAttempt.id);
+
+    expect(context?.proofAttempt.id).toBe(firstAttempt.id);
+    expect(context?.latestAttempt.id).toBe(latestAttempt.id);
+    expect(context?.latestAttempt.attempt_number).toBe(3);
   });
 });
 

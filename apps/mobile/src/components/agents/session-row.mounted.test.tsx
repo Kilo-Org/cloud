@@ -406,16 +406,20 @@ describe('StoredSessionRow live speech', () => {
     expect(texts(renderer)).toContain('Verifier Rename Check');
   });
 
-  it('does not prefetch a transcript for a row without preview actions', () => {
+  it('does not prefetch a transcript for a non-interactive row', () => {
     vi.mocked(prefetchSessionTranscript).mockClear();
+    const onPress = vi.fn<() => void>();
     const renderer = mount(
-      row({ interactive: false, onDelete: () => undefined, onRename: () => undefined })
+      row({ interactive: false, onPress, onDelete: () => undefined, onRename: () => undefined })
     );
     const button = hosts(renderer, 'Pressable')[0];
     expect(button?.props.onLongPress).toBeUndefined();
     act(() => {
-      (button?.props as { onPressIn?: () => void } | undefined)?.onPressIn?.();
+      const props = button?.props as { onPress?: () => void; onPressIn?: () => void } | undefined;
+      props?.onPressIn?.();
+      props?.onPress?.();
     });
+    expect(onPress).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
@@ -738,6 +742,16 @@ describe('StoredSessionRow long-press preview', () => {
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
+  it('does not prefetch the transcript on press because navigation loads its own copy', () => {
+    const onPress = vi.fn<() => void>();
+    const renderer = mount(managedRow({ onPress }));
+    act(() => {
+      pressableProps(renderer)?.onPress?.();
+    });
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
+  });
+
   it('does not prefetch when a scroll gesture cancels the hold', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const renderer = mount(managedRow());
@@ -759,6 +773,24 @@ describe('StoredSessionRow long-press preview', () => {
     act(() => {
       pressableProps(renderer)?.onPressIn?.();
       vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+    expect(prefetchSessionTranscript).toHaveBeenCalledWith(previewQueryClient, {
+      queryKey: ['session-transcript-page', 'stored-1'],
+      queryFn: expect.any(Function),
+    });
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+      vi.advanceTimersByTime(SESSION_PREVIEW_PREFETCH_HOLD_MS * 2);
+    });
+    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches the transcript query options on a confirmed long-press', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
     });
     expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
     expect(prefetchSessionTranscript).toHaveBeenCalledWith(previewQueryClient, {

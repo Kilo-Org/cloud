@@ -21,6 +21,25 @@ export type DoRpcAuthResult =
 
 export type DoRpcClassName = 'TokenLedgerDO' | 'AuditDO';
 
+type DoRpcAuthLogReason =
+  | 'key_malformed'
+  | 'secret_missing'
+  | 'secret_missing_presented'
+  | 'absent_enforced'
+  | 'do_rpc_keys_read_timeout'
+  | 'unavailable';
+
+class DoRpcKeysReadTimeoutError extends Error {
+  constructor() {
+    super('do_rpc_keys_read_timeout');
+    this.name = 'DoRpcKeysReadTimeoutError';
+  }
+}
+
+function doRpcAuthFailureReason(error: unknown): DoRpcAuthLogReason {
+  return error instanceof DoRpcKeysReadTimeoutError ? 'do_rpc_keys_read_timeout' : 'unavailable';
+}
+
 const BUCKET_MS = 30_000;
 // Bounds the STS bundle read so a cold/slow STS never stalls ledger admission for seconds or
 // pushes a signed token past its ±1 bucket window (mirrors the UTS key-read bound).
@@ -168,7 +187,7 @@ export function invalidateDoRpcAuthCaches(): void {
 async function readSecretsBounded(env: Env): Promise<DoRpcHmacSecrets> {
   const timeout = Promise.withResolvers<never>();
   const timer = setTimeout(
-    () => timeout.reject(new Error('do_rpc_keys_read_timeout')),
+    () => timeout.reject(new DoRpcKeysReadTimeoutError()),
     KEYS_READ_TIMEOUT_MS
   );
   try {
@@ -289,7 +308,7 @@ function logAuth(
   mode: 'legacy' | 'refused' | 'unavailable' | 'sign_failed',
   className: DoRpcClassName,
   method: string,
-  reason?: string
+  reason?: DoRpcAuthLogReason
 ): void {
   const fields = {
     event: 'irp.do_rpc.auth',
@@ -328,12 +347,7 @@ export async function signDoRpcCall(
     }
     return await createDoRpcAuthToken(secret, className, method, objectIdentity, nowMs);
   } catch (error) {
-    logAuth(
-      'sign_failed',
-      className,
-      method,
-      error instanceof Error ? error.message : 'unavailable'
-    );
+    logAuth('sign_failed', className, method, doRpcAuthFailureReason(error));
     return undefined;
   }
 }
@@ -354,12 +368,7 @@ export async function verifyDoRpcAuth(
   try {
     secrets = await resolveSecrets(env);
   } catch (error) {
-    logAuth(
-      'unavailable',
-      className,
-      method,
-      error instanceof Error ? error.message : 'unavailable'
-    );
+    logAuth('unavailable', className, method, doRpcAuthFailureReason(error));
     return { mode: 'unavailable' };
   }
   syncActiveSecrets(secrets);
@@ -410,7 +419,7 @@ export async function verifyDoRpcAuth(
       }
     }
   } catch (error) {
-    logAuth('unavailable', className, method, error instanceof Error ? error.name : 'unavailable');
+    logAuth('unavailable', className, method, doRpcAuthFailureReason(error));
     return { mode: 'unavailable' };
   }
   logAuth('refused', className, method);

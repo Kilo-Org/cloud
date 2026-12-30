@@ -107,4 +107,34 @@ describe('prepareNavigatorFiles / filterPreparedNavigatorFiles', () => {
     expect(foldMock).toHaveBeenCalledTimes(3);
     expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['a', 'b', 'src/c']);
   });
+
+  it('folds only newly appended files when pages share prior file objects', () => {
+    const firstPage = [makeFile('src/a.ts'), makeFile('src/b.ts')];
+    const secondPage = [makeFile('src/c.ts'), makeFile('src/d.ts')];
+    const firstPrepared = prepareNavigatorFiles(firstPage);
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['src/a.ts', 'src/b.ts']);
+
+    foldMock.mockClear();
+    const cumulative = [...firstPage, ...secondPage];
+    const secondPrepared = prepareNavigatorFiles(cumulative);
+
+    expect(secondPrepared.files).toBe(cumulative);
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['src/c.ts', 'src/d.ts']);
+    expect(secondPrepared.entries.map(entry => entry.file)).toEqual(cumulative);
+    expect(filterPreparedNavigatorFiles(secondPrepared, 'src/c')).toEqual([secondPage[0]]);
+    expect(filterPreparedNavigatorFiles(firstPrepared, 'src/b')).toEqual([firstPage[1]]);
+  });
+
+  it('folds a replacement object for the same path freshly', () => {
+    const original = makeFile('src/a.ts');
+    expect(prepareNavigatorFiles([original]).entries[0]?.foldedPath).toBe('src/a.ts');
+
+    foldMock.mockClear();
+    const replacement = makeFile('src/a.ts');
+    const prepared = prepareNavigatorFiles([replacement]);
+
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['src/a.ts']);
+    expect(prepared.entries[0]?.file).toBe(replacement);
+    expect(prepared.entries[0]?.foldedPath).toBe('src/a.ts');
+  });
 });

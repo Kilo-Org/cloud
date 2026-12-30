@@ -47,6 +47,11 @@ type RowGroupProps = {
   children: ReactNode;
 };
 
+type GroupedRow = {
+  key: string;
+  row: ReactNode;
+};
+
 /**
  * The rows a group's children hold, in order, with arrays and fragments
  * expanded.
@@ -57,29 +62,32 @@ type RowGroupProps = {
  * inside, so the same rows get separators or not depending on how the caller
  * spelled them.
  */
-function groupRows(children: ReactNode): ReactNode[] {
-  const rows: ReactNode[] = [];
-  collectRows(children, rows);
+function groupRows(children: ReactNode): GroupedRow[] {
+  const rows: GroupedRow[] = [];
+  collectChildren(children, [], rows);
   return rows;
 }
 
-/** Add one child to a group's rows, descending into arrays and fragments. */
-function collectRows(node: ReactNode, rows: ReactNode[]): void {
-  if (Array.isArray(node)) {
-    const nested: ReactNode[] = node;
-    for (const child of nested) {
-      collectRows(child, rows);
+function isNodeArray(node: ReactNode): node is readonly ReactNode[] {
+  return Array.isArray(node);
+}
+
+/** Add the children of an array or single child, descending into arrays and fragments. */
+function collectChildren(children: ReactNode, scope: readonly string[], rows: GroupedRow[]): void {
+  const nodes: readonly ReactNode[] = isNodeArray(children) ? children : [children];
+  for (const [index, node] of nodes.entries()) {
+    if (node !== null && node !== undefined && node !== true && node !== false) {
+      if (isNodeArray(node)) {
+        collectChildren(node, [...scope, `i:${index}`], rows);
+      } else if (isFragmentElement(node)) {
+        const segment = node.key === null ? `i:${index}` : `e:${node.key}`;
+        collectChildren(node.props.children, [...scope, segment], rows);
+      } else {
+        const segment = isValidElement(node) && node.key !== null ? `e:${node.key}` : `i:${index}`;
+        rows.push({ key: JSON.stringify([...scope, segment]), row: node });
+      }
     }
-    return;
   }
-  if (isFragmentElement(node)) {
-    collectRows(node.props.children, rows);
-    return;
-  }
-  if (node === null || node === undefined || node === true || node === false) {
-    return;
-  }
-  rows.push(node);
 }
 
 function isFragmentElement(row: ReactNode): row is ReactElement<{ children?: ReactNode }> {
@@ -98,8 +106,8 @@ export function RowGroup({ leadingTile = false, className, children }: Readonly<
   const rows = groupRows(children);
   return (
     <View className={cn('overflow-hidden rounded-xl bg-secondary', className)}>
-      {rows.map((row, index) => (
-        <Fragment key={index}>
+      {rows.map(({ key, row }, index) => (
+        <Fragment key={key}>
           {row}
           {index < rows.length - 1 ? (
             <View

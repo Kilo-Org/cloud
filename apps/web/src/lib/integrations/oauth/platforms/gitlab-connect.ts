@@ -366,7 +366,11 @@ async function resolveGitLabOAuthOwner(
   // exists. Asking for the same role set on every start keeps the decision
   // independent of the current row state. Binding a credential is
   // membership-only: a staff or support grant never stands in.
-  await ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES);
-  await assertOAuthOrganizationSso(ssoContext, organizationId);
+  const [membership, sso] = await Promise.allSettled([
+    ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES),
+    assertOAuthOrganizationSso(ssoContext, organizationId),
+  ]);
+  if (membership.status === 'rejected') throw membership.reason;
+  if (sso.status === 'rejected') throw sso.reason;
   return { type: 'org', id: organizationId };
 }

@@ -141,12 +141,16 @@ jest.mock('@kilocode/web-shared/lib/server-secret', () => {
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/code-reviews/db/code-reviews'),
-  getCodeReviewAttemptForReview: jest.fn(async (reviewId: string, attemptId: string) =>
-    reviewId === '124d36d8-c080-4d60-bd6e-59be30b83748' &&
-    attemptId === '430a0336-9aae-4631-9db1-5ff952cdbc00'
-      ? { id: attemptId }
-      : null
-  ),
+  getCodeReviewCallbackContext: jest.fn(async (reviewId: string, attemptId: string) => {
+    if (
+      reviewId !== '124d36d8-c080-4d60-bd6e-59be30b83748' ||
+      attemptId !== '430a0336-9aae-4631-9db1-5ff952cdbc00'
+    ) {
+      return null;
+    }
+    const proofAttempt = { id: attemptId, code_review_id: reviewId };
+    return { review: null, proofAttempt, latestAttempt: proofAttempt };
+  }),
 }));
 
 const KID = 'internal-service-test';

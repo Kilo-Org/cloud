@@ -387,6 +387,17 @@ describe('buildTodoListModel — status mapping', () => {
     expect(buildTodoListModel(part)).toEqual({ tasks: [], truncated: false });
   });
 
+  it('discards array entries even when they carry a string content property', () => {
+    const arrayEntry = Object.assign(['x'], { content: 'not a task', status: 'pending' });
+    const part = makeCompletedTodoPart({
+      metadataTodos: [arrayEntry, { content: 'real task', status: 'pending' }],
+    });
+    expect(buildTodoListModel(part)).toEqual({
+      tasks: [{ content: 'real task', status: 'pending' }],
+      truncated: false,
+    });
+  });
+
   it('discards entries without a non-empty trimmed content', () => {
     const part = makeCompletedTodoPart({
       output: JSON.stringify([

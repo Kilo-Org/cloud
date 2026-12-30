@@ -571,6 +571,49 @@ describe('MessageDetailsSheet mounted', () => {
     await unmount(renderer);
   });
 
+  it('does not serialize tool inputs until the Select text view opens', async () => {
+    let serializations = 0;
+    const message = storedMessage(assistantInfo(), [
+      {
+        id: 'p-tool',
+        sessionID: 'ses-1',
+        messageID: 'msg-1',
+        type: 'tool',
+        callID: 'call-1',
+        tool: 'bash',
+        state: {
+          status: 'completed',
+          input: {
+            command: 'echo hi',
+            toJSON() {
+              serializations += 1;
+              return { command: 'echo hi' };
+            },
+          },
+          output: 'hi',
+          title: 'bash',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      },
+    ]);
+    const renderer = await mountSheet(message);
+
+    expect(findByTestID(renderer.root, 'message-details-select-text')).toHaveLength(1);
+    expect(serializations).toBe(0);
+
+    await act(async () => {
+      await Promise.resolve();
+      press(findByTestID(renderer.root, 'message-details-select-text')[0]);
+    });
+
+    expect(serializations).toBeGreaterThan(0);
+    const selectable = renderer.root.findAll(node => node.type === SelectableText);
+    expect(selectable[0]?.props.children).toContain('echo hi');
+
+    await unmount(renderer);
+  });
+
   it('offers Select text, without Copy message, for a finished reasoning-only message', async () => {
     const message = storedMessage(assistantInfo(), [
       {

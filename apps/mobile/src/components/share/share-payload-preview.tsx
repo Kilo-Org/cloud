@@ -10,7 +10,7 @@ import { formatFileSize, formatNumber } from '@/lib/format';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
 import { describeClassificationFailure } from '@/lib/agent-attachments/validate';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { type SharePayload } from '@/lib/share-payload';
+import { type SharePayload, sharePreviewText } from '@/lib/share-payload';
 
 import {
   type AcceptedShareFile,
@@ -125,7 +125,7 @@ export function SharePayloadPreview({ payload, validation }: Readonly<SharePaylo
     );
   }
 
-  const text = payload.text.trim();
+  const text = sharePreviewText(payload.text);
   const hasText = text !== '';
   const hasFiles = validation.accepted.length > 0;
 

@@ -31,6 +31,7 @@ import { useConfirm } from '@/components/ui/confirm';
 import { resolveConnectionErrorMessage } from '@/components/integrations/connection-error-message';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
+import type { GitLabAuthType } from '@kilocode/worker-utils/gitlab-credential';
 
 const gitlabConnectionErrorMessages: Record<string, string> = {
   missing_code: 'Authorization code missing from GitLab',
@@ -104,7 +105,7 @@ export function GitLabIntegrationDetails({
   const [isStartingOAuthConnection, setIsStartingOAuthConnection] = useState(false);
 
   // PAT-specific state
-  const [connectionMethod, setConnectionMethod] = useState<'oauth' | 'pat'>('oauth');
+  const [connectionMethod, setConnectionMethod] = useState<GitLabAuthType>('oauth');
   const [patToken, setPatToken] = useState('');
   const [patValidation, setPATValidation] = useState<PATValidationState>({
     status: 'idle',

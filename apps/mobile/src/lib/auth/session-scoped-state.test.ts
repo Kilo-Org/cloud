@@ -289,6 +289,7 @@ const fakeFs = vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearLiveSessionFilterCache: vi.fn(),
+  clearProjectOptionCache: vi.fn(),
   clearChatBackends: vi.fn(),
   forgetMcpState: vi.fn(),
   waitForMcpStateClears: vi.fn<() => Promise<void>>(),
@@ -337,6 +338,9 @@ vi.mock('@/lib/document-preview', () => ({
 // call is observed through this spy, and the filter suite pins what it caches.
 vi.mock('@/components/agents/live-session-filters', () => ({
   clearLiveSessionFilterCache: mocks.clearLiveSessionFilterCache,
+}));
+vi.mock('@/components/agents/session-list-helpers', () => ({
+  clearProjectOptionCache: mocks.clearProjectOptionCache,
 }));
 vi.mock('@/components/agents/markdown-image-confirm', () => ({
   clearMarkdownImageConfirmMemory: mocks.clearMarkdownImageConfirmMemory,
@@ -430,6 +434,7 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
   mocks.clearLiveSessionFilterCache,
+  mocks.clearProjectOptionCache,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
   mocks.clearDocumentPreviewCache,

@@ -39,12 +39,18 @@ export type MobileSessionSnapshotRead = {
  */
 export async function readMobileSessionSnapshotPage(
   kiloSessionId: KiloSessionId,
-  options: { cursor?: string }
+  options: { cursor?: string; signal?: AbortSignal }
 ): Promise<MobileSessionSnapshotRead> {
-  const result = await trpcClient.cliSessionsV2.getSessionMessagesPage.query({
+  const input = {
     session_id: kiloSessionId,
     ...(options.cursor ? { cursor: options.cursor } : {}),
-  });
+  };
+  const result =
+    options.signal === undefined
+      ? await trpcClient.cliSessionsV2.getSessionMessagesPage.query(input)
+      : await trpcClient.cliSessionsV2.getSessionMessagesPage.query(input, {
+          signal: options.signal,
+        });
   // The router always projects the parent id, but mobile ships independently of
   // the API: an older server omits the field, so it is read as optional here.
   // The assignment widens `result` structurally; it is not an assertion.
@@ -61,7 +67,7 @@ export async function readMobileSessionSnapshotPage(
 /** The page outcome alone, for callers that do not read the parent id. */
 export async function fetchMobileSessionSnapshotPage(
   kiloSessionId: KiloSessionId,
-  options: { cursor?: string }
+  options: { cursor?: string; signal?: AbortSignal }
 ): Promise<SessionSnapshotPageOutcome> {
   const { outcome } = await readMobileSessionSnapshotPage(kiloSessionId, options);
   return outcome;

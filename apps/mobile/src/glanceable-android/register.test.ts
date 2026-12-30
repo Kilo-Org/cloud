@@ -6,6 +6,7 @@ import { type JSX } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { HOME_WIDGET_DATA_KEY } from '@/lib/glanceable/widget-store';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 import type * as WidgetPropsModule from './widget-props';
@@ -56,6 +57,8 @@ const mocks = vi.hoisted(() => {
       counters.buildProps = 0;
     },
     language: { value: 'en' },
+    languageLoaded: vi.fn(),
+    nativeRestore: vi.fn(),
     runWidgetApprove: vi.fn(),
     linking: { openURL: vi.fn().mockResolvedValue(undefined) },
     applyResponse: vi.fn(),
@@ -72,12 +75,12 @@ vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
 }));
 vi.mock('@/lib/glanceable/home-widget-native-response', () => ({
   applyHomeWidgetResponse: mocks.applyResponse,
-  restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
+  restoreNativeHomeWidgetData: mocks.nativeRestore,
 }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
 vi.mock('@/lib/hooks/use-language-preference', () => ({
   getResolvedLanguage: () => mocks.language.value,
-  whenLanguagePreferenceLoaded: vi.fn().mockResolvedValue(undefined),
+  whenLanguagePreferenceLoaded: mocks.languageLoaded,
 }));
 vi.mock('react-native', () => ({
   AppRegistry: { registerHeadlessTask: mocks.registerHeadlessTask },
@@ -137,6 +140,8 @@ beforeEach(() => {
   mocks.resetNativeState();
   store.clear();
   mocks.language.value = 'en';
+  mocks.languageLoaded.mockReset().mockResolvedValue(undefined);
+  mocks.nativeRestore.mockReset().mockResolvedValue(undefined);
   mocks.applyResponse.mockReset().mockResolvedValue(false);
   mocks.refresh.isCurrent.mockReset().mockResolvedValue(true);
   mocks.refresh.widgetsChanged.mockReset().mockResolvedValue(undefined);
@@ -265,6 +270,108 @@ it('applies the selected language before a headless render', async () => {
   expect(i18n.language).toBe('ar');
 });
 
+it('starts language, native, scope, and persisted Home reads before awaiting any', async () => {
+  const stored = snapshotFor();
+  mocks.native.setWidgetSnapshot(JSON.stringify(stored), Date.parse(stored.expiresAt));
+  const { handleWidgetTask } = await registerAfterRestart(stored);
+
+  const started = new Set<string>();
+  let releaseLanguage = (): void => {
+    // Replaced by the language gate executor before it is awaited.
+  };
+  const languageGate = new Promise<void>(resolve => {
+    releaseLanguage = resolve;
+  });
+  let releaseNative = (): void => {
+    // Replaced by the native gate executor before it is awaited.
+  };
+  const nativeGate = new Promise<void>(resolve => {
+    releaseNative = resolve;
+  });
+  let releaseScope = (): void => {
+    // Replaced by the scope gate executor before it is awaited.
+  };
+  const scopeGate = new Promise<void>(resolve => {
+    releaseScope = resolve;
+  });
+  let releaseHome = (): void => {
+    // Replaced by the Home gate executor before it is awaited.
+  };
+  const homeGate = new Promise<void>(resolve => {
+    releaseHome = resolve;
+  });
+  mocks.languageLoaded.mockImplementation(async () => {
+    started.add('language');
+    await languageGate;
+  });
+  mocks.nativeRestore.mockImplementation(async () => {
+    started.add('native');
+    await nativeGate;
+  });
+  secureStore.getItemAsync.mockImplementation(async key => {
+    if (key === ACTIVE_USER_ID_KEY) {
+      started.add('scope');
+      await scopeGate;
+    } else if (key === HOME_WIDGET_DATA_KEY) {
+      started.add('home');
+      await homeGate;
+    }
+    return store.get(key) ?? null;
+  });
+
+  const task = handleWidgetTask({
+    widgetAction: 'WIDGET_UPDATE',
+    widgetInfo: {
+      widgetName: 'ActiveAgentsWidget',
+      widgetId: 1,
+      width: 172,
+      height: 224,
+      screenInfo: {
+        screenWidthDp: 400,
+        screenHeightDp: 800,
+        density: 2,
+        densityDpi: 320,
+        fontScale: 1,
+      },
+    },
+    renderWidget: () => undefined,
+  });
+  const startedBeforeAnyResolved = new Set(started);
+  releaseLanguage();
+  releaseNative();
+  releaseScope();
+  releaseHome();
+  await task;
+  expect(startedBeforeAnyResolved).toEqual(new Set(['language', 'native', 'scope', 'home']));
+});
+
+it.each(['cleared', 'restored'] as const)(
+  'skips the discarded persisted Home read when the restore fence rejects a %s process',
+  async mode => {
+    const stored = snapshotFor();
+    mocks.native.setWidgetSnapshot(JSON.stringify(stored), Date.parse(stored.expiresAt));
+    const { handleWidgetTask } = await registerAfterRestart(null);
+    const home = await import('@/lib/glanceable/home-widget-data');
+    if (mode === 'cleared') {
+      home.clearHomeWidgetData();
+    } else {
+      store.set(
+        HOME_WIDGET_DATA_KEY,
+        JSON.stringify({ snapshot: stored, details: emptyHomeWidgetDetails() })
+      );
+      await home.restoreHomeWidgetData(stored.scopeKey);
+      expect(home.getLastHomeWidgetData()).not.toBeNull();
+    }
+    const readKeys: string[] = [];
+    secureStore.getItemAsync.mockImplementation(key => {
+      readKeys.push(key);
+      return Promise.resolve(store.get(key) ?? null);
+    });
+    await runWidgetTask(handleWidgetTask, 172);
+    expect(readKeys).not.toContain(HOME_WIDGET_DATA_KEY);
+  }
+);
+
 const WIDGET = {
   widgetName: 'ActiveAgentsWidget',
   widgetId: 1,
@@ -306,20 +413,27 @@ describe('WorkManager Home-only refresh', () => {
     );
     await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
     expect(drawn).toHaveLength(2);
-    expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(4);
+    expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(2);
     expect(mocks.native.startOrUpdate).not.toHaveBeenCalled();
     expect(mocks.native.update).not.toHaveBeenCalled();
   });
 
-  it('checks the native generation again after widget enumeration', async () => {
+  it('checks the native generation once per widget and skips the rest once stale', async () => {
     const { handleHomeWidgetRefresh } = await registerAfterRestart(snapshotFor());
     const home = await import('@/lib/glanceable/home-widget-data');
     home.rememberHomeWidgetData({ snapshot: snapshotFor(), details: emptyHomeWidgetDetails() });
     mocks.applyResponse.mockResolvedValue(true);
-    mocks.getWidgetInfo.mockResolvedValue([WIDGET]);
-    mocks.refresh.isCurrent.mockResolvedValue(false);
+    mocks.getWidgetInfo.mockResolvedValue([WIDGET, { ...WIDGET, widgetId: 2 }]);
+    mocks.refresh.isCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const drawn: unknown[] = [];
+    mocks.requestById.mockImplementation(
+      async ({ renderWidget }: { renderWidget: (info: typeof WIDGET) => Promise<unknown> }) => {
+        drawn.push(await renderWidget(WIDGET));
+      }
+    );
     await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
-    expect(mocks.requestById).not.toHaveBeenCalled();
+    expect(drawn).toHaveLength(1);
+    expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(2);
   });
 
   it('cancels native scheduling when no widget remains', async () => {
@@ -373,7 +487,7 @@ it('aborts an obsolete generation inside the final draw callback without an unha
   home.rememberHomeWidgetData({ snapshot: snapshotFor(), details: emptyHomeWidgetDetails() });
   mocks.applyResponse.mockResolvedValue(true);
   mocks.getWidgetInfo.mockResolvedValue([WIDGET]);
-  mocks.refresh.isCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  mocks.refresh.isCurrent.mockResolvedValue(false);
   const drawn: unknown[] = [];
   mocks.requestById.mockImplementation(
     async ({ renderWidget }: { renderWidget: (info: typeof WIDGET) => Promise<unknown> }) => {
@@ -382,7 +496,7 @@ it('aborts an obsolete generation inside the final draw callback without an unha
   );
   await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
   expect(drawn).toEqual([]);
-  expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(2);
+  expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(1);
 });
 
 it('updates native widget membership without trying to draw a deleted widget', async () => {

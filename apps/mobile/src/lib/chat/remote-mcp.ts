@@ -233,8 +233,9 @@ async function discover(
   timeoutMs: number,
   attempt: DiscoveryAttempt
 ): Promise<void> {
+  const deps = depsFor(server, timeoutMs, attempt);
   const outcome = await Effect.runPromise(
-    remoteMcpTools(serverValue(server), depsFor(server, timeoutMs, attempt)).pipe(
+    remoteMcpTools(serverValue(server), deps).pipe(
       Effect.match({
         onFailure: (error: RemoteMcpError) => ({ ok: false as const, error }),
         onSuccess: (tools: readonly RemoteMcpOfferedTool[]) => ({ ok: true as const, tools }),
@@ -261,7 +262,7 @@ async function discover(
   }
   discovered.set(
     server.id,
-    outcome.ok ? discoveryOf(server.id, outcome.tools) : failureOf(server, outcome.error)
+    outcome.ok ? discoveryOf(server.id, outcome.tools, deps) : failureOf(server, outcome.error)
   );
   publish();
 }
@@ -568,10 +569,12 @@ function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined 
   if (server === undefined || found?.outcome !== 'ready') {
     return undefined;
   }
-  const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, {
-    generation,
-    config: configOf(server),
-  });
+  const deps =
+    found.deps ??
+    depsFor(server, AUTOMATIC_TIMEOUT_MS, {
+      generation,
+      config: configOf(server),
+    });
   return { server: serverValue(server), deps, tools: found.serverTools };
 }
 

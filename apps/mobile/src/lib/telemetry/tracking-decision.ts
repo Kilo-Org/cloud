@@ -4,28 +4,39 @@
  * same settlement without importing each other.
  */
 type TrackingDecisionBarrier =
-  | { settled: false; promise: Promise<undefined>; resolve: () => void }
-  | { settled: true; promise: Promise<undefined> };
+  | { settled: false; promise: Promise<boolean>; resolve: (settled: boolean) => void }
+  | { settled: true; promise: Promise<boolean> };
 
 function createPendingBarrier(): TrackingDecisionBarrier {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
+  const { promise, resolve } = Promise.withResolvers<boolean>();
   return {
     settled: false,
     promise,
-    resolve: () => {
-      resolve(undefined);
+    resolve: (settled: boolean) => {
+      resolve(settled);
     },
   };
 }
 
 let barrier: TrackingDecisionBarrier = createPendingBarrier();
+let resetCount = 0;
 
 export function isTrackingDecisionSettled(): boolean {
   return barrier.settled;
 }
 
-export function whenTrackingDecisionSettled(): Promise<undefined> {
+/**
+ * Resolves to `true` when the decision settles, or `false` when teardown
+ * resets the barrier before a decision is made. Waiters must not treat a
+ * reset as a successful decision.
+ */
+export function whenTrackingDecisionSettled(): Promise<boolean> {
   return barrier.promise;
+}
+
+/** Monotonic count of barrier resets, so startup can detect a reset during a native read. */
+export function trackingDecisionResetCount(): number {
+  return resetCount;
 }
 
 /** Idempotently marks the current barrier settled and releases its waiters. */
@@ -35,17 +46,18 @@ export function resolveTrackingDecision(): void {
   }
   const { promise, resolve } = barrier;
   barrier = { settled: true, promise };
-  resolve();
+  resolve(true);
 }
 
 /**
- * Releases any waiter on the previous barrier (so its timer can clear
- * immediately), then replaces it with a fresh pending barrier.
+ * Releases any waiter on the previous barrier (as aborted, so its timer can
+ * clear immediately), then replaces it with a fresh pending barrier.
  */
 export function resetTrackingDecision(): void {
+  resetCount += 1;
   const previous = barrier;
   if (!previous.settled) {
-    previous.resolve();
+    previous.resolve(false);
   }
   barrier = createPendingBarrier();
 }

@@ -231,6 +231,55 @@ describe('initAppsFlyer startup', () => {
     expect(mockedTracking.getTrackingPermissionsAsync).not.toHaveBeenCalled();
     expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
   });
+
+  it('does not start when the tracking decision is reset while waiting', async () => {
+    mockedTracking.getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
+    const { initAppsFlyer } = await loadModule();
+    const { resetTrackingDecision } = await import('./telemetry/tracking-decision');
+
+    initAppsFlyer();
+    await settle();
+    expect(mockedAppsFlyer.start).not.toHaveBeenCalled();
+
+    resetTrackingDecision();
+    await settle();
+
+    expect(mockedAppsFlyer.start).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not start when the tracking decision is reset during the status read', async () => {
+    const status = Promise.withResolvers<{ status: string }>();
+    mockedTracking.getTrackingPermissionsAsync.mockReturnValue(status.promise);
+    const { initAppsFlyer } = await loadModule();
+    const { resetTrackingDecision } = await import('./telemetry/tracking-decision');
+
+    initAppsFlyer();
+    await settle();
+    resetTrackingDecision();
+    status.resolve({ status: 'undetermined' });
+    await settle();
+
+    expect(mockedAppsFlyer.start).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts when the status read alone consumes the 10 s tracking wait cap', async () => {
+    const status = Promise.withResolvers<{ status: string }>();
+    mockedTracking.getTrackingPermissionsAsync.mockReturnValue(status.promise);
+    const { initAppsFlyer } = await loadModule();
+
+    initAppsFlyer();
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mockedAppsFlyer.start).not.toHaveBeenCalled();
+
+    status.resolve({ status: 'undetermined' });
+    await settle();
+
+    expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('initAppsFlyer purchase connector', () => {

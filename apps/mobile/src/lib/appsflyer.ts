@@ -10,6 +10,7 @@ import { allowsOptional, currentGeneration } from '@/lib/telemetry/controller';
 import {
   isTrackingDecisionSettled,
   resolveTrackingDecision,
+  trackingDecisionResetCount,
   whenTrackingDecisionSettled,
 } from '@/lib/telemetry/tracking-decision';
 
@@ -162,29 +163,39 @@ const TRACKING_DECISION_TIMEOUT_MS = 10_000;
  * unanswered, so an install whose user allows tracking carries the IDFA. The
  * prompt runs alongside SDK startup (`useTrackingPermissionPrompt`).
  */
-async function waitForTrackingDecision(): Promise<void> {
+async function waitForTrackingDecision(): Promise<boolean> {
   if (Platform.OS !== 'ios' || isTrackingDecisionSettled()) {
-    return;
+    return true;
   }
+  // Start the timeout budget before the status read so a slow native bridge
+  // cannot stretch the launch hold past TRACKING_DECISION_TIMEOUT_MS.
+  const deadline = Date.now() + TRACKING_DECISION_TIMEOUT_MS;
+  const resetCount = trackingDecisionResetCount();
   try {
     // One status read keeps standalone callers (no prompt hook) working
     // without polling the native bridge.
     const { status } = await getTrackingPermissionsAsync();
+    if (trackingDecisionResetCount() !== resetCount) {
+      return false;
+    }
     if (status !== PermissionStatus.UNDETERMINED) {
       resolveTrackingDecision();
-      return;
+      return true;
     }
   } catch {
     // Unreadable status: start now rather than hold attribution back.
-    return;
+    return trackingDecisionResetCount() === resetCount;
   }
   if (isTrackingDecisionSettled()) {
-    return;
+    return true;
   }
-  const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<undefined>();
-  const timer = setTimeout(onTimeout, TRACKING_DECISION_TIMEOUT_MS);
+  const remaining = Math.max(0, deadline - Date.now());
+  const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => {
+    onTimeout(true);
+  }, remaining);
   try {
-    await Promise.race([whenTrackingDecisionSettled(), timeout]);
+    return await Promise.race([whenTrackingDecisionSettled(), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -237,8 +248,8 @@ function drainPendingEvents() {
  * succeeds, then observes purchases and drains the pending events.
  */
 async function startSession(isCurrent: () => boolean): Promise<void> {
-  await waitForTrackingDecision();
-  if (!isCurrent()) {
+  const decisionSettled = await waitForTrackingDecision();
+  if (!decisionSettled || !isCurrent()) {
     return;
   }
   try {

@@ -450,18 +450,17 @@ describe('useTrackingPermissionPrompt', () => {
     renderer.unmount();
   });
 
-  it('resets the shared tracking decision on clearTrackingPromptDismissed and releases pending waiters', async () => {
-    let released = false;
+  it('resets the shared tracking decision on clearTrackingPromptDismissed and releases pending waiters as aborted', async () => {
+    let outcome: boolean | undefined = undefined;
     void (async () => {
-      await whenTrackingDecisionSettled();
-      released = true;
+      outcome = await whenTrackingDecisionSettled();
     })();
     await Promise.resolve();
-    expect(released).toBe(false);
+    expect(outcome).toBeUndefined();
 
     clearTrackingPromptDismissed();
     await Promise.resolve();
-    expect(released).toBe(true);
+    expect(outcome).toBe(false);
     expect(isTrackingDecisionSettled()).toBe(false);
   });
 

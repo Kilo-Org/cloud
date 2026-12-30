@@ -213,9 +213,15 @@ export function useAgentProfileMutations(
         ...callbacks,
         onSuccess: (_data, { profileId, organizationId: inputOrganizationId }) => {
           const scope = inputOrganizationId ?? organizationId;
-          // A rename changes the `profileName` embedded in every binding row.
+          // A rename changes the `profileName` embedded in every binding row
+          // and the section headers' metadata list.
           invalidateListsAndBindings(scope);
           invalidateSummary(profileId, scope);
+          void queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.listMetadata.queryKey(
+              scope === undefined ? {} : { organizationId: scope }
+            ),
+          });
         },
       }),
       organizationId

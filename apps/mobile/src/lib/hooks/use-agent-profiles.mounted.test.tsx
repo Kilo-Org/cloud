@@ -823,7 +823,7 @@ describe('useAgentProfileMutations', () => {
       await current(holder).update.mutateAsync({ profileId: 'profile-1', name: 'Renamed' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
@@ -831,6 +831,7 @@ describe('useAgentProfileMutations', () => {
       ['agentProfiles', 'listRepoBindings', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
     ]);
     unmount();
   });

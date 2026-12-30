@@ -10,7 +10,7 @@ import { useTriggerProfiles } from '@/lib/cloud-triggers/use-trigger-options';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
 import {
   useAgentProfileList,
-  useAgentProfileOverview,
+  useAgentProfileMetadataList,
   useAgentProfileVars,
 } from '@/lib/hooks/use-agent-profiles';
 import { trpcClient, TRPCProvider, useTRPC } from '@/lib/trpc';
@@ -47,6 +47,7 @@ const responses: Record<string, unknown> = {
   'agentProfiles.delete': { success: true },
   'agentProfiles.update': { success: true },
   'agentProfiles.overview': { id: 'profile-1', name: 'Profile' },
+  'agentProfiles.listMetadata': [{ id: 'profile-1', name: 'Profile', isDefault: false }],
   'agentProfiles.listCombined': {
     orgProfiles: [],
     personalProfiles: [],
@@ -117,7 +118,7 @@ function UpdateScopeProbe({
   useAgentProfileList(organizationId);
   useAgentProfileVars('profile-1', organizationId);
   useAgentProfileVars('profile-2', organizationId);
-  useAgentProfileOverview('profile-1', organizationId);
+  useAgentProfileMetadataList(organizationId);
   holder.current = useAgentProfileMutations(organizationId).update.mutateAsync;
   return null;
 }
@@ -148,7 +149,7 @@ describe('useAgentProfileMutations scoped invalidation', () => {
       () =>
         callsTo('agentProfiles.listCombined') === 1 &&
         callsTo('agentProfiles.vars') === 2 &&
-        callsTo('agentProfiles.overview') === 1
+        callsTo('agentProfiles.listMetadata') === 1
     );
 
     await act(async () => {
@@ -156,9 +157,11 @@ describe('useAgentProfileMutations scoped invalidation', () => {
     });
 
     await waitFor(
-      () => callsTo('agentProfiles.listCombined') === 2 && callsTo('agentProfiles.overview') === 2
+      () =>
+        callsTo('agentProfiles.listCombined') === 2 && callsTo('agentProfiles.listMetadata') === 2
     );
     expect(callsTo('agentProfiles.vars')).toBe(2);
+    expect(callsTo('agentProfiles.overview')).toBe(0);
     expect(callsTo('agentProfiles.get')).toBe(0);
     unmount();
   });

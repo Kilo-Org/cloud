@@ -1,4 +1,5 @@
 import { type Href, Stack, useLocalSearchParams } from 'expo-router';
+import { type ReactNode, useMemo } from 'react';
 import { Platform } from 'react-native';
 import { appScreenLayout } from '@/components/app-screen-layout';
 
@@ -22,6 +23,30 @@ type Params = {
   number: string;
 };
 
+const STACK_SCREEN_OPTIONS = { headerShown: false } as const;
+
+/**
+ * Subscribes to the authenticated identity inside the provider boundary, not
+ * the layout root. `useCurrentUserId` re-renders on every online-manager flip
+ * and `user.getMe` update; keeping that subscription below the layout leaves
+ * the Stack element passed as `children` untouched across those updates, so
+ * navigation and presented-sheet state survive them.
+ */
+function PendingReviewIdentityGate({
+  draftEntityKey,
+  children,
+}: {
+  readonly draftEntityKey: string;
+  readonly children: ReactNode;
+}) {
+  const { userId } = useCurrentUserId();
+  return (
+    <PendingReviewProvider userId={userId} draftEntityKey={draftEntityKey}>
+      {children}
+    </PendingReviewProvider>
+  );
+}
+
 /**
  * Param guard + provider hoist for the PR review surface. Every route
  * under `[number]/` is a descendant of this layout, so rejecting an
@@ -32,28 +57,89 @@ type Params = {
  * pending comments survive opening/closing the sheets and the back
  * stack, but clear when the user leaves the PR entirely).
  *
- * The provider is keyed by `entity:user`, so an account change (or a
- * different PR, via the route) remounts it: in-memory items and
- * hydration state die with the old instance, and pending comments are
- * persisted per user and per PR under `draft:<userId>`.
+ * The provider itself resets its in-memory items and hydration state when
+ * `userId` or `draftEntityKey` changes in place, so an account change (or a
+ * different PR, via the route) isolates queues without remounting the Stack.
+ * Pending comments are persisted per user and per PR under `draft:<userId>`.
  */
 export default function PrReviewNumberLayout() {
   const params = useLocalSearchParams<Params>();
   const owner = parseParam(params.owner);
   const repo = parseParam(params.repo);
   const number = parsePositiveIntParam(params.number);
-  const sheetOptions = { ...useFormSheetScreenOptions(), sheetInitialDetentIndex: 'last' as const };
-  const mergeSheetOptions = prMergeSheetOptions(sheetOptions, Platform.OS);
-  const { userId } = useCurrentUserId();
+  const baseSheetOptions = useFormSheetScreenOptions();
+  const {
+    presentation,
+    sheetAllowedDetents,
+    sheetGrabberVisible,
+    headerShown,
+    sheetShouldOverflowTopInset,
+    contentStyle,
+  } = baseSheetOptions;
+  // `useFormSheetScreenOptions` returns fresh objects/arrays on every call;
+  // key the memo on the primitives that can actually change so identity or
+  // connectivity re-renders keep the exact option object the router holds.
+  const detentFirst = sheetAllowedDetents[0];
+  const detentSecond = sheetAllowedDetents[1];
+  const sheetBackground = contentStyle.backgroundColor;
+  const sheetOptions = useMemo(
+    () => ({
+      presentation,
+      sheetAllowedDetents: [detentFirst, detentSecond] as [number, number],
+      sheetGrabberVisible,
+      headerShown,
+      sheetShouldOverflowTopInset,
+      contentStyle: { backgroundColor: sheetBackground },
+      sheetInitialDetentIndex: 'last' as const,
+    }),
+    [
+      presentation,
+      detentFirst,
+      detentSecond,
+      sheetGrabberVisible,
+      headerShown,
+      sheetShouldOverflowTopInset,
+      sheetBackground,
+    ]
+  );
+  const mergeSheetOptions = useMemo(
+    () => prMergeSheetOptions(sheetOptions, Platform.OS),
+    [sheetOptions]
+  );
   useRouteForegroundRefresh([[['githubPrReview']]]);
-
-  if (!owner || !repo || number === null) {
-    return <InvalidRouteState backTo={'/(app)/pr-review' as Href} />;
-  }
 
   // Lowercased inside the helper, like the recent-PR and viewed-file stores,
   // so the same PR reached with different owner/repo casing keeps one queue.
-  const draftEntityKey = pendingReviewDraftKey(owner, repo, number);
+  const prRef = useMemo(
+    () => (owner && repo && number !== null ? githubPrRef(owner, repo, number) : null),
+    [owner, repo, number]
+  );
+  const draftEntityKey = useMemo(
+    () => (owner && repo && number !== null ? pendingReviewDraftKey(owner, repo, number) : null),
+    [owner, repo, number]
+  );
+
+  if (!owner || !repo || number === null || !prRef || !draftEntityKey) {
+    return <InvalidRouteState backTo={'/(app)/pr-review' as Href} />;
+  }
+
+  // The Stack is created here, at the route's stable render level, and passed
+  // through the identity gate as children: the gate re-renders on identity or
+  // connectivity changes without remounting the Stack subtree.
+  const stack = (
+    <Stack screenLayout={appScreenLayout} screenOptions={STACK_SCREEN_OPTIONS}>
+      {/* Register the overview first: unregistered routes sort after
+          registered siblings, so without this the initial screen is the
+          comment-composer formSheet instead of the PR overview. */}
+      <Stack.Screen name="index" />
+      <Stack.Screen name="comment-composer" options={sheetOptions} />
+      <Stack.Screen name="conversation-comment" options={sheetOptions} />
+      <Stack.Screen name="comment-edit" options={sheetOptions} />
+      <Stack.Screen name="review-submit" options={sheetOptions} />
+      <Stack.Screen name="merge" options={mergeSheetOptions} />
+      <Stack.Screen name="file-navigator" options={sheetOptions} />
+    </Stack>
+  );
 
   // The connect gate wraps every PR-review surface, including this nested
   // route reached directly by deep link / chat tap, so a disconnected or
@@ -63,25 +149,10 @@ export default function PrReviewNumberLayout() {
   // stay mounted across that sheet's dismissal (see `FeedbackPromptProvider`).
   return (
     <FeedbackPromptProvider>
-      <PrReviewConnectGate prRef={githubPrRef(owner, repo, number)}>
-        <PendingReviewProvider
-          key={`${draftEntityKey}:${userId ?? ''}`}
-          userId={userId}
-          draftEntityKey={draftEntityKey}
-        >
-          <Stack screenLayout={appScreenLayout} screenOptions={{ headerShown: false }}>
-            {/* Register the overview first: unregistered routes sort after
-                registered siblings, so without this the initial screen is the
-                comment-composer formSheet instead of the PR overview. */}
-            <Stack.Screen name="index" />
-            <Stack.Screen name="comment-composer" options={sheetOptions} />
-            <Stack.Screen name="conversation-comment" options={sheetOptions} />
-            <Stack.Screen name="comment-edit" options={sheetOptions} />
-            <Stack.Screen name="review-submit" options={sheetOptions} />
-            <Stack.Screen name="merge" options={mergeSheetOptions} />
-            <Stack.Screen name="file-navigator" options={sheetOptions} />
-          </Stack>
-        </PendingReviewProvider>
+      <PrReviewConnectGate prRef={prRef}>
+        <PendingReviewIdentityGate draftEntityKey={draftEntityKey}>
+          {stack}
+        </PendingReviewIdentityGate>
       </PrReviewConnectGate>
     </FeedbackPromptProvider>
   );

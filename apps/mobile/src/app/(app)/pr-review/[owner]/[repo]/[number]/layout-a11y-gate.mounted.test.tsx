@@ -20,9 +20,41 @@ vi.mock('@/components/pr-review/pr-review-connect-gate', () => ({
 vi.mock('@/components/use-feedback-prompt', () => ({
   FeedbackPromptProvider: ({ children }: { children: ReactElement }) => children,
 }));
-vi.mock('@/lib/hooks/use-current-user-id', () => ({
-  useCurrentUserId: () => ({ userId: 'user' }),
+const identity = vi.hoisted(() => {
+  let current: string | undefined = undefined;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set(next: string | undefined) {
+      current = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    reset() {
+      current = undefined;
+      listeners.clear();
+    },
+  };
+});
+
+const stackState = vi.hoisted(() => ({
+  mounts: 0,
+  screenOptions: [] as unknown[],
 }));
+
+vi.mock('@/lib/hooks/use-current-user-id', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useCurrentUserId: () => ({
+      userId: useSyncExternalStore(identity.subscribe, identity.get),
+    }),
+  };
+});
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: () => undefined,
 }));
@@ -31,7 +63,14 @@ vi.mock('@/lib/pr-review/pending-review-provider', () => ({
   PendingReviewProvider: ({ children }: { children: ReactElement }) => children,
 }));
 vi.mock('@/lib/form-sheet', () => ({
-  useFormSheetScreenOptions: () => ({ sheetAllowedDetents: [0.5, 1] }),
+  useFormSheetScreenOptions: () => ({
+    presentation: 'formSheet',
+    sheetAllowedDetents: [0.5, 0.94],
+    sheetGrabberVisible: true,
+    headerShown: false,
+    sheetShouldOverflowTopInset: true,
+    contentStyle: { backgroundColor: '#101010' },
+  }),
 }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, View: 'View' }));
 
@@ -67,31 +106,42 @@ const scene = vi.hoisted(() => {
   };
 });
 
-vi.mock('expo-router', () => ({
+vi.mock('expo-router', async () => {
+  const { useEffect } = await import('react');
   // The real Stack applies the layout it is given to the scene it mounts; the
   // declared screens are the routes it can present above that scene.
-  Stack: Object.assign(
-    ({
-      screenLayout,
-      children,
-    }: {
-      screenLayout: (props: unknown) => ReactElement;
-      children?: ReactNode;
-    }) =>
-      createElement(
-        'NestedNavigator',
-        null,
-        screenLayout({
-          navigation: scene.navigation,
-          options: {},
-          children: createElement('SceneBody'),
-        }),
-        children
-      ),
-    { Screen: ({ name }: { name: string }) => createElement('RegisteredScreen', { name }) }
-  ),
-  useLocalSearchParams: () => ({ owner: 'owner', repo: 'repo', number: '7' }),
-}));
+  const StackMock = ({
+    screenLayout,
+    screenOptions,
+    children,
+  }: {
+    screenLayout: (props: unknown) => ReactElement;
+    screenOptions: unknown;
+    children?: ReactNode;
+  }) => {
+    stackState.screenOptions.push(screenOptions);
+    useEffect(() => {
+      stackState.mounts += 1;
+    }, []);
+    return createElement(
+      'NestedNavigator',
+      null,
+      screenLayout({
+        navigation: scene.navigation,
+        options: {},
+        children: createElement('SceneBody'),
+      }),
+      children
+    );
+  };
+  return {
+    Stack: Object.assign(StackMock, {
+      Screen: ({ name, options }: { name: string; options?: unknown }) =>
+        createElement('RegisteredScreen', { name, options }),
+    }),
+    useLocalSearchParams: () => ({ owner: 'owner', repo: 'repo', number: '7' }),
+  };
+});
 
 const SceneBody = 'SceneBody' as ElementType;
 const RegisteredScreen = 'RegisteredScreen' as ElementType;
@@ -104,6 +154,9 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 
 beforeEach(() => {
   scene.setFocused(true);
+  identity.reset();
+  stackState.mounts = 0;
+  stackState.screenOptions.length = 0;
 });
 
 it('hides the PR review overview when a review sheet covers it', () => {
@@ -146,4 +199,58 @@ it('hides the PR review overview when a review sheet covers it', () => {
     renderer.unmount();
   });
   expect(scene.listenerCount()).toBe(0);
+});
+
+it('keeps the Stack mounted with stable screen options across identity changes', () => {
+  const mounted: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  act(() => {
+    mounted.current = TestRenderer.create(createElement(PrReviewNumberLayout));
+  });
+  const renderer = mounted.current;
+  if (!renderer) {
+    throw new Error('renderer did not mount');
+  }
+
+  const screenOptionsFor = (name: string) =>
+    renderer.root.findByProps({ name }).props.options as object;
+  const sheetOptions = screenOptionsFor('comment-composer');
+  const mergeOptions = screenOptionsFor('merge');
+  const stackScreenOptions = stackState.screenOptions.at(-1);
+  expect(stackState.mounts).toBe(1);
+
+  act(() => {
+    identity.set('user-a');
+  });
+  act(() => {
+    identity.set(undefined);
+  });
+  act(() => {
+    identity.set('user-b');
+  });
+
+  expect(stackState.mounts).toBe(1);
+  expect(screenOptionsFor('comment-composer')).toBe(sheetOptions);
+  expect(screenOptionsFor('merge')).toBe(mergeOptions);
+  expect(stackState.screenOptions.at(-1)).toBe(stackScreenOptions);
+
+  // A route-level re-render (same params) keeps the memoized option objects
+  // and the Stack instance; without memoization these would be reallocated.
+  act(() => {
+    renderer.update(createElement(PrReviewNumberLayout));
+  });
+  expect(stackState.mounts).toBe(1);
+  expect(screenOptionsFor('comment-composer')).toBe(sheetOptions);
+  expect(screenOptionsFor('merge')).toBe(mergeOptions);
+  expect(stackState.screenOptions.at(-1)).toBe(stackScreenOptions);
+  expect(
+    renderer.root.findAllByType(RegisteredScreen).map(node => node.props.name as string)
+  ).toEqual([
+    'index',
+    'comment-composer',
+    'conversation-comment',
+    'comment-edit',
+    'review-submit',
+    'merge',
+    'file-navigator',
+  ]);
 });

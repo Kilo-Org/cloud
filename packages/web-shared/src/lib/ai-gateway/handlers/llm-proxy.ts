@@ -16,7 +16,10 @@ import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway
 import { sendUpstreamWithFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest, inStreamDebugMode } from '@kilocode/web-shared/lib/debugUtils';
-import { setTag, startInactiveSpan } from '@sentry/nextjs';
+import { metrics, setTag, startInactiveSpan } from '@sentry/nextjs';
+import { classifyManualRequest, isManualClassificationFeature } from '../manual-classification';
+import { getPermittedClassifiers } from '../auto-routing-classifier-policy';
+import { getOrganizationGatewaySettings } from '../providers/organization-gateway-settings';
 import {
   isOrganizationBot,
   resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
@@ -881,5 +884,71 @@ export async function handleLlmProxyRequest(
     throw error;
   });
   pin?.onResponse(response, attempt.response);
+  if (
+    !process.env.VERCEL_ENV &&
+    process.env.NODE_ENV !== 'production' &&
+    process.env.MANUAL_REQUEST_CLASSIFICATION_ENABLED === 'true' &&
+    !benchmark &&
+    !isolated &&
+    caller.kind === 'signed-in' &&
+    !isAnonymousContext(user) &&
+    !isOrganizationBot(botId) &&
+    modelResolution.kind === 'direct' &&
+    !requestedModelLowerCased.startsWith('kilo-auto/') &&
+    customLlm === null &&
+    !providerContext.isFree &&
+    !providerContext.userByok &&
+    !providerContext.skipBalanceCheck &&
+    effectivePrivacy.data_collection !== 'deny' &&
+    attempt.response.ok &&
+    response.ok &&
+    isManualClassificationFeature(validateFeatureHeader(request.headers.get(FEATURE_HEADER)))
+  ) {
+    const { sessionId, clientRequestId } = headers;
+    if (sessionId) {
+      after(async () => {
+        try {
+          const { plan, settings } = await balanceAndSettingsPromise;
+          if (organizationId && !plan) return;
+          const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings({
+            id: organizationId,
+            plan,
+            settings,
+          });
+          const permitted = await getPermittedClassifiers({
+            policy: await organizationGroupPolicyPromise,
+            privacy: effectivePrivacy,
+            openRouterDisabled,
+            dataRegion,
+          });
+          if (
+            permitted.allowedClassifiers &&
+            Object.keys(permitted.allowedClassifiers).length === 0 &&
+            !permitted.regionalClassifiers
+          )
+            return;
+          await classifyManualRequest({
+            apiKind: requestBodyParsed.kind,
+            body:
+              requestBodyText === undefined ? requestBodyParsed.body : JSON.parse(requestBodyText),
+            bodyBytes:
+              requestBodyText === undefined ? undefined : Buffer.byteLength(requestBodyText),
+            userId: user.id,
+            organizationId: organizationId ?? null,
+            sessionId,
+            clientRequestId,
+            requestedModel: requestedModelLowerCased,
+            usageId,
+            classifierPolicy: { classifierProvider: effectivePrivacy, ...permitted },
+          });
+        } catch {
+          metrics.count('manual_classification_background_error', 1);
+        }
+      });
+    } else {
+      metrics.count('manual_classification_skip', 1, { attributes: { reason: 'no_session' } });
+    }
+  }
+
   return response;
 }

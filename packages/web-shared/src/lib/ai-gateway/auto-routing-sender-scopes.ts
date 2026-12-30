@@ -11,6 +11,7 @@ import {
  */
 export const AUTO_ROUTING_SENDER_SCOPES = {
   decide: AUTO_ROUTING_SENDER_ROUTES.decide.scope,
+  classify: AUTO_ROUTING_SENDER_ROUTES.classify.scope,
   adminRead: AUTO_ROUTING_SENDER_ROUTES.adminRead.scope,
   adminWrite: AUTO_ROUTING_SENDER_ROUTES.adminWrite.scope,
   benchmarkRoutingTablesRead: AUTO_ROUTING_SENDER_ROUTES.benchmarkRoutingTablesRead.scope,

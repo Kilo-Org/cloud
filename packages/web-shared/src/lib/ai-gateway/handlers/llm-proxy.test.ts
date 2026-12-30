@@ -181,6 +181,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 import { after, NextRequest, NextResponse } from 'next/server';
+import {
+  classifyManualRequest,
+  type isManualClassificationFeature,
+} from '../manual-classification';
 import { handleLlmProxyRequest } from './llm-proxy';
 import { ISOLATED_INFERENCE_MODEL } from './isolated-inference';
 import {
@@ -246,7 +250,15 @@ jest.mock('next/server', () => {
   };
 });
 
+jest.mock('../manual-classification', () => ({
+  ...jest.requireActual<{ isManualClassificationFeature: typeof isManualClassificationFeature }>(
+    '../manual-classification'
+  ),
+  classifyManualRequest: jest.fn(),
+}));
+
 jest.mock('@sentry/nextjs', () => ({
+  metrics: { count: jest.fn() },
   setTag: jest.fn(),
   startInactiveSpan: jest.fn(() => ({ end: jest.fn() })),
   getActiveSpan: jest.fn(() => null),
@@ -882,6 +894,83 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     });
     mockedEmitApiMetricsForResponse.mockReturnValue(undefined);
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
+  });
+
+  it('labels R1 and R2 without rerouting when the local manual gate is enabled', async () => {
+    setUserAuth();
+    const mockedClassify = jest.mocked(classifyManualRequest);
+    mockedClassify
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('fixture timeout'));
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const headers = { [FEATURE_HEADER]: 'cli', 'x-kilo-session': 's1', 'x-kilo-request': 'R1' };
+    const runTasks = () =>
+      Promise.all(
+        jest
+          .mocked(after)
+          .mock.calls.splice(0)
+          .map(([task]) => (typeof task === 'function' ? task() : task))
+      );
+    const prior = process.env.MANUAL_REQUEST_CLASSIFICATION_ENABLED;
+    const vercelEnv = process.env.VERCEL_ENV;
+    try {
+      delete process.env.VERCEL_ENV;
+      delete process.env.MANUAL_REQUEST_CLASSIFICATION_ENABLED;
+      const disabled = await handleLlmProxyRequest(makeRequest(makeBody(), headers) as never);
+      await runTasks();
+      expect(disabled.status).toBe(200);
+      expect(mockedClassify).not.toHaveBeenCalled();
+
+      process.env.MANUAL_REQUEST_CLASSIFICATION_ENABLED = 'true';
+      const first = await handleLlmProxyRequest(makeRequest(makeBody(), headers) as never);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: {
+          id: 'user-456',
+          user_numeric_id: 43,
+          google_user_email: 'org@example.com',
+          microdollars_used: 0,
+        } as User,
+        authFailedResponse: null,
+        organizationId: 'org-9',
+      });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings: undefined,
+        plan: 'teams',
+      });
+      const second = await handleLlmProxyRequest(
+        makeRequest(makeBody(), { ...headers, 'x-kilo-request': 'R2' }) as never
+      );
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(mockedClassify).not.toHaveBeenCalled();
+      await runTasks();
+      expect(mockedClassify).toHaveBeenCalledTimes(2);
+      expect(mockedClassify).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          clientRequestId: 'R1',
+          organizationId: null,
+          requestedModel: 'openai/gpt-4o',
+        })
+      );
+      expect(mockedClassify).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          clientRequestId: 'R2',
+          userId: 'user-456',
+          organizationId: 'org-9',
+          requestedModel: 'openai/gpt-4o',
+        })
+      );
+      expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(3);
+    } finally {
+      if (vercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = vercelEnv;
+      if (prior === undefined) delete process.env.MANUAL_REQUEST_CLASSIFICATION_ENABLED;
+      else process.env.MANUAL_REQUEST_CLASSIFICATION_ENABLED = prior;
+    }
   });
 
   it('propagates validated incoming trace context to the upstream request', async () => {

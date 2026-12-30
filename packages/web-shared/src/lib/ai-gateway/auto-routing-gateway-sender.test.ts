@@ -1,4 +1,4 @@
-// The AI Gateway's two auto-routing edges, `POST /decide` and the benchmark routing-table reads,
+// The AI Gateway's auto-routing edges,
 // through the real clients and the real token client: only the network (the STS mint and the Worker
 // call) and the Vercel identity are faked. Do not import `jest` from '@jest/globals': the SWC
 // transform hoists these `jest.mock` calls only with the global `jest`.
@@ -24,11 +24,20 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
   vercelIdentity: jest.fn(() => async () => 'exchanged-identity-token'),
 }));
 
+jest.mock('./manual-request-origin', () => ({
+  issueManualOrigin: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {},
+  primaryDatabaseWriteHost: async () => '127.0.0.1',
+}));
+
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
   LOCAL_STS_ISSUER,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_ISSUERS,
 } from '@kilocode/sts-contracts';
 import type { EfficientDecisionParams } from './auto-routing-decision';
@@ -176,6 +185,55 @@ afterEach(() => {
   globalThis.__kilocodeAutoRoutingSender = undefined;
   delete process.env.KILO_STS_WORKLOAD;
   jest.restoreAllMocks();
+});
+
+it('sends a canonical manual payload using only the classify STS scope', async () => {
+  mockWorkerUrls.AUTO_ROUTING_WORKER_URL = 'http://127.0.0.1:9910';
+  await loadGateway({});
+  delete process.env.USE_PRODUCTION_DB;
+  const { issueManualOrigin } = await import('./manual-request-origin');
+  const { classifyManualRequest } = await import('./manual-classification');
+  const { ManualClassifyPayloadSchema, manualProofMessage } =
+    await import('@kilocode/auto-routing-contracts');
+  const { createHmac } = await import('node:crypto');
+  const usageId = '01979510-4200-7000-8000-000000000001';
+  const key = 'synthetic-proof-key-distinct-from-claim-key';
+  process.env.MANUAL_REQUEST_CLAIM_SECRET = 'synthetic-claim-key-for-the-gateway';
+  process.env.MANUAL_REQUEST_PROOF_SECRET = key;
+  jest.mocked(issueManualOrigin).mockResolvedValue({
+    requestClaim: 'A'.repeat(43),
+    firstUsageId: usageId,
+    usageId,
+    stepKind: 'first_step',
+  });
+
+  await classifyManualRequest({
+    apiKind: 'chat_completions',
+    body: { model: 'openai/gpt-4o', messages: [{ role: 'user', content: 'synthetic request' }] },
+    bodyBytes: 64,
+    userId: 'user-1',
+    organizationId: 'org-9',
+    sessionId: 's1',
+    clientRequestId: 'R1',
+    requestedModel: 'openai/gpt-4o',
+    usageId,
+    classifierPolicy: {},
+  });
+
+  expect(JSON.parse(mintCalls()[0]?.[1]?.body as string)).toEqual({
+    tokens: [STS_AUTO_ROUTING_CLASSIFY],
+  });
+  expect(workerCalls()).toHaveLength(1);
+  expect(workerCalls()[0]?.[0]).toBe('http://127.0.0.1:9910/classify');
+  expect(sentAuthorization()).toBe('Bearer minted-token-1');
+  const wire = workerCalls()[0]?.[1]?.body;
+  if (typeof wire !== 'string') throw new Error('Expected a serialized classify payload');
+  const raw: unknown = JSON.parse(wire);
+  expect(wire).toBe(JSON.stringify(raw));
+  const payload = ManualClassifyPayloadSchema.parse(raw);
+  expect(payload.manualRequest.proof).toBe(
+    createHmac('sha256', key).update(manualProofMessage(payload)).digest('base64url')
+  );
 });
 
 describe.each(EDGES)('the gateway sender on $name', edge => {

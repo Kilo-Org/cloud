@@ -125,6 +125,7 @@ import {
   github_branch_pull_requests,
   auto_routing_custom_routers,
   manual_request_labels,
+  manual_request_origins,
   manual_request_label_attempts,
   MANUAL_REQUEST_LABEL_STATUS_CODES,
   MANUAL_REQUEST_LABEL_STEP_KIND_CODES,
@@ -545,6 +546,7 @@ describe('User', () => {
     await db.delete(enkrypt_usage_v2);
     await db.delete(manual_request_label_attempts);
     await db.delete(manual_request_labels);
+    await db.delete(manual_request_origins);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -6184,6 +6186,12 @@ describe('User', () => {
           requested_model_id: 1,
           status: MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
         }));
+        const origins = labels.map(({ user_numeric_id, request_claim, first_usage_id }) => ({
+          user_numeric_id,
+          request_claim,
+          first_usage_id,
+        }));
+        await db.insert(manual_request_origins).values(origins);
         await db.insert(manual_request_labels).values(labels);
         const attempts = labels.map(label => ({
           user_numeric_id: userNumericId,
@@ -6193,7 +6201,7 @@ describe('User', () => {
           request_claim: label.request_claim,
         }));
         await db.insert(manual_request_label_attempts).values(attempts);
-        return { labels, attempts };
+        return { labels, attempts, origins };
       };
       const partitionsOf = (userNumericId: number) =>
         Promise.all(
@@ -6225,7 +6233,7 @@ describe('User', () => {
         ['manual_request_labels', 'user_numeric_id', 'integer'],
       ]);
       const delayed = await seed(user.user_numeric_id);
-      await seed(otherUser.user_numeric_id);
+      const other = await seed(otherUser.user_numeric_id);
 
       // Session sync adds a CLI row, but lookup identity and the original claim stay put.
       const lookup = async () =>
@@ -6300,12 +6308,22 @@ describe('User', () => {
           WHERE id = ${user.id} AND blocked_at IS NULL AND blocked_reason IS NULL FOR SHARE
         `);
         if (writable.rows.length) {
+          await tx.insert(manual_request_origins).values(delayed.origins);
           await tx.insert(manual_request_labels).values(delayed.labels);
           await tx.insert(manual_request_label_attempts).values(delayed.attempts);
         }
       });
       expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
       expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
+      const originsOf = (userNumericId: number) =>
+        db
+          .select()
+          .from(manual_request_origins)
+          .where(eq(manual_request_origins.user_numeric_id, userNumericId));
+      expect(await originsOf(user.user_numeric_id)).toEqual([]);
+      expect(await originsOf(otherUser.user_numeric_id)).toEqual(
+        expect.arrayContaining(other.origins)
+      );
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {

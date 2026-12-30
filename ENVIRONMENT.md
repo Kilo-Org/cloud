@@ -749,6 +749,19 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 - `KILOCLAW_USER_LOCATION` - User location parameter for lifecycle tests of the morning briefing plugin. [SERVER]
 - `KILOCLAW_USER_TIMEZONE` - User timezone parameter for lifecycle tests of the morning briefing plugin. [SERVER]
 
+## Local manual request classification
+
+The first eligible attempt that durably registers in PostgreSQL defines the
+classification origin. A retry can register ahead of the initial arrival.
+An earlier attempt that completes late is skipped. Registration runs after the
+response, and billing uses the original attempt IDs independently.
+
+- `MANUAL_REQUEST_CLAIM_SECRET` is a server-only fixture key of at least 32 bytes. Keep it stable across retries so the claim remains recoverable.
+- `MANUAL_REQUEST_PROOF_SECRET` is a separate server-only fixture key of at least 32 bytes shared by the gateway and Worker to verify the classification payload.
+
+Hosted and production execution are disabled. Rollout requires consent clearance,
+repository-managed secret delivery and read-only Worker access to the origin table.
+
 ## Centralized Non-Secret Environment Variables
 
 <!-- BEGIN GENERATED NON-SECRET ENV CATALOG -->
@@ -1001,6 +1014,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `LOCAL_WEB_KILOCLAW_API_URL` | `local:web` (`KILOCLAW_API_URL`) | `http://localhost:8795` | — | Local KiloClaw Worker API URL for Next.js dev server. |
 | `LOCAL_WEB_KILOCLAW_INSTANCE_URL_TEMPLATE` | `local:web` (`KILOCLAW_INSTANCE_URL_TEMPLATE`) | `http://{label}.kiloclaw.localhost:8795` | — | Local per-instance KiloClaw host template. |
 | `LOCAL_WEB_KILO_CHAT_INTERNAL_URL` | `local:web` (`KILO_CHAT_INTERNAL_URL`) | `http://localhost:8808` | — | Local server-side Kilo Chat Worker URL for Next.js dev server. |
+| `LOCAL_WEB_MANUAL_REQUEST_CLASSIFICATION_ENABLED` | `local:web` (`MANUAL_REQUEST_CLASSIFICATION_ENABLED`) | `false` | — | Enable manual request classification against local fixtures. |
 | `LOCAL_WEB_MODEL_EVAL_INGEST_URL` | `local:web` (`MODEL_EVAL_INGEST_URL`) | `http://localhost:8798` | — | Local Model Eval Ingest Worker URL for Next.js dev server. |
 | `LOCAL_WEB_NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL` | `local:web` (`NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL`) | `ws://localhost:8794` | — | Local Cloud Agent Next WebSocket URL for Next.js browser clients. |
 | `LOCAL_WEB_NEXT_PUBLIC_EVENT_SERVICE_URL` | `local:web` (`NEXT_PUBLIC_EVENT_SERVICE_URL`) | `ws://localhost:8809` | — | Local Event Service WebSocket URL for Next.js browser clients. |

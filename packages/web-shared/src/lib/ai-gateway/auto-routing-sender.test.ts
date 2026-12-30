@@ -410,6 +410,7 @@ describe('the clients without a token', () => {
   it('pins every route to one receiver, production origin, and STS scope', () => {
     const routes: AutoRoutingSenderRoute[] = [
       'decide',
+      'classify',
       'adminRead',
       'adminWrite',
       'benchmarkRoutingTablesRead',

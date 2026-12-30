@@ -3,10 +3,10 @@ import type {
   GitHubTaskGrant,
   GitHubTaskPolicyFailure,
   GitHubTaskScope,
-} from './github-task-grant.js';
-import type { GitLabCloneUrlFailureReason } from './gitlab-url.js';
-import type { GitLabAuthType } from './gitlab-credential.js';
-import { githubRepoPathSchema } from './cloud-agent-authority.js';
+} from './github-task-grant';
+import type { GitLabCloneUrlFailureReason } from './gitlab-url';
+import type { GitLabAuthType } from './gitlab-credential';
+import { githubRepoPathSchema } from './cloud-agent-authority';
 
 export const githubBrokerRejectionProvenanceSchema = z.enum([
   'managed_lookup_miss',

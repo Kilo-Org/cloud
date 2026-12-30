@@ -27,7 +27,7 @@
     "test:e2e-workers": "vitest run --config vitest.e2e-workers.config.ts",
     "test:fake-llm": "vitest run --config vitest.fake-llm.config.ts",
     "test:wrapper": "pnpm -C wrapper run test",
-    "test:all": "vitest run && vitest run --config vitest.workers.config.ts && pnpm run test:wrapper",
+    "test:all": "vitest run && vitest run --config vitest.checkers.config.ts && vitest run --config vitest.workers.config.ts && pnpm run test:wrapper",
     "e2e:deployed": "tsx test/e2e/matrix.ts --profile deployed --parallel 1",
     "e2e:parallel": "tsx test/e2e/matrix.ts --profile deployed",
     "e2e:local": "tsx test/e2e/matrix.ts --profile local",

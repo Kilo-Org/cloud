@@ -532,15 +532,15 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       provider.createCalls += 1;
       throw new ProviderCreationError('stopping');
     };
-    const startedAt = Date.now();
     const stub = await startAllocation(provider, {
       provider: 'cloudflare-containers',
       configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
       preparingRoute: 'waiting',
-      billingAdmissionMs: 100,
+      billingAdmissionMs: 400,
       timers: { billingAdmissionMinimumMs: 50 },
     });
     await waitFor(() => expect(provider.createCalls).toBe(1));
+    const afterCreateAt = Date.now();
     await waitFor(async () => {
       expect(
         await runInDurableObject(stub, (_instance, state) =>
@@ -548,7 +548,9 @@ describe('SandboxControlV2 allocation lifecycle', () => {
         )
       ).toBeUndefined();
     });
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, startedAt + 150 - Date.now())));
+    await new Promise(resolve =>
+      setTimeout(resolve, Math.max(0, afterCreateAt + 450 - Date.now()))
+    );
     await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
     await runAlarm(stub);
     await waitFor(() => expect(provider.createCalls).toBe(2));

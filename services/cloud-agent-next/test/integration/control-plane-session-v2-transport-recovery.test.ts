@@ -186,7 +186,10 @@ describe('SandboxSessionV2 queued transport recovery', () => {
               : { dueAt: armed.dueAt - shift, since: armed.since - shift };
           await state.storage.put(RECOVERY_KEY, due);
           Object.assign(instance, { transportRecovery: due });
-          const alarm = instance.alarm();
+          let alarmSettled = false;
+          const alarm = instance.alarm().finally(() => {
+            alarmSettled = true;
+          });
           for (let index = 0; index < 50 && !statusStarted; index += 1) {
             await vi.advanceTimersByTimeAsync(0);
           }
@@ -197,6 +200,10 @@ describe('SandboxSessionV2 queued transport recovery', () => {
           }
           expect(peer.deliverCalls).toHaveLength(1);
           await vi.advanceTimersByTimeAsync(800);
+          for (let index = 0; index < 50 && !alarmSettled; index += 1) {
+            await Promise.resolve();
+          }
+          expect(alarmSettled).toBe(true);
           await alarm;
         } finally {
           vi.useRealTimers();

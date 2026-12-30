@@ -119,7 +119,7 @@ describe('PreviewTunnel demand', () => {
     const sandbox = await startTunnelSandbox({ previewTunnel: true });
     const allocationId = sandbox.allocationId;
     const tunnel = previewTunnelStub(sandbox.sandboxId, allocationId);
-    await setTunnelLimits(tunnel, { ackTimeoutMs: 300 });
+    await setTunnelLimits(tunnel, { ackTimeoutMs: 1_000 });
     const peer = await connectTunnelPeer(tunnel, allocationId);
     peer.autoAck = false;
     const slow = tunnel.fetch(previewRequest('/slow-ack', { allocationId }));
@@ -130,7 +130,7 @@ describe('PreviewTunnel demand', () => {
     peer.send({ type: 'credit', stream: otherOpen.stream, bytes: 0 });
     peer.respond(otherOpen.stream, 200, 'other');
     expect(await (await other).text()).toBe('other');
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await new Promise(resolve => setTimeout(resolve, 1_500));
     expect(peer.closeInfo()).toBeNull();
     peer.respond(slowOpen.stream, 200, 'slow');
     const response = await slow;

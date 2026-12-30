@@ -39,8 +39,6 @@ describe('Playwright shard weights', () => {
 
     expect(testActions).toContain('process.env.PWTEST_SHARD_WEIGHTS');
     expect(testActions).toContain('shardWeights.split(":")');
-    expect(runner).toContain(
-      'PWTEST_SHARD_WEIGHTS number of weights must match the shard total'
-    );
+    expect(runner).toContain('PWTEST_SHARD_WEIGHTS number of weights must match the shard total');
   });
 });

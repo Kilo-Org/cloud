@@ -1,6 +1,10 @@
 import { afterAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerFactory, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerFactory,
+  createTRPCContext,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
@@ -8,8 +12,7 @@ import type { User } from '@kilocode/db/schema';
 import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import { marketplaceRouter } from './marketplace-router';
-import { rootRouter } from './root-router';
-import { createCallerForUser } from './test-utils';
+import { createCallerForRouter } from './router-test-caller';
 
 const mockGetUserFromAuth = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const fetchMock = jest.fn<typeof fetch>();
@@ -59,7 +62,8 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-const createRootCaller = createCallerFactory(rootRouter);
+const testRouter = createTRPCRouter({ marketplace: marketplaceRouter });
+const createRootCaller = createCallerFactory(testRouter);
 
 const PROCEDURES = [
   ['listAgents', 'agents'],
@@ -91,7 +95,7 @@ afterAll(() => {
 
 describe('marketplaceRouter', () => {
   test('exposes five live, unguarded, non-denylisted catalog queries', () => {
-    const procedures = rootRouter._def.procedures as Record<string, { _def?: { type?: string } }>;
+    const procedures = testRouter._def.procedures as Record<string, { _def?: { type?: string } }>;
 
     expect(Object.keys(marketplaceRouter._def.procedures).sort()).toEqual([
       'listAgents',
@@ -125,7 +129,7 @@ describe('marketplaceRouter', () => {
       fetchMock.mockResolvedValueOnce(
         new Response(`items:\n  - id: sample-${catalog}\n    enabled: true\n`, { status: 200 })
       );
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const procedure = caller.marketplace[method] as () => Promise<unknown>;
 
       const result = await procedure();
@@ -150,7 +154,7 @@ describe('marketplaceRouter', () => {
     fetchMock.mockImplementation(
       async () => new Response(JSON.stringify({ items }), { status: 200 })
     );
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.marketplace.listAgents()).resolves.toEqual({
       items: items.slice(0, 20),
@@ -168,7 +172,7 @@ describe('marketplaceRouter', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ items: [{ id: 'one' }, { id: 'two' }] }), { status: 200 })
     );
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.marketplace.listSkills({ offset: 10 })).resolves.toEqual({
       items: [],
@@ -181,7 +185,7 @@ describe('marketplaceRouter', () => {
     { limit: 101, offset: 0 },
     { limit: 1, offset: -1 },
   ])('rejects invalid page input %j with BAD_REQUEST', async input => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.marketplace.listAgents(input)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -203,7 +207,7 @@ describe('marketplaceRouter', () => {
     'throws BAD_GATEWAY for %s without leaking the upstream body',
     async (_label, fetch) => {
       fetchMock.mockImplementation(fetch);
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       const error = await caller.marketplace.listMcps().catch((caught: unknown) => caught);
 

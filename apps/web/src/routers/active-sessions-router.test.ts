@@ -16,9 +16,11 @@ import {
 } from '@kilocode/db/schema';
 import type { User, Organization } from '@kilocode/db/schema';
 import type {
-  createCallerForUser as CreateCallerForUser,
-  createSessionCallerForUser as CreateSessionCallerForUser,
-} from '@/routers/test-utils';
+  CallerForRouterOptions,
+  RouterCaller,
+  SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import type { activeSessionsRouter as ActiveSessionsRouterType } from './active-sessions-router';
 import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import {
@@ -119,8 +121,17 @@ jest.mock('@/lib/session-ingest-web-request', () => {
 // NOTE: `activeSessionSchema` validation is covered in the sibling
 // `active-sessions-router.schema.test.ts`. It is deliberately NOT imported
 // here.
-let createCallerForUser: typeof CreateCallerForUser;
-let createSessionCallerForUser: typeof CreateSessionCallerForUser;
+type ActiveSessionsTestCaller = {
+  activeSessions: RouterCaller<typeof ActiveSessionsRouterType>;
+};
+let createCallerForUser: (
+  userId: string,
+  opts?: CallerForRouterOptions
+) => Promise<ActiveSessionsTestCaller>;
+let createSessionCallerForUser: (
+  userId: string,
+  opts?: SessionCallerForRouterOptions
+) => Promise<ActiveSessionsTestCaller>;
 
 let regularUser: User;
 let testOrganization: Organization;
@@ -163,7 +174,19 @@ function expectSessionIngestAssertion(token: string, secret: string): void {
 
 describe('active-sessions-router', () => {
   beforeAll(async () => {
-    ({ createCallerForUser, createSessionCallerForUser } = await import('@/routers/test-utils'));
+    const [
+      { createTRPCRouter },
+      { createCallerForRouter, createSessionCallerForRouter },
+      { activeSessionsRouter },
+    ] = await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('./active-sessions-router'),
+    ]);
+    const testRouter = createTRPCRouter({ activeSessions: activeSessionsRouter });
+    createCallerForUser = (userId, opts) => createCallerForRouter(testRouter, userId, opts);
+    createSessionCallerForUser = (userId, opts) =>
+      createSessionCallerForRouter(testRouter, userId, opts);
 
     regularUser = await insertTestUser({
       google_user_email: 'active-sessions-user@example.com',
@@ -185,11 +208,6 @@ describe('active-sessions-router', () => {
       kilo_user_id: regularUser.id,
       role: 'owner',
     });
-    // kilocode_change - the dynamic `import()` above resolves a module graph on
-    // its first hit rather than reusing a build-time-hoisted static import,
-    // which can push this hook past Jest's default 5s under full-suite
-    // parallel load even though it is comfortably fast in isolation. Give it
-    // real headroom rather than a fragile default.
   }, 30_000);
 
   beforeEach(() => {

@@ -112,6 +112,9 @@ vi.mock('@/lib/trpc', () => ({
           { findingId },
         ],
       },
+      getAnalysisCapacity: {
+        queryKey: () => ['securityAgent', 'getAnalysisCapacity'],
+      },
       getFinding: {
         queryKey: (input?: { id: string }) =>
           input
@@ -131,6 +134,14 @@ vi.mock('@/lib/trpc', () => ({
             organizationId: string;
             findingId: string;
           }) => ['organizations', 'securityAgent', 'getAnalysis', { organizationId, findingId }],
+        },
+        getAnalysisCapacity: {
+          queryKey: ({ organizationId }: { organizationId: string }) => [
+            'organizations',
+            'securityAgent',
+            'getAnalysisCapacity',
+            { organizationId },
+          ],
         },
         getFinding: {
           queryKey: (input?: { organizationId: string; id?: string }) =>

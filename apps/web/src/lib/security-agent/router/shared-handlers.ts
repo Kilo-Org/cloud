@@ -1664,6 +1664,17 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       return { count: repositories.length, hasRepositories: repositories.length > 0 };
     },
 
+    getAnalysisCapacity: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
+      const extra = toExtra(input);
+      const securityOwner = deps.resolveSecurityOwner(ctx, extra);
+      const concurrencyCheck = await canStartAnalysis(securityOwner);
+      return {
+        runningCount: concurrencyCheck.currentCount,
+        concurrencyLimit: concurrencyCheck.limit,
+        canStartAnalysis: concurrencyCheck.allowed,
+      };
+    },
+
     listFindings: {
       inputSchema: ListFindingsInputSchema,
       handler: async ({

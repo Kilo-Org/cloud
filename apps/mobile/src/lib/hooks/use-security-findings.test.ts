@@ -166,6 +166,7 @@ vi.mock('@/lib/trpc', () => ({
     securityAgent: {
       getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
       getAnalysis: { queryKey: () => ['securityAgent', 'getAnalysis'] },
+      getAnalysisCapacity: { queryKey: () => ['securityAgent', 'getAnalysisCapacity'] },
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
       getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
     },
@@ -173,6 +174,7 @@ vi.mock('@/lib/trpc', () => ({
       securityAgent: {
         getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
         getAnalysis: { queryKey: () => ['securityAgent', 'getAnalysis'] },
+        getAnalysisCapacity: { queryKey: () => ['securityAgent', 'getAnalysisCapacity'] },
         listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
         getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
       },

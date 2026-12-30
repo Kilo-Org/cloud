@@ -60,6 +60,9 @@ export const organizationSecurityAgentRouter = createTRPCRouter({
   getRepositoryCount: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .query(handlers.getRepositoryCount),
+  getAnalysisCapacity: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead, mcpExcluded: true })
+    .query(handlers.getAnalysisCapacity),
   listFindings: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.listFindings.inputSchema))

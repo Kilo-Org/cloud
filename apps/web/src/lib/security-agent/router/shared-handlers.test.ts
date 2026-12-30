@@ -3101,6 +3101,75 @@ describe('getCommandStatuses', () => {
   });
 });
 
+describe('getAnalysisCapacity', () => {
+  it('returns only the capacity counters and calls only canStartAnalysis', async () => {
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: false,
+      currentCount: 3,
+      limit: 3,
+      activeAnalysisFindingIds: ['finding-1'],
+    });
+    const verifyFindingOwnership = jest.fn(() => true);
+    const getIntegration = jest.fn(async () => null);
+    const handlers = createSecurityAgentHandlers({
+      resolveOwner: () => ({
+        type: 'org',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        userId: 'user-123',
+      }),
+      resolveSecurityOwner: () => ({ organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
+      resolveResourceId: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      verifyFindingOwnership,
+      getIntegration,
+      trackingExtras: () => ({}),
+    });
+
+    const result = await handlers.getAnalysisCapacity({
+      ctx: context,
+      input: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+    });
+
+    expect(result).toEqual({
+      runningCount: 3,
+      concurrencyLimit: 3,
+      canStartAnalysis: false,
+    });
+    expect(mockCanStartAnalysis).toHaveBeenCalledWith({
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+    expect(mockListSecurityFindings).not.toHaveBeenCalled();
+    expect(mockGetSecurityAgentConfigWithStatus).not.toHaveBeenCalled();
+    expect(mockDecorateFindingsWithRemediation).not.toHaveBeenCalled();
+    expect(verifyFindingOwnership).not.toHaveBeenCalled();
+    expect(getIntegration).not.toHaveBeenCalled();
+  });
+
+  it('reports the server admission decision for a personal owner', async () => {
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: true,
+      currentCount: 1,
+      limit: 3,
+    });
+    const handlers = createSecurityAgentHandlers({
+      resolveOwner: () => ({ type: 'user', id: 'user-123', userId: 'user-123' }),
+      resolveSecurityOwner: () => ({ userId: 'user-123' }),
+      resolveResourceId: () => 'user-123',
+      verifyFindingOwnership: () => true,
+      getIntegration: async () => null,
+      trackingExtras: () => ({}),
+    });
+
+    const result = await handlers.getAnalysisCapacity({ ctx: context, input: {} });
+
+    expect(result).toEqual({
+      runningCount: 1,
+      concurrencyLimit: 3,
+      canStartAnalysis: true,
+    });
+    expect(mockCanStartAnalysis).toHaveBeenCalledWith({ userId: 'user-123' });
+  });
+});
+
 describe('findings list DTO narrowing', () => {
   function makeFullDecoratedFinding(): SecurityFindingWithRemediation {
     return {

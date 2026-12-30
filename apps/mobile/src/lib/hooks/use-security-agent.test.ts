@@ -17,6 +17,13 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
   useTriggerSecuritySync: () => ({}),
 }));
 
+const queryOptionsMocks = vi.hoisted(() => ({
+  personalListFindings: vi.fn(() => ({})),
+  orgListFindings: vi.fn(() => ({})),
+  personalCapacity: vi.fn(() => ({})),
+  orgCapacity: vi.fn(() => ({})),
+}));
+
 type OrgListEntry = { organizationId: string; role: string };
 
 /** The `listFindings` counters the analysis-capacity hook reads. */
@@ -52,14 +59,16 @@ vi.mock('@/lib/trpc', () => ({
     organizations: {
       list: { queryOptions: () => ({}) },
       securityAgent: {
-        listFindings: { queryOptions: () => ({}) },
+        listFindings: { queryOptions: queryOptionsMocks.orgListFindings },
+        getAnalysisCapacity: { queryOptions: queryOptionsMocks.orgCapacity },
         getRepositoryCount: {
           queryOptions: (input: { organizationId: string }) => ({ procedure: 'orgCount', input }),
         },
       },
     },
     securityAgent: {
-      listFindings: { queryOptions: () => ({}) },
+      listFindings: { queryOptions: queryOptionsMocks.personalListFindings },
+      getAnalysisCapacity: { queryOptions: queryOptionsMocks.personalCapacity },
       getRepositoryCount: { queryOptions: () => ({ procedure: 'personalCount' }) },
     },
   }),
@@ -296,6 +305,25 @@ describe('useSecurityAnalysisCapacity', () => {
       state: { data, error: failed ? new Error('read') : null },
     });
   }
+
+  it('routes capacity probes to getAnalysisCapacity instead of listFindings', () => {
+    capacityFor('personal');
+    expect(queryOptionsMocks.personalCapacity).toHaveBeenCalledTimes(1);
+    expect(queryOptionsMocks.personalCapacity).toHaveBeenCalledWith();
+    expect(queryOptionsMocks.orgCapacity).toHaveBeenCalledWith({ organizationId: 'personal' });
+    expect(queryOptionsMocks.personalListFindings).not.toHaveBeenCalled();
+    expect(queryOptionsMocks.orgListFindings).not.toHaveBeenCalled();
+
+    queryOptionsMocks.personalCapacity.mockClear();
+    queryOptionsMocks.orgCapacity.mockClear();
+    capacityFor('00000000-0000-4000-8000-000000000001');
+    expect(queryOptionsMocks.personalCapacity).toHaveBeenCalledWith();
+    expect(queryOptionsMocks.orgCapacity).toHaveBeenCalledWith({
+      organizationId: '00000000-0000-4000-8000-000000000001',
+    });
+    expect(queryOptionsMocks.personalListFindings).not.toHaveBeenCalled();
+    expect(queryOptionsMocks.orgListFindings).not.toHaveBeenCalled();
+  });
 
   it('exposes the derived state next to the raw counters', () => {
     queryState.data = { runningCount: 1, concurrencyLimit: 3 };

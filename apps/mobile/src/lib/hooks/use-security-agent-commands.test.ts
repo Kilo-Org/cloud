@@ -54,6 +54,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       listFindings: { queryKey: makeKeyer('personal:listFindings') },
       getFinding: { queryKey: makeKeyer('personal:getFinding') },
       getAnalysis: { queryKey: makeKeyer('personal:getAnalysis') },
+      getAnalysisCapacity: { queryKey: makeKeyer('personal:getAnalysisCapacity') },
       getStats: { queryKey: makeKeyer('personal:getStats') },
       getDashboardStats: { queryKey: makeKeyer('personal:getDashboardStats') },
       getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
@@ -66,6 +67,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       listFindings: { queryKey: makeKeyer('org:listFindings') },
       getFinding: { queryKey: makeKeyer('org:getFinding') },
       getAnalysis: { queryKey: makeKeyer('org:getAnalysis') },
+      getAnalysisCapacity: { queryKey: makeKeyer('org:getAnalysisCapacity') },
       getStats: { queryKey: makeKeyer('org:getStats') },
       getDashboardStats: { queryKey: makeKeyer('org:getDashboardStats') },
       getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
@@ -124,6 +126,9 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['personal:getAnalysis', { findingId: 'finding-1' }],
     });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['personal:getAnalysisCapacity'],
+    });
     expect(invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: ['personal:getFinding'],
     });
@@ -149,6 +154,9 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
     });
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['org:getAnalysis', { organizationId: 'org_1', findingId: 'finding-2' }],
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['org:getAnalysisCapacity', { organizationId: 'org_1' }],
     });
     expect(invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: ['org:getFinding', { organizationId: 'org_1' }],

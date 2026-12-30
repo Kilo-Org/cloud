@@ -79,6 +79,7 @@ function makeTrpcStub() {
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
       getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
       getAnalysis: { queryKey: () => ['securityAgent', 'getAnalysis'] },
+      getAnalysisCapacity: { queryKey: () => ['securityAgent', 'getAnalysisCapacity'] },
       getStats: { queryKey: () => ['securityAgent', 'getStats'] },
       getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
       getLastSyncTime: { queryKey: () => ['securityAgent', 'getLastSyncTime'] },
@@ -97,6 +98,7 @@ function makeTrpcStub() {
         listFindings: { queryKey: orgKey('listFindings') },
         getFinding: { queryKey: orgKey('getFinding') },
         getAnalysis: { queryKey: orgKey('getAnalysis') },
+        getAnalysisCapacity: { queryKey: orgKey('getAnalysisCapacity') },
         getStats: { queryKey: orgKey('getStats') },
         getDashboardStats: { queryKey: orgKey('getDashboardStats') },
         getLastSyncTime: { queryKey: orgKey('getLastSyncTime') },
@@ -174,6 +176,7 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
     for (const queryKey of [
       ['securityAgent', 'getFinding'],
       ['securityAgent', 'getAnalysis'],
+      ['securityAgent', 'getAnalysisCapacity'],
       ['securityAgent', 'getStats'],
       ['securityAgent', 'getDashboardStats'],
       ['securityAgent', 'getLastSyncTime'],
@@ -188,6 +191,7 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'getAuditReport'],
       ['organizations', 'securityAgent', 'getFinding'],
       ['organizations', 'securityAgent', 'getAnalysis'],
+      ['organizations', 'securityAgent', 'getAnalysisCapacity'],
       ['organizations', 'securityAgent', 'getStats'],
       ['organizations', 'securityAgent', 'getDashboardStats'],
       ['organizations', 'securityAgent', 'getLastSyncTime'],
@@ -352,7 +356,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       triggers[first === 'active' ? 'online' : 'active']();
 
       expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(28);
+      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(30);
     }
   );
 
@@ -363,12 +367,12 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     vi.advanceTimersByTime(FULL_INVALIDATION_COALESCE_MS - 1);
     listeners.online(true);
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(28);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(30);
 
     vi.advanceTimersByTime(1);
     listeners.appState('active');
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(4);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(56);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(60);
 
     mocks.reconcileFirstPage.mockClear();
     queryClient.invalidateQueries.mockClear();
@@ -376,7 +380,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     expect(mocks.reconcileFirstPage).not.toHaveBeenCalled();
     listeners.online(true);
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(28);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(30);
   });
 
   it('clears the registered deps and coalescing window on cleanup', () => {

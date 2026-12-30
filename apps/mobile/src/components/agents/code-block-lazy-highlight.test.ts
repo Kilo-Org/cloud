@@ -356,6 +356,25 @@ describe('chunkCodeLines streamed fence extension', () => {
     }
   });
 
+  it('re-highlights tokens that can absorb appended characters', () => {
+    const sources = [
+      'const n = 1e5;',
+      'const n = 1e-5;',
+      'const n = 1.5;',
+      'const n = 0xab;',
+      'const n = 1 + 2;',
+      '// trailing comment',
+    ];
+
+    for (const source of sources) {
+      for (let length = 1; length <= source.length; length += 1) {
+        const text = source.slice(0, length);
+        const page = chunkCodeLines(text, 'typescript', Number.POSITIVE_INFINITY);
+        expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'typescript')));
+      }
+    }
+  });
+
   it('reuses the stable prefix and avoids cache churn as an unterminated tail grows', () => {
     HighlightModule.clearHighlightCacheForTests();
     const head = 'const a = 1;\nconst b = 2;\n';

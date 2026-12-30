@@ -9,20 +9,6 @@ export type TailReuse = {
   readonly tokens: readonly HighlightToken[];
 };
 
-function isPlainTokenBoundary(char: string): boolean {
-  const code = char.codePointAt(0) ?? 0;
-  if (code >= 0x80) {
-    return false;
-  }
-  return !(
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 36 ||
-    code === 95
-  );
-}
-
 function isPlainWhitespace(char: string): boolean {
   const code = char.codePointAt(0) ?? 0;
   return (code >= 9 && code <= 13) || code === 32 || code === 160;
@@ -70,53 +56,62 @@ export function tailReuseWeight(reuse: TailReuse | null, tokenCharge: number): n
   return characters + reuse.tokens.length * tokenCharge;
 }
 
+type StableBoundary = {
+  readonly tokenIndex: number;
+  readonly token: HighlightToken;
+  readonly keep: number;
+};
+
+function findStableBoundary(tokens: readonly HighlightToken[]): StableBoundary | null {
+  for (let tokenIndex = tokens.length - 1; tokenIndex >= 0; tokenIndex -= 1) {
+    const token = tokens[tokenIndex];
+    if (token?.className === null) {
+      let boundary = -1;
+      for (let index = token.text.length - 1; index >= 0; index -= 1) {
+        const char = token.text[index];
+        if (char !== undefined && isPlainWhitespace(char)) {
+          boundary = index;
+          break;
+        }
+      }
+      if (boundary >= 0) {
+        return { tokenIndex, token, keep: boundary + 1 };
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Re-highlight only the mutable end of an unterminated line that grew since
- * the previous publish. Every token before the trailing token is stable, and a
- * trailing plain token keeps its prefix through the last whitespace or
- * punctuation boundary — the source a fresh highlight of the whole line would
- * classify independently of the appended characters. Building the suffix
- * uncached keeps growing streaming prefixes out of the shared line cache.
+ * the previous publish. Tokens before the last plain whitespace boundary are
+ * stable — appended characters cannot join a token across whitespace — so the
+ * suffix starts there. Everything after that boundary is re-highlighted:
+ * punctuation can form a comment or operator, a classed token can absorb
+ * appended characters (`1` + `e5`, `0x` + `ab`), and a partial identifier can
+ * extend. Building the suffix uncached keeps growing streaming prefixes out of
+ * the shared line cache.
  */
 export function highlightAppendedTail(
   previous: TailReuse,
   nextText: string,
   language: string | null
 ): HighlightToken[] {
-  const prefixTokens: HighlightToken[] = [];
-  let prefixLength = 0;
-  for (const token of previous.tokens.slice(0, -1)) {
-    prefixTokens.push(token);
-    prefixLength += token.text.length;
+  const tokens = previous.tokens;
+  const boundary = findStableBoundary(tokens);
+  const prefixTokens =
+    boundary === null
+      ? []
+      : [
+          ...tokens.slice(0, boundary.tokenIndex),
+          boundary.keep === boundary.token.text.length
+            ? boundary.token
+            : { text: boundary.token.text.slice(0, boundary.keep), className: null },
+        ];
+  let stableLength = 0;
+  for (const token of prefixTokens) {
+    stableLength += token.text.length;
   }
-  const last = previous.tokens.at(-1);
-  if (last?.className === null) {
-    let boundary = -1;
-    for (let index = last.text.length - 1; index >= 0; index -= 1) {
-      const char = last.text[index];
-      if (char !== undefined && isPlainTokenBoundary(char)) {
-        boundary = index;
-        break;
-      }
-    }
-    // Whitespace cannot join appended characters into a token, so a plain
-    // prefix may end after it. Punctuation can (`/` + `/` forms a comment,
-    // `=` + `>` an arrow), so keep the prefix only through the character
-    // before it and let the suffix re-highlight from the punctuation.
-    const boundaryChar = boundary >= 0 ? last.text[boundary] : undefined;
-    let keep = 0;
-    if (boundary >= 0) {
-      keep =
-        boundaryChar !== undefined && isPlainWhitespace(boundaryChar) ? boundary + 1 : boundary;
-    }
-    if (keep > 0) {
-      prefixTokens.push(
-        keep === last.text.length ? last : { text: last.text.slice(0, keep), className: null }
-      );
-      prefixLength += keep;
-    }
-  }
-  const stableLength = Math.min(prefixLength, previous.text.length);
   const suffix = highlightLine(nextText.slice(stableLength), language, { cache: false });
   return appendHighlightTokens(prefixTokens, suffix);
 }

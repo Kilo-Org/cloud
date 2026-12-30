@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer đã bị tắt cho Bitbucket nên phiên rà soát này đã bị hủy. Hãy bật lại, sau đó chạy lại phiên rà soát.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request trên Bitbucket đã thay đổi nên phiên rà soát này đã được thay thế.",
       "cancelReasonCancelled": "Phiên rà soát này đã bị hủy.",
-      "cancelReasonInterrupted": "Phiên rà soát này đã bị gián đoạn."
+      "cancelReasonInterrupted": "Phiên rà soát này đã bị gián đoạn.",
+      "gitlabCredentialRejected": "GitLab đã từ chối thông tin xác thực được kết nối trong khi chuẩn bị rà soát này."
     },
     "reviewList": {
       "configureProvider": "Cấu hình nhà cung cấp",

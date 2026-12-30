@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Der Code-Prüfer wurde für Bitbucket deaktiviert, daher wurde dieses Review abgebrochen. Aktiviere ihn wieder und führe das Review erneut aus.",
       "cancelReasonBitbucketPullRequestChanged": "Der Bitbucket-Pull-Request wurde geändert, daher wurde dieses Review ersetzt.",
       "cancelReasonCancelled": "Dieses Review wurde abgebrochen.",
-      "cancelReasonInterrupted": "Dieses Review wurde unterbrochen."
+      "cancelReasonInterrupted": "Dieses Review wurde unterbrochen.",
+      "gitlabCredentialRejected": "GitLab hat die verbundene Anmeldeinformation beim Vorbereiten dieser Prüfung abgelehnt."
     },
     "reviewList": {
       "configureProvider": "Anbieter konfigurieren",

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket үшін өшірілгендіктен, бұл тексеру тоқтатылды. Оны қайта қосып, тексеруді қайта өткізіңіз.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request өзгергендіктен, бұл тексеру алмастырылды.",
       "cancelReasonCancelled": "Бұл тексеру тоқтатылды.",
-      "cancelReasonInterrupted": "Бұл тексеру үзілді."
+      "cancelReasonInterrupted": "Бұл тексеру үзілді.",
+      "gitlabCredentialRejected": "Осы тексеруді дайындау барысында GitLab қосылған тіркелгі деректерін қабылдамады."
     },
     "reviewMemory": {
       "title": "Тексеру жады",

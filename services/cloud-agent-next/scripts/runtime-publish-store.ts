@@ -194,5 +194,5 @@ export async function localR2ArtifactStore(
       return object === null ? null : new Uint8Array(await object.arrayBuffer());
     },
   };
-  return { store, dispose: platform.dispose };
+  return { store, bucket, dispose: platform.dispose };
 }

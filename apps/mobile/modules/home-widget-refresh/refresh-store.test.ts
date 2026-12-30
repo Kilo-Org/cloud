@@ -176,6 +176,19 @@ it('awaits the bounded revocation batch before refresh returns on every path', (
 
   // Every early exit belongs in refreshSnapshot so no return can skip the await.
   expect(refreshBody).not.toMatch(/\breturn\b/);
+
+  // Refusal publishes the signed-out timeline without starting or awaiting a drain.
+  const terminalBody = swiftBlock(
+    STORE_SOURCE,
+    'static func terminal(_ config: [String: Any], _ generation: String) async {'
+  );
+  expect(terminalBody).not.toContain('revokeRetired');
+  expect(terminalBody).not.toMatch(/\bawait\b/);
+  expect(terminalBody).toContain('try? retireLocked(defaults, config)');
+  expect(terminalBody.indexOf('try? retireLocked(defaults, config)')).toBeLessThan(
+    terminalBody.indexOf('defaults.set([["timestamp"')
+  );
+  expect(terminalBody).toContain('defaults.synchronize()');
 });
 
 it('keeps the snapshot early exits inside refreshSnapshot', () => {
@@ -237,11 +250,16 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
   const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');
 
   // One cross-process lock acquisition and at most one keychain context read per
-  // timeline evaluation; pending revocations reuse that same locked snapshot.
+  // timeline evaluation.
   expect(policyBody.match(/\blocked\s*[({]/g) ?? []).toHaveLength(1);
   expect(policyBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
-  expect(policyBody).toContain('hasPendingRevocationsLocked()');
+
+  // Queued revocations are drained by app flows, never by timeline wakes: a
+  // widget-initiated terminal leaves no context, so waking for the queue would
+  // reschedule every 15 minutes indefinitely without draining anything.
+  expect(policyBody).not.toContain('hasPendingRevocationsLocked');
   expect(policyBody).not.toContain('hasPendingRevocations()');
+  expect(policyBody).not.toMatch(/addingTimeInterval\(900\)/);
 
   // The timeline provider delegates entirely to timelinePolicy and never takes
   // its own lock or reads Keychain state directly.
@@ -255,6 +273,7 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
 it('removes the superseded timeline policy helpers', () => {
   expect(STORE_SOURCE).not.toContain('static func refreshable()');
   expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
+  expect(STORE_SOURCE).not.toContain('static func hasPendingRevocationsLocked()');
   expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
 });
 
@@ -354,7 +373,7 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   );
 
   // The hold is persisted in the shared revocation queue with a bounded TTL and
-  // skipped by any drain (app configure or widget refresh) while still active.
+  // skipped by any drain while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
   const holdIndex = claimBody.indexOf(

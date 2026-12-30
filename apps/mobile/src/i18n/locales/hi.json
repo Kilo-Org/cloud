@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket के लिए Code Reviewer बंद कर दिया गया था, इसलिए यह समीक्षा रद्द हो गई। इसे फिर से चालू करें, फिर समीक्षा दोबारा करें।",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल रिक्वेस्ट बदल गई, इसलिए यह समीक्षा बदल दी गई।",
       "cancelReasonCancelled": "यह समीक्षा रद्द हो गई।",
-      "cancelReasonInterrupted": "यह समीक्षा बाधित हो गई।"
+      "cancelReasonInterrupted": "यह समीक्षा बाधित हो गई।",
+      "gitlabCredentialRejected": "इस समीक्षा को तैयार करते समय GitLab ने कनेक्ट किए गए क्रेडेंशियल को अस्वीकार कर दिया।"
     },
     "reviewList": {
       "configureProvider": "प्रदाता कॉन्फ़िगर करें",

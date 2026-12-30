@@ -8,7 +8,10 @@ import {
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import {
   _resetLiveActivitySwitchForTests,
   setLiveActivityEnabledValue,
@@ -208,6 +211,7 @@ function listFakes(includeEnded = false): FakeActivity[] {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  _resetWidgetStoreClassCacheForTests();
   mocks.start.mockImplementation(startFake);
   mocks.getInstances.mockImplementation(listFakes);
   mocks.releaseSessionActivity.mockReturnValue(null);

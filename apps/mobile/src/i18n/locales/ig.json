@@ -1362,7 +1362,8 @@
       "cancelReasonBitbucketReviewerDisabled": "A gbanyụrụ Code Reviewer maka Bitbucket, ya mere e kagbuola nyocha a. Gbanye ya ọzọ, wee na-eme nyocha ahụ ọzọ.",
       "cancelReasonBitbucketPullRequestChanged": "Arịrịọ ijikọ koodu nke Bitbucket gbanwere, ya mere a gbanwere nyocha a.",
       "cancelReasonCancelled": "E kagbuola nyocha a.",
-      "cancelReasonInterrupted": "A kwụsịrị nyocha a n'etiti."
+      "cancelReasonInterrupted": "A kwụsịrị nyocha a n'etiti.",
+      "gitlabCredentialRejected": "GitLab jụrụ njirimara ejikọrọ ahụ mgbe ọ na-akwadebe nyocha a."
     },
     "reviewMemory": {
       "title": "Ncheta nyocha",

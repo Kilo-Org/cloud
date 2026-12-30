@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket uchun Code Reviewer o'chirilgan edi, shuning uchun bu ko'rib chiqish bekor qilindi. Uni yana yoqing, so'ng ko'rib chiqishni qayta ishga tushiring.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request so'rovi o'zgardi, shuning uchun bu ko'rib chiqish almashtirildi.",
       "cancelReasonCancelled": "Bu ko'rib chiqish bekor qilindi.",
-      "cancelReasonInterrupted": "Bu ko'rib chiqish uzilib qoldi."
+      "cancelReasonInterrupted": "Bu ko'rib chiqish uzilib qoldi.",
+      "gitlabCredentialRejected": "Ushbu ko‘rib chiqishni tayyorlash chog‘ida GitLab ulangan hisob ma’lumotlarini rad etdi."
     },
     "reviewMemory": {
       "title": "Ko‘rib chiqish xotirasi",

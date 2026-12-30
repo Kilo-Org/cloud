@@ -27,6 +27,14 @@ export { zodJsonValidator } from './zod-json-validator.js';
 export { generateMlDsa87Key } from './ml-dsa-87.js';
 export type { GeneratedMlDsa87Key } from './ml-dsa-87.js';
 
+export {
+  EGRESS_TLS_STRICT_CURVES,
+  EGRESS_TLS_COMPAT_CURVES,
+  EGRESS_TLS_STRICT_CIPHERS,
+  EGRESS_TLS_13_COMPAT_CIPHERS,
+  EGRESS_TLS_12_COMPAT_CIPHERS,
+} from './egress-tls.js';
+
 export { formatError } from './format-error.js';
 
 export { extractBearerToken, extractStrictBearerToken } from './extract-bearer-token.js';

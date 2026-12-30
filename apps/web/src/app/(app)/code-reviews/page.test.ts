@@ -131,7 +131,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
   });
 
-  it('prefetches status, config, and models with the full signed-organization context and skips repositories', async () => {
+  it('prefetches the active provider status, config, and models with the full signed-organization context and skips repositories', async () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
@@ -158,6 +158,18 @@ describe('PersonalReviewAgentPage prefetch', () => {
       audience: 'shared_services',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+    expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
+  });
+
+  it('prefetches only the GitLab status when the GitLab platform is requested', async () => {
+    const PersonalReviewAgentPage = await loadPage();
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ platform: 'gitlab' }),
+    });
+
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
     expect(hydratedQueryData(page, ['gitlabStatus'])).toEqual({ connected: false });
     expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
     expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });

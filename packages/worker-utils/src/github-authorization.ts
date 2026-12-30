@@ -6,6 +6,7 @@ import type {
 } from './github-task-grant.js';
 import type { GitLabCloneUrlFailureReason } from './gitlab-url.js';
 import type { GitLabAuthType } from './gitlab-credential.js';
+import { githubRepoPathSchema } from './cloud-agent-authority.js';
 
 export const githubBrokerRejectionProvenanceSchema = z.enum([
   'managed_lookup_miss',
@@ -506,14 +507,23 @@ export type RedeemBitbucketSessionCapabilityResult =
   | { success: true; headers: { authorization: string } }
   | { success: false; reason: RedeemBitbucketSessionCapabilityFailureReason };
 
-export type HostedGitHubRepositoryScope = {
-  userId: string;
-  organizationId: string;
-  integrationId: string;
-  primaryRepo: string;
-};
+export const hostedGitHubRepositoryFullNameSchema = githubRepoPathSchema;
 
-export type HostedGitHubRepositoryIdentity = { id: number; fullName: string };
+export const hostedGitHubRepositoryScopeSchema = z.object({
+  userId: z.string().min(1),
+  organizationId: z.uuid().transform(value => value.toLowerCase()),
+  integrationId: z.uuid(),
+  primaryRepo: hostedGitHubRepositoryFullNameSchema,
+});
+export type HostedGitHubRepositoryScope = z.infer<typeof hostedGitHubRepositoryScopeSchema>;
+
+export const hostedGitHubRepositoryIdentitySchema = z
+  .object({
+    id: z.int().positive(),
+    fullName: hostedGitHubRepositoryFullNameSchema,
+  })
+  .strict();
+export type HostedGitHubRepositoryIdentity = z.infer<typeof hostedGitHubRepositoryIdentitySchema>;
 
 export type HostedGitHubRepositoryFailureReason =
   | 'access_denied'

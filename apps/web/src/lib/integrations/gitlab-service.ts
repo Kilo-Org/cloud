@@ -441,7 +441,7 @@ export function clearGitLabProjectTokenValidationCache(): void {
  * up.
  */
 export async function isGitLabCredentialConnected(
-  integration: PlatformIntegration,
+  integration: Pick<PlatformIntegration, 'id'>,
   actor: GitLabCredentialActor
 ): Promise<boolean> {
   const controller = new AbortController();

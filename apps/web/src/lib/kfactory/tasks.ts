@@ -1071,56 +1071,6 @@ function snapshotToDetailed(
   };
 }
 
-function draftToDetailed(
-  draft: DraftTask,
-  previousTextById: ReadonlyMap<string, string>
-): { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] } {
-  const text = (slot: TextSlot | null): string | null => {
-    if (!slot) return null;
-    if (slot.kind === 'new') return slot.text;
-    const value = previousTextById.get(slot.contentId);
-    if (value === undefined) throw new Error('KFactory task content is unavailable');
-    return value;
-  };
-  const requiredText = (slot: TextSlot): string => {
-    const value = text(slot);
-    if (value === null) throw new Error('KFactory task content is unavailable');
-    return value;
-  };
-  return {
-    prompt: requiredText(draft.prompt),
-    milestones: draft.milestones.map(milestone => ({
-      id: milestone.id,
-      position: milestone.position,
-      plan: text(milestone.plan),
-      exitCriteria: text(milestone.exitCriteria),
-      outline: milestone.outline,
-    })),
-    units: draft.units.map(unit => ({
-      id: unit.id,
-      position: unit.position,
-      milestoneId: unit.milestoneId,
-      description: requiredText(unit.description),
-      machineVersion: unit.machineVersion,
-      state: unit.state,
-      version: unit.version,
-      checklist: unit.checklist.map(item => ({
-        id: item.id,
-        position: item.position,
-        label: requiredText(item.label),
-        done: item.done,
-        completedBy: item.completedBy,
-        completedAt: item.completedAt ? item.completedAt.toISOString() : null,
-      })),
-      conditions: unit.conditions.map(condition => ({
-        condition: condition.condition,
-        workItemId: condition.workItemId,
-        state: condition.state,
-      })),
-    })),
-  };
-}
-
 function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   const ids = new Set<string>([snapshot.promptContentId]);
   for (const milestone of snapshot.milestones) {
@@ -1134,33 +1084,43 @@ function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   return [...ids];
 }
 
+async function loadTaskContentTextsByIds(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  contentIds: readonly string[]
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(contentIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const versions = await db
+    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
+    .from(contentVersions)
+    .where(
+      and(
+        inArray(contentVersions.id, uniqueIds),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    );
+  if (versions.length !== uniqueIds.length) {
+    throw new Error('KFactory task content is unavailable');
+  }
+  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
+  const items: Array<readonly [string, string]> = uniqueIds.map(id => {
+    const objectKey = keyById.get(id);
+    if (!objectKey) throw new Error('KFactory task content is unavailable');
+    return [id, objectKey] as const;
+  });
+  return readKFactoryTaskContentTexts(db, store, ownerId, items);
+}
+
 async function loadTaskContentTexts(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
   snapshot: KFactoryTaskSnapshot
 ): Promise<Map<string, string>> {
-  const contentIds = collectSnapshotContentIds(snapshot);
-  const versions = await db
-    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
-    .from(contentVersions)
-    .where(
-      and(
-        inArray(contentVersions.id, contentIds),
-        eq(contentVersions.ownerId, ownerId),
-        eq(contentVersions.state, 'ready')
-      )
-    );
-  if (versions.length !== contentIds.length) {
-    throw new Error('KFactory task content is unavailable');
-  }
-  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
-  const items: Array<readonly [string, string]> = contentIds.map(id => {
-    const objectKey = keyById.get(id);
-    if (!objectKey) throw new Error('KFactory task content is unavailable');
-    return [id, objectKey] as const;
-  });
-  return readKFactoryTaskContentTexts(db, store, ownerId, items);
+  return loadTaskContentTextsByIds(db, store, ownerId, collectSnapshotContentIds(snapshot));
 }
 
 async function loadSnapshotRows(
@@ -1878,6 +1838,265 @@ export async function createKFactoryTask(
   }
 }
 
+function collectPreviewContentIds(snapshot: KFactoryTaskSnapshot, draft: DraftTask): string[] {
+  const contentIds = new Set<string>();
+  const addComparison = (oldContentId: string | null, slot: TextSlot | null) => {
+    if (!slot) return;
+    if (slot.kind === 'new') {
+      if (oldContentId !== null) contentIds.add(oldContentId);
+      return;
+    }
+    if (oldContentId !== null && oldContentId !== slot.contentId) {
+      contentIds.add(oldContentId);
+      contentIds.add(slot.contentId);
+    }
+  };
+
+  addComparison(snapshot.promptContentId, draft.prompt);
+  const previousMilestones = new Map(
+    snapshot.milestones.map(milestone => [milestone.id, milestone])
+  );
+  for (const milestone of draft.milestones) {
+    const previous = previousMilestones.get(milestone.id);
+    if (!previous) continue;
+    addComparison(previous.planContentId, milestone.plan);
+    addComparison(previous.exitCriteriaContentId, milestone.exitCriteria);
+  }
+  const previousUnits = new Map(snapshot.units.map(unit => [unit.id, unit]));
+  for (const unit of draft.units) {
+    const previous = previousUnits.get(unit.id);
+    if (!previous) continue;
+    addComparison(previous.descriptionContentId, unit.description);
+    const previousChecklist = new Map(previous.checklist.map(item => [item.id, item] as const));
+    for (const item of unit.checklist) {
+      const previousItem = previousChecklist.get(item.id);
+      if (!previousItem) continue;
+      addComparison(previousItem.labelContentId, item.label);
+    }
+  }
+  return [...contentIds];
+}
+
+function buildPreviewDetails(
+  snapshot: KFactoryTaskSnapshot,
+  draft: DraftTask,
+  textById: ReadonlyMap<string, string>
+): {
+  previous: { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] };
+  proposed: { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] };
+} {
+  const text = (contentId: string): string => {
+    const value = textById.get(contentId);
+    if (value === undefined) throw new Error('KFactory task content is unavailable');
+    return value;
+  };
+  const requireText = (value: string | null): string => {
+    if (value === null) throw new Error('KFactory task content is unavailable');
+    return value;
+  };
+  const compare = (
+    oldContentId: string | null,
+    slot: TextSlot | null
+  ): { previous: string | null; proposed: string | null } => {
+    if (!slot) {
+      return { previous: oldContentId === null ? null : oldContentId, proposed: null };
+    }
+    if (slot.kind === 'new') {
+      return {
+        previous: oldContentId === null ? null : text(oldContentId),
+        proposed: slot.text,
+      };
+    }
+    if (oldContentId === slot.contentId) {
+      return { previous: slot.contentId, proposed: slot.contentId };
+    }
+    if (oldContentId === null) {
+      return { previous: null, proposed: slot.contentId };
+    }
+    return { previous: text(oldContentId), proposed: text(slot.contentId) };
+  };
+  const slotText = (slot: TextSlot | null): string | null => {
+    if (!slot) return null;
+    return slot.kind === 'new' ? slot.text : slot.contentId;
+  };
+
+  const prompt = compare(snapshot.promptContentId, draft.prompt);
+  const previousMilestoneById = new Map(
+    snapshot.milestones.map(milestone => [milestone.id, milestone] as const)
+  );
+  const draftMilestoneById = new Map(
+    draft.milestones.map(milestone => [milestone.id, milestone] as const)
+  );
+  const previousUnitById = new Map(snapshot.units.map(unit => [unit.id, unit] as const));
+  const draftUnitById = new Map(draft.units.map(unit => [unit.id, unit] as const));
+
+  const previousMilestones = snapshot.milestones.map(milestone => {
+    const draftMilestone = draftMilestoneById.get(milestone.id);
+    const plan = draftMilestone
+      ? compare(milestone.planContentId, draftMilestone.plan)
+      : { previous: milestone.planContentId };
+    const exitCriteria = draftMilestone
+      ? compare(milestone.exitCriteriaContentId, draftMilestone.exitCriteria)
+      : { previous: milestone.exitCriteriaContentId };
+    return {
+      id: milestone.id,
+      position: milestone.position,
+      plan: plan.previous,
+      exitCriteria: exitCriteria.previous,
+      outline: milestone.outline,
+    };
+  });
+  const proposedMilestones = draft.milestones.map(milestone => {
+    const previousMilestone = previousMilestoneById.get(milestone.id);
+    if (!previousMilestone) {
+      return {
+        id: milestone.id,
+        position: milestone.position,
+        plan: slotText(milestone.plan),
+        exitCriteria: slotText(milestone.exitCriteria),
+        outline: milestone.outline,
+      };
+    }
+    const plan = compare(previousMilestone.planContentId, milestone.plan);
+    const exitCriteria = compare(previousMilestone.exitCriteriaContentId, milestone.exitCriteria);
+    return {
+      id: milestone.id,
+      position: milestone.position,
+      plan: plan.proposed,
+      exitCriteria: exitCriteria.proposed,
+      outline: milestone.outline,
+    };
+  });
+
+  const previousUnits = snapshot.units.map(unit => {
+    const draftUnit = draftUnitById.get(unit.id);
+    if (!draftUnit) {
+      return {
+        id: unit.id,
+        position: unit.position,
+        milestoneId: unit.milestoneId,
+        description: unit.descriptionContentId,
+        machineVersion: unit.machineVersion,
+        state: unit.state,
+        version: unit.version,
+        checklist: unit.checklist.map(item => ({
+          id: item.id,
+          position: item.position,
+          label: item.labelContentId,
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        })),
+        conditions: unit.conditions.map(condition => ({
+          condition: condition.condition,
+          workItemId: condition.prerequisiteUnitId,
+          state: condition.prerequisiteState,
+        })),
+      };
+    }
+    const description = compare(unit.descriptionContentId, draftUnit.description);
+    const draftChecklist = new Map(draftUnit.checklist.map(item => [item.id, item] as const));
+    return {
+      id: unit.id,
+      position: unit.position,
+      milestoneId: unit.milestoneId,
+      description: requireText(description.previous),
+      machineVersion: unit.machineVersion,
+      state: unit.state,
+      version: unit.version,
+      checklist: unit.checklist.map(item => {
+        const draftItem = draftChecklist.get(item.id);
+        const label = draftItem
+          ? compare(item.labelContentId, draftItem.label)
+          : { previous: item.labelContentId };
+        return {
+          id: item.id,
+          position: item.position,
+          label: requireText(label.previous),
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        };
+      }),
+      conditions: unit.conditions.map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.prerequisiteUnitId,
+        state: condition.prerequisiteState,
+      })),
+    };
+  });
+  const proposedUnits = draft.units.map(unit => {
+    const previousUnit = previousUnitById.get(unit.id);
+    if (!previousUnit) {
+      return {
+        id: unit.id,
+        position: unit.position,
+        milestoneId: unit.milestoneId,
+        description: requireText(slotText(unit.description)),
+        machineVersion: unit.machineVersion,
+        state: unit.state,
+        version: unit.version,
+        checklist: unit.checklist.map(item => ({
+          id: item.id,
+          position: item.position,
+          label: requireText(slotText(item.label)),
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        })),
+        conditions: unit.conditions.map(condition => ({
+          condition: condition.condition,
+          workItemId: condition.workItemId,
+          state: condition.state,
+        })),
+      };
+    }
+    const description = compare(previousUnit.descriptionContentId, unit.description);
+    const previousChecklist = new Map(previousUnit.checklist.map(item => [item.id, item] as const));
+    return {
+      id: unit.id,
+      position: unit.position,
+      milestoneId: unit.milestoneId,
+      description: requireText(description.proposed),
+      machineVersion: unit.machineVersion,
+      state: unit.state,
+      version: unit.version,
+      checklist: unit.checklist.map(item => {
+        const previousItem = previousChecklist.get(item.id);
+        const label = previousItem
+          ? compare(previousItem.labelContentId, item.label)
+          : { proposed: slotText(item.label) };
+        return {
+          id: item.id,
+          position: item.position,
+          label: requireText(label.proposed),
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+        };
+      }),
+      conditions: unit.conditions.map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.workItemId,
+        state: condition.state,
+      })),
+    };
+  });
+
+  return {
+    previous: {
+      prompt: requireText(prompt.previous),
+      milestones: previousMilestones,
+      units: previousUnits,
+    },
+    proposed: {
+      prompt: requireText(prompt.proposed),
+      milestones: proposedMilestones,
+      units: proposedUnits,
+    },
+  };
+}
+
 export async function previewKFactoryTask(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
@@ -1913,9 +2132,13 @@ export async function previewKFactoryTask(
     return { status: 'invalid_request' };
   }
 
-  const previousTextById = await loadTaskContentTexts(db, store, input.ownerId, current.snapshot);
-  const previous = snapshotToDetailed(current.snapshot, previousTextById);
-  const proposed = draftToDetailed(draft, previousTextById);
+  const previewTextById = await loadTaskContentTextsByIds(
+    db,
+    store,
+    input.ownerId,
+    collectPreviewContentIds(current.snapshot, draft)
+  );
+  const { previous, proposed } = buildPreviewDetails(current.snapshot, draft, previewTextById);
   const changes = diffTaskSnapshots(current.snapshot, previous, draft, proposed);
   return {
     status: 'preview',

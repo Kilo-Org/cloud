@@ -25,10 +25,7 @@ import {
   isNull,
 } from 'drizzle-orm';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import {
-  canViewOrganizationAuditLogs,
-  type AuditDetailColumn,
-} from '@kilocode/app-shared/organizations';
+import { canViewOrganizationAuditLogs } from '@kilocode/app-shared/organizations';
 import {
   auditActorEmailFilter,
   canCallerReadStaffAuditActors,
@@ -47,26 +44,6 @@ const ListAuditLogsInputSchema = OrganizationIdInputSchema.extend({
   startTime: z.string().datetime().optional(),
   endTime: z.string().datetime().optional(),
 });
-
-type AuditLogWithPagination = {
-  id: string;
-  action: string;
-  actor_id: string | null;
-  actor_email: string | null;
-  actor_name: string | null;
-  message: string;
-  /** The same event as values, for a reader that renders it in its language. */
-  details: AuditDetailColumn;
-  created_at: string;
-};
-
-type AuditLogsResponse = {
-  logs: AuditLogWithPagination[];
-  hasNext: boolean;
-  hasPrevious: boolean;
-  oldestTimestamp: string | null;
-  newestTimestamp: string | null;
-};
 
 // Audit logs are an Enterprise-only owner surface: customer members must hold
 // the owner role (not billing_manager), and the organization must be on the
@@ -193,15 +170,14 @@ export const organizationAuditLogRouter = createTRPCRouter({
       const newestTimestamp =
         maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
 
-      const response: AuditLogsResponse = {
+      return {
         logs: maskedLogs,
         hasNext,
         hasPrevious,
         oldestTimestamp,
         newestTimestamp,
+        pageSize: PAGE_SIZE,
       };
-
-      return response;
     }),
 
   // Get all possible action types from the AuditLogAction enum

@@ -12,7 +12,7 @@ import { monotonicFactory } from 'ulid';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from '@/test/renderer';
-import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { type ChatDatabase, moveChat, rememberChat, summaryOfChat } from './store';
 import { rememberAsked, rememberFirstQuestion } from './pending';
 import { type ChatPlace } from './scope';
@@ -443,6 +443,92 @@ describe('the mounted chat summary', () => {
     });
     await waitFor(() => registry.prepare.mock.calls.length > prepared);
     await waitFor(() => reads.length > queried);
+  });
+
+  it('shows the cached list title while the open chat read is pending', async () => {
+    trackedSessions.push('cached');
+    await write(conversation('cached', 'kilo/one', 'stored title'));
+    rememberChat(db, { sessionId: 'cached', scope: personal.chatScope, at: 1 });
+    let release: () => void = () => undefined;
+    registry.prepare.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          release = resolve;
+        })
+    );
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(
+      ['chats', personal.chatScope],
+      [
+        {
+          sessionId: 'cached',
+          model: 'kilo/one',
+          title: 'from the list',
+          preview: '',
+          updatedAt: 1,
+        },
+      ]
+    );
+    let latest: ChatSummaryView = { summary: null, rename: () => Promise.resolve() };
+    const mounted = await renderWithProviders(
+      createElement(Probe, {
+        place: personal,
+        sessionId: 'cached',
+        onView: next => {
+          latest = next;
+        },
+      }),
+      { queryClient }
+    );
+    unmounts.push(mounted.unmount);
+
+    expect(latest.summary).toEqual({ sessionId: 'cached', title: 'from the list' });
+    release();
+    await waitFor(() => latest.summary?.title === 'stored title');
+  });
+
+  it('keeps the last summary when a refresh read fails', async () => {
+    trackedSessions.push('retained');
+    await write(conversation('retained', 'kilo/one', 'kept title'));
+    rememberChat(db, { sessionId: 'retained', scope: personal.chatScope, at: 1 });
+
+    const mounted = await mountSummary({ place: personal, sessionId: 'retained' });
+    await waitFor(() => mounted.latest().summary?.title === 'kept title');
+
+    registry.prepare.mockRejectedValueOnce(new Error('database unavailable'));
+    await act(() => {
+      notifyChatSummaryChanged('retained');
+    });
+    await settle();
+
+    expect(mounted.latest().summary).toEqual({ sessionId: 'retained', title: 'kept title' });
+  });
+
+  it('keeps the previous title visible while a move refresh is pending', async () => {
+    trackedSessions.push('move-swap-one', 'move-swap-two');
+    await write(conversation('move-swap-one', 'kilo/one', 'one'));
+    await write(conversation('move-swap-two', 'kilo/two', 'two'));
+    rememberChat(db, { sessionId: 'move-swap-one', scope: personal.chatScope, at: 1 });
+
+    const mounted = await mountSummary({ place: personal, sessionId: 'move-swap-one' });
+    await waitFor(() => mounted.latest().summary?.title === 'one');
+
+    let release: () => void = () => undefined;
+    registry.prepare.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          release = resolve;
+        })
+    );
+    await act(() => {
+      moveChat(db, { from: 'move-swap-one', to: 'move-swap-two', at: 2 });
+      moveState('move-swap-one', 'move-swap-two');
+    });
+
+    expect(mounted.latest().summary).toEqual({ sessionId: 'move-swap-one', title: 'one' });
+    release();
+    await waitFor(() => mounted.latest().summary?.sessionId === 'move-swap-two');
+    await waitFor(() => mounted.latest().summary?.title === 'two');
   });
 
   it('discards a stale read after a scope change', async () => {

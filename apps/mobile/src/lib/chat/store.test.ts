@@ -390,9 +390,9 @@ describe('summaryOfChat', () => {
       .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
       .all(...query.params)
       .map(row => String(row.detail));
-    expect(
-      details.some(detail => detail.includes('SEARCH chats') || detail.includes('SCAN chats'))
-    ).toBe(true);
+    expect(details).toContain('SEARCH chats USING INDEX sqlite_autoindex_chats_1 (session_id=?)');
+    expect(details.some(detail => detail.includes('SCAN chats'))).toBe(false);
+    expect(details.some(detail => detail.includes('SCAN turns'))).toBe(false);
     expect(details.filter(detail => detail.includes('parts'))).toEqual([
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
     ]);

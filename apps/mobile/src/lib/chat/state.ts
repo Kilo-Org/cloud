@@ -294,8 +294,16 @@ function scheduleSummaryNotification(sessionId: string): void {
     summaryNotificationScheduled = false;
     const pending = [...pendingSummaryWatchers];
     pendingSummaryWatchers.clear();
+    const live = new Set<() => void>();
+    for (const watchersOfId of summaryWatchers.values()) {
+      for (const watcher of watchersOfId) {
+        live.add(watcher);
+      }
+    }
     for (const watcher of pending) {
-      watcher();
+      if (live.has(watcher)) {
+        watcher();
+      }
     }
   });
 }

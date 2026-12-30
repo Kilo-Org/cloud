@@ -2662,6 +2662,29 @@ describe('the chat list', () => {
     }
   });
 
+  it('does not refresh the summary twice when a first send fails after moving', async () => {
+    const summaryWatcher = vi.fn<() => void>();
+    const listWatcher = vi.fn<() => void>();
+    const stopSummary = watchChatSummary(opened, summaryWatcher);
+    const stopList = watchChats(listWatcher);
+    /* The row has moved and the old scope refuses to close, so the send fails
+       after the move already notified the moved summary and the list. */
+    refuseCloseFor = opened;
+    try {
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/two', effort: null });
+      await settled();
+
+      expect(snapshotOf(opened).sessionId).toBe('s2');
+      expect(snapshotOf('s2').failed).not.toBeNull();
+      expect(summaryWatcher).toHaveBeenCalledTimes(1);
+      expect(listWatcher).toHaveBeenCalledTimes(1);
+    } finally {
+      refuseCloseFor = undefined;
+      stopSummary();
+      stopList();
+    }
+  });
+
   it('tells the list when an idle chat moves onto another session', async () => {
     storedTools = [...BASE, ...SETTINGS];
     const listWatcher = vi.fn<() => void>();

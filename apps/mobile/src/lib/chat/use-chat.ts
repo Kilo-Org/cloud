@@ -80,8 +80,9 @@ export type ChatList = {
 };
 
 async function renameStoredChat(sessionId: string, title: string): Promise<void> {
+  const db = await encryptedDatabase();
   const current = snapshotOf(sessionId).sessionId;
-  renameChat(await encryptedDatabase(), current, title);
+  renameChat(db, current, title);
   notifyChatSummaryChanged(current);
 }
 
@@ -162,12 +163,27 @@ type HeldSummary = {
  * One chat's row, read when the screen opens it and again only when that
  * chat's row or title changes. The state is mounted-instance state rather than
  * a persistent cache, so a late read from an earlier scope, session, or
- * invalidation is discarded before it can paint.
+ * invalidation is discarded before it can paint. A title read from the cached
+ * list, or one already shown before a refresh or move, stays on screen until
+ * the new read answers; a failed refresh keeps it rather than blanking the
+ * header.
  */
 export function useChatSummary(place: ChatPlace | null, sessionId: string): ChatSummaryView {
   const scope = place?.chatScope ?? null;
   const client = useQueryClient();
-  const [held, setHeld] = useState<HeldSummary | null>(null);
+  const [held, setHeld] = useState<HeldSummary | null>(() => {
+    if (scope === null) {
+      return null;
+    }
+    const target = resolveSessionId(sessionId);
+    const row = client
+      .getQueryData<ChatSummary[]>(listKey(scope))
+      ?.find(chat => chat.sessionId === target);
+    if (row === undefined) {
+      return null;
+    }
+    return { scope, summary: { sessionId: row.sessionId, title: row.title } };
+  });
   const [revision, setRevision] = useState(0);
   const watcher = useRef(0);
 
@@ -223,7 +239,15 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
         });
       } catch {
         if (isActive()) {
-          setHeld(null);
+          const target = resolveSessionId(sessionId);
+          setHeld(previous =>
+            previous !== null &&
+            previous.scope === place.chatScope &&
+            (previous.summary.sessionId === target ||
+              resolveSessionId(previous.summary.sessionId) === target)
+              ? previous
+              : null
+          );
         }
       }
     };
@@ -235,7 +259,10 @@ export function useChatSummary(place: ChatPlace | null, sessionId: string): Chat
 
   const target = resolveSessionId(sessionId);
   const summary =
-    held !== null && scope !== null && held.scope === scope && held.summary.sessionId === target
+    held !== null &&
+    scope !== null &&
+    held.scope === scope &&
+    (held.summary.sessionId === target || resolveSessionId(held.summary.sessionId) === target)
       ? held.summary
       : null;
 

@@ -179,6 +179,18 @@ describe('chat list invalidations', () => {
     expect(watcher).toHaveBeenCalledTimes(1);
   });
 
+  it('does not notify a summary watcher stopped before its pending flush', async () => {
+    const watcher = vi.fn<() => void>();
+    const sessionId = trackSession('summary-stopped');
+    const stop = watchChatSummary(sessionId, watcher);
+
+    notifyChatSummaryChanged(sessionId);
+    stop();
+    await tick();
+
+    expect(watcher).not.toHaveBeenCalled();
+  });
+
   it('keeps a per-session watcher receiving updates across chained moves', () => {
     const watcher = vi.fn<() => void>();
     const from = trackSession('watch-move-from');

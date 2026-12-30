@@ -996,6 +996,7 @@ async function askInTurn(
   let from = question.from;
   let current = resolveSessionId(sessionId);
   let firstQuestionRemembered = false;
+  let moved = false;
   try {
     const held = chats.get(current);
     if (held?.answering !== undefined) {
@@ -1047,7 +1048,9 @@ async function askInTurn(
       ...(before.turns.length === 0 ? {} : { after: before.turns.length }),
       ...(from == null ? {} : { from }),
     });
-    current = await ontoForUse(current, { model, effort }, held);
+    const next = await ontoForUse(current, { model, effort }, held);
+    moved = next !== current;
+    current = next;
     const chat = chats.get(current);
     if (chat === undefined) {
       throw new Error('the chat is not open');
@@ -1070,7 +1073,9 @@ async function askInTurn(
     });
     chat.answering = runtime.runFork(reading(current, { text, images }, runtime));
   } catch (error) {
-    current = snapshotOf(current).sessionId;
+    const resolved = snapshotOf(current).sessionId;
+    const movedSession = moved || resolved !== current;
+    current = resolved;
     const failureKey = backendFailureKey(error, model);
     await keepAskedFailure(current, failureKey);
     change(current, {
@@ -1087,7 +1092,7 @@ async function askInTurn(
     });
     /* A question that named the chat but failed before it started working
        leaves the chat idle, so the working transition cannot tell the list. */
-    if (firstQuestionRemembered) {
+    if (firstQuestionRemembered && !movedSession) {
       notifyChatsChanged();
       notifyChatSummaryChanged(current);
     }

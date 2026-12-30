@@ -20,6 +20,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { invalidateAxiomIngestBillingCache } from '../../src/billing/axiom';
+import { invalidateAwsBillingCache } from '../../src/billing/aws';
 import { BillingResultCache, BILLING_RESULT_CACHE_TTL_MS } from '../../src/billing/cache';
 import { invalidateCloudflareBillingCache } from '../../src/billing/cloudflare';
 import { invalidateVercelBillingCache } from '../../src/billing/vercel';
@@ -223,6 +224,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     invalidateVercelBillingCache();
     invalidateCloudflareBillingCache();
     invalidateAxiomIngestBillingCache();
+    invalidateAwsBillingCache();
     invalidateSentryStatsProjectIdCache();
   });
 
@@ -1477,6 +1479,7 @@ describe('billing result cache', () => {
     invalidateVercelBillingCache();
     invalidateCloudflareBillingCache();
     invalidateAxiomIngestBillingCache();
+    invalidateAwsBillingCache();
     invalidateSentryStatsProjectIdCache();
   });
 
@@ -1705,6 +1708,93 @@ describe('billing result cache', () => {
     invalidateVercelBillingCache();
     await callRoute(PATHS.billingVercelCharges, first, fetchMock, secrets);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('reuses AWS Cost Explorer results with a 1-hour TTL and invalidation', async () => {
+    const awsSecrets = {
+      IRP_AWS_COST_ACCESS_KEY_ID: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
+      IRP_AWS_COST_SECRET_ACCESS_KEY: 'synthetic-aws-secret-access-key-0123456789',
+    };
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ ResultsByTime: [] }), { status: 200 })
+    );
+    const bodyA = { startDate: '2026-12-01', endDate: '2026-12-01' };
+    const bodyB = { startDate: '2026-12-02', endDate: '2026-12-02' };
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = Date.parse('2026-12-01T00:00:00.000Z');
+    nowSpy.mockImplementation(() => now);
+    try {
+      await callRoute(PATHS.billingAwsCost, bodyA, fetchMock, awsSecrets);
+      await callRoute(PATHS.billingAwsCost, bodyA, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Still cached past the shared 5-minute billing TTL.
+      now += 5 * 60 * 1000 + 1;
+      await callRoute(PATHS.billingAwsCost, bodyA, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Refetched once the preserved 1-hour AWS TTL has elapsed.
+      now += 60 * 60 * 1000;
+      await callRoute(PATHS.billingAwsCost, bodyA, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await callRoute(PATHS.billingAwsCost, bodyB, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      invalidateAwsBillingCache('2026-12-01:2026-12-01:DAILY:service_usage_type');
+      await callRoute(PATHS.billingAwsCost, bodyA, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      await callRoute(PATHS.billingAwsCost, bodyB, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+
+      invalidateAwsBillingCache();
+      await callRoute(PATHS.billingAwsCost, bodyA, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      await callRoute(PATHS.billingAwsCost, bodyB, fetchMock, awsSecrets);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('refreshes AWS Cost Explorer recency on cache hits before evicting at the 16-entry cap', async () => {
+    const awsSecrets = {
+      IRP_AWS_COST_ACCESS_KEY_ID: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
+      IRP_AWS_COST_SECRET_ACCESS_KEY: 'synthetic-aws-secret-access-key-0123456789',
+    };
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ ResultsByTime: [] }), { status: 200 })
+    );
+    const bodyFor = (day: number) => {
+      const date = `2026-03-${String(day).padStart(2, '0')}`;
+      return { startDate: date, endDate: date };
+    };
+
+    // Clear the shared per-subject ledger rate window consumed by earlier tests in this file.
+    await runInDurableObject(
+      tokenLedgerStub(makeEnv(awsSecrets), CONFIG, 'billing'),
+      (_instance, state) => {
+        state.storage.sql.exec('DELETE FROM token_rate_window');
+      }
+    );
+
+    for (let day = 1; day <= 16; day += 1) {
+      await callRoute(PATHS.billingAwsCost, bodyFor(day), fetchMock, awsSecrets);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    // Touch entry 0 so entry 1 becomes the least recently used.
+    await callRoute(PATHS.billingAwsCost, bodyFor(1), fetchMock, awsSecrets);
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    // Inserting entry 16 evicts entry 1, not entry 0.
+    await callRoute(PATHS.billingAwsCost, bodyFor(17), fetchMock, awsSecrets);
+    expect(fetchMock).toHaveBeenCalledTimes(17);
+
+    await callRoute(PATHS.billingAwsCost, bodyFor(1), fetchMock, awsSecrets);
+    expect(fetchMock).toHaveBeenCalledTimes(17);
+    await callRoute(PATHS.billingAwsCost, bodyFor(2), fetchMock, awsSecrets);
+    expect(fetchMock).toHaveBeenCalledTimes(18);
   });
 
   it('enforces TTL, entry count, byte cap, LRU eviction, and bounded cache size', () => {

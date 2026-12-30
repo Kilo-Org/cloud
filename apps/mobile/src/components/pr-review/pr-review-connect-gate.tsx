@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useSegments } from 'expo-router';
 import { PlugZap, ShieldAlert } from '@/components/ui/icons';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
@@ -100,7 +100,6 @@ function GitHubConnectGate({
   prRef,
 }: Readonly<{ children: ReactNode; prRef?: ProviderPrRef }>) {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
   // The current route segments: an arm must not tear down a presented sheet
   // (see `PrReviewGateSurface`).
   const segments = useSegments();
@@ -138,14 +137,7 @@ function GitHubConnectGate({
           // online manager reports offline) must not keep Connect disabled — the
           // read's own states carry the outcome, and a real failure renders the
           // retryable QueryError below.
-          void authorization
-            .refetch()
-            .then(() =>
-              queryClient.invalidateQueries({
-                queryKey: trpc.githubApps.getUserAuthorization.queryKey(),
-              })
-            )
-            .catch(() => undefined);
+          void authorization.refetch().catch(() => undefined);
           return Promise.resolve();
         },
       });

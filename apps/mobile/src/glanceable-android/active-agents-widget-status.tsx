@@ -1,8 +1,6 @@
 /* eslint-disable react-native/no-inline-styles -- the Android widget host requires native style objects */
 'use no memo';
 
-import { FlexWidget, TextWidget } from 'react-native-android-widget';
-
 import {
   boxTop,
   dotInk,
@@ -11,23 +9,23 @@ import {
   label,
   lineBox,
   place,
+  type SceneNode,
 } from './active-agents-widget-parts';
 
 /** Spec: count, dot and label share one row with fixed 6dp gaps; only the label ellipsizes. */
 const STATUS_GAP = 6;
 
-function statusDot(f: Frame, r: number) {
-  return (
-    <FlexWidget
-      key="dot"
-      style={{
-        width: r * 2,
-        height: r * 2,
-        borderRadius: r,
-        backgroundColor: f.paint.palette[dotInk(f.copy.primaryKind)],
-      }}
-    />
-  );
+function statusDot(f: Frame, r: number): SceneNode {
+  return {
+    type: 'flex',
+    key: 'dot',
+    style: {
+      width: r * 2,
+      height: r * 2,
+      borderRadius: r,
+      backgroundColor: dotInk(f.copy.primaryKind),
+    },
+  };
 }
 
 /**
@@ -44,38 +42,37 @@ export function statusRow(
     labelSize: number;
     r: number;
   }
-) {
+): SceneNode {
   const count = f.copy.primaryCount;
   const value = f.copy.primaryLabel ?? '';
   const countBox = lineBox(count, spec.countSize);
   const height = Math.max(countBox, lineBox(value, spec.labelSize));
   const top = boxTop(count, spec.countSize, spec.baseline) - (height - countBox) / 2;
-  const children = [
-    <TextWidget
-      key="count"
-      text={count}
-      maxLines={1}
-      allowFontScaling={false}
-      style={{ fontSize: spec.countSize, fontWeight: 'bold', color: f.paint.palette.foreground }}
-    />,
+  const children: SceneNode[] = [
+    {
+      type: 'text',
+      key: 'count',
+      text: count,
+      maxLines: 1,
+      allowFontScaling: false,
+      style: { fontSize: spec.countSize, fontWeight: 'bold', color: 'foreground' },
+    },
     statusDot(f, spec.r),
     flexText(f, 'label', { value, size: spec.labelSize, weight: '600' }),
   ];
   // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
   const orderedChildren = f.paint.rtl ? [...children].reverse() : children;
-  return (
-    <FlexWidget
-      key="status"
-      style={{
-        ...place(f, { x: spec.x, y: top, width: spec.width, height }),
-        flexDirection: 'row',
-        alignItems: 'center',
-        flexGap: STATUS_GAP,
-      }}
-    >
-      {orderedChildren}
-    </FlexWidget>
-  );
+  return {
+    type: 'flex',
+    key: 'status',
+    style: {
+      ...place(f, { x: spec.x, y: top, width: spec.width, height }),
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexGap: STATUS_GAP,
+    },
+    children: orderedChildren,
+  };
 }
 
 /** The stacked count (Small/Medium/Large): the number on its own line, then dot → label. */
@@ -90,9 +87,9 @@ export function stackedStatus(
     r: number;
     width: number;
   }
-) {
+): SceneNode[] {
   const value = f.copy.primaryLabel ?? '';
-  const children = [
+  const children: SceneNode[] = [
     statusDot(f, spec.r),
     flexText(f, 'label', { value, size: spec.labelSize, weight: '600' }),
   ];
@@ -114,11 +111,16 @@ export function stackedStatus(
       size: spec.countSize,
       weight: 'bold',
     }),
-    <FlexWidget
-      key="status"
-      style={{ ...place(f, rect), flexDirection: 'row', alignItems: 'center', flexGap: STATUS_GAP }}
-    >
-      {orderedChildren}
-    </FlexWidget>,
+    {
+      type: 'flex',
+      key: 'status',
+      style: {
+        ...place(f, rect),
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexGap: STATUS_GAP,
+      },
+      children: orderedChildren,
+    },
   ];
 }

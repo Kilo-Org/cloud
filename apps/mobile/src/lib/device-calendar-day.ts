@@ -1,20 +1,7 @@
 import { dateTimeFormat } from '@/lib/intl-cache';
+import { DAY_MS, DAY_PART_OPTIONS, DAY_TIME_OPTIONS } from './device-calendar-day-parts';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-const DAY_PART_OPTIONS: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-};
-
-const DAY_GUARD_PART_OPTIONS: Intl.DateTimeFormatOptions = {
-  ...DAY_PART_OPTIONS,
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-};
+export { calendarDayStartMs } from './device-calendar-day-bounds';
 
 export type CalendarDayCandidate = Readonly<{ index: number; startMs: number }>;
 
@@ -111,9 +98,7 @@ export function calendarDayCandidate(
   if (Number.isNaN(time)) {
     return undefined;
   }
-  const parts = dateTimeFormat('en-US', { ...DAY_GUARD_PART_OPTIONS, timeZone }).formatToParts(
-    date
-  );
+  const parts = dateTimeFormat('en-US', { ...DAY_TIME_OPTIONS, timeZone }).formatToParts(date);
   let year = Number.NaN;
   let month = Number.NaN;
   let day = Number.NaN;

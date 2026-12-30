@@ -419,6 +419,10 @@ async function migrateSchema(db: KVDatabase): Promise<void> {
   // rejection is tagged below, and the open classifies the tagged cause.
   try {
     await migrate(db, migrations);
+    // Migration 0008 adds the guarded draft-only blank-candidate index under a
+    // new name so its SQL stays additive; drop the legacy index from 0007 here
+    // so upgraded installs stop paying its JSON validation cost on every write.
+    db.run(sql`DROP INDEX IF EXISTS \`kv_scope_blank_candidate_updated_at\``);
   } catch (error) {
     // Tag every rejection, including a non-Error throw: the open must route
     // each one through the migration branch, never into the destructive reset.
@@ -1169,10 +1173,12 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
  * It is a sound superset of the draft layer's blank-text check: every JSON
  * string that holds no visible text also holds no printable ASCII character,
  * while structured objects/arrays, corrupt JSON, and ordinary text drafts are
- * excluded so eviction never reads or decrypts them.
+ * excluded so eviction never reads or decrypts them. Only `draft:*` scopes can
+ * hold draft candidates, so the outer case-sensitive guard skips JSON parsing
+ * on every other scope's writes while still matching the partial index.
  */
 function blankStringCandidatePredicate() {
-  return sql`(CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)`;
+  return sql`(CASE WHEN ${kv.scope} GLOB 'draft:*' THEN (CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END) ELSE 0 END)`;
 }
 
 /**
@@ -1188,7 +1194,7 @@ export async function listBlankStringCandidates(
 ): Promise<KVValuePair[]> {
   validateScope(scope);
   validateLimit(limit);
-  if (limit === 0) {
+  if (limit === 0 || !scope.startsWith('draft:')) {
     return [];
   }
   const db = await openDatabase();

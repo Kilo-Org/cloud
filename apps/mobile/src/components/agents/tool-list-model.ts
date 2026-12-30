@@ -23,7 +23,6 @@ import {
   normalizeSessionLiveTodoStatus,
   type SessionLiveTodoStatus,
 } from '@kilocode/session-ingest-contracts';
-import { z } from 'zod';
 
 import { toolPartInput } from './tool-part-input';
 
@@ -258,7 +257,12 @@ export type TodoListModel = {
   truncated: boolean;
 };
 
-const todoItemSchema = z.object({ content: z.string(), status: z.unknown().optional() });
+type TodoItemObject = { content?: unknown; status?: unknown };
+
+function isTodoItemObject(value: unknown): value is TodoItemObject {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- todo entries arrive as decoded JSON, so the object shape is checked at runtime
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Convert a todo tool part into task rows. Source priority: metadata.todos,
@@ -276,19 +280,22 @@ export function buildTodoListModel(part: ToolPart): TodoListModel | null {
   let truncated = false;
   const tasks: TodoTask[] = [];
   for (const item of todos) {
-    const parsedItem = todoItemSchema.safeParse(item);
-    if (parsedItem.success && parsedItem.data.content.trim().length > 0) {
-      if (tasks.length >= TODO_TASK_CAP) {
-        truncated = true;
-        break;
-      }
+    if (isTodoItemObject(item)) {
+      const rawContent = item.content;
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- content arrives decoded from tool metadata, input, or output
+      if (typeof rawContent === 'string' && rawContent.trim().length > 0) {
+        if (tasks.length >= TODO_TASK_CAP) {
+          truncated = true;
+          break;
+        }
 
-      let content = parsedItem.data.content;
-      if (content.length > TODO_CONTENT_CHARACTER_CAP) {
-        content = content.slice(0, TODO_CONTENT_CHARACTER_CAP);
-        truncated = true;
+        let content = rawContent;
+        if (content.length > TODO_CONTENT_CHARACTER_CAP) {
+          content = content.slice(0, TODO_CONTENT_CHARACTER_CAP);
+          truncated = true;
+        }
+        tasks.push({ content, status: normalizeSessionLiveTodoStatus(item.status) });
       }
-      tasks.push({ content, status: normalizeSessionLiveTodoStatus(parsedItem.data.status) });
     }
   }
 

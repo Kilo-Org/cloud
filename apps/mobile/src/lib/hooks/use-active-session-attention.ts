@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import {
@@ -48,15 +48,20 @@ export function useActiveSessionAttention({
       }
     });
   }, [activeSessions, orgLoaded, attentionRevision]);
-  const rows = activeSessions.map(session => ({
-    id: session.id,
-    status: session.status,
-    statusUpdatedAt: session.statusUpdatedAt,
-    hydration: attentionHydration,
-    isAcked: isAttentionAcked(session.id, {
-      raiseId: session.statusUpdatedAt ?? session.status,
+  const rows = useMemo(() => {
+    // `isAttentionAcked` reads the module-level ack store; the revision is the
+    // dependency that tells this derivation when those entries changed.
+    void attentionRevision;
+    return activeSessions.map(session => ({
+      id: session.id,
       status: session.status,
-    }),
-  }));
+      statusUpdatedAt: session.statusUpdatedAt,
+      hydration: attentionHydration,
+      isAcked: isAttentionAcked(session.id, {
+        raiseId: session.statusUpdatedAt ?? session.status,
+        status: session.status,
+      }),
+    }));
+  }, [activeSessions, attentionHydration, attentionRevision]);
   return { attentionHydration, rows };
 }

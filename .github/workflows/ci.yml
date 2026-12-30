@@ -428,7 +428,7 @@ jobs:
           CLOUD_AGENT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
           CLOUD_AGENT_LABELS: ${{ steps.pr_labels.outputs.labels }}
           AFFECTED: ${{ steps.affected.outputs.affected }}
-          CLOUD_AGENT_LANES: ${{ vars.CI_PACK_AGENT_LANES == 'on' }}
+          CLOUD_AGENT_LANES: ${{ vars.CI_PACK_AGENT_LANES == 'on' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) }}
         run: |
           set -euo pipefail
           if [ "${FORCE_FULL:-}" = "true" ]; then

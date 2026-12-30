@@ -311,6 +311,7 @@ vi.mock('@sentry/react-native', () => ({
 /* eslint-disable import/first */
 import * as SecureStore from 'expo-secure-store';
 import * as SQLite from 'expo-sqlite';
+import drizzleMigrations from '../../../drizzle/migrations';
 import {
   PERSIST_DB_KEY,
   PERSIST_MIGRATION_FAILURES_KEY,
@@ -2155,33 +2156,33 @@ describe('kv behavior', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(1000);
-      await setItem('s', 'empty', '""');
+      await setItem('draft:s', 'empty', '""');
       vi.setSystemTime(1100);
-      await setItem('s', 'spaces', JSON.stringify('  \t\n '));
+      await setItem('draft:s', 'spaces', JSON.stringify('  \t\n '));
       vi.setSystemTime(1200);
-      await setItem('s', 'escaped', String.raw`"\n\t"`);
+      await setItem('draft:s', 'escaped', String.raw`"\n\t"`);
       vi.setSystemTime(1300);
-      await setItem('s', 'invisible', JSON.stringify('\u200B\u0301'));
+      await setItem('draft:s', 'invisible', JSON.stringify('\u200B\u0301'));
       vi.setSystemTime(1400);
-      await setItem('s', 'visible', '"hello"');
+      await setItem('draft:s', 'visible', '"hello"');
       vi.setSystemTime(1500);
-      await setItem('s', 'structured', '{"title":""}');
+      await setItem('draft:s', 'structured', '{"title":""}');
       vi.setSystemTime(1600);
-      await setItem('s', 'corrupt', 'not-json{{{');
+      await setItem('draft:s', 'corrupt', 'not-json{{{');
       vi.setSystemTime(1700);
-      await setItem('s', 'visible-non-ascii', '"é"');
+      await setItem('draft:s', 'visible-non-ascii', '"é"');
 
-      await expect(listBlankStringCandidates('s', null, 2)).resolves.toEqual([
+      await expect(listBlankStringCandidates('draft:s', null, 2)).resolves.toEqual([
         { k: 'empty', v: '""', updatedAt: 1000 },
         { k: 'spaces', v: JSON.stringify('  \t\n '), updatedAt: 1100 },
       ]);
       const after = { k: 'spaces', updatedAt: 1100 };
-      await expect(listBlankStringCandidates('s', after, 2)).resolves.toEqual([
+      await expect(listBlankStringCandidates('draft:s', after, 2)).resolves.toEqual([
         { k: 'escaped', v: String.raw`"\n\t"`, updatedAt: 1200 },
         { k: 'invisible', v: JSON.stringify('\u200B\u0301'), updatedAt: 1300 },
       ]);
       const afterInvisible = { k: 'invisible', updatedAt: 1300 };
-      await expect(listBlankStringCandidates('s', afterInvisible, 2)).resolves.toEqual([
+      await expect(listBlankStringCandidates('draft:s', afterInvisible, 2)).resolves.toEqual([
         { k: 'visible-non-ascii', v: '"é"', updatedAt: 1700 },
       ]);
     } finally {
@@ -2189,19 +2190,108 @@ describe('kv behavior', () => {
     }
 
     sqlLog.length = 0;
-    await listBlankStringCandidates('s', { k: 'spaces', updatedAt: 1100 }, 2);
+    await listBlankStringCandidates('draft:s', { k: 'spaces', updatedAt: 1100 }, 2);
     expect(sqlLog).toHaveLength(1);
     const plan = currentHandle()
       .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
-      .all('s', 1100, 'spaces', 2)
+      .all('draft:s', 1100, 'spaces', 2)
       .map(row => String((row as { detail: unknown }).detail));
-    expect(plan.some(line => line.includes('kv_scope_blank_candidate_updated_at'))).toBe(true);
+    expect(plan.some(line => line.includes('kv_scope_draft_blank_candidate_updated_at'))).toBe(
+      true
+    );
     expect(plan.some(line => line.includes('(updated_at,k)>(?,?)'))).toBe(true);
     expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
 
-    await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('draft:s', null, 0)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
+    await expect(listBlankStringCandidates('draft:s', null, -1)).rejects.toThrow(RangeError);
+    await expect(listBlankStringCandidates('draft:s', null, 1.5)).rejects.toThrow(RangeError);
+  });
+
+  it('listBlankStringCandidates returns [] for non-draft scopes without opening the database', async () => {
+    await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('cache:u1:items', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('DRAFT:u1', null, 10)).resolves.toEqual([]);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
+  });
+
+  it('creates the blank-candidate partial index with a case-sensitive draft guard', async () => {
+    await setItem('draft:s', 'draft-empty', '""');
+    await setItem('s', 'plain-empty', '""');
+    await setItem('DRAFT:s', 'upper-empty', '""');
+    const index = currentHandle()
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get('kv_scope_draft_blank_candidate_updated_at') as { sql: string };
+    expect(index.sql).toContain("GLOB 'draft:*'");
+    expect(index.sql).toContain('json_valid');
+    expect(
+      currentHandle()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get('kv_scope_blank_candidate_updated_at')
+    ).toBeUndefined();
+    await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('DRAFT:s', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
+      { k: 'draft-empty', v: '""', updatedAt: expect.any(Number) },
+    ]);
+  });
+
+  it('migration 0008 adds the guarded index and open drops the legacy 0007 index', async () => {
+    const bundle = drizzleMigrations as unknown as {
+      journal: { entries: { idx: number; tag: string; when: number }[] };
+      migrations: Record<string, string>;
+    };
+    const latest = bundle.journal.entries.find(entry => entry.idx === 8);
+    expect(latest?.tag).toBe('0008_kv_blank_candidate_draft_scope');
+    expect(latest?.when).toBeGreaterThan(1798156800000);
+    const migration0008 = bundle.migrations.m0008;
+    expect(migration0008).toContain('CREATE INDEX');
+    expect(migration0008).not.toContain('DROP INDEX');
+
+    for (const entry of bundle.journal.entries.filter(item => item.idx < 8)) {
+      const sql = bundle.migrations[`m${String(entry.idx).padStart(4, '0')}`];
+      if (!sql) {
+        throw new Error(`Missing migration: ${entry.tag}`);
+      }
+      for (const statement of sql.split('--> statement-breakpoint')) {
+        if (statement.trim().length > 0) {
+          currentHandle().exec(statement);
+        }
+      }
+    }
+    currentHandle().exec(
+      `CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
+        id SERIAL PRIMARY KEY,
+        hash text NOT NULL,
+        created_at numeric
+      );
+      insert into "__drizzle_migrations" (hash, created_at) values ('legacy', 1798156800000);
+      insert into kv (scope, k, v, updated_at) values
+        ('draft:s', 'draft-empty', '""', 1000),
+        ('draft:s', 'draft-visible', '"hello"', 1001),
+        ('s', 'plain-empty', '""', 1002);`
+    );
+    const before = currentHandle()
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get('kv_scope_blank_candidate_updated_at') as { sql: string };
+    expect(before.sql).not.toContain("GLOB 'draft:*'");
+
+    await setItem('s', 'written-after-upgrade', '"hello"');
+
+    expect(
+      currentHandle()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get('kv_scope_blank_candidate_updated_at')
+    ).toBeUndefined();
+    const after = currentHandle()
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get('kv_scope_draft_blank_candidate_updated_at') as { sql: string };
+    expect(after.sql).toContain("GLOB 'draft:*'");
+    await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
+      { k: 'draft-empty', v: '""', updatedAt: 1000 },
+    ]);
   });
 
   it('listEntryValues orders entries sharing an updated_at by key', async () => {

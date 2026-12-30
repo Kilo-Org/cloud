@@ -17,6 +17,7 @@ import type { CodeReviewSessionInput } from '@kilocode/app-shared/code-review';
 export type { RuntimeAgentInput } from '@kilocode/app-shared/cloud-agent';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
+import { withTimeoutSignal } from './fetch-timeout';
 import type { EgressMode } from './egress-allowlist';
 import {
   sandboxAllocationSchema,
@@ -305,6 +306,13 @@ function isCloudAgentActiveExecutionStatus(
 
 type SendRequest = (url: string, init: RequestInit) => Promise<Response>;
 
+export const DEFAULT_CLOUD_AGENT_NEXT_REQUEST_TIMEOUT_MS = 60_000;
+
+export type CloudAgentNextRequestOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
 /**
  * Parse a tRPC JSON-RPC envelope and return `result.data`, throwing on
  * non-200 responses or unexpected shapes.
@@ -314,30 +322,40 @@ async function trpcPost<T>(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  procedure: string
+  procedure: string,
+  requestOptions: CloudAgentNextRequestOptions | undefined,
+  defaultTimeoutMs: number
 ): Promise<T> {
-  const response = await sendRequest(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-  });
+  const timeoutMs = requestOptions?.timeoutMs ?? defaultTimeoutMs;
+  return withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      const response = await sendRequest(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+        signal,
+      });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    if (response.status === 402 || isCloudAgentNextBillingErrorBody(errorText)) {
-      throw new CloudAgentNextBillingError(procedure, response.status, errorText);
-    }
-    throw new CloudAgentNextError(procedure, response.status, errorText);
-  }
+      if (!response.ok) {
+        const errorText = await response.text();
+        if (response.status === 402 || isCloudAgentNextBillingErrorBody(errorText)) {
+          throw new CloudAgentNextBillingError(procedure, response.status, errorText);
+        }
+        throw new CloudAgentNextError(procedure, response.status, errorText);
+      }
 
-  const json = (await response.json()) as Record<string, unknown>;
-  const data = (json?.result as Record<string, unknown> | undefined)?.data;
-  if (data === undefined) {
-    throw new Error(
-      `Unexpected ${procedure} response shape: ${JSON.stringify(json).slice(0, 500)}`
-    );
-  }
-  return data as T;
+      const json = (await response.json()) as Record<string, unknown>;
+      const data = (json?.result as Record<string, unknown> | undefined)?.data;
+      if (data === undefined) {
+        throw new Error(
+          `Unexpected ${procedure} response shape: ${JSON.stringify(json).slice(0, 500)}`
+        );
+      }
+      return data as T;
+    },
+    requestOptions?.signal
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -347,37 +365,44 @@ async function trpcPost<T>(
 export type CloudAgentNextFetchClient = {
   prepareSession(
     headers: Record<string, string>,
-    input: CloudAgentPrepareSessionInput
+    input: CloudAgentPrepareSessionInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<CloudAgentPrepareSessionOutput>;
 
   initiateFromPreparedSession(
     headers: Record<string, string>,
-    input: CloudAgentInitiateInput
+    input: CloudAgentInitiateInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<CloudAgentInitiateOutput>;
 
   updateSession(
     headers: Record<string, string>,
-    input: CloudAgentUpdateSessionInput
+    input: CloudAgentUpdateSessionInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<void>;
 
   sendMessageV2(
     headers: Record<string, string>,
-    input: CloudAgentSendMessageInput
+    input: CloudAgentSendMessageInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<CloudAgentSendMessageOutput>;
 
   getSessionHealth(
     headers: Record<string, string>,
-    input: CloudAgentSessionHealthInput
+    input: CloudAgentSessionHealthInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<CloudAgentSessionHealthOutput>;
 
   getEgressAudit(
     headers: Record<string, string>,
-    input: CloudAgentGetEgressAuditInput
+    input: CloudAgentGetEgressAuditInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<GetEgressAuditResponse>;
 
   interruptSession(
     headers: Record<string, string>,
-    input: CloudAgentInterruptInput
+    input: CloudAgentInterruptInput,
+    requestOptions?: CloudAgentNextRequestOptions
   ): Promise<CloudAgentInterruptOutput>;
 };
 
@@ -390,21 +415,25 @@ export type CloudAgentNextFetchClient = {
  */
 export function createCloudAgentNextFetchClient(
   baseUrl: string,
-  fetcher?: { fetch(request: Request): Promise<Response> }
+  fetcher?: { fetch(request: Request): Promise<Response> },
+  options?: { timeoutMs?: number }
 ): CloudAgentNextFetchClient {
   const trpc = (procedure: string) => `${baseUrl}/trpc/${procedure}`;
+  const defaultTimeoutMs = options?.timeoutMs ?? DEFAULT_CLOUD_AGENT_NEXT_REQUEST_TIMEOUT_MS;
   const sendRequest: SendRequest = fetcher
     ? (url, init) => fetcher.fetch(new Request(url, { ...init, redirect: 'manual' }))
     : (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
   return {
-    async prepareSession(headers, input) {
+    async prepareSession(headers, input, requestOptions) {
       const data = await trpcPost<Record<string, unknown>>(
         sendRequest,
         trpc('prepareSession'),
         headers,
         input,
-        'prepareSession'
+        'prepareSession',
+        requestOptions,
+        defaultTimeoutMs
       );
       const parsed = CloudAgentPrepareSessionOutputSchema.safeParse(data);
       if (!parsed.success) {
@@ -415,13 +444,15 @@ export function createCloudAgentNextFetchClient(
       return parsed.data;
     },
 
-    async initiateFromPreparedSession(headers, input) {
+    async initiateFromPreparedSession(headers, input, requestOptions) {
       const data = await trpcPost<Record<string, unknown>>(
         sendRequest,
         trpc('initiateFromKilocodeSessionV2'),
         headers,
         input,
-        'initiateFromKilocodeSessionV2'
+        'initiateFromKilocodeSessionV2',
+        requestOptions,
+        defaultTimeoutMs
       );
       const parsed = CloudAgentInitiateOutputSchema.safeParse(data);
       if (!parsed.success) {
@@ -432,17 +463,27 @@ export function createCloudAgentNextFetchClient(
       return parsed.data;
     },
 
-    async updateSession(headers, input) {
-      await trpcPost<unknown>(sendRequest, trpc('updateSession'), headers, input, 'updateSession');
+    async updateSession(headers, input, requestOptions) {
+      await trpcPost<unknown>(
+        sendRequest,
+        trpc('updateSession'),
+        headers,
+        input,
+        'updateSession',
+        requestOptions,
+        defaultTimeoutMs
+      );
     },
 
-    async sendMessageV2(headers, input) {
+    async sendMessageV2(headers, input, requestOptions) {
       const data = await trpcPost<Record<string, unknown>>(
         sendRequest,
         trpc('sendMessageV2'),
         headers,
         input,
-        'sendMessageV2'
+        'sendMessageV2',
+        requestOptions,
+        defaultTimeoutMs
       );
       if (typeof data.executionId !== 'string') {
         throw new Error(
@@ -452,13 +493,15 @@ export function createCloudAgentNextFetchClient(
       return data as unknown as CloudAgentSendMessageOutput;
     },
 
-    async getSessionHealth(headers, input) {
+    async getSessionHealth(headers, input, requestOptions) {
       const data = await trpcPost<Record<string, unknown>>(
         sendRequest,
         trpc('getSessionHealth'),
         headers,
         input,
-        'getSessionHealth'
+        'getSessionHealth',
+        requestOptions,
+        defaultTimeoutMs
       );
 
       if (
@@ -498,35 +541,44 @@ export function createCloudAgentNextFetchClient(
       return health;
     },
 
-    async interruptSession(headers, input) {
+    async interruptSession(headers, input, requestOptions) {
       return trpcPost<CloudAgentInterruptOutput>(
         sendRequest,
         trpc('interruptSession'),
         headers,
         input,
-        'interruptSession'
+        'interruptSession',
+        requestOptions,
+        defaultTimeoutMs
       );
     },
 
-    async getEgressAudit(headers, input) {
-      const url = new URL(trpc('getEgressAudit'));
-      url.searchParams.set('input', JSON.stringify(input));
-      const response = await sendRequest(url.toString(), { method: 'GET', headers });
-      if (!response.ok) {
-        throw new CloudAgentNextError('getEgressAudit', response.status, await response.text());
-      }
-      const envelope: unknown = await response.json();
-      if (
-        typeof envelope !== 'object' ||
-        envelope === null ||
-        !('result' in envelope) ||
-        typeof envelope.result !== 'object' ||
-        envelope.result === null ||
-        !('data' in envelope.result)
-      ) {
-        throw new Error('Unexpected getEgressAudit response shape');
-      }
-      return GetEgressAuditResponseSchema.parse(envelope.result.data);
+    async getEgressAudit(headers, input, requestOptions) {
+      const timeoutMs = requestOptions?.timeoutMs ?? defaultTimeoutMs;
+      return withTimeoutSignal(
+        timeoutMs,
+        async signal => {
+          const url = new URL(trpc('getEgressAudit'));
+          url.searchParams.set('input', JSON.stringify(input));
+          const response = await sendRequest(url.toString(), { method: 'GET', headers, signal });
+          if (!response.ok) {
+            throw new CloudAgentNextError('getEgressAudit', response.status, await response.text());
+          }
+          const envelope: unknown = await response.json();
+          if (
+            typeof envelope !== 'object' ||
+            envelope === null ||
+            !('result' in envelope) ||
+            typeof envelope.result !== 'object' ||
+            envelope.result === null ||
+            !('data' in envelope.result)
+          ) {
+            throw new Error('Unexpected getEgressAudit response shape');
+          }
+          return GetEgressAuditResponseSchema.parse(envelope.result.data);
+        },
+        requestOptions?.signal
+      );
     },
   };
 }

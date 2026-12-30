@@ -31,6 +31,7 @@ export class CharacterBoundedCache<T> {
   private totalWeight = 0;
   private pinnedWeight = 0;
   private pinnedEntries = 0;
+  private newestKey: string | undefined = undefined;
 
   constructor(
     maxWeight: number,
@@ -66,6 +67,7 @@ export class CharacterBoundedCache<T> {
     // entry moves it to the most-recent end.
     this.entries.delete(key);
     this.entries.set(key, entry);
+    this.newestKey = key;
     return entry.value;
   }
 
@@ -109,6 +111,7 @@ export class CharacterBoundedCache<T> {
       this.pinnedWeight += weight;
       this.pinnedEntries += 1;
     }
+    this.newestKey = key;
     this.evict();
   }
 
@@ -142,7 +145,10 @@ export class CharacterBoundedCache<T> {
 
   /** Drop one entry, for a caller that knows the value is no longer needed. */
   delete(key: string): void {
-    this.remove(key);
+    const removed = this.remove(key);
+    if (removed && key === this.newestKey) {
+      this.newestKey = this.lastKey();
+    }
   }
 
   clear(): void {
@@ -155,12 +161,13 @@ export class CharacterBoundedCache<T> {
     this.totalWeight = 0;
     this.pinnedWeight = 0;
     this.pinnedEntries = 0;
+    this.newestKey = undefined;
   }
 
-  private remove(key: string): void {
+  private remove(key: string): boolean {
     const entry = this.entries.get(key);
     if (entry === undefined) {
-      return;
+      return false;
     }
     this.entries.delete(key);
     this.totalWeight -= entry.weight;
@@ -169,9 +176,10 @@ export class CharacterBoundedCache<T> {
       this.pinnedEntries -= 1;
     }
     this.onEvict?.(key, entry.value);
+    return true;
   }
 
-  private newestKey(): string | undefined {
+  private lastKey(): string | undefined {
     let last: string | undefined = undefined;
     for (const key of this.entries.keys()) {
       last = key;
@@ -196,7 +204,7 @@ export class CharacterBoundedCache<T> {
     // Map iteration is the LRU order, so victims are visited oldest-first in
     // this one pass: no key array is built and the weights come from the
     // entries already in hand.
-    const newest = this.newestKey();
+    const newest = this.newestKey;
     for (const key of this.entries.keys()) {
       if (this.totalWeight <= this.maxWeight || key === newest) {
         return;

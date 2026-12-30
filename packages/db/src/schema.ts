@@ -4487,6 +4487,9 @@ export const referral_code_usages = pgTable(
   },
   table => [
     index('IDX_referral_code_usages_redeeming_kilo_user_id').on(table.redeeming_kilo_user_id),
+    index('IDX_referral_code_usages_referring_created_id')
+      .on(table.referring_kilo_user_id, table.created_at, table.id)
+      .concurrently(),
     unique('UQ_referral_code_usages_redeeming_user_id_code').on(
       table.redeeming_kilo_user_id,
       table.referring_kilo_user_id

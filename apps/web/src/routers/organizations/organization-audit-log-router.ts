@@ -25,6 +25,7 @@ import {
   isNull,
 } from 'drizzle-orm';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { canViewOrganizationAuditLogs } from '@kilocode/app-shared/organizations';
 import {
   auditActorEmailFilter,
   canCallerReadStaffAuditActors,
@@ -51,7 +52,12 @@ const ListAuditLogsInputSchema = OrganizationIdInputSchema.extend({
 // masked staff actors.
 const organizationAuditLogProcedure = organizationBillingProcedure.use(
   async ({ ctx, input, next }) => {
-    if (ctx.organizationAccess.kind === 'member' && ctx.organizationAccess.role !== 'owner') {
+    // Support grants bypass the member role check but are still subject to the
+    // enterprise plan gate; stand them in as owners for the shared rule.
+    const effectiveRole =
+      ctx.organizationAccess.kind === 'support' ? ('owner' as const) : ctx.organizationAccess.role;
+
+    if (!canViewOrganizationAuditLogs(effectiveRole, 'enterprise')) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Only organization owners can view audit logs.',
@@ -64,7 +70,7 @@ const organizationAuditLogProcedure = organizationBillingProcedure.use(
       .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
       .limit(1);
 
-    if (organization?.plan !== 'enterprise') {
+    if (!canViewOrganizationAuditLogs(effectiveRole, organization?.plan)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Audit logs are available on the Enterprise plan.',

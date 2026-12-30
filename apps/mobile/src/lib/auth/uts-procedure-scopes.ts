@@ -311,7 +311,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:organizations.billing.read
   'organizations.autoTopUp.getConfig': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.creditTransactionsPage': KILO_API_UTS_SCOPES.organizationsBillingRead,
-  'organizations.getCreditBlocks': KILO_API_UTS_SCOPES.organizationsBillingRead,
+  'organizations.getExpiringCredits': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.invoicesPage': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.kiloPass.summary': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.subscription.get': KILO_API_UTS_SCOPES.organizationsBillingRead,

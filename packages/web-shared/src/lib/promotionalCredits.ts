@@ -59,6 +59,7 @@ type GrantCreditResult = CustomResult<
     message: string;
     amount_usd: number;
     credit_transaction_id: string;
+    expiry_date?: string | null;
   },
   { message: string; errorCode?: string }
 >;
@@ -854,11 +855,12 @@ async function executeGrant({
     original_baseline_microdollars_used: current.microdollars_used,
     check_category_uniqueness: promotion.is_idempotent,
   });
+  const returning = { expiry_date: credit_transactions.expiry_date };
   const insertResult = await (promotion.is_idempotent
-    ? insertStatementBase.onConflictDoNothing()
-    : insertStatementBase);
+    ? insertStatementBase.onConflictDoNothing().returning(returning)
+    : insertStatementBase.returning(returning));
 
-  if (insertResult.rowCount === 0) {
+  if (insertResult.length === 0) {
     return {
       success: false,
       message: promotion.is_idempotent
@@ -953,6 +955,7 @@ async function executeGrant({
       : `Successfully added $${amount_usd} credits to organization ${entity.organization.id} (${entity.organization.name})`,
     amount_usd,
     credit_transaction_id: new_credit_transaction_id,
+    expiry_date: insertResult[0]?.expiry_date ?? null,
   });
 }
 

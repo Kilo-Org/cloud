@@ -1019,6 +1019,27 @@ describe('mobile browser-verified admission (migrations 0184 + 0185)', () => {
     expect(await storeStateOf(() => exchange(fixture, randomUUID(), randomBytes(32)))).toBe(
       '23514'
     );
+
+    // A released verifying claim leaves a non-busy row in code_attestations; retrying without a
+    // proof must return `proof_required` (matching the DB trigger) instead of hitting 23514.
+    const releasedFixture = await browserVerifiedMobileCode();
+    const releasedClaimId = randomUUID();
+    expect(
+      await claim(
+        releasedFixture,
+        { type: 'play_integrity', keyId: null },
+        { claimId: releasedClaimId }
+      )
+    ).toMatchObject({ outcome: 'claimed' });
+    expect(
+      await attestations.settle({
+        environment,
+        codeHash: releasedFixture.codeHash,
+        claimId: releasedClaimId,
+        result: { kind: 'released' },
+      })
+    ).toBe('released');
+    expect(await claim(releasedFixture, null)).toEqual({ outcome: 'proof_required' });
   });
 
   it('keeps unmarked kilo-mobile codes requiring device attestation and enforces the table CHECK', async () => {

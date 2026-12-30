@@ -462,13 +462,16 @@ describe('identityStoreAttestations', () => {
       /when not b\.matches then\s+case when b\.code_status = 'consumed' then 'reused' else 'invalid_grant' end/i,
       /when b\.claim_state in \('attested', 'exempt'\) then 'attested'/i,
       /when b\.claim_state = 'refused' then 'refused'/i,
-      /when b\.code_status = 'consumed' then 'invalid_grant'/i,
+      /when b\.code_status = 'consumed' then\s+case when b\.mobile_browser_verified and b\.claim_state is null then 'reused' else 'invalid_grant' end/i,
       /when b\.busy then 'busy'/i,
-      /when \$\?::text is null then 'proof_required'/i,
+      /when \$\?::text is null then\s+case when b\.mobile_browser_verified and b\.claim_state is null then 'browser_verified' else 'proof_required' end/i,
     ];
     const decisionPrefix = (text: string) => {
       const start = text.search(/when not b\.code_found/i);
-      const end = /when \$\d+::text is null then 'proof_required'/i.exec(text);
+      const end =
+        /when \$\d+::text is null then\s+case when b\.mobile_browser_verified and b\.claim_state is null then 'browser_verified' else 'proof_required' end/i.exec(
+          text
+        );
       expect(start).toBeGreaterThanOrEqual(0);
       expect(end).not.toBeNull();
       return text
@@ -486,6 +489,7 @@ describe('identityStoreAttestations', () => {
 
   it.each([
     'attested',
+    'browser_verified',
     'proof_required',
     'unknown_key',
     'busy',

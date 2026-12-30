@@ -78,7 +78,7 @@ function claimDecision(proofType: string | null, tail: SQL): SQL {
       case when b.mobile_browser_verified and b.claim_state is null then 'reused' else 'invalid_grant' end
     when b.busy then 'busy'
     when ${proofType}::text is null then
-      case when b.mobile_browser_verified then 'browser_verified' else 'proof_required' end
+      case when b.mobile_browser_verified and b.claim_state is null then 'browser_verified' else 'proof_required' end
     ${tail}
   end`;
 }

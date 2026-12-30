@@ -4,14 +4,16 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
-import { kfactoryPgConfig, type KFactoryDatabase } from './database';
+import { KFACTORY_CONTENT_READ_CONCURRENCY } from './content';
+import { kfactoryPgConfig, KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
 import { KFactoryJournalCursorError, readKFactoryJournalPage } from './journal';
 import { applyKFactoryMigrations } from './migrate';
 import {
   contentVersions,
   taskRevisionMilestones,
-  taskRevisionUnits,
   taskRevisionUnitChecklist,
+  taskRevisionUnitConditions,
+  taskRevisionUnits,
   taskRevisions,
 } from './schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
@@ -47,9 +49,13 @@ import {
 function memoryStore(options?: {
   failPutText?: string;
   beforePut?: (text: string) => Promise<void>;
+  beforeGet?: (key: string, call: number) => Promise<void> | void;
 }) {
   const objects = new Map<string, string>();
   let puts = 0;
+  let gets = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
   const store: KFactoryBlobStore = {
     put: async (key, text) => {
       puts += 1;
@@ -58,14 +64,98 @@ function memoryStore(options?: {
       if (options?.failPutText === text) throw new Error('Blob write confirmation failed');
     },
     get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
+      gets += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await options?.beforeGet?.(key, gets);
+        const text = objects.get(key);
+        return text === undefined ? null : new Response(text).body;
+      } finally {
+        inFlight -= 1;
+      }
     },
     delete: async key => {
       objects.delete(key);
     },
   };
-  return { objects, store, puts: () => puts };
+  return {
+    objects,
+    store,
+    puts: () => puts,
+    gets: () => gets,
+    maxInFlight: () => maxInFlight,
+  };
+}
+
+const SNAPSHOT_TABLES = new Set<unknown>([
+  taskRevisionMilestones,
+  taskRevisionUnits,
+  taskRevisionUnitConditions,
+  taskRevisionUnitChecklist,
+]);
+
+function instrumentedSelectDb(base: KFactoryDatabase) {
+  const stats = {
+    selects: 0,
+    active: 0,
+    maxActive: 0,
+    snapshotActive: 0,
+    maxSnapshotActive: 0,
+  };
+  function wrapBuilder(builder: object, snapshot = false): unknown {
+    return new Proxy(builder, {
+      get(target, prop) {
+        if (prop === 'then') {
+          return (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) => {
+            stats.active += 1;
+            stats.maxActive = Math.max(stats.maxActive, stats.active);
+            if (snapshot) {
+              stats.snapshotActive += 1;
+              stats.maxSnapshotActive = Math.max(stats.maxSnapshotActive, stats.snapshotActive);
+            }
+            return (target as PromiseLike<unknown>).then(
+              value => {
+                stats.active -= 1;
+                if (snapshot) stats.snapshotActive -= 1;
+                return onFulfilled ? onFulfilled(value) : value;
+              },
+              reason => {
+                stats.active -= 1;
+                if (snapshot) stats.snapshotActive -= 1;
+                if (onRejected) return onRejected(reason);
+                throw reason;
+              }
+            );
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args) as object;
+          const isSnapshot = snapshot || (prop === 'from' && SNAPSHOT_TABLES.has(args[0]));
+          return wrapBuilder(result, isSnapshot);
+        };
+      },
+    });
+  }
+  const db = new Proxy(base as object, {
+    get(target, prop) {
+      if (prop === 'select') {
+        return (...args: unknown[]) => {
+          stats.selects += 1;
+          const select = (target as { select: (...selectArgs: unknown[]) => object }).select;
+          return wrapBuilder(select.apply(target, args));
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { db: db as KFactoryDatabase, stats };
 }
 
 async function createConfigurationPin(
@@ -1754,6 +1844,65 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       MAX_KFACTORY_TASK_CHECKLIST_ITEMS
     );
   }, 180000);
+
+  it('reuses warm cached content text and bounds uncached blob read concurrency', async () => {
+    const { store, gets, maxInFlight } = memoryStore({
+      beforeGet: async () => {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      },
+    });
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const units = Array.from({ length: 12 }, (_, index) => ({
+      id: `u${index}`,
+      description: `Unit description ${index}`,
+    }));
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Cache and concurrency prompt.',
+      units,
+    });
+    const getsBefore = gets();
+
+    const first = await taskOrThrow(db, store, ownerId, created.id);
+    const contentCount = 1 + units.length;
+    expect(first.prompt).toBe('Cache and concurrency prompt.');
+    expect(gets() - getsBefore).toBe(contentCount);
+    expect(maxInFlight()).toBeLessThanOrEqual(KFACTORY_CONTENT_READ_CONCURRENCY);
+    expect(maxInFlight()).toBeGreaterThan(1);
+
+    const second = await taskOrThrow(db, store, ownerId, created.id);
+    expect(second).toEqual(first);
+    expect(gets() - getsBefore).toBe(contentCount);
+  });
+
+  it('loads the current task snapshot with reduced, pool-bounded parallel queries', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Parallel query prompt.',
+      milestones: [{ id: 'm1', plan: 'Milestone plan.' }],
+      units: [
+        {
+          id: 'u1',
+          milestoneId: 'm1',
+          description: 'Unit description.',
+          checklist: [{ id: 'c1', label: 'Checklist label.' }],
+        },
+      ],
+    });
+
+    const { db: countedDb, stats } = instrumentedSelectDb(db);
+    const read = await taskOrThrow(countedDb, store, ownerId, created.id);
+    expect(read.prompt).toBe('Parallel query prompt.');
+    expect(read.units).toHaveLength(1);
+    expect(stats.selects).toBe(8);
+    expect(stats.maxSnapshotActive).toBeGreaterThan(1);
+    expect(stats.maxSnapshotActive).toBeLessThanOrEqual(KFACTORY_PG_POOL_MAX);
+    expect(stats.maxActive).toBeLessThanOrEqual(KFACTORY_PG_POOL_MAX);
+  });
 
   it('enforces deferred task constraints and rejects direct invalid task reference rows', async () => {
     const { store } = memoryStore();

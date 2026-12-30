@@ -5019,7 +5019,8 @@
     "metadataFailureProvider": "ဝန်ဆောင်မှုပေးသူ အမှား",
     "metadataFailureTool": "ကိရိယာ အမှား",
     "metadataStopped": "နောက်ဆုံးအကြိမ် ရပ်တန့်ခံခဲ့ရသည်",
-    "metadataFailureOther": "မသတ်မှတ်ထားသော အမှား"
+    "metadataFailureOther": "မသတ်မှတ်ထားသော အမှား",
+    "capped": "နောက်ဆုံးရ အစီရင်ခံစာများကို ပြသနေပါသည်။"
   },
   "systemSearch": {
     "couldNotOpenResult": "ဤ ရှာဖွေမှုရလဒ်ကို ဖွင့်၍မရပါ"

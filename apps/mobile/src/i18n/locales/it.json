@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "errore del provider",
     "metadataFailureTool": "errore dello strumento",
     "metadataStopped": "Ultimo turno interrotto",
-    "metadataFailureOther": "errore non specificato"
+    "metadataFailureOther": "errore non specificato",
+    "capped": "Vengono mostrati i briefing più recenti."
   },
   "systemSearch": {
     "couldNotOpenResult": "Impossibile aprire questo risultato di ricerca"

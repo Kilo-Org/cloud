@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "nodrošinātāja kļūda",
     "metadataFailureTool": "rīka kļūda",
     "metadataStopped": "Pēdējais gājiens tika apturēts",
-    "metadataFailureOther": "nenorādīta kļūda"
+    "metadataFailureOther": "nenorādīta kļūda",
+    "capped": "Tiek rādītas jaunākās atskaites."
   },
   "systemSearch": {
     "couldNotOpenResult": "Neizdevās atvērt šo meklēšanas rezultātu"

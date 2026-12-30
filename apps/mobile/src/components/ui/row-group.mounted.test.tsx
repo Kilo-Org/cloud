@@ -1,5 +1,5 @@
 /* eslint-disable typescript-eslint/no-deprecated -- DOM-free mounted React Native layout regression tests. */
-import { type ReactElement } from 'react';
+import { type ReactElement, useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Text } from '@/components/ui/text';
@@ -89,6 +89,91 @@ describe('RowGroup', () => {
         node => Object.is(node.type, 'View') && classesOf(node).includes('border-b-[0.5px]')
       )
     ).toHaveLength(3);
+  });
+
+  it('keeps keyed rows mounted across inserts, removals, filtering and reordering', () => {
+    const events: string[] = [];
+    function Probe({ id }: { id: string }) {
+      useEffect(() => {
+        events.push(`mount:${id}`);
+        return () => {
+          events.push(`unmount:${id}`);
+        };
+      }, [id]);
+      return <Text>{id}</Text>;
+    }
+    const row = (id: string) => <Probe key={id} id={id} />;
+    const separatorsOf = (root: TestRenderer.ReactTestInstance) =>
+      root.findAll(
+        node => Object.is(node.type, 'View') && classesOf(node).includes('border-b-[0.5px]')
+      );
+
+    let root = renderGroup(
+      <RowGroup>
+        <>
+          {row('a')}
+          {row('b')}
+        </>
+        {[row('c'), row('d')]}
+      </RowGroup>
+    );
+    expect(events).toEqual(['mount:a', 'mount:b', 'mount:c', 'mount:d']);
+    expect(separatorsOf(root)).toHaveLength(3);
+    events.length = 0;
+
+    root = renderGroup(
+      <RowGroup>
+        <>
+          {row('e')}
+          {row('a')}
+        </>
+        {[row('d'), row('f'), row('c')]}
+      </RowGroup>
+    );
+    expect([...events].sort()).toEqual(['mount:e', 'mount:f', 'unmount:b']);
+    expect(separatorsOf(root)).toHaveLength(4);
+    events.length = 0;
+
+    root = renderGroup(
+      <RowGroup>
+        <>{row('a')}</>
+        {[row('c'), row('d')]}
+      </RowGroup>
+    );
+    expect([...events].sort()).toEqual(['unmount:e', 'unmount:f']);
+    expect(separatorsOf(root)).toHaveLength(2);
+  });
+
+  it('scopes child keys to their enclosing array or fragment branch', () => {
+    const events: string[] = [];
+    function Probe({ id }: { id: string }) {
+      useEffect(() => {
+        events.push(`mount:${id}`);
+        return () => {
+          events.push(`unmount:${id}`);
+        };
+      }, [id]);
+      return <Text>{id}</Text>;
+    }
+
+    renderGroup(
+      <RowGroup>
+        <>
+          <Probe key="shared" id="left" />
+        </>
+        {[<Probe key="shared" id="right" />]}
+      </RowGroup>
+    );
+    expect([...events].sort()).toEqual(['mount:left', 'mount:right']);
+    events.length = 0;
+
+    renderGroup(
+      <RowGroup>
+        <>{null}</>
+        {[<Probe key="shared" id="right" />]}
+      </RowGroup>
+    );
+    expect(events).toEqual(['unmount:left']);
   });
 });
 

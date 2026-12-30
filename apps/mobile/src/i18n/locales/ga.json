@@ -5399,7 +5399,8 @@
     "metadataFailureProvider": "earráid soláthraí",
     "metadataFailureTool": "earráid uirlise",
     "metadataStopped": "Stopadh an babhta deireanach",
-    "metadataFailureOther": "earráid neamhshonraithe"
+    "metadataFailureOther": "earráid neamhshonraithe",
+    "capped": "Taispeántar na tuarascálacha is déanaí."
   },
   "systemSearch": {
     "couldNotOpenResult": "Níorbh fhéidir an toradh cuardaigh seo a oscailt"

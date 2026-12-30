@@ -1738,6 +1738,244 @@ if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
   }
 });
 
+test('deploy.sh derives the change-set modify allow-list from the stack policy', () => {
+  for (const [label, policy] of [
+    [
+      'narrowed policy omits a previously hardcoded resource',
+      {
+        Statement: [
+          {
+            Effect: 'Allow',
+            Action: 'Update:Modify',
+            Principal: '*',
+            Resource: ['LogicalResourceId/LaunchTemplate', 'LogicalResourceId/EgressGroupA'],
+          },
+          {
+            Effect: 'Deny',
+            Action: ['Update:Replace', 'Update:Delete'],
+            Principal: '*',
+            Resource: '*',
+          },
+        ],
+      },
+    ],
+    [
+      'widened policy allows an additional non-ASG resource',
+      {
+        Statement: [
+          {
+            Effect: 'Allow',
+            Action: 'Update:Modify',
+            Principal: '*',
+            Resource: [
+              'LogicalResourceId/LaunchTemplate',
+              'LogicalResourceId/EgressGroupA',
+              'LogicalResourceId/EgressGroupB',
+              'LogicalResourceId/TargetGroup',
+            ],
+          },
+          {
+            Effect: 'Deny',
+            Action: ['Update:Replace', 'Update:Delete'],
+            Principal: '*',
+            Resource: '*',
+          },
+        ],
+      },
+    ],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-derive-'));
+    try {
+      const policyPath = join(dir, 'stack-policy.json');
+      writeFileSync(policyPath, JSON.stringify(policy));
+      const alteredResource = label.startsWith('narrowed') ? 'EgressGroupB' : 'TargetGroup';
+      const { binDir, readCalls } = makeFakeBin(
+        dir,
+        deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'get-stack-policy') {
+  console.log(${JSON.stringify(JSON.stringify(policy))});
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'CREATE_COMPLETE',
+    Changes: [
+      { ResourceChange: { Action: 'Modify', LogicalResourceId: ${JSON.stringify(alteredResource)}, Replacement: 'False' } },
+    ],
+  }));
+  process.exit(0);
+}
+`)
+      );
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          STACK_POLICY_PATH: policyPath,
+          AMI_ID: 'ami-0a0000000000002',
+          KEEP_AMIS: '2',
+          POLL_INTERVAL_SECONDS: '1',
+        },
+        encoding: 'utf8',
+      });
+      const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+      if (label.startsWith('narrowed')) {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /disallowed infrastructure changes/);
+        assert.equal(commands.includes('cloudformation delete-change-set'), true);
+        assert.equal(commands.includes('cloudformation execute-change-set'), false);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(commands.includes('cloudformation execute-change-set'), true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('deploy.sh keeps Replacement=Conditional scoped to the ASG resources for newly allowed resources', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-conditional-'));
+  try {
+    const policy = {
+      Statement: [
+        {
+          Effect: 'Allow',
+          Action: 'Update:Modify',
+          Principal: '*',
+          Resource: [
+            'LogicalResourceId/LaunchTemplate',
+            'LogicalResourceId/EgressGroupA',
+            'LogicalResourceId/EgressGroupB',
+            'LogicalResourceId/TargetGroup',
+          ],
+        },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    };
+    const policyPath = join(dir, 'stack-policy.json');
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'get-stack-policy') {
+  console.log(${JSON.stringify(JSON.stringify(policy))});
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'CREATE_COMPLETE',
+    Changes: [
+      {
+        ResourceChange: {
+          Action: 'Modify',
+          LogicalResourceId: 'TargetGroup',
+          Replacement: 'Conditional',
+          Details: [
+            {
+              Target: { Attribute: 'Properties', Name: 'Name', RequiresRecreation: 'Conditionally' },
+              CausingEntity: 'TargetGroup.Name',
+            },
+          ],
+        },
+      },
+    ],
+  }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        STACK_POLICY_PATH: policyPath,
+        AMI_ID: 'ami-0a0000000000002',
+        KEEP_AMIS: '2',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /disallowed infrastructure changes/);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('cloudformation delete-change-set'), true);
+    assert.equal(commands.includes('cloudformation execute-change-set'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh fails closed on invalid stack policy Allow rules before calling AWS', () => {
+  const invalidPolicies = [
+    {
+      Statement: [
+        { Effect: 'Allow', Action: 'Update:Modify', Principal: '*', Resource: [] },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    },
+    {
+      Statement: [
+        {
+          Effect: 'Allow',
+          Action: 'Update:Replace',
+          Principal: '*',
+          Resource: 'LogicalResourceId/LaunchTemplate',
+        },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    },
+    {
+      Statement: [
+        { Effect: 'Allow', Action: 'Update:Modify', Principal: '*', Resource: '*' },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    },
+  ];
+  for (const policy of invalidPolicies) {
+    const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-invalid-'));
+    try {
+      const policyPath = join(dir, 'stack-policy.json');
+      writeFileSync(policyPath, JSON.stringify(policy));
+      const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          STACK_POLICY_PATH: policyPath,
+          AMI_ID: 'ami-0a0000000000002',
+        },
+        encoding: 'utf8',
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /failed to derive allowed modify resources/);
+      assert.deepEqual(readCalls(), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('deploy.sh executes approved change set, verifies live stack, and prunes only excess old AMIs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-ok-'));
   try {

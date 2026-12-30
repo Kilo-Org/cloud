@@ -1334,10 +1334,12 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // deployment. The CI change detectors are read-only and use the mirror.
   // CI `changes` uses an unfiltered depth-2 checkout (avoiding a 24s+10s
   // promisor blob fetch across 23k files); the other gates leave blobs lazy.
+  // Worker detection diffs tree-only between two depth-1 commits, fetching the
+  // base commit on demand, so it needs neither full history nor merge-base.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree, expectedFilter] of [
     [gate, 'check', 0, blacksmithCheckout, true, 'blob:none'],
-    [workers, 'detect-changes', 0, blacksmithCheckout, true, 'blob:none'],
+    [workers, 'detect-changes', 1, blacksmithCheckout, true, 'blob:none'],
     [ci, 'changes', 2, mirrorCheckout, false, undefined],
     [extensionCi, 'changes', 2, mirrorCheckout, false, 'blob:none'],
     [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false, 'blob:none'],
@@ -1361,6 +1363,177 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
       `${name} must leave room for the checkout's work`
     );
   }
+});
+
+test('Worker detection fetches the base shallowly and installs only for dependency inputs', t => {
+  const steps = workers.jobs['detect-changes'].steps;
+  const checkout = steps.find(step => step.name === 'Checkout code');
+  const resolve = steps.find(step => step.name === 'Resolve base commit and dependency inputs');
+  assert.ok(resolve, 'the base commit resolution step must exist');
+  assert.equal(resolve.id, 'base');
+  assert.deepEqual(resolve.env, { BASE_SHA: '${{ inputs.base_sha }}' });
+  assert.match(resolve.run, /git fetch --no-tags --filter=blob:none --depth=1 origin "\$BASE_SHA"/);
+  assert.match(resolve.run, /isDependencyInput/);
+  assert.ok(
+    steps.indexOf(resolve) > steps.indexOf(checkout),
+    'base resolution follows the shallow checkout'
+  );
+  for (const name of ['Setup pnpm', 'Mount pnpm store', 'Install root dependencies']) {
+    const step = steps.find(candidate => candidate.name === name);
+    assert.ok(step, `${name} must exist`);
+    assert.equal(
+      step.if,
+      "steps.base.outputs.needs_install == 'true'",
+      `${name} runs only when a dependency input changed`
+    );
+    assert.ok(steps.indexOf(step) > steps.indexOf(resolve), `${name} runs after base resolution`);
+  }
+  const detect = steps.find(step => step.id === 'set-matrix');
+  assert.match(detect.run, /workspaceDirs\(\)/);
+  assert.doesNotMatch(detect.run, /pnpm ls -r/);
+
+  const root = mkdtempSync(join(tmpdir(), 'worker-detect-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, 'upstream');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const write = (file, contents) => {
+    mkdirSync(join(upstream, file, '..'), { recursive: true });
+    writeFileSync(join(upstream, file), contents);
+  };
+  mkdirSync(upstream);
+  git(upstream, 'init', '-q', '-b', 'main');
+  git(upstream, 'config', 'user.name', 'Test');
+  git(upstream, 'config', 'user.email', 'test@example.com');
+  git(upstream, 'config', 'uploadpack.allowFilter', 'true');
+  git(upstream, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const manifest = name => JSON.stringify({ name, scripts: { test: 'node -e 0' } });
+  write('pnpm-workspace.yaml', "packages:\n  - 'services/*'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'pre-base');
+  const preBaseSha = git(upstream, 'rev-parse', 'HEAD');
+  for (const name of ['alpha', 'beta']) {
+    write(`services/${name}/package.json`, manifest(name));
+    write(`services/${name}/wrangler.jsonc`, `{"name":"${name}"}\n`);
+    write(`services/${name}/src/index.ts`, 'export const value = 0;\n');
+  }
+  write(
+    'scripts/affected-workspaces.mjs',
+    readFileSync(fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url)))
+  );
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'base');
+  const baseSha = git(upstream, 'rev-parse', 'HEAD');
+  git(upstream, 'branch', 'base-ref', baseSha);
+  write('services/alpha/src/one.ts', 'export const one = 1;\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'one');
+  write('services/alpha/src/two.ts', 'export const two = 2;\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'two');
+  git(upstream, 'checkout', '-q', '-b', 'lockfile-change', baseSha);
+  write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'lockfile');
+  git(upstream, 'checkout', '-q', 'main');
+
+  const clone = (name, branch) => {
+    const directory = join(root, name);
+    execFileSync(
+      'git',
+      [
+        'clone',
+        '-q',
+        '--filter=blob:none',
+        '--depth=1',
+        '--branch',
+        branch,
+        `file://${upstream}`,
+        directory,
+      ],
+      { encoding: 'utf8' }
+    );
+    return directory;
+  };
+  const outputs = join(root, 'outputs');
+  mkdirSync(outputs);
+  let outputIndex = 0;
+  const runStep = (name, cwd, sha) => {
+    const step = workers.jobs['detect-changes'].steps.find(candidate => candidate.name === name);
+    const output = join(outputs, `${name.replace(/\W+/g, '-')}-${outputIndex++}`);
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, BASE_SHA: sha, GITHUB_OUTPUT: output, PWD: cwd },
+    });
+    const written = Object.fromEntries(
+      readFileSync(output, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
+    );
+    return { ...result, outputs: written };
+  };
+
+  // A multi-commit non-lockfile change on a shallow checkout: the base commit is
+  // fetched on demand and no install runs. affected-workspaces.mjs must run
+  // without node_modules (js-yaml) because no dependency input changed.
+  const shallow = clone('shallow', 'main');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'the shallow partial clone starts without the base commit'
+  );
+  const resolveStep = runStep('Resolve base commit and dependency inputs', shallow, baseSha);
+  assert.equal(resolveStep.status, 0, resolveStep.stderr);
+  assert.equal(resolveStep.outputs.base_valid, 'true', resolveStep.stderr);
+  assert.equal(resolveStep.outputs.needs_install, 'false');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${preBaseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'base resolution must stay shallow (--depth=1) and never lazily download ancestor commits'
+  );
+  assert.ok(!existsSync(join(shallow, 'node_modules')), 'the fixture has no node_modules');
+  const affected = spawnSync('node', ['scripts/affected-workspaces.mjs', baseSha], {
+    cwd: shallow,
+    encoding: 'utf8',
+  });
+  assert.equal(affected.status, 0, affected.stderr);
+  const selection = JSON.parse(affected.stdout);
+  assert.equal(selection.full, false, affected.stdout);
+  assert.ok(selection.deploy_dirs.includes('services/alpha'), affected.stdout);
+  assert.ok(!selection.deploy_dirs.includes('services/beta'), affected.stdout);
+  const matrix = runStep('Find changed workers', shallow, baseSha);
+  assert.equal(matrix.status, 0, matrix.stderr);
+  assert.deepEqual(JSON.parse(matrix.outputs.matrix), ['services/alpha']);
+
+  // A lockfile change requires the root install that provides js-yaml.
+  const lockfile = clone('lockfile', 'lockfile-change');
+  const lockfileStep = runStep('Resolve base commit and dependency inputs', lockfile, baseSha);
+  assert.equal(lockfileStep.status, 0, lockfileStep.stderr);
+  assert.equal(lockfileStep.outputs.base_valid, 'true', lockfileStep.stderr);
+  assert.equal(lockfileStep.outputs.needs_install, 'true');
+
+  // Missing or invalid base fails closed: install stays on and every deployable
+  // Worker is selected.
+  for (const invalid of ['', 'not-a-sha']) {
+    const missing = runStep('Resolve base commit and dependency inputs', shallow, invalid);
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.equal(missing.outputs.base_valid, 'false');
+    assert.equal(missing.outputs.needs_install, 'true');
+  }
+  const fallback = runStep('Find changed workers', shallow, '');
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.deepEqual(JSON.parse(fallback.outputs.matrix), ['services/alpha', 'services/beta']);
 });
 
 test('successful main CI selects the tested deployment SHA', () => {

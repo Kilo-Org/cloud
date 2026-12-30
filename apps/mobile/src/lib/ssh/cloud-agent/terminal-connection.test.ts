@@ -114,6 +114,7 @@ function createHarness(overrides: { operations?: Partial<TerminalOperations> } =
     },
     onState: state => {
       states.push(state);
+      events.push(`state:${state.kind}`);
     },
     onData: bytes => {
       data.push(bytes);
@@ -244,6 +245,27 @@ describe('TerminalConnection', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('delivers consecutive coalesce windows separately in order', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+
+    socket?.message('one');
+    socket?.message('two');
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+    socket?.message('three');
+
+    expect(harness.data).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(OUTPUT_COALESCE_MS);
+    expect(harness.data).toEqual([
+      new TextEncoder().encode('onetwo'),
+      new TextEncoder().encode('three'),
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('flushes immediately at the chunk bound and the byte bound', async () => {
     const chunks = createHarness();
     chunks.connection.start();
@@ -307,8 +329,55 @@ describe('TerminalConnection', () => {
     socket?.end(1000, 'PTY session ended');
 
     expect(harness.data).toEqual([new TextEncoder().encode('last output\n')]);
-    expect(harness.events).toEqual(['data', 'closed']);
+    expect(harness.events.slice(-3)).toEqual(['data', 'state:exited', 'closed']);
     expect(harness.closed).toEqual([{ exitStatus: 0, error: null }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('flushes pending output before scheduling a reconnect', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    socket?.message('retry me');
+
+    socket?.end(1006, '');
+
+    expect(harness.data).toEqual([new TextEncoder().encode('retry me')]);
+    expect(harness.states.at(-1)).toEqual({ kind: 'reconnecting', attempt: 1 });
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('flushes pending output before an error schedules a reconnect', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.message('before error');
+    expect(harness.data).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    socket?.fail();
+
+    expect(harness.data).toEqual([new TextEncoder().encode('before error')]);
+    expect(harness.states.at(-1)).toEqual({ kind: 'reconnecting', attempt: 0 });
+    expect(harness.events.slice(-2)).toEqual(['data', 'state:reconnecting']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('flushes pending output synchronously when an open socket errors', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    socket?.message('last before error');
+    expect(harness.data).toEqual([]);
+
+    socket?.fail();
+
+    expect(harness.data).toEqual([new TextEncoder().encode('last before error')]);
     expect(vi.getTimerCount()).toBe(0);
   });
 

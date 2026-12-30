@@ -253,7 +253,11 @@ export class TerminalConnection {
     });
 
     socket.onError(() => {
-      if (this.socket === socket && !this.socketOpen) {
+      if (this.socket !== socket) {
+        return;
+      }
+      this.flushPendingOutput();
+      if (!this.socketOpen) {
         this.publish({ kind: 'reconnecting', attempt: this.attempt });
       }
     });

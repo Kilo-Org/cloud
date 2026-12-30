@@ -106,6 +106,8 @@ export type ResolveNewSessionModelViewInput = {
   remoteOverride: RemoteModelOverride | null;
   /** Under limited access the Cloud Agent picker offers only free and BYOK models. */
   limitedAccess?: boolean;
+  /** Prebuilt rows for `catalog`, reused across selection-only changes. */
+  catalogRows?: SessionModelOption[];
 };
 
 /**
@@ -171,14 +173,17 @@ export function resolveNewSessionModelView(
     remoteOverride: input.remoteOverride,
   });
 
-  const delegate = buildSessionModelOptions({
-    activeSessionType: 'remote',
-    remoteModelState,
-    observedModel: null,
-    remoteModelOverride,
-    gatewayModels: input.gatewayModels,
-    gatewayModelsLoading: input.gatewayModelsLoading,
-  });
+  const delegate = buildSessionModelOptions(
+    {
+      activeSessionType: 'remote',
+      remoteModelState,
+      observedModel: null,
+      remoteModelOverride,
+      gatewayModels: input.gatewayModels,
+      gatewayModelsLoading: input.gatewayModelsLoading,
+    },
+    input.catalogRows
+  );
 
   let selectedValue = delegate.selectedValue;
   let selectedVariant = delegate.selectedVariant;

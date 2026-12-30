@@ -375,6 +375,7 @@ describe('tool-card output caps removed', () => {
     }
     expect((rowElement.props as { tasks?: unknown }).tasks).toBe(model.tasks);
     expect((rowElement.props as { truncated?: unknown }).truncated).toBe(false);
+    expect(rowElement.key).toBe('todowrite-1');
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
   });
 

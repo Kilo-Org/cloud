@@ -1,3 +1,4 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';

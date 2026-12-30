@@ -8,18 +8,19 @@ import type { RootRouter } from '@/routers/root-router';
 import { normalizeAlias } from './session-config';
 
 // The fields read here, so the server's unserialized result fits as well.
+// Display-only metadata is optional so a lightweight prefetched row fits too.
+type RuntimeStateResult = inferRouterOutputs<RootRouter>['cliSessionsV2']['getWithRuntimeState'];
 type SessionWithRuntimeState = Pick<
-  inferRouterOutputs<RootRouter>['cliSessionsV2']['getWithRuntimeState'],
-  | 'cloud_agent_session_id'
-  | 'title'
-  | 'organization_id'
-  | 'git_url'
-  | 'git_branch'
-  | 'cloud_agent_worktree_id'
-  | 'runtimeState'
-  | 'associatedPr'
-  | 'total_cost_microdollars'
->;
+  RuntimeStateResult,
+  'cloud_agent_session_id' | 'organization_id' | 'runtimeState'
+> & {
+  cloud_agent_worktree_id: string | null;
+} & Partial<
+    Pick<
+      RuntimeStateResult,
+      'title' | 'git_url' | 'git_branch' | 'associatedPr' | 'total_cost_microdollars'
+    >
+  >;
 
 /** The SDK's view of `cliSessionsV2.getWithRuntimeState`, for the browser and the server. */
 export function toFetchedSessionData(
@@ -30,10 +31,10 @@ export function toFetchedSessionData(
   return {
     kiloSessionId,
     cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId | null,
-    title: session.title,
+    title: session.title ?? null,
     organizationId: session.organization_id,
-    gitUrl: session.git_url,
-    gitBranch: session.git_branch,
+    gitUrl: session.git_url ?? null,
+    gitBranch: session.git_branch ?? rs?.branchName ?? null,
     worktreeId: session.cloud_agent_worktree_id ?? null,
     environmentId: rs?.environmentId ?? null,
     mode: normalizeAlias(rs?.mode),
@@ -46,7 +47,7 @@ export function toFetchedSessionData(
     prompt: rs?.prompt ?? null,
     initialMessageId: rs?.initialMessageId ?? null,
     runtimeAgents: rs?.runtimeAgents,
-    associatedPr: session.associatedPr,
-    totalCostMicrodollars: session.total_cost_microdollars,
+    associatedPr: session.associatedPr ?? null,
+    totalCostMicrodollars: session.total_cost_microdollars ?? null,
   };
 }

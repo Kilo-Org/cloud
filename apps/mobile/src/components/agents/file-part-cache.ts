@@ -243,9 +243,22 @@ function updateRecordEntry(
 
 type PersistedDataUrl = { url: string; diskFile?: File; bytes: number };
 
-function dataUrlByteWeight(payload: Readonly<{ url: string; mime: string }>): number {
+type StrippedDataUrlPayload =
+  | { kind: 'base64'; base64: string; bytes: number }
+  | { kind: 'raw'; bytes: number };
+
+function stripDataUrlPayload(
+  payload: Readonly<{ url: string; mime: string }>
+): StrippedDataUrlPayload {
   const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
-  return stripped === undefined ? payload.url.length : base64DecodedByteLength(stripped);
+  if (stripped === undefined) {
+    return { kind: 'raw', bytes: payload.url.length };
+  }
+  return {
+    kind: 'base64',
+    base64: stripped,
+    bytes: base64DecodedByteLength(stripped),
+  };
 }
 
 /**
@@ -257,18 +270,22 @@ function dataUrlByteWeight(payload: Readonly<{ url: string; mime: string }>): nu
  */
 type PersistedDataUrlOutcome = PersistedDataUrl & { stale?: boolean };
 
+type PersistDataUrlContext = {
+  partId: string;
+  payload: Readonly<{ url: string; mime: string; filename?: string }>;
+  stripped: StrippedDataUrlPayload;
+};
+
 async function persistDataUrl(
-  partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string }>,
+  { partId, payload, stripped }: PersistDataUrlContext,
   fence: FilePartCacheWriteFence
 ): Promise<PersistedDataUrlOutcome> {
-  const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
-  if (stripped === undefined) {
-    return { url: payload.url, bytes: payload.url.length };
+  if (stripped.kind === 'raw') {
+    return { url: payload.url, bytes: stripped.bytes };
   }
   try {
     const result = await writeFilePartCacheData({
-      base64: stripped,
+      base64: stripped.base64,
       fence,
       cacheFilename: generation =>
         getSafeCacheFilename({
@@ -282,7 +299,7 @@ async function persistDataUrl(
     return {
       url: result.file.uri,
       diskFile: result.file,
-      bytes: base64DecodedByteLength(stripped),
+      bytes: stripped.bytes,
     };
   } catch {
     return { url: payload.url, bytes: payload.url.length };
@@ -305,19 +322,19 @@ function entryFor(
  *  that still belongs to the current cache generation settles a pending entry
  *  with the raw payload URL so an aborted auth transition cannot pin it. */
 function persistAndPublish(
-  partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string }>,
+  context: PersistDataUrlContext,
   handlers: {
     publish: (resolved: PersistedDataUrl) => void;
     settlePending?: () => void;
   }
 ): void {
+  const { partId } = context;
   pendingPartIds.add(partId);
   const generation = cacheGeneration;
   const fence = captureFilePartCacheFence();
   void (async () => {
     try {
-      const resolved = await persistDataUrl(partId, payload, fence);
+      const resolved = await persistDataUrl(context, fence);
       if (
         generation === cacheGeneration &&
         resolved.stale !== true &&
@@ -375,6 +392,7 @@ export function cacheFilePart(
     emitChange(partId);
     return;
   }
+  const stripped = stripDataUrlPayload(payload);
   storeRecord(
     partId,
     {
@@ -382,22 +400,25 @@ export function cacheFilePart(
       ...(payload.filename ? { filename: payload.filename } : {}),
       writePending: true,
     },
-    { bytes: dataUrlByteWeight(payload) }
+    { bytes: stripped.bytes }
   );
   emitChange(partId);
-  persistAndPublish(partId, payload, {
-    publish: ({ url, diskFile, bytes }) => {
-      storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
-      emitChange(partId);
-    },
-    settlePending: () => {
-      if (entriesByPartId.get(partId)?.entry.writePending !== true) {
-        return;
-      }
-      storeRecord(partId, entryFor(payload, payload.url), { bytes: payload.url.length });
-      emitChange(partId);
-    },
-  });
+  persistAndPublish(
+    { partId, payload, stripped },
+    {
+      publish: ({ url, diskFile, bytes }) => {
+        storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
+        emitChange(partId);
+      },
+      settlePending: () => {
+        if (entriesByPartId.get(partId)?.entry.writePending !== true) {
+          return;
+        }
+        storeRecord(partId, entryFor(payload, payload.url), { bytes: payload.url.length });
+        emitChange(partId);
+      },
+    }
+  );
 }
 
 /**
@@ -418,11 +439,15 @@ export function overwriteFilePartCacheEntry(
     applyOverwrite(partId, payload);
     return;
   }
-  persistAndPublish(partId, payload, {
-    publish: ({ url, diskFile, bytes }) => {
-      applyOverwrite(partId, payload, { url, diskFile, bytes });
-    },
-  });
+  const stripped = stripDataUrlPayload(payload);
+  persistAndPublish(
+    { partId, payload, stripped },
+    {
+      publish: ({ url, diskFile, bytes }) => {
+        applyOverwrite(partId, payload, { url, diskFile, bytes });
+      },
+    }
+  );
 }
 
 function renewableDeadline(entry: FilePartCacheEntry): number {

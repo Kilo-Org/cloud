@@ -209,9 +209,11 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       # `trpc_only` marks a change whose only route to the app is the tRPC
       # declaration program: none of the explicit families matched, and the
-      # workspace selection drops the direct apps/mobile -> packages/trpc
-      # manifest edge without selecting anything else for the app. Any error
-      # in that second selection keeps trpc_only=false.
+      # workspace selection projects the direct apps/mobile -> packages/trpc
+      # manifest edge away without selecting anything else for the app. That
+      # projection rides the same single-pass selection document
+      # (`without_reader_edge`), and any error reading it keeps
+      # trpc_only=false.
       - name: Detect mobile-relevant changes
         id: detect
         env:
@@ -314,7 +316,10 @@ jobs:
           # The app also reads every workspace it depends on, directly or
           # through a relative import, and its tests may read other
           # workspaces' files as data. A detection error runs the suite.
-          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base") \
+          # The omitted-edge projection is computed in the same pass from the
+          # same diff and import graph, so one selector call answers both the
+          # selection and whether the app is reached only through tRPC.
+          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base" --also-omit-reader-edge apps/mobile:packages/trpc) \
             || ! selected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$affected"); then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
@@ -324,8 +329,7 @@ jobs:
           else
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             trpc_only=false
-            if projection=$(node scripts/affected-workspaces.mjs "$resolved_base" --omit-reader-edge apps/mobile:packages/trpc) \
-              && projected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$projection") \
+            if projected=$(jq -r '(.without_reader_edge // error("missing without_reader_edge")) | (.full or (.packages + .test_only_packages | index("kilo-app") != null))' <<< "$affected") \
               && [ "$projected" = false ]; then
               trpc_only=true
             fi
@@ -464,11 +468,15 @@ jobs:
         if: steps.trpc.outputs.types_changed != 'false'
         run: pnpm --filter kilo-app run typecheck
 
-      # The release preflight is the only other job that evaluates app.config.ts,
-      # and it runs on the twice-daily schedule. Read the config here so a broken
-      # import fails the PR.
+      # mobile-test's shard 1 runs `pnpm assert:all`, which evaluates
+      # app.config.ts through `expo config --json`, so a broken import fails
+      # every run whose shards execute. mobile-test skips a trpc_only change,
+      # and that is the only non-lint-only selection where mobile-typecheck
+      # runs without the shards; read the config there so the two cover the
+      # selection table. The release preflight is the only other job that
+      # evaluates app.config.ts, and it runs on the twice-daily schedule.
       - name: Read Expo config
-        if: steps.trpc.outputs.types_changed != 'false'
+        if: needs.mobile-changes.outputs.trpc_only == 'true' && steps.trpc.outputs.types_changed != 'false'
         run: pnpm --filter kilo-app exec expo config --type public > /dev/null
 
   mobile-lint:

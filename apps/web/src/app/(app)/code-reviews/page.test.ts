@@ -20,10 +20,36 @@ const mockListGitHubRepositoriesQueryOptions = jest.fn(() => {
 const mockListGitLabRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
-const mockSelectorListQueryOptions = jest.fn((_input: unknown) => ({
-  queryKey: ['models'],
-  queryFn: () => Promise.resolve({ data: [] }),
-}));
+type PrefetchQueryOptions = { trpc?: { abortOnUnmount?: boolean } };
+type MockQueryOptions = {
+  queryKey: string[];
+  queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+};
+
+const mockGetGitHubStatusQueryOptions = jest.fn(
+  (_input?: unknown, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: ['githubStatus'],
+    queryFn: () => Promise.resolve({ connected: true }),
+  })
+);
+const mockGetGitLabStatusQueryOptions = jest.fn(
+  (_input?: unknown, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: ['gitlabStatus'],
+    queryFn: () => Promise.resolve({ connected: false }),
+  })
+);
+const mockGetReviewConfigQueryOptions = jest.fn(
+  (_input: unknown, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: ['reviewConfig'],
+    queryFn: () => Promise.resolve({ actionRequired: null }),
+  })
+);
+const mockSelectorListQueryOptions = jest.fn(
+  (_input: unknown, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: ['models'],
+    queryFn: () => Promise.resolve({ data: [] }),
+  })
+);
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   models: {
     selectorList: {
@@ -32,22 +58,13 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   },
   personalReviewAgent: {
     getGitHubStatus: {
-      queryOptions: () => ({
-        queryKey: ['githubStatus'],
-        queryFn: () => Promise.resolve({ connected: true }),
-      }),
+      queryOptions: mockGetGitHubStatusQueryOptions,
     },
     getGitLabStatus: {
-      queryOptions: () => ({
-        queryKey: ['gitlabStatus'],
-        queryFn: () => Promise.resolve({ connected: false }),
-      }),
+      queryOptions: mockGetGitLabStatusQueryOptions,
     },
     getReviewConfig: {
-      queryOptions: (_input: unknown) => ({
-        queryKey: ['reviewConfig'],
-        queryFn: () => Promise.resolve({ actionRequired: null }),
-      }),
+      queryOptions: mockGetReviewConfigQueryOptions,
     },
     listGitHubRepositories: {
       queryOptions: mockListGitHubRepositoriesQueryOptions,
@@ -131,7 +148,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
   });
 
-  it('prefetches status, config, and models with the full signed-organization context and skips repositories', async () => {
+  it('prefetches the active provider status, config, and models with the full signed-organization context and skips repositories', async () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
@@ -153,11 +170,34 @@ describe('PersonalReviewAgentPage prefetch', () => {
     );
     expect(mockListGitHubRepositoriesQueryOptions).not.toHaveBeenCalled();
     expect(mockListGitLabRepositoriesQueryOptions).not.toHaveBeenCalled();
-    expect(mockSelectorListQueryOptions).toHaveBeenCalledWith({
-      organizationId: undefined,
-      audience: 'shared_services',
-    });
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    expect(mockGetGitHubStatusQueryOptions).toHaveBeenCalledWith(undefined, prefetchOptions);
+    expect(mockGetGitLabStatusQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetReviewConfigQueryOptions).toHaveBeenCalledWith(
+      { platform: 'github' },
+      prefetchOptions
+    );
+    expect(mockSelectorListQueryOptions).toHaveBeenCalledWith(
+      { organizationId: undefined, audience: 'shared_services' },
+      prefetchOptions
+    );
     expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+    expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
+  });
+
+  it('prefetches only the GitLab status when the GitLab platform is requested', async () => {
+    const PersonalReviewAgentPage = await loadPage();
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ platform: 'gitlab' }),
+    });
+
+    expect(mockGetGitHubStatusQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetGitLabStatusQueryOptions).toHaveBeenCalledWith(undefined, {
+      trpc: { abortOnUnmount: true },
+    });
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
     expect(hydratedQueryData(page, ['gitlabStatus'])).toEqual({ connected: false });
     expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
     expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
@@ -177,7 +217,6 @@ describe('PersonalReviewAgentPage prefetch', () => {
     expect(client?.props).toMatchObject({
       userId: 'user-1',
       userName: 'Test User',
-      initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
   });
@@ -254,6 +293,101 @@ describe('PersonalReviewAgentPage prefetch', () => {
       expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
       expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
       expect(hydratedQueryData(page, ['models'])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('forwards abortOnUnmount to all prefetched queries', async () => {
+    const PersonalReviewAgentPage = await loadPage();
+    await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    const calls = [
+      mockGetGitHubStatusQueryOptions,
+      mockGetReviewConfigQueryOptions,
+      mockSelectorListQueryOptions,
+    ];
+    expect(calls).toHaveLength(3);
+    for (const mock of calls) {
+      expect(mock).toHaveBeenCalledTimes(1);
+      expect(mock.mock.calls[0]?.[1]).toEqual(prefetchOptions);
+    }
+    expect(mockGetGitLabStatusQueryOptions).not.toHaveBeenCalled();
+  });
+
+  it('cancels in-flight queries on timeout while keeping settled queries hydrated', async () => {
+    jest.useFakeTimers();
+    try {
+      let signalAborted = false;
+      mockGetGitHubStatusQueryOptions.mockReturnValueOnce({
+        queryKey: ['githubStatus'],
+        queryFn: ({ signal }) => {
+          const { promise, reject } = Promise.withResolvers<unknown>();
+          signal.addEventListener('abort', () => {
+            signalAborted = true;
+            reject(new Error('aborted'));
+          });
+          return promise;
+        },
+      });
+      mockGetReviewConfigQueryOptions.mockReturnValueOnce({
+        queryKey: ['reviewConfig'],
+        queryFn: () => Promise.resolve({ actionRequired: null }),
+      });
+      mockSelectorListQueryOptions.mockReturnValueOnce({
+        queryKey: ['models'],
+        queryFn: () => Promise.resolve({ data: [] }),
+      });
+      const PersonalReviewAgentPage = await loadPage();
+      const pagePromise = PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledTimes(1);
+      expect(signalAborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(signalAborted).toBe(true);
+      expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+      expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
+      expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports a genuine query failure that settles before a sibling times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const failure = new Error('github status failed');
+      mockGetGitHubStatusQueryOptions.mockReturnValueOnce({
+        queryKey: ['githubStatus'],
+        queryFn: () => Promise.reject(failure),
+      });
+      mockGetReviewConfigQueryOptions.mockReturnValueOnce({
+        queryKey: ['reviewConfig'],
+        queryFn: ({ signal }) => {
+          const { promise, reject } = Promise.withResolvers<unknown>();
+          signal.addEventListener('abort', () => reject(new Error('aborted')));
+          return promise;
+        },
+      });
+      mockSelectorListQueryOptions.mockReturnValueOnce({
+        queryKey: ['models'],
+        queryFn: () => Promise.resolve({ data: [] }),
+      });
+      const PersonalReviewAgentPage = await loadPage();
+      const pagePromise = PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+
+      expect(mockCaptureException).toHaveBeenCalledWith(failure);
     } finally {
       jest.useRealTimers();
     }

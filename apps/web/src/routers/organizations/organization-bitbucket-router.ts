@@ -211,21 +211,53 @@ function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?:
   };
 }
 
+const BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT = 50;
+
+const GetStatusInputSchema = OrganizationIdInputSchema.extend({
+  includeRepositoriesPreview: z.boolean().optional(),
+});
+
+type BoundedRepositoryCacheStatus<
+  T extends { repositoryCache: { repositories: readonly unknown[] } },
+> = T & {
+  repositoryCache: T['repositoryCache'] & { totalCount: number };
+};
+
+function shapeRepositoryCacheForStatus<
+  T extends { repositoryCache: { repositories: readonly unknown[] } },
+>(status: T, includeRepositoriesPreview: boolean): BoundedRepositoryCacheStatus<T> {
+  const { repositoryCache } = status;
+  return {
+    ...status,
+    repositoryCache: {
+      ...repositoryCache,
+      repositories: includeRepositoriesPreview
+        ? repositoryCache.repositories.slice(0, BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT)
+        : repositoryCache.repositories,
+      totalCount: repositoryCache.repositories.length,
+    },
+  };
+}
+
 export const organizationBitbucketRouter = createTRPCRouter({
   getStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
-    .input(OrganizationIdInputSchema)
+    .input(GetStatusInputSchema)
     .query(async ({ ctx, input }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
       const canManage = role === 'owner' || role === 'billing_manager';
+      const includeRepositoriesPreview = input.includeRepositoriesPreview === true;
       const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
         input.organizationId
       );
       if (workspaceAccessTokenStatus.integrationId) {
-        return {
-          ...workspaceAccessTokenStatus,
-          canManage,
-        };
+        return shapeRepositoryCacheForStatus(
+          {
+            ...workspaceAccessTokenStatus,
+            canManage,
+          },
+          includeRepositoriesPreview
+        );
       }
 
       const oauthStatus = await getBitbucketOAuthIntegrationStatus(
@@ -233,7 +265,10 @@ export const organizationBitbucketRouter = createTRPCRouter({
         canManage,
         ctx.user.id
       );
-      return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
+      return shapeRepositoryCacheForStatus(
+        oauthStatus ?? { ...workspaceAccessTokenStatus, canManage },
+        includeRepositoriesPreview
+      );
     }),
 
   connect: organizationBillingMemberProcedure

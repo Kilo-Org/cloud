@@ -67,7 +67,11 @@ import {
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
 import { CODE_REVIEW_COUNCIL_FLAG } from '@kilocode/app-shared/feature-flags';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import {
+  getModelVariants,
+  resolveThinkingEffort,
+  thinkingEffortLabel,
+} from '@/lib/code-reviews/core/model-variants';
 import {
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
@@ -135,19 +139,14 @@ function selectInitialManualJobThinkingEffort(
   configuredThinkingEffort: string | null | undefined,
   modelSlug: string,
   modelOptions: ModelOption[],
-  isLoadingModels: boolean
+  isCatalogLoaded: boolean
 ): string | null {
-  if (!configuredThinkingEffort) {
-    return null;
-  }
-  if (isLoadingModels || modelOptions.length === 0) {
-    return configuredThinkingEffort;
-  }
-  return modelOptions
-    .find(model => model.id === modelSlug)
-    ?.variants?.includes(configuredThinkingEffort)
-    ? configuredThinkingEffort
-    : null;
+  return resolveThinkingEffort({
+    thinkingEffort: configuredThinkingEffort,
+    modelSlug,
+    modelOptions,
+    catalogLoaded: isCatalogLoaded,
+  });
 }
 
 export function CodeReviewJobsCard({
@@ -192,7 +191,7 @@ export function CodeReviewJobsCard({
   const queryClient = useQueryClient();
   const router = useRouter();
   const manualJobSupported = capabilities.manualReview;
-  const { modelOptions, isLoadingModels, defaultModel } = useOrganizationModels(
+  const { modelOptions, isLoadingModels, isCatalogLoaded, defaultModel } = useOrganizationModels(
     organizationId,
     'shared_services',
     manualJobSupported && manualJobDialogOpen
@@ -206,8 +205,7 @@ export function CodeReviewJobsCard({
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
       : 'https://github.com/owner/repo/pull/123';
-  const manualJobAvailableThinkingEfforts =
-    modelOptions.find(model => model.id === manualJobModelSlug)?.variants ?? [];
+  const manualJobAvailableThinkingEfforts = getModelVariants(modelOptions, manualJobModelSlug);
   const manualJobUrlError = isManualReviewPlatform(platform)
     ? getManualJobUrlError(manualJobUrl, platform, localCodeReviewDevelopmentEnabled)
     : null;
@@ -281,21 +279,18 @@ export function CodeReviewJobsCard({
     manualJobCouncilBelowMin;
 
   useEffect(() => {
-    if (!manualJobDialogOpen || isLoadingModels || modelOptions.length === 0) return;
+    if (!manualJobDialogOpen || !isCatalogLoaded) return;
     if (
       manualJobThinkingEffort &&
-      !modelOptions
-        .find(model => model.id === manualJobModelSlug)
-        ?.variants?.includes(manualJobThinkingEffort)
+      !manualJobAvailableThinkingEfforts.includes(manualJobThinkingEffort)
     ) {
       setManualJobThinkingEffort(null);
     }
   }, [
-    isLoadingModels,
+    isCatalogLoaded,
+    manualJobAvailableThinkingEfforts,
     manualJobDialogOpen,
-    manualJobModelSlug,
     manualJobThinkingEffort,
-    modelOptions,
   ]);
 
   useEffect(() => {
@@ -314,14 +309,14 @@ export function CodeReviewJobsCard({
         defaultThinkingEffort,
         nextModelSlug,
         modelOptions,
-        isLoadingModels
+        isCatalogLoaded
       )
     );
   }, [
     defaultModel,
     defaultModelSlug,
     defaultThinkingEffort,
-    isLoadingModels,
+    isCatalogLoaded,
     manualJobDialogOpen,
     manualJobModelAllowed,
     modelOptions,
@@ -341,7 +336,7 @@ export function CodeReviewJobsCard({
         defaultThinkingEffort,
         nextModelSlug,
         modelOptions,
-        isLoadingModels
+        isCatalogLoaded
       )
     );
     setManualJobInstructions('');
@@ -614,6 +609,7 @@ export function CodeReviewJobsCard({
                       onChange={setManualJobCouncilSelections}
                       modelOptions={modelOptions}
                       isLoadingModels={isLoadingModels}
+                      isCatalogLoaded={isCatalogLoaded}
                       disabled={isManualJobSubmitting}
                       defaultModelSlug={manualJobModelSlug}
                       modal

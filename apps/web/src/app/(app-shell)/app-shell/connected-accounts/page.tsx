@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { readSearchParam } from '@/lib/app-shell/guards';
+import { parseConnectedAccountsCallback } from '@/lib/auth/connected-accounts-callback';
 import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { LoginMethodsWrapper } from '@/components/profile/LoginMethodsWrapper';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
@@ -35,10 +36,13 @@ export default async function AppShellConnectedAccountsPage({ searchParams }: Pa
     );
   }
 
-  const linked = readSearchParam(search, 'linked');
-  const error = readSearchParam(search, 'error');
+  const callback = parseConnectedAccountsCallback({
+    linked: readSearchParam(search, 'linked'),
+    error: readSearchParam(search, 'error'),
+  });
 
-  if (linked || error) {
+  if (callback.kind !== 'none') {
+    const linked = callback.kind === 'success';
     return (
       <ShellOutcome
         kind={linked ? 'success' : 'failure'}

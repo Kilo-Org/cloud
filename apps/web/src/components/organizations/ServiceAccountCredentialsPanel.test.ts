@@ -176,6 +176,80 @@ describe('ServiceAccountCredentialsPanel', () => {
     });
   });
 
+  it('requests bot keys and OIDC policies filtered by the panel bot user', async () => {
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const urls = requests('GET').map(request => request.url);
+    expect(urls).toContain('/api/organizations/org_123/bot-keys?bot_user_id=bot_123');
+    expect(urls).toContain('/api/organizations/org_123/oidc-policies?bot_user_id=bot_123');
+  });
+
+  it('filters unfiltered legacy responses to the panel bot user', async () => {
+    mockFetch.mockImplementation(async _url => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        keys: [
+          {
+            id: 'key-own',
+            name: 'own-key',
+            last_four: 'aaaa',
+            expires_at: '2027-01-01T00:00:00Z',
+            last_used_at: null,
+            bot_user_id: 'bot_123',
+          },
+          {
+            id: 'key-other',
+            name: 'other-key',
+            last_four: 'bbbb',
+            expires_at: '2027-01-01T00:00:00Z',
+            last_used_at: null,
+            bot_user_id: 'bot_other',
+          },
+        ],
+        policies: [
+          {
+            id: 'policy-own',
+            name: 'own-policy',
+            bot_user_id: 'bot_123',
+            issuer: 'https://idp.example.test',
+            audience: null,
+            subject_pattern: 'repo:acme/app:*',
+            max_ttl_seconds: UTS_OIDC_DEFAULT_TTL_SECONDS,
+            created_at: '2026-01-01T00:00:00Z',
+            last_used_at: null,
+          },
+          {
+            id: 'policy-other',
+            name: 'other-policy',
+            bot_user_id: 'bot_other',
+            issuer: 'https://idp.example.test',
+            audience: null,
+            subject_pattern: 'repo:acme/app:*',
+            max_ttl_seconds: UTS_OIDC_DEFAULT_TTL_SECONDS,
+            created_at: '2026-01-01T00:00:00Z',
+            last_used_at: null,
+          },
+        ],
+      }),
+    }));
+
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    expect(mounted!.container.textContent).toContain('own-key');
+    expect(mounted!.container.textContent).not.toContain('other-key');
+
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+    expect(mounted!.container.textContent).toContain('own-policy');
+    expect(mounted!.container.textContent).not.toContain('other-policy');
+  });
+
   it('uses canonical OIDC TTL bounds and accepts policies up to the shared maximum', async () => {
     mount();
     act(() => button('OIDC Trust Policies')?.click());
@@ -315,6 +389,79 @@ describe('ServiceAccountCredentialsPanel', () => {
     expect(writeText).toHaveBeenCalledWith('kilo_bot_secret');
     expect(mounted!.container.textContent).toContain('Failed to copy API key to clipboard.');
     expect(mounted!.container.querySelector('.lucide-check')).toBeNull();
+  });
+
+  it('builds the reauth link from the shared sign-in path for 401/403 refusals', async () => {
+    mockFetch.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'org_sso_required' }),
+    }));
+
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+
+    const link = mounted!.container.querySelector('a');
+    expect(link?.getAttribute('href')).toBe(
+      '/api/auth/uts/start?callbackPath=%2Forganizations%2Forg_123%2Fservice-accounts' +
+        '&sso=true&reauth=session_123'
+    );
+    expect(link?.textContent).toBe('Sign in with SSO');
+    expect(mounted!.container.textContent).toContain('org_sso_required');
+  });
+
+  it('uses the shared 401/403 gate before entering reauth mode for error responses', async () => {
+    mockFetch.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'org_sso_required' }),
+    }));
+
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+
+    expect(mounted!.container.querySelector('a')).toBeNull();
+    expect(mounted!.container.textContent).toContain('org_sso_required');
+  });
+
+  it('only shows the step-up message for 403 insufficient authentication refusals', async () => {
+    mockFetch.mockImplementation(async (url, init) => {
+      const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+      if (method === 'GET') return { ok: true, status: 200, json: async () => ({ keys: [] }) };
+      return {
+        ok: false,
+        status: 400,
+        json: async () => ({ error: 'insufficient_user_authentication' }),
+      };
+    });
+
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    setInputValue(input('sa-key-name-'), 'prod-worker');
+    submitForm();
+    await flush();
+
+    expect(mounted!.container.textContent).toContain('insufficient_user_authentication');
+    expect(mounted!.container.textContent).not.toContain(
+      'Fresh sign-in or passkey step-up required'
+    );
+    expect(mounted!.container.querySelector('a')).toBeNull();
+
+    mockFetch.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'insufficient_user_authentication' }),
+    }));
+    submitForm();
+    await flush();
+
+    expect(mounted!.container.textContent).toContain('Fresh sign-in or passkey step-up required');
+    expect(mounted!.container.querySelector('a')?.getAttribute('href')).toContain(
+      'reauth=session_123'
+    );
   });
 
   it('clones preset starter claims so editing, submitting, and resetting never mutate defaults', async () => {

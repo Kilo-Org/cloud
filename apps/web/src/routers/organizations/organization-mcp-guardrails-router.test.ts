@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -20,8 +21,13 @@ import { MAX_MCP_IDENTITY_KEY_LENGTH } from '@/lib/organizations/guardrails/guar
 import {
   MAX_ORGANIZATION_GUARDRAILS,
   organizationGuardrailLockKey,
+  organizationMcpGuardrailsRouter,
   prepareAddMany,
 } from './organization-mcp-guardrails-router';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ mcpGuardrails: organizationMcpGuardrailsRouter }),
+});
 
 const mockBrowse = jest.fn();
 const mockResolve = jest.fn();
@@ -147,7 +153,7 @@ describe('organization guardrails router', () => {
 
   describe('access', () => {
     it('rejects members', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       await expect(caller.organizations.mcpGuardrails.list({ organizationId })).rejects.toThrow();
       await expect(
         caller.organizations.mcpGuardrails.addMany({
@@ -164,7 +170,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects organizations without AI Guardrails access', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.list({ organizationId: plainOrganizationId })
       ).rejects.toThrow('AI Guardrails is not available for this organization.');
@@ -193,7 +199,7 @@ describe('organization guardrails router', () => {
 
   describe('enforcement', () => {
     it('defaults to allowing everything', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const result = await caller.organizations.mcpGuardrails.list({ organizationId });
       expect(result.enforcement).toEqual({
         mcp: 'off',
@@ -203,7 +209,7 @@ describe('organization guardrails router', () => {
     });
 
     it('persists the MCP mode, keeps other settings, and audits it', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.mcpGuardrails.setEnforcement({
         organizationId,
@@ -227,7 +233,7 @@ describe('organization guardrails router', () => {
     });
 
     it('persists the skill guardrails independently of the MCP mode', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await caller.organizations.mcpGuardrails.setEnforcement({
         organizationId,
         type: 'mcp',
@@ -256,7 +262,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects an unknown mode', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.setEnforcement({
           organizationId,
@@ -277,7 +283,7 @@ describe('organization guardrails router', () => {
 
   describe('add', () => {
     it('adds a custom remote server with a normalized URL', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
@@ -303,7 +309,7 @@ describe('organization guardrails router', () => {
     });
 
     it('adds a custom package with allowed versions', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
@@ -332,7 +338,7 @@ describe('organization guardrails router', () => {
     });
 
     it('accepts the legacy minVersion input as a minimum range', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
@@ -349,7 +355,7 @@ describe('organization guardrails router', () => {
     });
 
     it('treats a legacy 0.0.0 minimum as any version', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
@@ -365,7 +371,7 @@ describe('organization guardrails router', () => {
     it.each(['latest', '^1.2.3', '>=2.0.0'])(
       'rejects the invalid legacy minVersion %j instead of storing no restriction',
       async minVersion => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await expect(
           caller.organizations.mcpGuardrails.add({
             organizationId,
@@ -381,7 +387,7 @@ describe('organization guardrails router', () => {
     it.each(['>=5.0.0 ||', '>=1.0.0, <2.0.0'])(
       'rejects the allowed versions %j, which would widen the policy',
       async versionSpec => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await expect(
           caller.organizations.mcpGuardrails.add({
             organizationId,
@@ -400,7 +406,7 @@ describe('organization guardrails router', () => {
       { kind: 'package', ecosystem: 'npm', identifier: 'github:evil/repo' },
       { kind: 'package', ecosystem: 'pypi', identifier: 'git+https://evil.example/x' },
     ] as const)('rejects custom target %j', async target => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.add({
           organizationId,
@@ -412,7 +418,7 @@ describe('organization guardrails router', () => {
     });
 
     it('keeps the full package name as the default name, even when it is long', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const identifier = `@scope/${'a'.repeat(200)}`;
 
       const added = await caller.organizations.mcpGuardrails.add({
@@ -427,7 +433,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects an explicit name over the name limit instead of shortening it', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.add({
           organizationId,
@@ -440,7 +446,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects a server whose identity key is too long to ever match a connect', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.add({
           organizationId,
@@ -452,7 +458,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects a tag as allowed versions', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.add({
           organizationId,
@@ -465,7 +471,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects a duplicate identity, including the same PyPI package spelled differently', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await caller.organizations.mcpGuardrails.add({
         organizationId,
         type: 'mcp',
@@ -484,7 +490,7 @@ describe('organization guardrails router', () => {
     });
 
     it('allows the same identity in different organizations', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const target = { kind: 'remote', url: 'https://mcp.example.com/mcp' } as const;
       await caller.organizations.mcpGuardrails.add({
         organizationId,
@@ -504,7 +510,7 @@ describe('organization guardrails router', () => {
 
     it('derives the target from the registry, not from the client', async () => {
       mockResolve.mockResolvedValue(registryItem);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
@@ -535,7 +541,7 @@ describe('organization guardrails router', () => {
 
     it('rejects allowed versions for remote servers', async () => {
       mockResolve.mockResolvedValue(registryItem);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.mcpGuardrails.add({
@@ -551,7 +557,7 @@ describe('organization guardrails router', () => {
 
     it('rejects an identity the registry no longer offers or marks ineligible', async () => {
       mockResolve.mockResolvedValue(registryItem);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.mcpGuardrails.add({
@@ -566,7 +572,7 @@ describe('organization guardrails router', () => {
 
     it('reports a server that left the registry', async () => {
       mockResolve.mockResolvedValue(null);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.mcpGuardrails.add({
@@ -581,7 +587,7 @@ describe('organization guardrails router', () => {
 
     it('turns a registry outage into a retryable error', async () => {
       mockResolve.mockRejectedValue(new Error('boom'));
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.mcpGuardrails.add({
@@ -598,7 +604,7 @@ describe('organization guardrails router', () => {
     });
 
     it('serializes additions per organization with an advisory lock', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const lockKey = organizationGuardrailLockKey(organizationId);
       const blocker = new Client({ connectionString: computeDatabaseUrl() });
       const monitor = new Client({ connectionString: computeDatabaseUrl() });
@@ -677,7 +683,7 @@ describe('organization guardrails router', () => {
           created_by_kilo_user_id: owner.id,
         }))
       );
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const outcomes = await Promise.allSettled(
         Array.from({ length: 6 }, (_, index) =>
           caller.organizations.mcpGuardrails.add({
@@ -724,7 +730,7 @@ describe('organization guardrails router', () => {
     });
 
     it('adds valid entries, reports per-entry failures in input order, and audits each addition', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await caller.organizations.mcpGuardrails.add({
         organizationId,
         type: 'mcp',
@@ -796,7 +802,7 @@ describe('organization guardrails router', () => {
 
     it('deduplicates catalog lookups by source and sourceId across a batch', async () => {
       mockResolve.mockResolvedValue(registryItem);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const outcomes = await caller.organizations.mcpGuardrails.addMany({
         organizationId,
@@ -854,7 +860,7 @@ describe('organization guardrails router', () => {
           created_by_kilo_user_id: owner.id,
         }))
       );
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const outcomes = await caller.organizations.mcpGuardrails.addMany({
         organizationId,
@@ -894,7 +900,7 @@ describe('organization guardrails router', () => {
           created_by_kilo_user_id: owner.id,
         }))
       );
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const lockKey = organizationGuardrailLockKey(organizationId);
       const blocker = new Client({ connectionString: computeDatabaseUrl() });
       const monitor = new Client({ connectionString: computeDatabaseUrl() });
@@ -982,7 +988,7 @@ describe('organization guardrails router', () => {
     });
 
     it('reports every invalid entry without opening a transaction when nothing can be added', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const transactionSpy = jest.spyOn(db, 'transaction');
 
       const outcomes = await caller.organizations.mcpGuardrails.addMany({
@@ -1047,7 +1053,7 @@ describe('organization guardrails router', () => {
     it('reports a registry outage once per batch instead of once per entry', async () => {
       const registryError = new Error('registry down');
       mockResolve.mockRejectedValue(registryError);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const items = Array.from({ length: 12 }, (_, index) => ({
         type: 'mcp' as const,
         source: 'mcp_registry' as const,
@@ -1078,7 +1084,7 @@ describe('organization guardrails router', () => {
 
   describe('browse', () => {
     it('flags variants that are already on the list', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await caller.organizations.mcpGuardrails.add({
         organizationId,
         type: 'mcp',
@@ -1117,7 +1123,7 @@ describe('organization guardrails router', () => {
 
     it('turns a registry outage into a retryable error', async () => {
       mockBrowse.mockRejectedValue(new Error('boom'));
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.browse({
           organizationId,
@@ -1131,7 +1137,7 @@ describe('organization guardrails router', () => {
 
   describe('update, status and delete', () => {
     async function addPackage() {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
         type: 'mcp',
@@ -1210,7 +1216,7 @@ describe('organization guardrails router', () => {
     });
 
     it('renames a guardrail with an unconvertible legacy minimum without clearing it', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const [row] = await db
         .insert(organization_guardrails)
         .values({
@@ -1254,7 +1260,7 @@ describe('organization guardrails router', () => {
     });
 
     it('keeps a range when a pre-range admin tab resubmits the floor it was shown', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
         type: 'mcp',
@@ -1292,7 +1298,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects allowed versions on a remote server', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const added = await caller.organizations.mcpGuardrails.add({
         organizationId,
         type: 'mcp',
@@ -1360,7 +1366,7 @@ describe('organization guardrails router', () => {
     });
 
     it('lists guardrails sorted by name, ignoring case', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       for (const name of ['Zed', 'alpha', 'Mid']) {
         await caller.organizations.mcpGuardrails.add({
           organizationId,
@@ -1426,7 +1432,7 @@ describe('organization guardrails router', () => {
 
     it('aggregates events per server with distinct users per decision', async () => {
       await seedEvents();
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
 
@@ -1456,7 +1462,7 @@ describe('organization guardrails router', () => {
 
     it('filters by decision and client', async () => {
       await seedEvents();
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const denied = await caller.organizations.mcpGuardrails.listConnections({
         organizationId,
@@ -1511,7 +1517,7 @@ describe('organization guardrails router', () => {
           created_at: '2026-10-03T10:00:00Z',
         }),
       ]);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const all = await caller.organizations.mcpGuardrails.listConnections({
         organizationId,
@@ -1592,7 +1598,7 @@ describe('organization guardrails router', () => {
       }
       await db.insert(organization_mcp_connect_events).values(values);
 
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       type CapturedQuery = { text: string; params: unknown[] };
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
@@ -1755,7 +1761,7 @@ describe('organization guardrails router', () => {
         return nodes;
       };
 
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       for (const filters of [{}, { decision: 'denied' as const }, { client: 'cli' }]) {
         const originalQuery = pool.query.bind(pool);
         const captured: CapturedQuery[] = [];
@@ -1830,7 +1836,7 @@ describe('organization guardrails router', () => {
 
     it('lists the users behind a server with their names', async () => {
       await seedEvents();
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.mcpGuardrails.connectionUsers({
         organizationId,
@@ -1861,11 +1867,11 @@ describe('organization guardrails router', () => {
       await db
         .insert(organization_mcp_connect_events)
         .values(event({ decision: 'denied', organization_id: otherOrganizationId }));
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const result = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
       expect(result.connections).toEqual([]);
 
-      const memberCaller = await createCallerForUser(member.id);
+      const memberCaller = await createCallerForRouter(testRouter, member.id);
       await expect(
         memberCaller.organizations.mcpGuardrails.listConnections({ organizationId })
       ).rejects.toThrow();
@@ -1884,7 +1890,7 @@ describe('organization guardrails router', () => {
           created_at: '2026-10-07T10:00:00Z',
         }),
       ]);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.mcpGuardrails.connectionUsers({
         organizationId,
@@ -1953,7 +1959,7 @@ describe('organization guardrails router', () => {
         node['Relation Name'] === relation ||
         (node.Plans ?? []).some(child => hasRelation(child, relation));
 
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
       const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
@@ -2062,7 +2068,7 @@ describe('organization guardrails router', () => {
         return nodes;
       };
 
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
       const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
@@ -2155,7 +2161,7 @@ describe('organization guardrails router', () => {
     it('approves a server as the matching registry entry', async () => {
       await seedEvents();
       mockFindMatch.mockResolvedValue({ item: registryItem, versionSpecHint: null });
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.mcpGuardrails.approveConnection({
         organizationId,
@@ -2184,7 +2190,7 @@ describe('organization guardrails router', () => {
     it('approves a server without a registry match as a custom server', async () => {
       await seedEvents();
       mockFindMatch.mockResolvedValue(null);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.mcpGuardrails.approveConnection({
         organizationId,
@@ -2218,7 +2224,7 @@ describe('organization guardrails router', () => {
         })
       );
       mockFindMatch.mockResolvedValue(null);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.mcpGuardrails.approveConnection({
         organizationId,
@@ -2249,7 +2255,7 @@ describe('organization guardrails router', () => {
             },
           ],
         });
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.mcpGuardrails.add({
@@ -2263,7 +2269,7 @@ describe('organization guardrails router', () => {
       });
 
       it('rejects an identityKey beyond the policy limit for registry add', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.mcpGuardrails.add({
@@ -2277,7 +2283,7 @@ describe('organization guardrails router', () => {
       });
 
       it('accepts an identityKey at the policy limit for connectionUsers', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.mcpGuardrails.connectionUsers({
@@ -2288,7 +2294,7 @@ describe('organization guardrails router', () => {
       });
 
       it('rejects an identityKey beyond the policy limit for connectionUsers', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.mcpGuardrails.connectionUsers({
@@ -2299,7 +2305,7 @@ describe('organization guardrails router', () => {
       });
 
       it('accepts an identityKey at the policy limit for approveConnection', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.mcpGuardrails.approveConnection({
@@ -2310,7 +2316,7 @@ describe('organization guardrails router', () => {
       });
 
       it('rejects an identityKey beyond the policy limit for approveConnection', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.mcpGuardrails.approveConnection({
@@ -2324,7 +2330,7 @@ describe('organization guardrails router', () => {
     it('rejects approving an unknown or already allowed server', async () => {
       await seedEvents();
       mockFindMatch.mockResolvedValue(null);
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.mcpGuardrails.approveConnection({

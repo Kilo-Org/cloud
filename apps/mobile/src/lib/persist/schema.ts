@@ -26,10 +26,10 @@ export const kv = sqliteTable(
   table => [
     primaryKey({ columns: [table.scope, table.k] }),
     index('kv_scope_updated_at').on(table.scope, table.updatedAt, table.k),
-    index('kv_scope_blank_candidate_updated_at')
+    index('kv_scope_draft_blank_candidate_updated_at')
       .on(table.scope, table.updatedAt, table.k)
       .where(
-        sql`(CASE WHEN json_valid(${table.v}) THEN json_type(${table.v}) = 'text' AND json_extract(${table.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)`
+        sql`(CASE WHEN ${table.scope} GLOB 'draft:*' THEN (CASE WHEN json_valid(${table.v}) THEN json_type(${table.v}) = 'text' AND json_extract(${table.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END) ELSE 0 END)`
       ),
   ]
 );

@@ -3,6 +3,31 @@ name: Warm main caches
 on:
   push:
     branches: [main]
+    paths:
+      # Every input of the two build cache keys: each build program's listed
+      # repository files, the key scripts and their helpers, the build actions,
+      # the lockfile and patches, and the toolchain selection.
+      - '.nvmrc'
+      - '.github/actions/ci-tools/**'
+      - '.github/actions/harness-sdk-build/**'
+      - '.github/actions/pnpm-store/**'
+      - '.github/actions/trpc-declarations/**'
+      - '.github/actions/ttsc-plugin-cache/**'
+      - '.github/workflows/warm-main-caches.yml'
+      - 'apps/web/src/**'
+      - 'package.json'
+      - 'packages/**'
+      - 'patches/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'scripts/build-key-inputs.mjs'
+      - 'scripts/changed-dependencies.mjs'
+      - 'scripts/harness-sdk-build-key.mjs'
+      - 'scripts/trpc-declaration-key.mjs'
+      - 'scripts/ttsc-plugin-key.mjs'
+      - 'scripts/validate.mjs'
+      - 'services/cloud-agent-next/src/shared/**'
+      - 'tsconfig*.json'
   workflow_dispatch:
 
 permissions:

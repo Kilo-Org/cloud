@@ -635,15 +635,45 @@ describe('cliSessionsV2 workspace read model', () => {
     for (const [index, id] of ids.entries()) {
       await insertWorkspace([makeSession(`ses_order_${index}`, id)], {
         created_at: `2026-08-0${index + 1}T00:00:00.000Z`,
-        sidebar_position: [null, null, 'a', 'B'][index],
+        sidebar_position: [null, null, 'a', 'a1'][index],
       });
     }
     const result = await sessionCaller().listWorkspaces({ organizationId: null });
-    expect(result.workspaces.map(row => row.worktreeId)).toEqual([ids[1], ids[0], ids[3], ids[2]]);
+    expect(result.workspaces.map(row => row.worktreeId)).toEqual([ids[1], ids[0], ids[2], ids[3]]);
     await settingsCaller().setWorkspaceOrder({ workspaceOrder: 'created' });
     const created = await sessionCaller().listWorkspaces({ organizationId: null });
     expect(created.workspaceOrder).toBe('created');
     expect(created.workspaces.map(row => row.worktreeId)).toEqual([...ids].reverse());
+  });
+
+  it('treats invalid manual position keys as unpositioned', async () => {
+    const ids = [worktreeId(), worktreeId(), worktreeId(), worktreeId()];
+    for (const [index, id] of ids.entries()) {
+      await insertWorkspace([makeSession(`ses_invalid_order_${index}`, id)], {
+        created_at: `2026-08-0${index + 1}T00:00:00.000Z`,
+        sidebar_position: [null, 'B', 'a', '0'][index],
+      });
+    }
+    const result = await sessionCaller().listWorkspaces({ organizationId: null });
+    expect(result.workspaces.map(row => row.worktreeId)).toEqual([ids[3], ids[1], ids[0], ids[2]]);
+  });
+
+  it('orders stacks by their newest layer activity', async () => {
+    const parent = worktreeId();
+    const child = worktreeId();
+    const other = worktreeId();
+    const newest = '2026-08-03T00:00:00.000Z';
+    await insertWorkspace([makeSession('ses_activity_parent', parent, { last_activity_at: OLD })]);
+    await insertWorkspace(
+      [makeSession('ses_activity_child', child, { last_activity_at: newest })],
+      { parent_worktree_id: parent }
+    );
+    await insertWorkspace([makeSession('ses_activity_other', other, { last_activity_at: RECENT })]);
+    const result = await sessionCaller().listWorkspaces({
+      organizationId: null,
+      sortMode: 'activity',
+    });
+    expect(result.workspaces.map(row => row.worktreeId)).toEqual([parent, child, other]);
   });
 
   it('excludes orphan, child-only, placeholder-only, and deleting workspaces', async () => {

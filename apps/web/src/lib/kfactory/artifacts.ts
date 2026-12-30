@@ -531,23 +531,25 @@ export async function loadKFactoryArtifactPublicationSummaries(
 ): Promise<Map<string, KFactoryArtifactPublicationSummary>> {
   const ids = [...new Set(input.publicationIds)];
   if (ids.length === 0) return new Map();
-  const rows = await db
-    .select(publicationSelection)
-    .from(artifactPublications)
-    .innerJoin(documents, publicationDocumentJoin)
-    .innerJoin(documentRevisions, publicationRevisionJoin)
-    .where(
-      and(
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId),
-        inArray(artifactPublications.id, ids)
-      )
-    );
-  const receipts = await loadAcceptanceReceipts(db, {
-    ownerId: input.ownerId,
-    taskId: input.taskId,
-    publicationIds: ids,
-  });
+  const [rows, receipts] = await Promise.all([
+    db
+      .select(publicationSelection)
+      .from(artifactPublications)
+      .innerJoin(documents, publicationDocumentJoin)
+      .innerJoin(documentRevisions, publicationRevisionJoin)
+      .where(
+        and(
+          eq(artifactPublications.ownerId, input.ownerId),
+          eq(artifactPublications.taskId, input.taskId),
+          inArray(artifactPublications.id, ids)
+        )
+      ),
+    loadAcceptanceReceipts(db, {
+      ownerId: input.ownerId,
+      taskId: input.taskId,
+      publicationIds: ids,
+    }),
+  ]);
   return new Map(
     rows.map(row => [
       row.id,

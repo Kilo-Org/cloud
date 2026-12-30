@@ -201,7 +201,7 @@ export type AccountStore = {
   listPats(session: ListPatsInput): Promise<ListPatsResult>;
   revokePat(input: RevokePatInput): Promise<RevokeResult>;
   createBotKey(input: CreateBotKeyInput): Promise<CreateBotKeyResult>;
-  listBotKeys(session: OrgSession): Promise<ListBotKeysResult>;
+  listBotKeys(session: OrgSession, botUserId?: string): Promise<ListBotKeysResult>;
   revokeBotKey(input: BotKeyActionInput): Promise<RevokeBotKeyResult>;
   keepBotKey(input: BotKeyActionInput): Promise<KeepBotKeyResult>;
   listOidcPolicies(
@@ -486,11 +486,18 @@ export function identityStoreAccount(
       );
     },
 
-    async listBotKeys(session) {
+    async listBotKeys(session, botUserId) {
       const admitted = await admitOrg(session, session.orgId, 'not_org_admin', true);
       if (!admitted.admitted) return { outcome: admitted.outcome };
       const row = await store.transaction(tx =>
-        readBotKeys(tx, session, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
+        readBotKeys(
+          tx,
+          session,
+          admitted.sso,
+          admitted.sessionSso,
+          admitted.authorityVersion,
+          botUserId
+        )
       );
       return row.outcome === 'listed'
         ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }

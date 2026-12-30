@@ -1,5 +1,13 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { userRouter } from './user-router';
+import { adminRouter } from './admin-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
@@ -35,6 +43,12 @@ import type * as FindUserByIdModule from '@kilocode/web-shared/lib/user/find-use
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import type * as OrganizationsModule from '@kilocode/web-shared/lib/organizations/organizations';
+
+const testRouter = createTRPCRouter({ user: userRouter, admin: adminRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');

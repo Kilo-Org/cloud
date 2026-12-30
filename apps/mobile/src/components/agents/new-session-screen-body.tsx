@@ -18,6 +18,7 @@ import {
 import { findRepositoryBySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
+import { buildCliCatalogRows } from '@/lib/hooks/use-session-model-options';
 import {
   type NewSessionPromptSeed,
   resolveNewSessionPromptSeedDecision,
@@ -122,6 +123,7 @@ import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/us
 import { type InstancePickerInstance, type ModelPickerSelection } from '@/lib/picker-bridge';
 import { profilePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { startPlanRefusal } from '@/lib/remote-spawn-admission';
+import { REMOTE_INSTANCE_LIST_STALE_TIME_MS } from '@/lib/resolve-live-instance';
 import {
   followLiveRunOn,
   PRESELECT_CLOUD_RUN_ON,
@@ -380,6 +382,10 @@ export function NewSessionScreenBody() {
   });
   const hasLimitedAccess = eligibility.status === 'limited';
   const instanceCatalog = useInstanceModelCatalog(runOnInstance?.connectionId ?? null);
+  const catalogRows = useMemo(
+    () => buildCliCatalogRows(instanceCatalog.catalog),
+    [instanceCatalog.catalog]
+  );
   const modelView = useMemo(
     () =>
       resolveNewSessionModelView({
@@ -395,11 +401,13 @@ export function NewSessionScreenBody() {
         gatewayVariant: variant,
         remoteOverride,
         limitedAccess: hasLimitedAccess,
+        catalogRows,
       }),
     [
       runOnInstance,
       computerTargetSelected,
       instanceCatalog.catalog,
+      catalogRows,
       instanceCatalog.isLoading,
       models,
       isLoadingModels,
@@ -686,13 +694,14 @@ export function NewSessionScreenBody() {
   // Keep the inline selector and picker list in sync.
   const {
     data: instancesData,
+    dataUpdatedAt: instancesDataUpdatedAt,
     isLoading: isLoadingInstances,
     isFetching: isFetchingInstances,
     refetch: refetchInstances,
   } = useQuery({
     ...trpc.activeSessions.listInstances.queryOptions(undefined, {
       refetchOnWindowFocus: true,
-      staleTime: 5000,
+      staleTime: REMOTE_INSTANCE_LIST_STALE_TIME_MS,
     }),
     enabled: true,
   });
@@ -942,6 +951,7 @@ export function NewSessionScreenBody() {
     setRunOnInstance,
     refetchInstances,
     instanceList,
+    instancesDataUpdatedAt,
     folderPath,
     promptRef,
     attachments: attachments.attachments,

@@ -74,6 +74,37 @@ import Foundation
     precondition(tailDelivered == payload)
     precondition(tailCloses.count == 1 && tailCloses[0].0 == 0)
 
+    // 4. Large overflow-and-drain burst keeps compaction moves linear in chunks.
+    var burstScheduled: [() -> Void] = []
+    var burstDelivered = Data()
+    let burstQueue = BoundedOutputQueue(
+      maxPendingBytes: 256,
+      maxDrainBytes: 64,
+      scheduleDrain: { burstScheduled.append($0) },
+      deliverData: { burstDelivered.append($0) },
+      deliverClosed: { _, _ in }
+    )
+    let burstCount = 8192
+    var burstInput = Data()
+    for i in 0..<burstCount {
+      let chunk = Data([UInt8(i & 0xFF)])
+      burstInput.append(chunk)
+      burstQueue.enqueue(chunk)
+    }
+    precondition(burstQueue.currentPendingBytes() == 256)
+    precondition(burstQueue.droppedBytes == UInt64(burstCount - 256))
+    var burstDrains = 0
+    while !burstScheduled.isEmpty {
+      burstScheduled.removeFirst()()
+      burstDrains += 1
+    }
+    precondition(burstDrains == 4, "256 pending bytes drain in four 64-byte slices")
+    precondition(burstDelivered == Data(burstInput.suffix(256)), "tail 256 bytes must match")
+    precondition(
+      burstQueue.compactionMovedChunks <= UInt64(burstCount * 2),
+      "compaction moves must stay linear in the number of enqueued chunks"
+    )
+
     print("BoundedOutputQueue: all checks passed")
   }
 }

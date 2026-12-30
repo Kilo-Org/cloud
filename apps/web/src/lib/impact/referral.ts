@@ -23,6 +23,7 @@ import {
   impact_advocate_participants,
   impact_advocate_registration_attempts,
   impact_attribution_touches,
+  referral_codes,
   type User,
 } from '@kilocode/db/schema';
 import {
@@ -608,6 +609,34 @@ export function localeFromHeaders(headers?: Headers): string | null {
 export function countryCodeFromHeaders(headers?: Headers): string | null {
   const countryCode = headers?.get('x-vercel-ip-country')?.trim();
   return countryCode ? countryCode : null;
+}
+
+/**
+ * Prepare referral sharing for an advocate. Inserts the legacy internal
+ * `referral_codes` row (kept for internal attribution flows, intentionally
+ * separate from the SaaSquatch-issued `opaque_referral_identifier`) and queues
+ * idempotent self-registration with the request's locale and country.
+ */
+export async function prepareImpactAdvocateReferralSharing(params: {
+  database?: DatabaseClient;
+  programKey: ImpactAdvocateProgramKey;
+  user: Pick<User, 'id' | 'google_user_email'>;
+  headers?: Headers;
+}): Promise<void> {
+  const database = getDatabaseClient(params.database);
+  await Promise.all([
+    database
+      .insert(referral_codes)
+      .values({ kilo_user_id: params.user.id, code: crypto.randomUUID() })
+      .onConflictDoNothing({ target: [referral_codes.kilo_user_id] }),
+    queueImpactAdvocateSelfRegistration({
+      database,
+      programKey: params.programKey,
+      user: params.user,
+      locale: localeFromHeaders(params.headers),
+      countryCode: countryCodeFromHeaders(params.headers),
+    }),
+  ]);
 }
 
 function registrationBackoffDelayMs(attemptCount: number): number {

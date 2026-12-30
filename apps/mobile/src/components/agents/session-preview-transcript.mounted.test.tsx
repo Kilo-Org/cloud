@@ -99,6 +99,15 @@ vi.mock('@/components/agents/session-detail-skeleton', () => ({
 vi.mock('react-native-gesture-handler', () => ({
   ScrollView: 'ScrollView',
 }));
+// The detail sheet imports the virtualized result-row list, whose native
+// animated view reaches the react-native runtime; this suite's fixtures do not
+// render a result list, so the component only needs to exist.
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: (props: Record<string, unknown>) => React.createElement('FlashList', props),
+  };
+});
 // The image viewer the sheet links to reaches the zoom toolkit and worklets,
 // whose native entries this project cannot load; no fixture here has an image
 // attachment, so the viewer only needs to exist.

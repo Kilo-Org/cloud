@@ -43,6 +43,12 @@ vi.mock('react-native', () => ({
   Keyboard: { dismiss: vi.fn() },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
 }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: (props: Record<string, unknown>) => React.createElement('FlashList', props),
+  };
+});
 vi.mock('react-native-gesture-handler', () => ({ ScrollView: 'ScrollView' }));
 vi.mock('@/components/keyboard-follow-pane', () => ({
   KeyboardFollowPane: 'KeyboardFollowPane',

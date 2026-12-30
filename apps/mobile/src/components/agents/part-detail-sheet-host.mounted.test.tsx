@@ -73,6 +73,12 @@ vi.mock('react-native-keyboard-controller', async () => {
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: 0 }),
 }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: (props: Record<string, unknown>) => React.createElement('FlashList', props),
+  };
+});
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'StateSurface' }));
 // The vanished body is its own component with its own suite; here it is a

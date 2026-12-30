@@ -39,6 +39,12 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: (props: Record<string, unknown>) => React.createElement('FlashList', props),
+  };
+});
 vi.mock('react-native-gesture-handler', () => ({ ScrollView: 'ScrollView' }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
@@ -402,9 +408,12 @@ describe('PartDetailSheet tool detail loader', () => {
       part: completeGlob,
     });
     const renderer = await mountTree(sheetTree(previewGlob));
-    const rendered = body(renderer);
-    expect(rendered?.part).toEqual(completeGlob);
-    expect(rendered?.resultModel?.rows).toHaveLength(2);
+    expect(body(renderer)).toBeUndefined();
+    const list = nodes(renderer.root, 'FlashList')[0];
+    if (!list) {
+      throw new Error('FlashList not rendered');
+    }
+    expect((list.props as { data?: unknown[] }).data).toHaveLength(2);
   });
 
   it('derives the sheet header title from the resolved complete part', async () => {

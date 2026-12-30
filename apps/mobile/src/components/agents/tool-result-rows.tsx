@@ -1,8 +1,11 @@
+import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
+import { type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
+import { SCREEN_GUTTER_DP } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 
 import { type ResultRow } from './tool-list-model';
@@ -12,46 +15,84 @@ type ToolResultRowsProps = {
   caption?: string;
   rows: readonly ResultRow[];
   truncated?: boolean;
+  /** Optional content above the caption, such as the preview detail notice. */
+  header?: ReactNode;
 };
 
+const RESULT_LIST_STYLE = { flex: 1 };
+// Mirrors the sheet body's `SCREEN_BODY_CLASS` gutters (px-4 pt-3 pb-6) at the
+// app's 14pt rem.
+const RESULT_LIST_CONTENT_STYLE = {
+  paddingHorizontal: SCREEN_GUTTER_DP,
+  paddingTop: 10.5,
+  paddingBottom: 21,
+};
+
+function keyResultRow(_item: ResultRow | undefined, index: number): string {
+  return String(index);
+}
+
+function renderResultRow({ item }: ListRenderItemInfo<ResultRow | undefined>) {
+  if (!item) {
+    return null;
+  }
+  return (
+    <View className="mb-1 border-b border-hair-soft px-2 py-1.5">
+      <SelectableText
+        className={cn(
+          'font-mono text-xs leading-[1rem] text-foreground',
+          item.emphasis && 'font-medium'
+        )}
+      >
+        {item.text}
+      </SelectableText>
+    </View>
+  );
+}
+
 /**
- * One row per result path for the grep/glob/list tool sheets. File-header
- * rows (`path:`) get medium weight; every row stays selectable through the
- * shared `SelectableText`. A truncated model shows the standard marker.
+ * One row per result path for the grep/glob/list tool sheets, virtualized
+ * through FlashList so opening a sheet only mounts the viewport window of
+ * selectable rows. File-header rows (`path:`) get medium weight; every row
+ * stays selectable through the shared `SelectableText`. A truncated model
+ * shows the standard marker in the list footer.
  */
 export function ToolResultRows({
   caption,
   rows,
   truncated = false,
+  header,
 }: Readonly<ToolResultRowsProps>) {
   const { t } = useTranslation();
-  return (
-    <View className="gap-1">
-      {caption ? (
-        <SelectableText className="px-2 pt-1 text-xs text-muted-foreground">
-          {caption}
-        </SelectableText>
-      ) : null}
-      {rows.map((row, index) => (
-        <View key={index} className="border-b border-hair-soft px-2 py-1.5">
-          <SelectableText
-            className={cn(
-              'font-mono text-xs leading-[1rem] text-foreground',
-              row.emphasis && 'font-medium'
-            )}
-          >
-            {row.text}
+  const listHeader =
+    header || caption ? (
+      <View className="gap-1 pb-1">
+        {header ? <View className="pb-5">{header}</View> : null}
+        {caption ? (
+          <SelectableText className="px-2 pt-1 text-xs text-muted-foreground">
+            {caption}
           </SelectableText>
-        </View>
-      ))}
-      {truncated ? (
-        <Text
-          accessibilityLabel={t('common.contentTruncated')}
-          className="mt-1 text-xs text-muted-foreground"
-        >
-          {t('common.truncated')}
-        </Text>
-      ) : null}
-    </View>
+        ) : null}
+      </View>
+    ) : undefined;
+  const listFooter = truncated ? (
+    <Text
+      accessibilityLabel={t('common.contentTruncated')}
+      className="mt-1 text-xs text-muted-foreground"
+    >
+      {t('common.truncated')}
+    </Text>
+  ) : undefined;
+
+  return (
+    <FlashList<ResultRow | undefined>
+      style={RESULT_LIST_STYLE}
+      contentContainerStyle={RESULT_LIST_CONTENT_STYLE}
+      data={rows}
+      keyExtractor={keyResultRow}
+      renderItem={renderResultRow}
+      ListHeaderComponent={listHeader}
+      ListFooterComponent={listFooter}
+    />
   );
 }

@@ -84,6 +84,12 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 vi.mock('@/components/ui/selectable-text', () => ({ SelectableText: 'SelectableText' }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: (props: Record<string, unknown>) => React.createElement('FlashList', props),
+  };
+});
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('react-native-gesture-handler', () => ({ ScrollView: 'ScrollView' }));
 vi.mock('@/lib/tool-summary-translation/use-translated-tool-summary', () => ({
@@ -146,13 +152,13 @@ async function updateSheet(
   });
 }
 
-function bodyResultModel(renderer: TestRenderer.ReactTestRenderer): unknown {
-  const body = renderer.root.findAll(node => String(node.type) === 'ToolPartDetailBody')[0];
-  if (!body) {
-    throw new Error('ToolPartDetailBody not rendered');
+function resultListData(renderer: TestRenderer.ReactTestRenderer): unknown {
+  const list = renderer.root.findAll(node => String(node.type) === 'FlashList')[0];
+  if (!list) {
+    throw new Error('FlashList not rendered');
   }
   /* eslint-disable typescript-eslint/no-unsafe-member-access -- renderer props are an index signature */
-  return (body.props as { resultModel?: unknown }).resultModel;
+  return (list.props as { data?: unknown }).data;
   /* eslint-enable typescript-eslint/no-unsafe-member-access */
 }
 
@@ -174,15 +180,18 @@ describe('PartDetailSheet shared result-row projection', () => {
       expect(buildResultRowsModel).toHaveBeenCalledTimes(1);
       expect(buildResultRowsModel).toHaveBeenCalledWith(output, tool);
       expect(countResultRows).not.toHaveBeenCalled();
-      const model = vi.mocked(buildResultRowsModel).mock.results[0]?.value;
-      expect(bodyResultModel(renderer)).toBe(model);
+      const model = vi.mocked(buildResultRowsModel).mock.results[0]?.value as
+        | ToolListModel.ResultRowsModel
+        | undefined;
+      expect(resultListData(renderer)).toBe(model?.rows);
+      expect(renderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(0);
 
       // A fresh part reference with the same tool and completed output keeps
       // the same memoized projection and does not rebuild or recount.
       await updateSheet(renderer, makeResultPart(tool, output));
       expect(buildResultRowsModel).toHaveBeenCalledTimes(1);
       expect(countResultRows).not.toHaveBeenCalled();
-      expect(bodyResultModel(renderer)).toBe(model);
+      expect(resultListData(renderer)).toBe(model?.rows);
 
       await act(async () => {
         await Promise.resolve();
@@ -194,7 +203,7 @@ describe('PartDetailSheet shared result-row projection', () => {
   it('invalidates the memo when output, tool, or part changes', async () => {
     const part = makeResultPart('grep', 'Found 1 match\nsrc/a.ts:\n  Line 1: needle');
     const renderer = await mountSheet(part);
-    const firstModel = bodyResultModel(renderer);
+    const firstRows = resultListData(renderer);
     expect(buildResultRowsModel).toHaveBeenCalledTimes(1);
 
     const changedOutput =
@@ -202,7 +211,7 @@ describe('PartDetailSheet shared result-row projection', () => {
     await updateSheet(renderer, makeResultPart('grep', changedOutput));
     expect(buildResultRowsModel).toHaveBeenCalledTimes(2);
     expect(buildResultRowsModel).toHaveBeenLastCalledWith(changedOutput, 'grep');
-    expect(bodyResultModel(renderer)).not.toBe(firstModel);
+    expect(resultListData(renderer)).not.toBe(firstRows);
 
     await updateSheet(renderer, makeResultPart('list', changedOutput));
     expect(buildResultRowsModel).toHaveBeenCalledTimes(3);

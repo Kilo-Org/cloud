@@ -28,6 +28,7 @@ import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
+import { ToolResultRows } from './tool-result-rows';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -260,6 +261,26 @@ function PartDetailSheetBody({
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]
   );
+  if (
+    isToolPart(part) &&
+    part.state.status === 'completed' &&
+    resultKind !== null &&
+    resultModel &&
+    resultModel.rows.length > 0 &&
+    !centered &&
+    (part.state.attachments?.length ?? 0) === 0
+  ) {
+    return (
+      <MonoScrollSheetProvider value={sheetContext}>
+        <ToolResultRows
+          caption={resultModel.caption}
+          rows={resultModel.rows}
+          truncated={resultModel.truncated}
+          header={previewed ? <ToolDetailNotice /> : undefined}
+        />
+      </MonoScrollSheetProvider>
+    );
+  }
   const content = (
     <MonoScrollSheetProvider value={sheetContext}>
       {isToolPart(part) ? (

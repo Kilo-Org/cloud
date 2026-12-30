@@ -48,6 +48,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentBriefing.preferences': KILO_API_UTS_SCOPES.agentBriefingRead,
   // kilo-api:agent-briefing.write
   'agentBriefing.dismiss': KILO_API_UTS_SCOPES.agentBriefingWrite,
+  'agentBriefing.dismissBatch': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.read': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.updateContextPreferences': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.updatePreferences': KILO_API_UTS_SCOPES.agentBriefingWrite,
@@ -311,7 +312,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:organizations.billing.read
   'organizations.autoTopUp.getConfig': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.creditTransactionsPage': KILO_API_UTS_SCOPES.organizationsBillingRead,
-  'organizations.getCreditBlocks': KILO_API_UTS_SCOPES.organizationsBillingRead,
+  'organizations.getExpiringCredits': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.invoicesPage': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.kiloPass.summary': KILO_API_UTS_SCOPES.organizationsBillingRead,
   'organizations.subscription.get': KILO_API_UTS_SCOPES.organizationsBillingRead,

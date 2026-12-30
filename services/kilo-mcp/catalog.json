@@ -42691,6 +42691,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeDependabotAlerts": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -42701,9 +42704,10 @@
       "organizations",
       "securityagent",
       "getrepositories",
-      "organizationid"
+      "organizationid",
+      "includedependabotalerts"
     ],
-    "searchBlob": "organizations.securityAgent.getRepositories List repositories connected to the organization's security agent. organizations securityagent getrepositories organizationid organizationId"
+    "searchBlob": "organizations.securityAgent.getRepositories List repositories connected to the organization's security agent. organizations securityagent getrepositories organizationid includedependabotalerts organizationId includeDependabotAlerts"
   },
   "organizations.securityAgent.getRepositoryCount": {
     "path": "organizations.securityAgent.getRepositoryCount",
@@ -49384,12 +49388,21 @@
     "path": "securityAgent.getRepositories",
     "kind": "query",
     "summary": "List all repositories connected to or managed by the security agent.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "includeDependabotAlerts": {
+          "type": "boolean"
+        }
+      }
+    },
     "tags": [
       "securityagent",
-      "getrepositories"
+      "getrepositories",
+      "includedependabotalerts"
     ],
-    "searchBlob": "securityAgent.getRepositories List all repositories connected to or managed by the security agent. securityagent getrepositories"
+    "searchBlob": "securityAgent.getRepositories List all repositories connected to or managed by the security agent. securityagent getrepositories includedependabotalerts includeDependabotAlerts"
   },
   "securityAgent.getRepositoryCount": {
     "path": "securityAgent.getRepositoryCount",

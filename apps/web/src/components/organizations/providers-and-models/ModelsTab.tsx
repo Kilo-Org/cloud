@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -40,7 +40,9 @@ import {
 import { ProviderFilters } from './ProviderFilters';
 import type { PolicyFilters } from './policyFilters';
 import {
+  buildModelsTableRowOffsets,
   computeModelsTableLayout,
+  computeModelsTableLayoutFromOffsets,
   MODELS_TABLE_OVERSCAN_ROWS,
   MODELS_TABLE_ROW_HEIGHT,
   MODELS_TABLE_ROW_HEIGHT_CACHE_MAX_ENTRIES,
@@ -52,10 +54,13 @@ import {
   type ModelsTableLayout,
   type ModelsTableRowHeightCache,
   type ModelsTableRowHeightCacheEntry,
+  type ModelsTableRowOffsets,
 } from './virtualTable';
 
 export {
+  buildModelsTableRowOffsets,
   computeModelsTableLayout,
+  computeModelsTableLayoutFromOffsets,
   MODELS_TABLE_OVERSCAN_ROWS,
   MODELS_TABLE_ROW_HEIGHT,
   MODELS_TABLE_ROW_HEIGHT_CACHE_MAX_ENTRIES,
@@ -64,7 +69,29 @@ export {
   pruneModelsTableRowHeightCache,
   updateModelsTableRowHeights,
 };
-export type { ModelsTableLayout, ModelsTableRowHeightCache, ModelsTableRowHeightCacheEntry };
+export type {
+  ModelsTableLayout,
+  ModelsTableRowHeightCache,
+  ModelsTableRowHeightCacheEntry,
+  ModelsTableRowOffsets,
+};
+
+function readResizeObserverEntryHeight(entry: ResizeObserverEntry): number | null {
+  const borderBox = entry.borderBoxSize?.[0];
+  const borderBoxHeight = borderBox?.blockSize;
+  if (
+    typeof borderBoxHeight === 'number' &&
+    Number.isFinite(borderBoxHeight) &&
+    borderBoxHeight > 0
+  ) {
+    return borderBoxHeight;
+  }
+  const contentHeight = entry.contentRect?.height;
+  if (typeof contentHeight === 'number' && Number.isFinite(contentHeight) && contentHeight > 0) {
+    return contentHeight;
+  }
+  return null;
+}
 
 function ProviderGrants({ names }: { names: readonly string[] }) {
   return (
@@ -323,6 +350,10 @@ export function ModelsTab({
     key: string;
     entries: ModelsTableRowHeightCache;
   }>({ key: '', entries: new Map() });
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const observedRowsRef = useRef<Set<Element>>(new Set());
+  const measuredRowsRef = useRef<Set<Element>>(new Set());
+  const observedCacheKeyRef = useRef<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(MODELS_TABLE_VIEWPORT_HEIGHT);
   const [rowHeightVersion, setRowHeightVersion] = useState(0);
@@ -392,10 +423,31 @@ export function ModelsTab({
     });
   }, [filteredModelRows, cacheKey, rowHeightVersion]);
 
+  const rowOffsets = useMemo(() => buildModelsTableRowOffsets(rowHeights), [rowHeights]);
+
   const layout = useMemo(
-    () => computeModelsTableLayout(rowHeights, scrollTop, viewportHeight),
-    [rowHeights, scrollTop, viewportHeight]
+    () => computeModelsTableLayoutFromOffsets(rowOffsets, scrollTop, viewportHeight),
+    [rowOffsets, scrollTop, viewportHeight]
   );
+
+  const measureRows = useCallback((rows: Iterable<readonly [Element, number | null]>) => {
+    const measurements: Array<readonly [string, number]> = [];
+    for (const [element, measuredHeight] of rows) {
+      const modelId = element.getAttribute('data-model-id');
+      if (!modelId) continue;
+      const height = measuredHeight ?? readRenderedRowHeight(element);
+      if (height !== null) {
+        measurements.push([modelId, height]);
+        measuredRowsRef.current.add(element);
+      }
+    }
+    const changed = updateModelsTableRowHeights(
+      heightCacheRef.current.entries,
+      measurements,
+      Date.now()
+    );
+    if (changed) setRowHeightVersion(version => version + 1);
+  }, []);
 
   useListTopOnFilterChange(listRef, filterKey);
 
@@ -403,49 +455,121 @@ export function ModelsTab({
     if (isLoading) return;
     const element = listRef.current;
     if (!element) return;
+    let frameId: number | null = null;
+    let active = true;
     const updateViewport = () => {
-      setScrollTop(Math.max(0, -element.getBoundingClientRect().top));
-      setViewportHeight(window.innerHeight);
+      const nextScrollTop = Math.max(0, -element.getBoundingClientRect().top);
+      const nextViewportHeight = window.innerHeight;
+      setScrollTop(current => (current === nextScrollTop ? current : nextScrollTop));
+      setViewportHeight(current => {
+        if (current === nextViewportHeight) return current;
+        return nextViewportHeight;
+      });
+    };
+    const scheduleUpdate = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        updateViewport();
+        return;
+      }
+      if (frameId !== null) return;
+      frameId = requestAnimationFrame(() => {
+        frameId = null;
+        if (active) updateViewport();
+      });
     };
     updateViewport();
     // Capturing also receives the scroll events of the drawer, which do not bubble.
-    window.addEventListener('scroll', updateViewport, { capture: true, passive: true });
-    window.addEventListener('resize', updateViewport);
+    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleUpdate);
     return () => {
-      window.removeEventListener('scroll', updateViewport, { capture: true });
-      window.removeEventListener('resize', updateViewport);
+      active = false;
+      window.removeEventListener('scroll', scheduleUpdate, { capture: true });
+      window.removeEventListener('resize', scheduleUpdate);
+      if (frameId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId);
+      }
+      frameId = null;
     };
     // A filter change can scroll the list, so measure it again before painting.
   }, [isLoading, filterKey]);
 
   useLayoutEffect(() => {
     if (isLoading) return;
-    const container = listRef.current;
-    if (!container) return;
-    const measureRows = (elements: Iterable<Element>) => {
-      const measurements: Array<readonly [string, number]> = [];
-      for (const element of elements) {
-        const modelId = element.getAttribute('data-model-id');
-        if (!modelId) continue;
-        const height = readRenderedRowHeight(element);
-        if (height !== null) measurements.push([modelId, height]);
-      }
-      const changed = updateModelsTableRowHeights(
-        heightCacheRef.current.entries,
-        measurements,
-        Date.now()
-      );
-      if (changed) setRowHeightVersion(version => version + 1);
-    };
-    const rowElements = Array.from(container.querySelectorAll('tbody tr[data-model-id]'));
-    measureRows(rowElements);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(entries => {
-      measureRows(entries.map(entry => entry.target));
+      measureRows(
+        entries.map(entry => [entry.target, readResizeObserverEntryHeight(entry)] as const)
+      );
     });
-    for (const row of rowElements) observer.observe(row);
-    return () => observer.disconnect();
-  }, [isLoading, layout.start, layout.end, filteredModelRows, cacheKey]);
+    resizeObserverRef.current = observer;
+    return () => {
+      observer.disconnect();
+      observedRowsRef.current.clear();
+      measuredRowsRef.current.clear();
+      observedCacheKeyRef.current = null;
+      if (resizeObserverRef.current === observer) resizeObserverRef.current = null;
+    };
+  }, [isLoading, measureRows]);
+
+  useLayoutEffect(() => {
+    if (isLoading) return;
+    const container = listRef.current;
+    if (!container) return;
+    const rowElements = Array.from(container.querySelectorAll('tbody tr[data-model-id]'));
+    const observer = resizeObserverRef.current;
+    if (!observer) {
+      measureRows(rowElements.map(row => [row, null] as const));
+      return;
+    }
+    const observed = observedRowsRef.current;
+    if (observedCacheKeyRef.current !== cacheKey) {
+      observedCacheKeyRef.current = cacheKey;
+      for (const row of observed) observer.unobserve(row);
+      observed.clear();
+      measuredRowsRef.current.clear();
+    }
+    const rendered = new Set(rowElements);
+    for (const row of observed) {
+      if (!rendered.has(row)) {
+        observer.unobserve(row);
+        observed.delete(row);
+        measuredRowsRef.current.delete(row);
+      }
+    }
+    const previouslyObserved = new Set(observed);
+    for (const row of rendered) {
+      if (!observed.has(row)) {
+        observed.add(row);
+        observer.observe(row);
+      }
+    }
+    // Entries can expire or be pruned while a row stays rendered; ResizeObserver
+    // will not fire again for an unchanged element, so re-measure previously
+    // measured rows. Newly observed rows keep waiting for the observer callback.
+    const entries = heightCacheRef.current.entries;
+    const measuredRows = measuredRowsRef.current;
+    const now = Date.now();
+    const staleRows: Array<readonly [Element, null]> = [];
+    for (const row of rendered) {
+      if (!previouslyObserved.has(row)) continue;
+      const modelId = row.getAttribute('data-model-id');
+      if (!modelId) continue;
+      const entry = entries.get(modelId);
+      const expired = Boolean(
+        entry && now - entry.measuredAt > MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS
+      );
+      if (expired || (!entry && measuredRows.has(row))) staleRows.push([row, null]);
+    }
+    if (staleRows.length > 0) measureRows(staleRows);
+  }, [
+    isLoading,
+    layout.start,
+    layout.end,
+    filteredModelRows,
+    cacheKey,
+    rowHeightVersion,
+    measureRows,
+  ]);
 
   return (
     <div className="flex flex-col gap-y-4">

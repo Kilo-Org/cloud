@@ -124,7 +124,7 @@ async function readToken(
  * End one card and release its push token on the server. The token read starts
  * before the end, because ActivityKit drops the token with the card.
  */
-export function endCard(
+function endCard(
   activity: SessionActivity,
   dismissal: 'immediate' | { after: Date },
   props?: SessionLiveActivityProps
@@ -140,7 +140,7 @@ export function endCard(
  * End one card in a pass that batches its token cleanup. The token read starts
  * synchronously before the end, because ActivityKit drops it with the card.
  */
-export function endCardForCleanup(
+function endCardForCleanup(
   activity: SessionActivity,
   dismissal: 'immediate' | { after: Date },
   cleanup: { props?: SessionLiveActivityProps; tokens: Promise<string | null>[] }

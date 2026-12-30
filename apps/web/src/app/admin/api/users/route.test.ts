@@ -80,20 +80,31 @@ describe('GET /admin/api/users', () => {
       app_store_account_token: appStoreAccountToken,
     });
 
-    const response = await GET(new NextRequest('http://localhost:3000/admin/api/users?limit=100'));
-    const body = (await response.json()) as UsersApiResponse;
+    const urls = [
+      'https://example.test/admin/api/users?limit=100',
+      'https://example.test/admin/api/users?limit=100&search=target%40example.com',
+    ];
+    for (const url of urls) {
+      const response = await GET(new NextRequest(url));
+      const body = (await response.json()) as UsersApiResponse;
 
-    expect(response.status).toBe(200);
-    expect(body.users.map(user => user.id)).toContain(target.id);
-    for (const user of body.users) {
-      expect(user).not.toHaveProperty('api_token_pepper');
-      expect(user).not.toHaveProperty('web_session_pepper');
-      expect(user).not.toHaveProperty('app_store_account_token');
+      expect(response.status).toBe(200);
+      expect(body.users.map(user => user.id)).toContain(target.id);
+      if (url.includes('search=')) {
+        expect(body.users.map(user => user.id)).toEqual([target.id]);
+      }
+      for (const user of body.users) {
+        expect(user).not.toHaveProperty('api_token_pepper');
+        expect(user).not.toHaveProperty('web_session_pepper');
+        expect(user).not.toHaveProperty('app_store_account_token');
+        expect(user).not.toHaveProperty('user_numeric_id');
+        expect(user).not.toHaveProperty('can_access_factory');
+      }
+      const serialized = JSON.stringify(body);
+      expect(serialized).not.toContain('route-test-api-pepper');
+      expect(serialized).not.toContain('route-test-web-pepper');
+      expect(serialized).not.toContain(appStoreAccountToken);
     }
-    const serialized = JSON.stringify(body);
-    expect(serialized).not.toContain('route-test-api-pepper');
-    expect(serialized).not.toContain('route-test-web-pepper');
-    expect(serialized).not.toContain(appStoreAccountToken);
   });
 
   it('matches notesSearch on note_content and blocked_reason via EXISTS', async () => {
@@ -162,7 +173,7 @@ describe('GET /admin/api/users', () => {
     }
   });
 
-  it('matches search on referral code via EXISTS without a separate pre-query', async () => {
+  it('matches referral codes via a separate indexed lookup', async () => {
     const admin = await insertTestUser({
       google_user_email: 'admin@admin.example',
       is_admin: true,
@@ -201,14 +212,11 @@ describe('GET /admin/api/users', () => {
             /from\s+"?referral_codes"?/i.test(sqlText) &&
             !/from\s+"?kilocode_users"?/i.test(sqlText)
         )
-      ).toBe(false);
-      const userQueries = capturedSql.filter(sqlText => /from\s+"?kilocode_users"?/i.test(sqlText));
-      expect(userQueries.length).toBeGreaterThanOrEqual(2);
-      expect(
-        userQueries.every(
-          sqlText => /exists\s*\(/i.test(sqlText) && /from\s+"?referral_codes"?/i.test(sqlText)
-        )
       ).toBe(true);
+      const userQueries = capturedSql.filter(sqlText => /from\s+"?kilocode_users"?/i.test(sqlText));
+      expect(userQueries).toHaveLength(1);
+      expect(userQueries[0]).toMatch(/count\(\*\)\s+over\(\)/i);
+      expect(userQueries[0]).not.toMatch(/exists\s*\(/i);
     } finally {
       querySpy.mockRestore();
     }
@@ -465,6 +473,235 @@ describe('GET /admin/api/users', () => {
     expect([...normalizedIds].sort()).toContain(opposite.id);
     expect(normalizedIds.has(matching.id)).toBe(false);
     expect(parseAutoTopUp).toHaveBeenCalledWith('enabled');
+  });
+
+  it.each([
+    ['UUID', () => crypto.randomUUID(), (value: string) => ({ id: value })],
+    [
+      'Stripe customer id',
+      () => `cus_ExactTest${crypto.randomUUID().replaceAll('-', '')}`,
+      (value: string) => ({ stripe_customer_id: value }),
+    ],
+    [
+      '64-char hex SHA-256 identifier',
+      () => crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', ''),
+      (value: string) => ({ openrouter_upstream_safety_identifier: value }),
+    ],
+    [
+      '44-char base64 SHA-256 identifier',
+      () => Buffer.alloc(32, 7).toString('base64'),
+      (value: string) => ({ openrouter_downstream_safety_identifier: value }),
+    ],
+  ])(
+    'uses the exact identifier indexes without email/name ILIKE for a %s search',
+    async (_label, createIdentifier, toUserFields) => {
+      const admin = await insertTestUser({
+        google_user_email: 'admin@admin.example',
+        is_admin: true,
+      });
+      mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+      const identifier = createIdentifier();
+      const target = await insertTestUser({
+        google_user_email: 'target@example.com',
+        ...toUserFields(identifier),
+      });
+      const emailDecoy = await insertTestUser({
+        google_user_email: `${identifier}@example.com`.toLowerCase(),
+      });
+
+      const original = pool.query.bind(pool);
+      const callOriginal = original as unknown as (...queryArgs: unknown[]) => unknown;
+      const queries: string[] = [];
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+        const [config] = args;
+        queries.push(
+          typeof config === 'string'
+            ? config
+            : String((config as { text?: unknown } | undefined)?.text ?? '')
+        );
+        return callOriginal(...args);
+      }) as unknown as typeof pool.query);
+
+      try {
+        const url = new URL('https://example.test/admin/api/users');
+        url.search = new URLSearchParams({ search: identifier, limit: '100' }).toString();
+        const response = await GET(new NextRequest(url));
+        const body = (await response.json()) as UsersApiResponse;
+
+        expect(response.status).toBe(200);
+        expect(body.users.map(user => user.id)).toEqual([target.id]);
+        expect(body.users.map(user => user.id)).not.toContain(emailDecoy.id);
+        expect(body.pagination).toEqual({ page: 1, limit: 100, total: 1, totalPages: 1 });
+
+        const userQueries = queries.filter(text => /from\s+"?kilocode_users"?/i.test(text));
+        expect(userQueries).toHaveLength(1);
+        expect(userQueries[0]).toMatch(/count\(\*\)\s+over\(\)/i);
+        expect(userQueries[0]).not.toMatch(/ilike/i);
+      } finally {
+        querySpy.mockRestore();
+      }
+    }
+  );
+
+  it('preserves escaped case-insensitive substring and referral code matching', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const emailMatch = await insertTestUser({
+      google_user_email: 'alice.needle@example.com',
+    });
+    const nameMatch = await insertTestUser({
+      google_user_email: 'named@example.com',
+      google_user_name: 'Needle Person',
+    });
+    const escapedMatch = await insertTestUser({
+      google_user_email: 'literal%other_under@example.com',
+    });
+    const escapedDecoy = await insertTestUser({
+      google_user_email: 'literalXotherYunder@example.com',
+    });
+    const referralTarget = await insertTestUser({
+      google_user_email: 'referral@example.com',
+    });
+    await db.insert(referral_codes).values({
+      kilo_user_id: referralTarget.id,
+      code: 'REF_CODE%9',
+    });
+
+    const original = pool.query.bind(pool);
+    const callOriginal = original as unknown as (...queryArgs: unknown[]) => unknown;
+    const queries: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      queries.push(
+        typeof config === 'string'
+          ? config
+          : String((config as { text?: unknown } | undefined)?.text ?? '')
+      );
+      return callOriginal(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      const searchResponse = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=NEEDLE&limit=100')
+      );
+      const searchBody = (await searchResponse.json()) as UsersApiResponse;
+      expect(searchBody.users.map(user => user.id).sort()).toEqual(
+        [emailMatch.id, nameMatch.id].sort()
+      );
+      expect(searchBody.pagination.total).toBe(2);
+      const userQueries = queries.filter(text => /from\s+"?kilocode_users"?/i.test(text));
+      expect(userQueries).toHaveLength(1);
+      expect(userQueries[0]).toMatch(/ilike/i);
+      expect(userQueries[0]).toMatch(/google_user_email/i);
+      expect(userQueries[0]).toMatch(/google_user_name/i);
+      expect(queries.some(text => /from\s+"?referral_codes"?/i.test(text))).toBe(true);
+
+      const escapedResponse = await GET(
+        new NextRequest(
+          `https://example.test/admin/api/users?search=${encodeURIComponent('%other_')}&limit=100`
+        )
+      );
+      const escapedBody = (await escapedResponse.json()) as UsersApiResponse;
+      expect(escapedBody.users.map(user => user.id)).toEqual([escapedMatch.id]);
+      expect(escapedBody.users.map(user => user.id)).not.toContain(escapedDecoy.id);
+
+      const referralResponse = await GET(
+        new NextRequest(
+          `https://example.test/admin/api/users?search=${encodeURIComponent('REF_CODE%9')}&limit=100`
+        )
+      );
+      const referralBody = (await referralResponse.json()) as UsersApiResponse;
+      expect(referralBody.users.map(user => user.id)).toEqual([referralTarget.id]);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('counts filtered pages with a window function and falls back only past page 1', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    await insertTestUser({ google_user_email: 'outofrange@example.com' });
+
+    const original = pool.query.bind(pool);
+    const callOriginal = original as unknown as (...queryArgs: unknown[]) => unknown;
+    const queries: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      queries.push(
+        typeof config === 'string'
+          ? config
+          : String((config as { text?: unknown } | undefined)?.text ?? '')
+      );
+      return callOriginal(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      const pageOne = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=outofrange&page=1&limit=10')
+      );
+      const pageOneBody = (await pageOne.json()) as UsersApiResponse;
+      expect(pageOneBody.pagination).toEqual({ page: 1, limit: 10, total: 1, totalPages: 1 });
+      expect(queries.filter(text => /from\s+"?kilocode_users"?/i.test(text))).toHaveLength(1);
+
+      queries.length = 0;
+      const outOfRange = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=outofrange&page=2&limit=10')
+      );
+      const outOfRangeBody = (await outOfRange.json()) as UsersApiResponse;
+      expect(outOfRangeBody.users).toEqual([]);
+      expect(outOfRangeBody.pagination).toEqual({ page: 2, limit: 10, total: 1, totalPages: 1 });
+      expect(queries.filter(text => /from\s+"?kilocode_users"?/i.test(text))).toHaveLength(2);
+
+      queries.length = 0;
+      const noMatch = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=no-match-here&page=1&limit=10')
+      );
+      const noMatchBody = (await noMatch.json()) as UsersApiResponse;
+      expect(noMatchBody.pagination).toEqual({ page: 1, limit: 10, total: 0, totalPages: 0 });
+      expect(queries.filter(text => /from\s+"?kilocode_users"?/i.test(text))).toHaveLength(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('composes exact search with notesSearch and filters using the window count', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const stripeCustomerId = 'cus_ComposeFilter123';
+    const matching = await insertTestUser({
+      google_user_email: 'compose@example.com',
+      stripe_customer_id: stripeCustomerId,
+      blocked_reason: 'blocked for widget',
+    });
+    const wrongFilter = await insertTestUser({
+      google_user_email: 'compose-other@example.com',
+      stripe_customer_id: 'cus_OtherFilter123',
+      blocked_reason: null,
+    });
+
+    const url = new URL('https://example.test/admin/api/users');
+    url.search = new URLSearchParams({
+      search: stripeCustomerId,
+      notesSearch: 'widget',
+      blockedStatus: 'blocked',
+      limit: '100',
+    }).toString();
+    const response = await GET(new NextRequest(url));
+    const body = (await response.json()) as UsersApiResponse;
+
+    expect(response.status).toBe(200);
+    expect(body.users.map(user => user.id)).toEqual([matching.id]);
+    expect(body.users.map(user => user.id)).not.toContain(wrongFilter.id);
+    expect(body.pagination).toEqual({ page: 1, limit: 100, total: 1, totalPages: 1 });
   });
 
   it('skips enrichment queries when the page has no users', async () => {

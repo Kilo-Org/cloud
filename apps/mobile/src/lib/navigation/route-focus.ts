@@ -7,7 +7,7 @@
 // unchanged. expo-router 58 vendors react-navigation and does not re-export
 // the context from its package root; importing the concrete module keeps a
 // future expo-router change to this one file.
-import { useCallback, useContext, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import {
   NavigationPendingContext,
@@ -85,6 +85,26 @@ export function useRouteFocused(): boolean {
   const getSnapshot = useCallback(() => navigation?.isFocused?.() ?? true, [navigation]);
 
   return useSyncExternalStore(subscribe, getSnapshot, () => true);
+}
+
+/**
+ * Register a side effect for the caller's future focus transitions without
+ * subscribing the component to focus and blur renders. Safe outside a
+ * navigator: there is no listener to attach.
+ */
+export function useRouteFocusListener(listener: () => void): void {
+  const navigation = useContext(NavigationContext) as FocusableNavigation | undefined;
+  const listenerRef = useRef(listener);
+  listenerRef.current = listener;
+  useEffect(() => {
+    const addListener = navigation?.addListener;
+    if (!addListener) {
+      return undefined;
+    }
+    return addListener('focus', () => {
+      listenerRef.current();
+    });
+  }, [navigation]);
 }
 
 /**

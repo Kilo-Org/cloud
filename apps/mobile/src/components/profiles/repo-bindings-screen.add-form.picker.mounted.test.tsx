@@ -160,6 +160,37 @@ describe('RepoBindingsScreen add form profile picker', () => {
     routerPush.mockReset();
   });
 
+  it('repo picker shows the resolved provider rows while the sibling is still pending', async () => {
+    Object.assign(h.repoOptions, {
+      repositories: [{ platform: 'github', fullName: 'acme/api', private: false }],
+      isLoading: true,
+      isError: false,
+      error: undefined,
+      providers: {
+        github: { isPending: false, isError: false, error: null },
+        gitlab: { isPending: true, isError: false, error: null },
+      },
+    });
+
+    const { renderer, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add default');
+    pressPressable(renderer.root, 'Select repository…');
+
+    expect(findAll(renderer.root, 'Text').some(node => node.props.children === 'acme/api')).toBe(
+      true
+    );
+    expect(findAll(renderer.root, 'QueryError')).toHaveLength(0);
+
+    unmount();
+    Object.assign(h.repoOptions, {
+      repositories: [],
+      isLoading: false,
+      isError: false,
+      error: undefined,
+      providers: undefined,
+    });
+  });
+
   it('empty picker: create opens the profile form for this context and returns to it', async () => {
     Object.assign(h.profileList, { profiles: [] });
 

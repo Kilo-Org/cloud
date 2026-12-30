@@ -11,13 +11,15 @@ import { selectProfileReadErrorView } from '@/components/profiles/profile-read-e
 import {
   filterRepositoryOptions,
   type RepoOption,
+  type RepoPickerProviders,
   repositoryOptionKey,
+  selectRepoPickerView,
 } from '@/components/profiles/repo-bindings-model';
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { Eyebrow } from '@/components/ui/eyebrow';
-import { GitBranch, Lock, Plug, SearchX, Unlock } from '@/components/ui/icons';
+import { GitBranch, Lock, Plug, RotateCcw, SearchX, Unlock } from '@/components/ui/icons';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
@@ -38,6 +40,13 @@ type RepoPickerSheetProps = Readonly<{
   isError: boolean;
   /** The failed read's error, classified by the shared selector. */
   error: unknown;
+  /**
+   * Per-provider read states when the caller runs both providers. With them the
+   * sheet shows whichever provider has succeeded immediately and treats a
+   * failed sibling as a non-blocking banner; without them it keeps the
+   * aggregate `isLoading`/`isError` gate for a single-provider caller.
+   */
+  providers?: RepoPickerProviders;
   onRetry: () => void;
   selectedKey: string | null;
   onSelect: (repo: RepoOption) => void;
@@ -123,6 +132,7 @@ export function RepoPickerSheet({
   isLoading,
   isError,
   error,
+  providers,
   onRetry,
   selectedKey,
   onSelect,
@@ -133,7 +143,16 @@ export function RepoPickerSheet({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const connectivity = useCommittedConnectivityStatus();
-  const readError = selectProfileReadErrorView({ error, connectivity });
+  const providerView = providers === undefined ? null : selectRepoPickerView(providers);
+  const showLoading = providerView === null ? isLoading : providerView.kind === 'loading';
+  const showError = providerView === null ? isError : providerView.kind === 'error';
+  const effectiveError = providerView?.kind === 'error' ? providerView.error : error;
+  const readError = selectProfileReadErrorView({ error: effectiveError, connectivity });
+  const showPartialErrorBanner =
+    providerView?.kind === 'list' &&
+    providers !== undefined &&
+    (providers.github.isError || providers.gitlab.isError) &&
+    readError.showRetry;
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   // The sheet presents in place and the caller unmounts it from `onClose`, so
@@ -210,9 +229,9 @@ export function RepoPickerSheet({
   }, [deferredSearch]);
 
   let body = null;
-  if (isLoading) {
+  if (showLoading) {
     body = <RepoPickerSkeleton />;
-  } else if (isError) {
+  } else if (showError) {
     body = (
       <QueryError
         variant={readError.variant}
@@ -276,6 +295,19 @@ export function RepoPickerSheet({
         hasText={search !== ''}
         onChangeText={setSearch}
       />
+      {showPartialErrorBanner ? (
+        <View className="mx-4 mb-3 flex-row items-center justify-between gap-2">
+          <Text variant="caption" className="min-w-0 flex-1">
+            {t('common.couldNotLoadRepositories')}
+          </Text>
+          <StateAction
+            label={t('common.retry')}
+            icon={RotateCcw}
+            emphasis="quiet"
+            onPress={onRetry}
+          />
+        </View>
+      ) : null}
       {body === null ? (
         <FlashList<RepoOption>
           ref={listRef}

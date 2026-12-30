@@ -8,6 +8,7 @@ import {
   mergeRepositoryOptions,
   repoPlatformBadge,
   repositoryOptionKey,
+  selectRepoPickerView,
 } from '@/components/profiles/repo-bindings-model';
 
 vi.mock('@/i18n/fold-for-search', async importOriginal => {
@@ -122,5 +123,71 @@ describe('repoPlatformBadge', () => {
     expect(repoPlatformBadge('gitlab')).toBe('GL');
     expect(repoPlatformBadge('github')).toBe('GH');
     expect(repoPlatformBadge('bitbucket')).toBe('GH');
+  });
+});
+
+describe('selectRepoPickerView', () => {
+  const succeeded = { isPending: false, isError: false, error: null } as const;
+  const pending = { isPending: true, isError: false, error: null } as const;
+  const failed = (error: unknown) => ({ isPending: false, isError: true, error }) as const;
+  const defaultError = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+
+  it('shows the list as soon as one provider succeeds while the sibling is pending', () => {
+    expect(selectRepoPickerView({ github: succeeded, gitlab: pending })).toEqual({ kind: 'list' });
+    expect(selectRepoPickerView({ github: pending, gitlab: succeeded })).toEqual({ kind: 'list' });
+  });
+
+  it('returns the list without inspecting the pending sibling error', () => {
+    let errorReads = 0;
+    const providerWithTrackedError = {
+      isPending: true,
+      isError: false,
+      get error() {
+        errorReads += 1;
+        return null;
+      },
+    };
+    expect(selectRepoPickerView({ github: succeeded, gitlab: providerWithTrackedError })).toEqual({
+      kind: 'list',
+    });
+    expect(errorReads).toBe(0);
+  });
+
+  it('shows the list as soon as one provider succeeds even when the sibling fails', () => {
+    expect(selectRepoPickerView({ github: succeeded, gitlab: failed(defaultError) })).toEqual({
+      kind: 'list',
+    });
+    expect(selectRepoPickerView({ github: failed(defaultError), gitlab: succeeded })).toEqual({
+      kind: 'list',
+    });
+  });
+
+  it('shows loading while no provider has succeeded and one is still pending', () => {
+    expect(selectRepoPickerView({ github: pending, gitlab: pending })).toEqual({ kind: 'loading' });
+    expect(selectRepoPickerView({ github: failed(defaultError), gitlab: pending })).toEqual({
+      kind: 'loading',
+    });
+    expect(selectRepoPickerView({ github: pending, gitlab: failed(defaultError) })).toEqual({
+      kind: 'loading',
+    });
+  });
+
+  it('shows the list when both providers succeeded with no rows', () => {
+    expect(selectRepoPickerView({ github: succeeded, gitlab: succeeded })).toEqual({
+      kind: 'list',
+    });
+  });
+
+  it('shows the combined error only when every provider failed', () => {
+    const retryable = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    const terminal = { data: { code: 'FORBIDDEN' } };
+    expect(selectRepoPickerView({ github: failed(retryable), gitlab: failed(terminal) })).toEqual({
+      kind: 'error',
+      error: terminal,
+    });
+    expect(selectRepoPickerView({ github: failed(retryable), gitlab: failed(retryable) })).toEqual({
+      kind: 'error',
+      error: retryable,
+    });
   });
 });

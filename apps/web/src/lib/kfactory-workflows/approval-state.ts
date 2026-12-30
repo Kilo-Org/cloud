@@ -7,6 +7,7 @@ import { v5 as uuidv5 } from 'uuid';
 import * as z from 'zod';
 
 export const APPROVAL_WINDOW_MS = 5 * 60 * 1000;
+export const APPROVAL_RETENTION_MS = 24 * 60 * 60 * 1000;
 const KFACTORY_CONSENT_NAMESPACE = '01a03776-7db6-45d8-9542-5f406f553c54';
 export const canonicalUuid = z.uuid().refine(id => id === id.toLowerCase());
 export const deploymentId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
@@ -100,16 +101,20 @@ export async function insertApproval(
   binding: ApprovalBinding,
   repository: ApprovalRepository | null
 ): Promise<Approval> {
+  const now = Date.now();
+  const expiresAt = now + APPROVAL_WINDOW_MS;
   const record = recordSchema.parse({
     binding,
     repository,
     idempotencyKey: uuidv5(key, KFACTORY_CONSENT_NAMESPACE),
-    expiresAt: Date.now() + APPROVAL_WINDOW_MS,
+    expiresAt,
     phase: repository === null ? 'revoking' : 'pending',
     revision: randomUUID(),
   });
   const redis = await getRedisClient();
-  if (await redis.set(key, JSON.stringify(record), { nx: true })) return record;
+  const retentionDeadline = expiresAt + APPROVAL_RETENTION_MS;
+  if (await redis.set(key, JSON.stringify(record), { nx: true, px: retentionDeadline - now }))
+    return record;
   const existing = await readApproval(key);
   if (existing === null) throw new Error('KFactory approval record disappeared');
   return existing;
@@ -143,7 +148,10 @@ async function updateApproval(
   const redis = await getRedisClient();
   const next = recordSchema.parse({ ...from, ...changes, revision: randomUUID() });
   // The phase, expiry and grant ID also fence records written before revisions existed.
-  const changed = await redis.eval<[string, string, string, string, string, string], number>(
+  const changed = await redis.eval<
+    [string, string, string, string, string, string, string],
+    number
+  >(
     `local stored = redis.call('GET', KEYS[1])
      if not stored then return 0 end
      local current = cjson.decode(stored)
@@ -151,11 +159,14 @@ async function updateApproval(
         or current.expiresAt ~= tonumber(ARGV[3]) or current.idempotencyKey ~= ARGV[4] then
        return 0
      end
-     if ARGV[5] == 'issuing' then
-       local now = redis.call('TIME')
-       if tonumber(now[1]) * 1000 + tonumber(now[2]) / 1000 >= current.expiresAt then return 0 end
-     end
-     redis.call('SET', KEYS[1], ARGV[6])
+     local now = redis.call('TIME')
+     local nowMs = tonumber(now[1]) * 1000 + tonumber(now[2]) / 1000
+     local retentionDeadline = current.expiresAt + tonumber(ARGV[7])
+     if nowMs >= retentionDeadline then return 0 end
+     if ARGV[5] == 'issuing' and nowMs >= current.expiresAt then return 0 end
+     local remaining = retentionDeadline - nowMs
+     if remaining <= 0 then return 0 end
+     redis.call('SET', KEYS[1], ARGV[6], 'PX', tostring(math.ceil(remaining)))
      return 1`,
     [key],
     [
@@ -165,6 +176,7 @@ async function updateApproval(
       from.idempotencyKey,
       changes.phase ?? '',
       JSON.stringify(next),
+      String(APPROVAL_RETENTION_MS),
     ]
   );
   return changed === 1 ? next : null;

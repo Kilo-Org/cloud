@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, expect, it } from '@jest/globals';
 import {
   createUserVercelAiGatewayProvider,

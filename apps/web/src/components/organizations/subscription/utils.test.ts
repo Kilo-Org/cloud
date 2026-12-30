@@ -101,27 +101,60 @@ describe('deriveSubscriptionBillingState', () => {
         items: {
           data: [
             makeItem({
+              id: 'si_free',
               price: { id: 'price_free', unit_amount: 0, recurring: { interval: 'month' } },
               quantity: 2,
             }),
             makeItem({
+              id: 'si_seat',
               price: { id: 'price_year', unit_amount: 10000, recurring: { interval: 'year' } },
               quantity: 3,
             }),
             makeItem({
+              id: 'si_addon',
               price: { id: 'price_year_addon', unit_amount: 500, recurring: { interval: 'year' } },
               quantity: 4,
             }),
           ],
         } as never,
       }),
-      'owner'
+      'owner',
+      'si_seat'
     );
 
     expect(state.currentBillingInterval).toBe('year');
     expect(state.isMonthly).toBe(false);
     expect(state.subscriptionQuantity).toBe(3);
   });
+
+  it.each([null, undefined, 'si_missing'])(
+    'does not fall back to a positive-price add-on when paidSeatItemId is %p',
+    paidSeatItemId => {
+      const state = deriveSubscriptionBillingState(
+        makeSubscription({
+          items: {
+            data: [
+              makeItem({
+                id: 'si_month',
+                price: { id: 'price_month', unit_amount: 0, recurring: { interval: 'month' } },
+                quantity: 1,
+              }),
+              makeItem({
+                id: 'si_addon',
+                price: { id: 'price_addon', unit_amount: 500, recurring: { interval: 'year' } },
+                quantity: 4,
+              }),
+            ],
+          } as never,
+        }),
+        'owner',
+        paidSeatItemId
+      );
+
+      expect(state.subscriptionQuantity).toBe(0);
+      expect(state.currentBillingInterval).toBe('month');
+    }
+  );
 
   it('counts only the seat line item when a paid Kilo Pass item shares the seat quantity', () => {
     const state = deriveSubscriptionBillingState(

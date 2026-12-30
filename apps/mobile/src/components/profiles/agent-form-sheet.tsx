@@ -38,6 +38,12 @@ import { useFormDraftRef, useFormDraftState } from '@/lib/form-draft';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { settleSaveAttempt } from '@/lib/surface-feedback';
 
+const NO_VARIANTS: readonly string[] = [];
+
+function sameVariants(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((variant, index) => variant === right[index]);
+}
+
 const ERROR_FIELDS = {
   'slug-required': 'slug',
   'slug-invalid': 'slug',
@@ -131,9 +137,6 @@ export function AgentFormSheet({
   const stepsRef = useFormDraftRef(scope, 'steps', initial.steps);
   const temperatureRef = useFormDraftRef(scope, 'temperature', initial.temperature);
   const topPRef = useFormDraftRef(scope, 'topP', initial.topP);
-  // The typed model lives only in `modelRef`; this revision exists to re-derive
-  // the variant options the catalogue publishes for it after an edit.
-  const [modelRevision, setModelRevision] = useState(0);
   const [visibility, setVisibility] = useFormDraftState<AgentVisibility>(
     scope,
     'visibility',
@@ -157,15 +160,25 @@ export function AgentFormSheet({
     'slug' | 'name' | 'description'
   >();
 
-  const variantsFor = (model: string): readonly string[] =>
-    models.find(option => option.id === model.trim())?.variants ?? [];
-  const variants = useMemo(
-    () => variantsFor(modelRef.current),
-    // `modelRevision` re-derives the options after each edit to the model draft;
-    // `modelRef` rebinds when `draftScope` changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- model text lives in a ref, not state
-    [models, modelRevision, modelRef]
+  const variantsByModel = useMemo(() => {
+    const byModel = new Map<string, readonly string[]>();
+    for (const option of models) {
+      byModel.set(option.id, option.variants);
+    }
+    return byModel;
+  }, [models]);
+  const lookupVariants = (model: string): readonly string[] =>
+    variantsByModel.get(model.trim()) ?? NO_VARIANTS;
+  const [variants, setVariants] = useState<readonly string[]>(() =>
+    lookupVariants(modelRef.current)
   );
+  // The typed model lives only in `modelRef`, so re-derive its options on render
+  // for catalogue refreshes and `draftScope` rebinding, updating state only when
+  // the resolved variant content actually changes.
+  const resolvedVariants = lookupVariants(modelRef.current);
+  if (!sameVariants(resolvedVariants, variants)) {
+    setVariants(resolvedVariants);
+  }
 
   const hasUnsavedEdits = () =>
     slugRef.current !== initial.slug ||
@@ -325,10 +338,14 @@ export function AgentFormSheet({
           placeholder={t('profiles.agents.modelPlaceholder')}
           onChangeText={value => {
             modelRef.current = value;
-            setModelRevision(revision => revision + 1);
+            const next = lookupVariants(value);
+            if (!sameVariants(next, variants)) {
+              setVariants(next);
+            }
             // Drop a stale effort value whenever the new model does not offer it.
-            const next = variantsFor(value);
-            setVariant(current => (next.includes(current) ? current : ''));
+            if (variant !== '' && !next.includes(variant)) {
+              setVariant('');
+            }
           }}
         />
 

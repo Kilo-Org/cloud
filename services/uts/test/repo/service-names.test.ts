@@ -13,6 +13,8 @@ import {
   DISCORD_RUN_STREAM_PATHS,
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -123,6 +125,10 @@ describe('shared service names', () => {
     expect(UTS_FEED_AUDIENCE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.audience);
     expect(UTS_FEED_READ_SCOPE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.scope);
     expect(UTS_FEED_WIDGET_SCOPE).toBe(leaf.STS_UTS_FEED_WIDGET_READ.scope);
+    expect(KILO_GATEWAY_AUDIENCE).toBe(leaf.KILO_GATEWAY_AUDIENCE);
+    expect(KILO_GATEWAY_AUDIENCE).toBe('kilo-gateway');
+    expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe(leaf.KILO_GATEWAY_INFERENCE_SCOPE);
+    expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
   });
 
   it('keeps canary, egress and read-proxy registrations explicit', () => {

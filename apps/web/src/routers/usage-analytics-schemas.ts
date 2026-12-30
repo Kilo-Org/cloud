@@ -21,6 +21,13 @@ export const MAX_SCOPE_ORGANIZATION_IDS = 1_000;
 export const MAX_FILTER_VALUES = 500;
 
 /**
+ * Upper bound on breakdown rows for non-organization dimensions. The filter
+ * suggestion popover requests this many rows, so it shares this cap with the
+ * `BreakdownInputSchema` validation instead of hardcoding its own limit.
+ */
+export const MAX_BREAKDOWN_LIMIT = 100;
+
+/**
  * Upper bound on the length of one dimension filter value. Filter values are
  * feature, model, mode, provider and project identifiers plus user UUIDs; this
  * is well above any real identifier.
@@ -294,8 +301,8 @@ export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
   dimension: BreakdownDimensionSchema,
   metric: z.enum(['cost', 'requests', 'tokens']),
   limit: z.number().int().min(1).max(MAX_SCOPE_ORGANIZATION_IDS).default(15),
-}).refine(input => input.dimension === 'organization' || input.limit <= 100, {
-  message: 'Limit cannot exceed 100 for this breakdown dimension',
+}).refine(input => input.dimension === 'organization' || input.limit <= MAX_BREAKDOWN_LIMIT, {
+  message: `Limit cannot exceed ${MAX_BREAKDOWN_LIMIT} for this breakdown dimension`,
   path: ['limit'],
 });
 

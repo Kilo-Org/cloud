@@ -11,19 +11,37 @@ type AgentSessionTrpcQueries = {
   activeSessions: { list: PathFilter };
 };
 
+async function settleInBackground(refresh: Promise<void>): Promise<void> {
+  try {
+    await refresh;
+  } catch {
+    // Cache refreshes are ancillary; a failed refetch must not surface as an
+    // unhandled rejection or block callers that already navigated.
+  }
+}
+
 export async function invalidateAgentSessionQueries(
   queryClient: ReconcileQueryClient,
   trpc: AgentSessionTrpcQueries
 ): Promise<void> {
   // Trim the stored list to page one (dropping later pages) and refetch that
   // page. Runs on rename, delete, and create, where the first page is the one
-  // that changed.
-  void reconcileFirstPage(queryClient, trpc.cliSessionsV2.list.pathFilter().queryKey);
-  await Promise.all([
-    reconcileFirstPage(queryClient, trpc.cliSessionsV2.search.pathFilter().queryKey),
-    queryClient.invalidateQueries(trpc.cliSessionsV2.recentRepositories.pathFilter()),
-    queryClient.invalidateQueries(trpc.activeSessions.list.pathFilter()),
-  ]);
+  // that changed. Every refresh is background work: callers on the session
+  // create path need the queries marked stale immediately, not the refetches
+  // to finish before navigation.
+  void settleInBackground(
+    reconcileFirstPage(queryClient, trpc.cliSessionsV2.list.pathFilter().queryKey)
+  );
+  void settleInBackground(
+    reconcileFirstPage(queryClient, trpc.cliSessionsV2.search.pathFilter().queryKey)
+  );
+  void settleInBackground(
+    queryClient.invalidateQueries(trpc.cliSessionsV2.recentRepositories.pathFilter())
+  );
+  void settleInBackground(queryClient.invalidateQueries(trpc.activeSessions.list.pathFilter()));
+  // The returned promise settles on the next microtask without waiting on any
+  // of the background refreshes dispatched above.
+  await Promise.resolve();
 }
 
 /**

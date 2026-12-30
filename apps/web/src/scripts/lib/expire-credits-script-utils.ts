@@ -41,15 +41,6 @@ export function parseExpiryScriptArgs(
   return { execute, yes, batchSize, concurrency };
 }
 
-export function getDatabaseHost(): string {
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  try {
-    return new URL(dbUrl).hostname;
-  } catch {
-    return dbUrl;
-  }
-}
-
 export async function confirmProceed(yes: boolean, prompt: string): Promise<boolean> {
   if (yes) return true;
 

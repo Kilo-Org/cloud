@@ -251,6 +251,50 @@ describe('organization payer family query', () => {
     await findOrganizationMemberDisplayBalanceRow(db, 'org', 'user');
     expect(laterals).toHaveLength(0);
   });
+
+  it('findOrganizationMemberDisplayBalanceRow does strictly less structural SQL work than the full reader', async () => {
+    async function structuralWork(
+      run: (db: never) => Promise<unknown>
+    ): Promise<{ columns: number; joins: number; work: number }> {
+      const state = { columns: 0, joins: 0 };
+      const chain: Record<string, unknown> = {};
+      const returnChain = () => chain;
+      Object.assign(chain, {
+        from: returnChain,
+        $dynamic: returnChain,
+        innerJoin: () => {
+          state.joins += 1;
+          return chain;
+        },
+        leftJoin: () => {
+          state.joins += 1;
+          return chain;
+        },
+        innerJoinLateral: () => {
+          state.joins += 1;
+          return chain;
+        },
+        where: returnChain,
+        limit: async () => [],
+      });
+      await run({
+        select: (selection: Record<string, unknown>) => {
+          state.columns = Object.keys(selection).length;
+          return chain;
+        },
+      } as never);
+      return { ...state, work: state.columns + state.joins };
+    }
+
+    const display = await structuralWork(db =>
+      findOrganizationMemberDisplayBalanceRow(db, 'org', 'user')
+    );
+    const full = await structuralWork(db => findOrganizationMemberBalanceRow(db, 'org', 'user'));
+
+    expect(display.columns).toBeLessThan(full.columns);
+    expect(display.joins).toBeLessThan(full.joins);
+    expect(display.work).toBeLessThan(full.work);
+  });
 });
 
 const ELIGIBLE_BALANCE_ROW = {

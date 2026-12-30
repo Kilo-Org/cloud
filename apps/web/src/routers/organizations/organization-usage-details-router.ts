@@ -257,6 +257,7 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       return { checks: adoption.checks };
     }),
   getRecommendations: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema)
     .output(RecommendationsOutputSchema)
     .query(async ({ input }) => {
@@ -270,6 +271,7 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       return { checks: result.checks, recommendations: result.recommendations };
     }),
   dismissRecommendation: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(DismissRecommendationInputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertEnterprise(input.organizationId);
@@ -289,6 +291,7 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       return { dismissed: true };
     }),
   restoreRecommendation: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(DismissRecommendationInputSchema)
     .mutation(async ({ input }) => {
       await assertEnterprise(input.organizationId);

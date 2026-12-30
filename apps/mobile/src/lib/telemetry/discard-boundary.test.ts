@@ -350,6 +350,11 @@ describe('optional telemetry lifecycle', () => {
 
     // Pre-set the decision so allowsOptional() returns true.
     mod.ctrl.setTelemetryDecision('test', true);
+    // Discard a live client first so resumePostHog waits on the teardown
+    // debounce, leaving a window for the epoch to change before SDK init.
+    mod.initPostHog();
+    await mod.discardPostHog();
+    hoisted.holder.options = undefined;
 
     type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
     function GateWrapper(props: GateState): null {
@@ -1278,6 +1283,10 @@ describe('cold start keeps SDK storage', () => {
 
     // A seal is what lets the purge delete the files the SDK reads at init.
     expect(hoisted.storage.sealPostHogStorage).not.toHaveBeenCalled();
+    // A clean cold start has no teardown to wait out, so it never purges and
+    // unseals storage exactly once.
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
     expect(hoisted.holder.options?.customStorage).toBe(hoisted.storage.posthogCustomStorage);
     expect(mod.ctrl.allowsOptional()).toBe(true);
 

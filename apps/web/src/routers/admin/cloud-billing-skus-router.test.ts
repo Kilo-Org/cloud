@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import type {
   ContainerUsageAnalyticsInput,
   ContainerUsageAnalyticsResult,
 } from '@/lib/cloudflare/container-usage-analytics';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -16,6 +17,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import {
+  cloudBillingSkusRouter,
   reconcileUsageWithCloudflare,
   serializeCloudBillingSku,
   serializeUsageInterval,
@@ -25,6 +27,10 @@ import {
 
 const mockQueryContainerUsageAnalytics =
   jest.fn<(input: ContainerUsageAnalyticsInput) => Promise<ContainerUsageAnalyticsResult>>();
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ cloudBillingSkus: cloudBillingSkusRouter }),
+});
 
 let admin: User;
 let nonAdmin: User;
@@ -134,7 +140,7 @@ describe('admin.cloudBillingSkus.list', () => {
       created_by_user_id: admin.id,
     });
 
-    const adminCaller = await createSessionCallerForUser(admin.id);
+    const adminCaller = await createSessionCallerForRouter(testRouter, admin.id);
     await expect(adminCaller.admin.cloudBillingSkus.list()).resolves.toEqual([
       expect.objectContaining({
         id: 'cloud-agent-standard',
@@ -142,7 +148,7 @@ describe('admin.cloudBillingSkus.list', () => {
       }),
     ]);
 
-    const nonAdminCaller = await createSessionCallerForUser(nonAdmin.id);
+    const nonAdminCaller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
     await expect(nonAdminCaller.admin.cloudBillingSkus.list()).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -193,7 +199,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       .update(container_usage_interval)
       .set({ status: 'closed', close_reason: 'unconfirmed', stopped_at: oldAt })
       .where(eq(container_usage_interval.id, 'recent-old'));
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const result = await caller.admin.cloudBillingSkus.searchUsageIntervals({
       search: { kind: 'recent' },
       limit: 10,
@@ -209,6 +215,91 @@ describe('admin.cloudBillingSkus usage records', () => {
       limit: 10,
     });
     expect(bounded.items).toEqual([]);
+  });
+
+  it('keeps the filtered recent interval path single-status without a union', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const originalQuery = pool.query.bind(pool);
+    const captured: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      const text =
+        typeof config === 'string'
+          ? config
+          : ((config as { text?: string } | undefined)?.text ?? '');
+      if (text.includes('container_usage_interval')) captured.push(text);
+      return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      await caller.admin.cloudBillingSkus.searchUsageIntervals({
+        search: { kind: 'recent' },
+        status: 'closed',
+        limit: 10,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const query = captured.find(text => text.includes('"container_usage_interval"'));
+    if (!query) throw new Error('filtered recent usage interval query was not captured');
+    const normalized = query.replace(/\s+/g, ' ').trim();
+    expect(normalized.toLowerCase()).not.toContain('union all');
+    expect(normalized).toMatch(/"container_usage_interval"\."status" = \$\d+/i);
+  });
+
+  it('breaks recent interval ties by id across both statuses before applying the limit', async () => {
+    const lastSeenAt = '2026-07-22T10:00:00.000Z';
+    await insertUsageInterval({ id: 'tie-zz-open', startedAt: lastSeenAt, lastSeenAt });
+    await insertUsageInterval({ id: 'tie-aa-closed', startedAt: lastSeenAt, lastSeenAt });
+    await db
+      .update(container_usage_interval)
+      .set({ status: 'closed', close_reason: 'exit', stopped_at: lastSeenAt })
+      .where(eq(container_usage_interval.id, 'tie-aa-closed'));
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+
+    const merged = await caller.admin.cloudBillingSkus.searchUsageIntervals({
+      search: { kind: 'recent' },
+      limit: 10,
+    });
+    expect(merged.items.map(item => item.id)).toEqual(['tie-zz-open', 'tie-aa-closed']);
+
+    const topOne = await caller.admin.cloudBillingSkus.searchUsageIntervals({
+      search: { kind: 'recent' },
+      limit: 1,
+    });
+    expect(topOne.items.map(item => item.id)).toEqual(['tie-zz-open']);
+  });
+
+  it('streams unfiltered recent intervals as an ordered union of per-status top-N queries', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const originalQuery = pool.query.bind(pool);
+    const captured: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      const text =
+        typeof config === 'string'
+          ? config
+          : ((config as { text?: string } | undefined)?.text ?? '');
+      if (text.includes('container_usage_interval')) captured.push(text);
+      return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      await caller.admin.cloudBillingSkus.searchUsageIntervals({
+        search: { kind: 'recent' },
+        limit: 10,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const query = captured.find(text => text.includes('union all'));
+    if (!query) throw new Error('recent usage interval union query was not captured');
+    const normalized = query.replace(/\s+/g, ' ').trim();
+    expect(normalized.match(/"container_usage_interval"\."status" = \$\d+/g)).toHaveLength(2);
+    expect(normalized).not.toMatch(/"container_usage_interval"\."status" in \(/i);
+    expect(normalized).toMatch(/order by "last_seen_at" desc, "id" desc limit \$\d+$/i);
   });
 
   it('normalizes production-shaped interval and segment timestamps', () => {
@@ -256,14 +347,14 @@ describe('admin.cloudBillingSkus usage records', () => {
 
   it('requires admin access and searches exact interval IDs', async () => {
     await insertUsageInterval({ id: 'interval-exact' });
-    const nonAdminCaller = await createSessionCallerForUser(nonAdmin.id);
+    const nonAdminCaller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
     await expect(
       nonAdminCaller.admin.cloudBillingSkus.searchUsageIntervals({
         search: { kind: 'interval', id: 'interval-exact' },
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const result = await caller.admin.cloudBillingSkus.searchUsageIntervals({
       search: { kind: 'interval', id: 'interval-exact' },
     });
@@ -349,7 +440,7 @@ describe('admin.cloudBillingSkus usage records', () => {
         received_at: '2026-07-22T10:01:00.000Z',
       },
     ]);
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const first = await caller.admin.cloudBillingSkus.searchUsageIntervals({
       search: {
         kind: 'subject',
@@ -493,7 +584,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const result = await caller.admin.cloudBillingSkus.searchUsageIntervals({
       search: {
         kind: 'subject',
@@ -581,7 +672,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       received_at: '2026-07-23T10:00:00.000Z',
     });
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const summary = await caller.admin.cloudBillingSkus.getUsageSummary({
       subjectType: 'user',
       subjectId: 'summary-subject',
@@ -602,7 +693,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       ],
     });
 
-    const nonAdminCaller = await createSessionCallerForUser(nonAdmin.id);
+    const nonAdminCaller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
     await expect(
       nonAdminCaller.admin.cloudBillingSkus.getUsageSummary({
         subjectType: 'user',
@@ -614,7 +705,7 @@ describe('admin.cloudBillingSkus usage records', () => {
   });
 
   it('rejects invalid and oversized usage summary windows', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     await expect(
       caller.admin.cloudBillingSkus.getUsageSummary({
         subjectType: 'user',
@@ -998,7 +1089,7 @@ describe('admin.cloudBillingSkus usage records', () => {
   });
 
   it('does not call Cloudflare for empty meter usage and rejects non-admin reconciliation', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const result = await caller.admin.cloudBillingSkus.reconcileUsageWithCloudflare({
       subjectType: 'user',
       subjectId: 'no-usage-subject',
@@ -1015,7 +1106,7 @@ describe('admin.cloudBillingSkus usage records', () => {
     });
     expect(mockQueryContainerUsageAnalytics).not.toHaveBeenCalled();
 
-    const nonAdminCaller = await createSessionCallerForUser(nonAdmin.id);
+    const nonAdminCaller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
     await expect(
       nonAdminCaller.admin.cloudBillingSkus.reconcileUsageWithCloudflare({
         subjectType: 'user',
@@ -1207,7 +1298,7 @@ describe('admin.cloudBillingSkus usage records', () => {
         received_at: '2026-07-22T10:01:00.000Z',
       },
     ]);
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const first = await caller.admin.cloudBillingSkus.listUsageSegments({
       intervalId: 'interval-segments',
       limit: 1,
@@ -1240,7 +1331,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Stored usage metadata is invalid',
     });
-    const nonAdminCaller = await createSessionCallerForUser(nonAdmin.id);
+    const nonAdminCaller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
     await expect(
       nonAdminCaller.admin.cloudBillingSkus.listUsageSegments({
         intervalId: 'interval-segments',
@@ -1270,7 +1361,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       received_at: recent,
     });
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const health = await caller.admin.cloudBillingSkus.usageHealth();
     expect(health).toMatchObject({
       intervalsReported: 1,
@@ -1292,7 +1383,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       limit: 10,
     });
     expect(unconfirmed.items.map(item => item.id)).toEqual(['health-closed']);
-    const nonAdminCaller = await createSessionCallerForUser(nonAdmin.id);
+    const nonAdminCaller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
     await expect(nonAdminCaller.admin.cloudBillingSkus.usageHealth()).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -1360,7 +1451,7 @@ describe('admin.cloudBillingSkus charge ledger', () => {
         created_at: createdAt,
       },
     ]);
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const start = new Date(Date.now() - 60_000).toISOString();
     const end = new Date(Date.now() + 60_000).toISOString();
     const first = await caller.admin.cloudBillingSkus.searchUsageCharges({ start, end, limit: 1 });
@@ -1455,7 +1546,7 @@ describe('admin.cloudBillingSkus charge ledger', () => {
 
 describe('admin.cloudBillingSkus.create', () => {
   it('requires admin access', async () => {
-    const caller = await createSessionCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
 
     await expect(
       caller.admin.cloudBillingSkus.create(validInput('restricted-sku'))
@@ -1466,7 +1557,7 @@ describe('admin.cloudBillingSkus.create', () => {
   });
 
   it('persists the exact rate and authenticated creator', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
 
     await caller.admin.cloudBillingSkus.create(validInput('exact-rate-sku'));
 
@@ -1483,7 +1574,7 @@ describe('admin.cloudBillingSkus.create', () => {
   });
 
   it('returns a canonical rate after PostgreSQL scale padding', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
 
     const created = await caller.admin.cloudBillingSkus.create({
       ...validInput('canonical-rate-sku'),
@@ -1501,7 +1592,7 @@ describe('admin.cloudBillingSkus.create', () => {
   });
 
   it('returns CONFLICT for a duplicate SKU ID', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     await caller.admin.cloudBillingSkus.create(validInput('duplicate-sku'));
 
     await expect(
@@ -1519,7 +1610,7 @@ describe('admin.cloudBillingSkus.disable', () => {
       ...validInput('protected-sku'),
       created_by_user_id: admin.id,
     });
-    const caller = await createSessionCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForRouter(testRouter, nonAdmin.id);
 
     await expect(
       caller.admin.cloudBillingSkus.disable({ id: 'protected-sku' })
@@ -1533,7 +1624,7 @@ describe('admin.cloudBillingSkus.disable', () => {
   });
 
   it('only moves a SKU to disabled and remains disabled on repeated calls', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     await caller.admin.cloudBillingSkus.create(validInput('one-way-sku'));
 
     const disabled = await caller.admin.cloudBillingSkus.disable({ id: 'one-way-sku' });

@@ -835,10 +835,12 @@ test('seed publish prepare resolves to an x64 runner from production config', ()
   const binding = manifest.vars[variableName];
   assert.ok(binding, variableName);
   assert.ok(binding.targets.includes('github:repo'));
-  assert.match(String(binding.production), /^blacksmith-\d+vcpu-ubuntu-2404$/);
-  assert.match(fallback, /^blacksmith-\d+vcpu-ubuntu-2404$/);
-  assert.equal(binding.production, 'blacksmith-4vcpu-ubuntu-2404');
-  assert.match(String(WORKFLOW.jobs.publish['runs-on']), /vars\.RUNNER_DEFAULT_LABEL/);
+  assert.equal(String(binding.production), 'ubuntu-latest');
+  assert.equal(fallback, 'ubuntu-latest');
+  assert.equal(
+    String(WORKFLOW.jobs.publish['runs-on']),
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}"
+  );
 });
 
 test('seed publish passes the prepare artifact name output to the publish download', () => {

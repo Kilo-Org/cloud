@@ -20,7 +20,8 @@ import {
   user_data_exports,
   type User,
 } from '@kilocode/db/schema';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
 import { __test__, userExportsRouter } from '@/routers/user-exports-router';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -65,6 +66,8 @@ import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
 } from '@/lib/user-data-export-worker-client';
+
+const testRouter = createTRPCRouter({ userExports: userExportsRouter });
 
 const mockRateLimited = jest.mocked(isDataExportDownloadCodeRateLimited);
 const mockSendCode = jest.mocked(sendDataExportDownloadCodeEmail);
@@ -156,7 +159,7 @@ function lastEmailedCode(): string {
 }
 
 async function requestCode(kiloUserId: string, exportId: string) {
-  const caller = await createCallerForUser(kiloUserId);
+  const caller = await createCallerForRouter(testRouter, kiloUserId);
   const { challengeId } = await caller.userExports.requestDownloadCode({ exportId });
   return { caller, challengeId, code: lastEmailedCode() };
 }
@@ -173,7 +176,7 @@ describe('user export UI access', () => {
     'evaluates %s for the authenticated opaque user ID, not the email',
     async enabled => {
       jest.mocked(isCloudDataExportUIEnabled).mockResolvedValueOnce(enabled);
-      const caller = await createCallerForUser(stranger.id);
+      const caller = await createCallerForRouter(testRouter, stranger.id);
 
       await expect(caller.userExports.uiAccess()).resolves.toEqual({
         enabled,
@@ -185,7 +188,7 @@ describe('user export UI access', () => {
   );
 
   it('never forwards an email-shaped canary to the flag evaluation', async () => {
-    const caller = await createCallerForUser(canaryUser.id);
+    const caller = await createCallerForRouter(testRouter, canaryUser.id);
 
     await expect(caller.userExports.uiAccess()).resolves.toMatchObject({ email: EMAIL_CANARY });
     expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(canaryUser.id);
@@ -193,7 +196,7 @@ describe('user export UI access', () => {
   });
 
   it('keeps existing export APIs available when the UI flag is off', async () => {
-    const caller = await createCallerForUser(stranger.id);
+    const caller = await createCallerForRouter(testRouter, stranger.id);
     await expect(caller.userExports.uiAccess()).resolves.toMatchObject({ enabled: false });
     await expect(caller.userExports.request()).resolves.toMatchObject({
       subjectType: 'user',
@@ -215,7 +218,7 @@ describe('user exports router guards and serialization', () => {
   });
 
   it('allows non-admin users to access their personal exports', async () => {
-    const caller = await createCallerForUser(stranger.id);
+    const caller = await createCallerForRouter(testRouter, stranger.id);
     await expect(caller.userExports.list()).resolves.toEqual({ exports: [], nextCursor: null });
     await expect(caller.userExports.request()).resolves.toMatchObject({
       subjectType: 'user',
@@ -253,7 +256,7 @@ describe('user exports router guards and serialization', () => {
       { kilo_user_id: stranger.id, snapshot_at: new Date().toISOString() },
     ]);
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const result = await caller.userExports.list();
 
     expect(result.exports).toHaveLength(1);
@@ -272,7 +275,7 @@ describe('user exports router guards and serialization', () => {
       last_error_redacted: 'The export could not be completed after multiple attempts.',
     });
 
-    const result = await (await createCallerForUser(owner.id)).userExports.list();
+    const result = await (await createCallerForRouter(testRouter, owner.id)).userExports.list();
 
     expect(result.exports[0]?.failureMessage).toBe(
       'The export could not be completed after multiple attempts.'
@@ -280,7 +283,7 @@ describe('user exports router guards and serialization', () => {
   });
 
   it('uses the fixed August 2 08:40 UTC data cutoff for new exports', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const requested = await caller.userExports.request();
     const [row] = await db
@@ -303,7 +306,9 @@ describe('user exports router guards and serialization', () => {
       })
       .returning({ id: user_data_exports.id });
 
-    const requested = await (await createCallerForUser(owner.id)).userExports.request();
+    const requested = await (
+      await createCallerForRouter(testRouter, owner.id)
+    ).userExports.request();
 
     expect(requested.id).not.toBe(failed.id);
     expect(requested.status).toBe('queued');
@@ -335,7 +340,9 @@ describe('user exports router guards and serialization', () => {
       })
       .returning({ id: user_data_exports.id });
 
-    const requested = await (await createCallerForUser(owner.id)).userExports.request();
+    const requested = await (
+      await createCallerForRouter(testRouter, owner.id)
+    ).userExports.request();
 
     // A still-downloadable ready export must not short-circuit a new request.
     expect(requested.id).not.toBe(ready.id);
@@ -344,7 +351,7 @@ describe('user exports router guards and serialization', () => {
 
   it('records the organization as the subject, leaving the requester as who asked', async () => {
     const organization = await createTestOrganization('Export Org Subject', owner.id, 0);
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const requested = await caller.userExports.requestOrganization({
       organizationId: organization.id,
@@ -373,7 +380,7 @@ describe('user exports router guards and serialization', () => {
   // consume the organization's slot or vice versa.
   it('allows a personal and an organization export to be active at once', async () => {
     const organization = await createTestOrganization('Export Org Parallel', owner.id, 0);
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const personal = await caller.userExports.request();
     const organizationExport = await caller.userExports.requestOrganization({
@@ -389,7 +396,7 @@ describe('user exports router guards and serialization', () => {
   // button joins the export already running instead of generating a duplicate copy.
   it('returns the in-flight organization export rather than starting a second', async () => {
     const organization = await createTestOrganization('Export Org Single', owner.id, 0);
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const first = await caller.userExports.requestOrganization({
       organizationId: organization.id,
@@ -408,7 +415,7 @@ describe('user exports router guards and serialization', () => {
 
   it('lists an organization export alongside personal ones and labels each', async () => {
     const organization = await createTestOrganization('Export Org Listing', owner.id, 0);
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     await caller.userExports.request();
     await caller.userExports.requestOrganization({ organizationId: organization.id });
 
@@ -426,7 +433,7 @@ describe('user exports router guards and serialization', () => {
     const organization = await createTestOrganization('Export Org Offered', owner.id, 0);
 
     const result = await (
-      await createCallerForUser(owner.id)
+      await createCallerForRouter(testRouter, owner.id)
     ).userExports.exportableOrganizations();
 
     expect(result.organizations).toEqual(
@@ -457,7 +464,7 @@ describe('user exports router guards and serialization', () => {
       kilo_user_id: actor.id,
       role,
     });
-    const caller = await createCallerForUser(actor.id);
+    const caller = await createCallerForRouter(testRouter, actor.id);
 
     const offered = await caller.userExports.exportableOrganizations();
     expect(offered.organizations.map(item => item.id).includes(organization.id)).toBe(allowed);
@@ -487,7 +494,7 @@ describe('user exports router guards and serialization', () => {
       kilo_user_id: actor.id,
       role,
     });
-    const caller = await createCallerForUser(actor.id);
+    const caller = await createCallerForRouter(testRouter, actor.id);
 
     const offered = await caller.userExports.exportableOrganizations();
     expect(offered.organizations.map(item => item.id).includes(child.id)).toBe(allowed);
@@ -511,7 +518,7 @@ describe('user exports router guards and serialization', () => {
         kilo_user_id: owner.id,
         role,
       });
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       expect(
         (await caller.userExports.exportableOrganizations()).organizations.map(org => org.id)
       ).toContain(child.id);
@@ -567,7 +574,7 @@ describe('user exports router guards and serialization', () => {
       kilo_user_id: member.id,
       role: 'member',
     });
-    const caller = await createCallerForUser(member.id);
+    const caller = await createCallerForRouter(testRouter, member.id);
 
     // No organization offered, so no button to press.
     const offered = await caller.userExports.exportableOrganizations();
@@ -607,7 +614,7 @@ describe('user exports router guards and serialization', () => {
       google_user_email: 'data-export-staff@admin.example.com',
       is_admin: true,
     });
-    const caller = await createCallerForUser(kiloStaff.id);
+    const caller = await createCallerForRouter(testRouter, kiloStaff.id);
 
     await expect(
       caller.userExports.requestOrganization({ organizationId: organization.id })
@@ -633,7 +640,7 @@ describe('user exports router guards and serialization', () => {
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, organization.id));
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     // UNAUTHORIZED rather than NOT_FOUND: existence and permission are settled in one
     // query, and answering them separately would tell a non-member whether an
@@ -656,7 +663,7 @@ describe('user exports router guards and serialization', () => {
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, organization.id));
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.userExports.requestDownloadCode({ exportId })).rejects.toMatchObject({
       code: 'NOT_FOUND',
@@ -671,7 +678,7 @@ describe('user exports router guards and serialization', () => {
       .set({ parent_organization_id: parent.id })
       .where(eq(organizations.id, child.id));
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const offered = await caller.userExports.exportableOrganizations();
 
     expect(offered.organizations.map(organization => organization.id)).toEqual(
@@ -721,7 +728,7 @@ describe('user exports router guards and serialization', () => {
       snapshot_at: new Date().toISOString(),
     });
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const unpaged = await caller.userExports.list();
     const paged = await caller.userExports.list({ cursor: hidden.id });
 
@@ -750,7 +757,7 @@ describe('user exports router guards and serialization', () => {
     });
     const exportId = await insertReadyOrganizationExport(owner.id, organization.id);
 
-    const caller = await createCallerForUser(colleague.id);
+    const caller = await createCallerForRouter(testRouter, colleague.id);
     const result = await caller.userExports.requestDownloadCode({ exportId });
 
     expect(result.challengeId).toBeDefined();
@@ -764,7 +771,7 @@ describe('user exports router guards and serialization', () => {
   it('emails a download code without ever returning it to the caller', async () => {
     const exportId = await insertReadyExport(owner.id);
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const result = await caller.userExports.requestDownloadCode({ exportId });
 
     expect(mockSendCode).toHaveBeenCalledWith(OWNER_EMAIL, {
@@ -784,7 +791,7 @@ describe('user exports router guards and serialization', () => {
     const exportId = await insertReadyExport(owner.id);
     mockRateLimited.mockResolvedValue(true);
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.userExports.requestDownloadCode({ exportId })).rejects.toMatchObject({
       code: 'TOO_MANY_REQUESTS',
@@ -796,7 +803,7 @@ describe('user exports router guards and serialization', () => {
   it('does not email a code for an export the caller does not own', async () => {
     const exportId = await insertReadyExport(stranger.id);
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.userExports.requestDownloadCode({ exportId })).rejects.toMatchObject({
       code: 'NOT_FOUND',
@@ -808,7 +815,7 @@ describe('user exports router guards and serialization', () => {
     const exportId = await insertReadyExport(owner.id);
     mockSendCode.mockResolvedValue({ sent: false, reason: 'provider_not_configured' });
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.userExports.requestDownloadCode({ exportId })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
@@ -825,7 +832,7 @@ describe('user exports router guards and serialization', () => {
     // Mailgun rejects on an API or network failure rather than returning `sent: false`.
     mockSendCode.mockRejectedValue(new Error('mailgun unavailable'));
 
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(caller.userExports.requestDownloadCode({ exportId })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
@@ -921,7 +928,7 @@ describe('user exports router guards and serialization', () => {
             resolveDispatch = resolve;
           })
       );
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const requested =
         subject === 'user'
           ? await caller.userExports.request()
@@ -947,7 +954,7 @@ describe('user exports router guards and serialization', () => {
 
   it('absorbs a background export dispatch rejection without failing the mutation', async () => {
     mockWorkerDispatch.mockRejectedValueOnce(new Error('worker unavailable'));
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const requested = await caller.userExports.request();
 
@@ -965,7 +972,7 @@ describe('user exports router guards and serialization', () => {
         status: 'processing',
       })
       .returning({ id: user_data_exports.id });
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const requested = await caller.userExports.request();
 
@@ -1051,7 +1058,7 @@ describe('user exports router guards and serialization', () => {
 
   it('throttles repeat code emails for the same account', async () => {
     const exportId = await insertReadyExport(owner.id);
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await caller.userExports.requestDownloadCode({ exportId });
 
@@ -1086,7 +1093,7 @@ describe('user exports router guards and serialization', () => {
         expires_at: new Date(Date.now() - 60_000).toISOString(),
       })
       .returning();
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     // Ownership and freshness are checked before the code, so these never reach it.
     const unusedCode = { code: '0'.repeat(DOWNLOAD_CODE_LENGTH), challengeId: crypto.randomUUID() };
 

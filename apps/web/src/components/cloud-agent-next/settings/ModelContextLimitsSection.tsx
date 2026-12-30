@@ -54,7 +54,7 @@ export function ModelContextLimitsSection({
   settings,
 }: ModelContextLimitsSectionProps) {
   const setModelContextLimits = useSetModelContextLimitsMutation(organizationId);
-  const [limits, setLimits] = useState<ModelContextLimits>(settings.modelContextLimits);
+  const limits = settings.modelContextLimits;
   const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
   const cachedCatalogErrorRef = useRef<unknown>(undefined);
   const modelCatalogEnabled =
@@ -86,10 +86,6 @@ export function ModelContextLimitsSection({
   ]);
 
   useEffect(() => {
-    if (!setModelContextLimits.isPending) setLimits(settings.modelContextLimits);
-  }, [settings.modelContextLimits, setModelContextLimits.isPending]);
-
-  useEffect(() => {
     // Once a fetch starts, any previous error is stale. Whatever settles is
     // produced by the attempt that followed picker intent.
     if (modelsFetching) cachedCatalogErrorRef.current = undefined;
@@ -110,12 +106,10 @@ export function ModelContextLimitsSection({
   );
 
   const save = (next: ModelContextLimits) => {
-    setLimits(next);
     setModelContextLimits.mutate(
       { limits: next },
       {
         onError: error => {
-          setLimits(settings.modelContextLimits);
           toast.error(error.message);
         },
       }

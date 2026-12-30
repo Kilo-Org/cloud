@@ -5,6 +5,7 @@ import { type ModelRef } from '@kilocode/cloud-agent-sdk/remote-model-catalog';
 
 import { buildCreateRemoteSessionInput } from '@/lib/hooks/remote-instance-spawn-classifier';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
+import { buildCliCatalogRows } from '@/lib/hooks/use-session-model-options';
 import {
   resolveNewSessionModelView,
   type ResolveNewSessionModelViewInput,
@@ -355,6 +356,26 @@ describe('resolveNewSessionModelView', () => {
     });
     expect(onInstanceBWithStaleOverride.isSelectionUnavailable).toBe(true);
     expect(onInstanceBWithStaleOverride.spawnSelection).toBeUndefined();
+  });
+
+  it('reuses prebuilt catalog rows across selection changes', () => {
+    const catalogRows = buildCliCatalogRows(baseCatalog);
+    const view = resolveNewSessionModelView({
+      ...baseInput,
+      catalogRows,
+      remoteOverride: {
+        source: 'cli-catalog',
+        selection: { model: { providerID: 'anthropic', modelID: 'claude-x' } },
+      },
+    });
+
+    expect(view.options).toBe(catalogRows);
+    expect(view.selectedValue).toBe(
+      catalogRows.find(option => option.modelRef?.modelID === 'claude-x')?.id
+    );
+    expect(view.spawnSelection).toEqual({
+      model: { providerID: 'anthropic', modelID: 'claude-x' },
+    });
   });
 
   it('composes the view with the real wire builder end to end', () => {

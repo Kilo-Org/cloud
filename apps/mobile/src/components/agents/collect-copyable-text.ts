@@ -1,4 +1,9 @@
-import { isSnapshotProgressPart, type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
+import {
+  isSnapshotProgressPart,
+  type Part,
+  type TextPart,
+  type ToolPart,
+} from '@kilocode/cloud-agent-sdk';
 import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 
 import { i18n } from '@/i18n';
@@ -67,7 +72,7 @@ function collectToolPartText(part: ToolPart): string {
  * they never reach the clipboard ahead of or around the reply. Synthetic
  * server context is chrome too and is dropped when a human text part exists.
  */
-export function messageTextParts(parts: readonly Part[]): Part[] {
+export function messageTextParts(parts: readonly Part[]): TextPart[] {
   return humanTextParts(parts);
 }
 
@@ -116,7 +121,8 @@ export function hasCopyableText(message: CopyableMessage): boolean {
       return (
         Object.keys(toolPartInput(part)).length > 0 ||
         (part.state.status === 'completed' && Boolean(part.state.output)) ||
-        (part.state.status === 'error' && Boolean(part.state.error))
+        (part.state.status === 'error' && Boolean(part.state.error)) ||
+        hasTruncatedCopyPayload(part)
       );
     }
     return false;

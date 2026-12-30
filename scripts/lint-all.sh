@@ -120,7 +120,7 @@ if [ ${#lint_dirs[@]} -gt 0 ]; then
   if [ -z "$group" ] && [ ${#lint_dirs[@]} -gt 20 ]; then
     # A single type-aware pass across every workspace needs more memory than
     # local machines and spot runners have. Split the full run into broad
-    # buckets, matching how CI groups the lint, so each tsgolint process stays
+    # buckets, matching how CI groups the lint, so each tsrs-lint process stays
     # within its memory budget.
     web_lint_dirs=()
     service_lint_dirs=()

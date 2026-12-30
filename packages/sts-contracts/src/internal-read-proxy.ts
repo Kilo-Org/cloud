@@ -676,6 +676,13 @@ const SubjectRevokedAttrsSchema = z.strictObject({
 
 const DbOperationSchema = z.enum(INTERNAL_READ_PROXY_OPERATIONS.db);
 
+/** Bounded machine error code recorded on `query.failed` audit events (SQLSTATE or identifier). */
+export const INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN =
+  /^(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9A-Z]{5})$/;
+export const InternalReadProxyAuditErrorCodeSchema = z
+  .string()
+  .regex(INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN);
+
 /** Upstream object a query targeted (dataset, bucket, issue, ...); never a credential or URL. */
 export const InternalReadProxyAuditTargetSchema = z
   .string()
@@ -806,11 +813,13 @@ const QueryFailedAttrsSchema = z.discriminatedUnion('service', [
     operation: DbOperationSchema,
     resultStatus: z.string().min(1).max(64),
     bytesOut: z.number().int().nonnegative(),
+    errorCode: InternalReadProxyAuditErrorCodeSchema.optional(),
   }),
   ...upstreamServiceBranches({
     ...UpstreamRequestAttrsShape,
     ...UpstreamResultAttrsShape,
     resultStatus: z.string().min(1).max(64),
+    errorCode: InternalReadProxyAuditErrorCodeSchema.optional(),
   }),
 ]);
 

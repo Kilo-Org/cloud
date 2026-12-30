@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -15,6 +16,7 @@ import {
   androidSessionActivityTokens,
   isAndroidSessionTokenPending,
   registerAndroidSessionToken,
+  registerAndroidSessionTokens,
   releaseAndroidSessionToken,
   retryAndroidSessionTokens,
   setAndroidSessionScope,
@@ -147,6 +149,181 @@ describe('registerAndroidSessionToken', () => {
     await retryAndroidSessionTokens();
 
     expect(mocks.register).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('registerAndroidSessionTokens', () => {
+  it('shares one token lookup and reconciliation check across restored sessions', async () => {
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+
+    await registerAndroidSessionTokens([
+      { ...FOLLOW, sessionId: 'session-1' },
+      { ...FOLLOW, sessionId: 'session-2' },
+      { ...FOLLOW, sessionId: 'session-3' },
+    ]);
+
+    expect(tokenReads).toBe(1);
+    expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(3);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-3')).toBe(false);
+  });
+
+  it('coalesces concurrent single registrations into one token read and one logout check', async () => {
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(async () => {
+      await Promise.resolve();
+      tokenReads += 1;
+      return mocks.deviceToken;
+    });
+    vi.clearAllMocks();
+
+    await Promise.all(
+      ['session-1', 'session-2', 'session-3'].map(sessionId =>
+        registerAndroidSessionToken({ ...FOLLOW, sessionId })
+      )
+    );
+
+    expect(tokenReads).toBe(1);
+    expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(3);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-3')).toBe(false);
+  });
+
+  it('shares the single-flight lookups across overlapping retry waves', async () => {
+    mocks.register.mockRejectedValue(new Error('offline'));
+    await Promise.all(
+      ['session-1', 'session-2', 'session-3'].map(sessionId =>
+        registerAndroidSessionToken({ ...FOLLOW, sessionId })
+      )
+    );
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(async () => {
+      await Promise.resolve();
+      tokenReads += 1;
+      return mocks.deviceToken;
+    });
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+
+    await Promise.all([retryAndroidSessionTokens(), retryAndroidSessionTokens()]);
+
+    expect(tokenReads).toBe(1);
+    expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(3);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-3')).toBe(false);
+  });
+
+  it('bypasses an old-epoch check without clearing the new epoch entry', async () => {
+    const oldSettlement = Promise.withResolvers<undefined>();
+    const newSettlement = Promise.withResolvers<undefined>();
+    vi.mocked(awaitLogoutReconciliationSettled)
+      .mockImplementationOnce(async () => {
+        await oldSettlement.promise;
+      })
+      .mockImplementationOnce(async () => {
+        await newSettlement.promise;
+      });
+
+    const oldFollow = registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
+    await vi.waitFor(() => {
+      expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
+    });
+    bumpAuthEpoch();
+    setAndroidSessionScope(CTX);
+
+    const newFollows = Promise.all([
+      registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' }),
+      registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-3' }),
+    ]);
+    await vi.waitFor(() => {
+      expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(2);
+    });
+
+    oldSettlement.resolve(undefined);
+    await oldFollow;
+    // The old check returns without touching the tombstone store.
+    expect(hasPendingActivityUnregister).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+
+    // The new epoch still shares its own in-flight entry after the old one settled.
+    const thirdFollow = registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-4' });
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(2);
+
+    newSettlement.resolve(undefined);
+    await Promise.all([newFollows, thirdFollow]);
+
+    expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(2);
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(2);
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(3);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-3')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-4')).toBe(false);
+  });
+
+  it('clears the check slot after a rejection so the next retry succeeds', async () => {
+    vi.mocked(awaitLogoutReconciliationSettled).mockRejectedValueOnce(new Error('locked'));
+    await Promise.all([
+      registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' }),
+      registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' }),
+    ]);
+
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(true);
+    expect(mocks.register).not.toHaveBeenCalled();
+
+    vi.mocked(hasPendingActivityUnregister).mockRejectedValueOnce(new Error('locked'));
+    await retryAndroidSessionTokens();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(true);
+    expect(mocks.register).not.toHaveBeenCalled();
+
+    await retryAndroidSessionTokens();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+    expect(mocks.register).toHaveBeenCalledTimes(2);
+  });
+
+  it('does nothing for an empty list or while sign-out is active', async () => {
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+    vi.clearAllMocks();
+
+    await registerAndroidSessionTokens([]);
+    setSignOutActive(true);
+    try {
+      await registerAndroidSessionTokens([FOLLOW]);
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(tokenReads).toBe(0);
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
   });
 });
 

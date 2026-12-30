@@ -518,19 +518,19 @@ describe('Home live section', () => {
     expect(node('SectionHeader').props.actionHidden).toBe(true);
   });
 
-  it('leaves the live card without a single pressable while the briefing holds the frame', async () => {
+  it('mounts only the briefing card while the briefing holds the frame', async () => {
     await render({ ...settled, activeSessions: [session('live-1', 'running')] });
     expect(typeof newestButton().props.onPress).toBe('function');
 
-    // The briefing layer is drawn; the live card stays mounted underneath only
-    // to reserve the frame's height, so it renders no press target at all: a
-    // mounted Pressable is a touch area even without its onPress.
+    // The briefing is the active card, so the live subtree unmounts instead of
+    // staying hidden beside it: its rows, hooks, and press targets are gone.
     await render({ ...settled, activeSessions: [session('live-1', 'running')] }, context, {
       visible: true,
       card: createElement('BriefingCard'),
     });
+    expect(nodes('BriefingCard')).toHaveLength(1);
     expect(nodes('Pressable')).toHaveLength(0);
-    expect(text()).toContain('live-1');
+    expect(text()).not.toContain('live-1');
   });
 
   it('leaves no button behind when the card settles into the zero state', async () => {

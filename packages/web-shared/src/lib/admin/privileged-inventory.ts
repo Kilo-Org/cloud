@@ -913,7 +913,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/lib/abuse/block-blacklisted-domains.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
-    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+    reads: [{ snippet: 'return sql`${kilocode_users.is_admin}=false`;', use: 'target_metadata' }],
   },
   {
     id: 'internal.abuse.bulkBlock',

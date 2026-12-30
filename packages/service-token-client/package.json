@@ -10,7 +10,7 @@
     "./vercel": "./src/vercel/index.ts"
   },
   "scripts": {
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/service-token-client/src packages/service-token-client/test",
     "test": "vitest run"
   },
@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@vercel/oidc": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",

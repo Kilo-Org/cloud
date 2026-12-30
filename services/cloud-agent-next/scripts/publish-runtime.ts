@@ -6,9 +6,19 @@ import path from 'node:path';
 import { zstdCompressSync, zstdDecompressSync, gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
+import { WRAPPER_VERSION } from '../src/shared/wrapper-version.js';
 import { CONTROL_PLANE_PROTOCOL_VERSION } from '../src/shared/control-plane-protocol.js';
 import { localR2ArtifactStore, remoteArtifactStore } from './runtime-publish-store.js';
+import {
+  assertRuntimeLocalBundleOutputAvailable,
+  defaultRuntimeStateRoot,
+  exportRuntimeLocalBundle,
+  parseRuntimeLocalBundleSandboxRevision,
+  writeRuntimeLocalPublicationState,
+} from './runtime-local-bundle.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
+import { publishRuntimeHandoffSet } from './runtime-handoff.js';
+import { assertRuntimeSourceCandidate } from './resolve-runtime-source-sha.mjs';
 import { PINNED_CLIS, downloadVerified } from './runtime-cli-artifact.js';
 import {
   FRESH_ALLOCATION_VERSION,
@@ -317,24 +327,44 @@ function argValue(argv: string[], name: string): string | undefined {
   return value;
 }
 
-export async function main(argv = process.argv.slice(2)): Promise<void> {
+export async function main(
+  argv = process.argv.slice(2),
+  packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+): Promise<void> {
   const out = argValue(argv, '--out');
   const bucket = argValue(argv, '--bucket');
   const local = argv.includes('--local');
   const sourceSha = argValue(argv, '--source-sha');
+  const stateRootArg = argValue(argv, '--state-root');
+  const bundleOut = argValue(argv, '--bundle');
+  const sandboxRevision = argValue(argv, '--sandbox-revision');
+  const runtimeSourceSha = process.env.RUNTIME_SOURCE_SHA
+    ? z
+        .string()
+        .regex(/^[a-f0-9]{40}$/)
+        .parse(process.env.RUNTIME_SOURCE_SHA)
+    : undefined;
   if (sourceSha) {
     z.string()
       .regex(/^[a-f0-9]{40}$/)
       .parse(sourceSha);
-    verifyRuntimeSourceCheckout(
-      sourceSha,
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-    );
+    verifyRuntimeSourceCheckout(sourceSha, packageRoot);
+    if (runtimeSourceSha && runtimeSourceSha !== sourceSha)
+      assertRuntimeSourceCandidate({ repo: packageRoot, sourceSha, runtimeSourceSha });
     if (!bucket) throw new Error('CI handoffs require a retained remote bucket');
   }
   if (Number(out !== undefined) + Number(bucket !== undefined) + Number(local) !== 1)
     throw new Error('Specify exactly one target: --out <directory>, --bucket <name>, or --local');
-  const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  if (stateRootArg !== undefined && !local)
+    throw new Error('--state-root is supported only with --local');
+  if (bundleOut !== undefined && !local) throw new Error('--bundle is supported only with --local');
+  if (sandboxRevision !== undefined && bundleOut === undefined)
+    throw new Error('--sandbox-revision requires --bundle');
+  if (bundleOut !== undefined && sandboxRevision === undefined)
+    throw new Error('--bundle requires an explicit --sandbox-revision');
+  if (sandboxRevision !== undefined) parseRuntimeLocalBundleSandboxRevision(sandboxRevision);
+  if (bundleOut !== undefined) await assertRuntimeLocalBundleOutputAvailable(bundleOut);
+  const stateRoot = path.resolve(stateRootArg ?? defaultRuntimeStateRoot(packageRoot));
   const build = spawnSync('bun', ['run', 'build:wrapper'], { cwd: packageRoot, stdio: 'inherit' });
   if (build.status !== 0) throw new Error('Wrapper build failed');
   const {
@@ -346,7 +376,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   } = process.env;
   if (bucket && (!accountId || !accessKeyId || !secretAccessKey))
     throw new Error('Runtime publisher credentials are missing');
-  const localTarget = local ? await localR2ArtifactStore(packageRoot) : undefined;
+  const localTarget = local ? await localR2ArtifactStore(packageRoot, { stateRoot }) : undefined;
   const store =
     localTarget?.store ??
     (out !== undefined
@@ -417,20 +447,33 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       kilo: await publishRuntimeRelease(store, packaged),
       ...(kilo2 ? { kilo2: await publishRuntimeRelease(store, kilo2) } : {}),
     };
-    if (local) {
-      await fs.mkdir(path.join(packageRoot, '.wrangler'), { recursive: true });
-      await fs.writeFile(
-        path.join(packageRoot, '.wrangler/runtime-local-vars.json'),
-        JSON.stringify({
+    if (local)
+      await writeRuntimeLocalPublicationState({
+        packageRoot,
+        stateRoot,
+        vars: {
           RUNTIME_STARTUP_MODE: 'downloaded',
           NATIVE_RUNTIME_IMAGE: 'runtime-free',
           RUNTIME_RELEASE_DESCRIPTOR: published.kilo.descriptor.sha256,
           ...(published.kilo2
             ? { RUNTIME_RELEASE_DESCRIPTOR_KILO2: published.kilo2.descriptor.sha256 }
             : {}),
-        })
-      );
-    }
+        },
+      });
+    const bundle =
+      bundleOut !== undefined && sandboxRevision !== undefined
+        ? await exportRuntimeLocalBundle({
+            store,
+            bundleDir: path.resolve(bundleOut),
+            descriptors: {
+              kilo: published.kilo.descriptor.sha256,
+              ...(published.kilo2 ? { kilo2: published.kilo2.descriptor.sha256 } : {}),
+            },
+            sandboxRevision,
+            wrapperVersion: WRAPPER_VERSION,
+            lane: 'local',
+          })
+        : undefined;
     const descriptorOut = argValue(argv, '--descriptor-out');
     if (descriptorOut)
       await fs.writeFile(descriptorOut, serializeRuntimeRelease(packaged.descriptor));
@@ -439,21 +482,21 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         throw new Error('Runtime base account differs from the publication account');
       const { ensureRuntimeBase, withRuntimeRegistry } = await import('./runtime-base.js');
       const { verifyRuntimeCompatibility } = await import('./runtime-compatibility.js');
-      const { publishRuntimeHandoff } = await import('./runtime-handoff.js');
       await withRuntimeRegistry(packageRoot, async () => {
         const base = await ensureRuntimeBase(store, packageRoot, accountId);
         for (const release of releases)
           await verifyRuntimeCompatibility(base, release, packageRoot);
-        const handoff = await publishRuntimeHandoff({
+        const handoffs = await publishRuntimeHandoffSet({
           store,
           sourceSha,
+          runtimeSourceSha,
           base,
           descriptor: packaged.descriptor,
           ...(kilo2 ? { kilo2Descriptor: kilo2.descriptor } : {}),
         });
-        console.log(JSON.stringify({ published, handoff }));
+        console.log(JSON.stringify({ published, ...handoffs }));
       });
-    } else console.log(JSON.stringify(published));
+    } else console.log(JSON.stringify(bundle ? { published, bundle } : published));
   } finally {
     await localTarget?.dispose();
   }

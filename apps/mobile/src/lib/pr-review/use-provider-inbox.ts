@@ -45,7 +45,8 @@ const INBOX_MAX_PAGES = 20;
 /** One inbox page as a provider read layer returns it. */
 type ProviderInboxPage = { items: ProviderPrInboxItem[]; nextCursor: string | null };
 
-const nextProviderCursor = (lastPage: ProviderInboxPage) => lastPage.nextCursor ?? undefined;
+const nextProviderCursor = (lastPage: ProviderInboxPage, allPages: readonly ProviderInboxPage[]) =>
+  allPages.length >= INBOX_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined);
 
 /** One inbox row, always carrying the ref the list navigates with. */
 export type ProviderInboxRow = {

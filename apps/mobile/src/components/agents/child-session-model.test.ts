@@ -240,6 +240,53 @@ describe('createChildSessionModelResolver', () => {
     expect(reads).toBe(2);
   });
 
+  it('does not build a catalog index for a model-less transcript', () => {
+    let catalogReads = 0;
+    const option: SessionModelOption = {
+      ...modelOption('Catalog Model'),
+      get modelRef() {
+        catalogReads += 1;
+        return { providerID: 'kilo', modelID: 'model' };
+      },
+    };
+    const resolver = createChildSessionModelResolver();
+    expect(resolver.resolveLabel([], [option])).toBeNull();
+    expect(catalogReads).toBe(0);
+  });
+
+  it('resolves a streaming tail update without reading earlier messages', () => {
+    const resolver = createChildSessionModelResolver();
+    let earlierReads = 0;
+    const earlierInfo = assistantInfo({ id: 'm1', providerID: 'kilo', modelID: 'model' });
+    const earlier: StoredMessage = {
+      get info() {
+        earlierReads += 1;
+        return earlierInfo;
+      },
+      parts: [],
+    };
+    const info = assistantInfo({ id: 'm2', providerID: 'kilo', modelID: 'model' });
+    const first = storedMessage(info, [textPart('t1', 'hello', { messageID: 'm2' })]);
+    const options = [modelOption('Catalog Model')];
+
+    expect(resolver.resolveLabel([earlier, first], options)).toBe('Catalog Model');
+    expect(earlierReads).toBe(0);
+
+    const streamed = storedMessage(info, [textPart('t1', 'hello world', { messageID: 'm2' })]);
+    const indexReads: number[] = [];
+    const proxied = new Proxy([earlier, streamed], {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          indexReads.push(Number(prop));
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(resolver.resolveLabel(proxied, options)).toBe('Catalog Model');
+    expect(earlierReads).toBe(0);
+    expect(indexReads).not.toContain(0);
+  });
+
   it('updates the label when an existing routed part is replaced or removed', () => {
     const resolver = createChildSessionModelResolver();
     const info = assistantInfo({ id: 'm1', providerID: 'openai', modelID: 'gpt-4o' });
@@ -321,6 +368,59 @@ describe('createChildSessionModelResolver', () => {
     expect(resolver.resolveLabel([secondWithoutModel, first], options)).toBe('OpenAI Model');
     expect(resolver.resolveLabel([prepended], options)).toBe('claude-sonnet-4');
     expect(resolver.resolveLabel([], options)).toBeNull();
+  });
+
+  it('clears cached summaries on invalidate() and dispose()', () => {
+    const reads = { count: 0 };
+    const resolver = createChildSessionModelResolver();
+    const info = assistantInfo({ id: 'm1', providerID: 'kilo', modelID: 'unused' });
+    const finish = readCountingStepFinish({ providerID: 'kilo', modelID: 'model' }, reads, {
+      id: 'sf-1',
+    });
+    const messages = [storedMessage(info, [finish])];
+    const options = [modelOption('Catalog Model')];
+
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
+    expect(reads.count).toBe(1);
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
+    expect(reads.count).toBe(1);
+
+    resolver.invalidate();
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
+    expect(reads.count).toBe(2);
+
+    resolver.dispose();
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
+    expect(reads.count).toBe(3);
+  });
+
+  it('evicts expired message summaries on an unrelated call without a transcript', () => {
+    let now = 0;
+    const reads = { count: 0 };
+    const resolver = createChildSessionModelResolver({ ttlMs: 100, now: () => now });
+    const finish = readCountingStepFinish({ providerID: 'kilo', modelID: 'model' }, reads, {
+      id: 'sf-1',
+    });
+    const message = storedMessage(
+      assistantInfo({ id: 'm1', providerID: 'kilo', modelID: 'unused' }),
+      [finish]
+    );
+    const other = storedMessage(assistantInfo({ id: 'm2', providerID: 'kilo', modelID: 'model' }), [
+      textPart('t2', 'other', { messageID: 'm2' }),
+    ]);
+
+    expect(resolver.resolveMessageModel(message)).toEqual({ providerID: 'kilo', modelID: 'model' });
+    expect(reads.count).toBe(1);
+
+    // Another call at an expired time must clear the entry cache eagerly.
+    now = 150;
+    expect(resolver.resolveMessageModel(other)).toEqual({ providerID: 'kilo', modelID: 'model' });
+
+    // Rewinding to a time before the original entry expired proves the entry
+    // was evicted rather than lazily rejected on read.
+    now = 50;
+    expect(resolver.resolveMessageModel(message)).toEqual({ providerID: 'kilo', modelID: 'model' });
+    expect(reads.count).toBe(2);
   });
 
   it('invalidates on session change, catalog replacement, and disposal', () => {

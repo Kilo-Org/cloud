@@ -67,7 +67,6 @@ type CatalogState = {
   length: number;
   index: Map<string, CatalogMatch> | null;
   expiresAt: number;
-  version: number;
 };
 type TranscriptState = {
   messages: readonly StoredMessage[];
@@ -75,7 +74,6 @@ type TranscriptState = {
   sourceIndex: number;
   sourceResolved: ResolvedModel | null;
   modelOptions: readonly SessionModelOption[];
-  catalogVersion: number;
   label: string | null;
   expiresAt: number;
 };
@@ -111,12 +109,6 @@ type TranscriptScanInput = {
   startInclusive: number;
   endInclusive: number;
   now: number;
-};
-type ReuseTranscriptInput = {
-  previous: TranscriptState;
-  messages: readonly StoredMessage[];
-  modelOptions: readonly SessionModelOption[];
-  nextCatalog: CatalogState;
 };
 
 function readEntry<K, V extends { expiresAt: number }>(
@@ -173,6 +165,18 @@ function alignReferences<T>(previous: readonly T[], next: readonly T[]): Referen
   return { prefix, suffix };
 }
 
+function alignSuffix<T>(previous: readonly T[], next: readonly T[]): number {
+  const maxOverlap = Math.min(previous.length, next.length);
+  let suffix = 0;
+  while (
+    suffix < maxOverlap &&
+    previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  return suffix;
+}
+
 function messageKey(message: StoredMessage): string {
   return `${message.info.sessionID}\u0000${message.info.id}`;
 }
@@ -203,8 +207,9 @@ function mapAlignedIndex({
 
 function catalogKeys(option: SessionModelOption): string[] {
   const keys: string[] = [];
-  if (option.modelRef) {
-    keys.push(catalogRefKey(option.modelRef.providerID, option.modelRef.modelID));
+  const modelRef = option.modelRef;
+  if (modelRef) {
+    keys.push(catalogRefKey(modelRef.providerID, modelRef.modelID));
   }
   if (option.showGatewayMetadata) {
     keys.push(catalogGatewayKey(option.id));
@@ -261,13 +266,18 @@ export function createChildSessionModelResolver(
   const latestByMessageKey = new Map<string, MessageSummary>();
   let transcript: TranscriptState | null = null;
   let catalog: CatalogState | null = null;
-  let catalogVersion = 0;
+  let cacheExpiresAt = 0;
 
-  function clearCaches(): void {
+  function clearEntryCaches(): void {
     messageCache.clear();
     infoCache.clear();
     partCache.clear();
     latestByMessageKey.clear();
+    cacheExpiresAt = 0;
+  }
+
+  function clearCaches(): void {
+    clearEntryCaches();
     transcript = null;
     catalog = null;
   }
@@ -277,29 +287,47 @@ export function createChildSessionModelResolver(
       clearCaches();
       return;
     }
+    if (cacheExpiresAt > 0 && now >= cacheExpiresAt) {
+      clearEntryCaches();
+    }
     if (catalog !== null && now >= catalog.expiresAt) {
       catalog = null;
     }
   }
 
+  function trackCacheExpiry(now: number): void {
+    const expiresAt = now + ttlMs;
+    if (cacheExpiresAt === 0 || expiresAt < cacheExpiresAt) {
+      cacheExpiresAt = expiresAt;
+    }
+  }
+
   function buildCatalog(nextOptions: readonly SessionModelOption[], now: number): CatalogState {
-    catalogVersion += 1;
     return {
       options: nextOptions,
       length: nextOptions.length,
       index: buildCatalogIndex(nextOptions, maxCatalogEntries),
       expiresAt: now + ttlMs,
-      version: catalogVersion,
     };
   }
 
+  function catalogMatches(
+    state: CatalogState | null,
+    modelOptions: readonly SessionModelOption[],
+    now: number
+  ): boolean {
+    if (state === null) {
+      return false;
+    }
+    return (
+      state.options === modelOptions &&
+      state.length === modelOptions.length &&
+      now < state.expiresAt
+    );
+  }
+
   function ensureCatalog(modelOptions: readonly SessionModelOption[], now: number): CatalogState {
-    if (
-      catalog?.expiresAt !== undefined &&
-      catalog.options === modelOptions &&
-      catalog.length === modelOptions.length &&
-      now < catalog.expiresAt
-    ) {
+    if (catalogMatches(catalog, modelOptions, now) && catalog !== null) {
       return catalog;
     }
     catalog = buildCatalog(modelOptions, now);
@@ -340,6 +368,7 @@ export function createChildSessionModelResolver(
       return cached.value;
     }
     const value = getStepFinishRoutedModel(part) ?? null;
+    trackCacheExpiry(now);
     writeEntry({
       map: partCache,
       key: part,
@@ -358,6 +387,7 @@ export function createChildSessionModelResolver(
       return cached.value;
     }
     const value = resolveMessageInfoModel(message);
+    trackCacheExpiry(now);
     writeEntry({
       map: infoCache,
       key: message.info,
@@ -465,6 +495,7 @@ export function createChildSessionModelResolver(
     }
 
     const resolved = lastRouted ?? getInfoModel(message, now);
+    trackCacheExpiry(now);
     const summary: MessageSummary = {
       message,
       parts: message.parts,
@@ -512,100 +543,74 @@ export function createChildSessionModelResolver(
     return null;
   }
 
-  function reuseTranscript({
-    previous,
-    messages,
-    modelOptions,
-    nextCatalog,
-  }: ReuseTranscriptInput): string | null {
-    let label = previous.label;
-    if (previous.modelOptions !== modelOptions || previous.catalogVersion !== nextCatalog.version) {
-      label = previous.sourceResolved ? labelFor(previous.sourceResolved, nextCatalog) : null;
-    }
-    if (
-      label === previous.label &&
-      previous.modelOptions === modelOptions &&
-      previous.catalogVersion === nextCatalog.version
-    ) {
-      return label;
-    }
-    transcript = {
-      ...previous,
-      messages,
-      modelOptions,
-      catalogVersion: nextCatalog.version,
-      label,
-    };
-    return label;
-  }
-
   function resolveLabel(
     messages: readonly StoredMessage[],
     modelOptions: readonly SessionModelOption[]
   ): string | null {
     const now = clock();
     expireIfNeeded(now);
-    const nextCatalog = ensureCatalog(modelOptions, now);
 
     if (transcript !== null) {
       const previous = transcript;
       if (previous.messages === messages) {
-        return reuseTranscript({ previous, messages, modelOptions, nextCatalog });
+        if (previous.sourceResolved === null) {
+          if (previous.modelOptions !== modelOptions) {
+            transcript = { ...previous, modelOptions };
+          }
+          return null;
+        }
+        if (previous.modelOptions === modelOptions && catalogMatches(catalog, modelOptions, now)) {
+          return previous.label;
+        }
+        const nextCatalog = ensureCatalog(modelOptions, now);
+        const label = labelFor(previous.sourceResolved, nextCatalog);
+        transcript = {
+          ...previous,
+          modelOptions,
+          label,
+        };
+        return label;
       }
+
       const previousMessages = previous.messages;
-      const { prefix, suffix } = alignReferences(previousMessages, messages);
-      if (prefix === previousMessages.length && previousMessages.length === messages.length) {
-        return reuseTranscript({ previous, messages, modelOptions, nextCatalog });
+      const suffix = alignSuffix(previousMessages, messages);
+      let found: ModelSourceMatch | null = null;
+
+      if (previous.sourceMessage !== null && previous.sourceResolved !== null) {
+        const previousSuffixStart = previousMessages.length - suffix;
+        if (previous.sourceIndex >= previousSuffixStart) {
+          const mappedIndex =
+            messages.length - suffix + (previous.sourceIndex - previousSuffixStart);
+          if (mappedIndex >= 0 && messages[mappedIndex] === previous.sourceMessage) {
+            found = {
+              message: previous.sourceMessage,
+              index: mappedIndex,
+              resolved: previous.sourceResolved,
+            };
+          }
+        }
       }
-      const changedMatch = scanTranscript({
+
+      // Scan backward from the last changed message and stop at the first
+      // model source, so a streamed tail update resolves without walking the
+      // unchanged prefix.
+      found ??= scanTranscript({
         messages,
         previousMessages,
-        startInclusive: prefix,
+        startInclusive: 0,
         endInclusive: messages.length - suffix - 1,
         now,
       });
-      let mappedMatch: ModelSourceMatch | null = null;
-      if (previous.sourceMessage !== null && previous.sourceResolved !== null) {
-        const mappedIndex = mapAlignedIndex({
-          previousIndex: previous.sourceIndex,
-          previousLength: previousMessages.length,
-          nextLength: messages.length,
-          alignment: { prefix, suffix },
-        });
-        if (mappedIndex >= 0 && messages[mappedIndex] === previous.sourceMessage) {
-          mappedMatch = {
-            message: previous.sourceMessage,
-            index: mappedIndex,
-            resolved: previous.sourceResolved,
-          };
-        }
-      }
-      let found: ModelSourceMatch | null = null;
-      if (changedMatch !== null && mappedMatch !== null) {
-        found = changedMatch.index > mappedMatch.index ? changedMatch : mappedMatch;
-      } else {
-        found = changedMatch ?? mappedMatch;
-      }
-      if (found === null && previous.sourceMessage !== null) {
-        found = scanTranscript({
-          messages,
-          previousMessages,
-          startInclusive: 0,
-          endInclusive: messages.length - 1,
-          now,
-        });
-      }
-      // When the previous transcript had no model source, every unchanged
-      // prefix/suffix row is known to lack one; only the changed middle needed
-      // checking above.
-      const label = found ? labelFor(found.resolved, nextCatalog) : null;
+
+      const nextCatalog = found !== null ? ensureCatalog(modelOptions, now) : null;
+      const label =
+        found !== null && nextCatalog !== null ? labelFor(found.resolved, nextCatalog) : null;
       transcript = {
         messages,
         sourceMessage: found?.message ?? null,
         sourceIndex: found?.index ?? -1,
         sourceResolved: found?.resolved ?? null,
         modelOptions,
-        catalogVersion: nextCatalog.version,
         label,
         expiresAt: now + ttlMs,
       };
@@ -619,14 +624,15 @@ export function createChildSessionModelResolver(
       endInclusive: messages.length - 1,
       now,
     });
-    const label = found ? labelFor(found.resolved, nextCatalog) : null;
+    const nextCatalog = found !== null ? ensureCatalog(modelOptions, now) : null;
+    const label =
+      found !== null && nextCatalog !== null ? labelFor(found.resolved, nextCatalog) : null;
     transcript = {
       messages,
       sourceMessage: found?.message ?? null,
       sourceIndex: found?.index ?? -1,
       sourceResolved: found?.resolved ?? null,
       modelOptions,
-      catalogVersion: nextCatalog.version,
       label,
       expiresAt: now + ttlMs,
     };

@@ -100,23 +100,29 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
     }
   );
 
-  test('redirects signed-out users to sign in with the reinstall callback', async () => {
-    mockedGetUserFromAuth.mockResolvedValueOnce({
-      user: null,
-      authFailedResponse: new Response(null, { status: 401 }),
-    } as never);
+  test.each([
+    ['missing user', null],
+    ['auth failure', new Response(null, { status: 401 })],
+  ] as const)(
+    'redirects signed-out users (%s) to sign in with the reinstall callback',
+    async (_label, authFailedResponse) => {
+      mockedGetUserFromAuth.mockResolvedValueOnce({
+        user: null,
+        authFailedResponse,
+      } as never);
 
-    const response = await callReinstall();
+      const response = await callReinstall();
 
-    expect(response.status).toBe(307);
-    const url = new URL(response.headers.get('location') ?? '');
-    expect(url.pathname).toBe('/users/sign_in');
-    expect(url.searchParams.get('callbackPath')).toBe(
-      `/organizations/${ORG_ID}/integrations/linear/reinstall`
-    );
-    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
-    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
-  });
+      expect(response.status).toBe(307);
+      const url = new URL(response.headers.get('location') ?? '');
+      expect(url.pathname).toBe('/users/sign_in');
+      expect(url.searchParams.get('callbackPath')).toBe(
+        `/organizations/${ORG_ID}/integrations/linear/reinstall`
+      );
+      expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+      expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+    }
+  );
 
   test('redirects with error=sso_required when the organization SSO policy denies the session', async () => {
     mockAssertOrganizationSso.mockRejectedValueOnce(
@@ -174,6 +180,21 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
     );
     expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('rejects an inactive organization subscription before starting OAuth', async () => {
+    mockedRequireActiveSubscriptionOrTrial.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Trial expired' })
+    );
+
+    const response = await callReinstall();
+
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/linear?error=oauth_init_failed`
+    );
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 
   test('rejects an organization billing manager from reinstalling Linear', async () => {

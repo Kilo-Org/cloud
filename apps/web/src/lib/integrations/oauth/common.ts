@@ -106,7 +106,7 @@ export type HandleStatefulOAuthConnectOptions = Omit<ResolveConnectOwnerOptions,
   source: string;
   buildOAuthUrl: (state: string) => string;
   /** Overrides the `organizationId` query parameter, for path-parameter routes. */
-  organizationId?: string;
+  organizationId?: string | null;
 };
 
 export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions & {
@@ -315,7 +315,7 @@ async function resolveOAuthConnectOwner(
 
 function parseConnectOrganizationId(
   request: NextRequest,
-  organizationIdOverride: string | undefined
+  organizationIdOverride: string | null | undefined
 ): { ok: true; organizationId: string | null } | { ok: false } {
   if (organizationIdOverride !== undefined) {
     return parseOptionalOrganizationId(organizationIdOverride);
@@ -332,24 +332,19 @@ export async function handleStatefulPlatformOAuthConnect(
   const { organizationId } = parsed;
   try {
     const auth = await getUserFromAuth({ adminOnly: false });
-    if (auth.authFailedResponse) {
+    if (auth.authFailedResponse || !auth.user) {
       return redirectToSignInForOAuthConnect(request);
     }
     const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationId);
     if (scopeMismatch) return scopeMismatch;
     return await startStatefulOAuthConnect(request, {
       ...options,
+      organizationId,
       user: auth.user,
       ssoContext: buildInteractiveOrganizationSsoContext(auth),
     });
   } catch (error) {
-    return oauthConnectFailure(
-      request,
-      options.platform,
-      error,
-      options.source,
-      options.organizationId
-    );
+    return oauthConnectFailure(request, options.platform, error, options.source, organizationId);
   }
 }
 
@@ -453,11 +448,8 @@ function oauthConnectFailure(
   platform: OAuthConnectPlatform,
   error: unknown,
   source: string,
-  organizationIdOverride?: string
+  organizationId: string | null
 ): Response {
-  const parsed = parseConnectOrganizationId(request, organizationIdOverride);
-  if (!parsed.ok) return invalidOrganizationIdResponse();
-  const { organizationId } = parsed;
   const errorCode =
     reportOAuthConnectFailure(platform, error, source, organizationId) ?? 'oauth_init_failed';
 

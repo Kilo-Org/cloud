@@ -387,6 +387,184 @@ describe('extractRequestParts', () => {
       });
     });
 
+    it('marks Responses audio and video attachments and renders newer server items', () => {
+      const configSchema = {
+        type: 'object',
+        properties: { note: { description: 'edited config schema' } },
+      };
+      expect(
+        render(
+          request('responses', {
+            input: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'input_audio', input_audio: { data: 'secret', format: 'wav' } },
+                  { type: 'input_video_reference', execution: 'client', video_id: 'vid_1' },
+                ],
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_1',
+                name: 'lookup',
+                arguments: '{}',
+                output: 'ok',
+                error: 'boom',
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_2',
+                name: 'lookup2',
+                arguments: '{}',
+                output: null,
+                error: { type: 'mcp_protocol_error', code: 500, message: 'protocol boom' },
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_3',
+                name: 'lookup3',
+                arguments: '{}',
+                output: 'ok',
+                error: {
+                  type: 'mcp_tool_execution_error',
+                  content: [
+                    { type: 'text', text: 'exec boom' },
+                    { type: 'image', data: 'secret' },
+                  ],
+                },
+              },
+              {
+                type: 'mcp_call',
+                id: 'mcp_4',
+                name: 'lookup4',
+                arguments: '{}',
+                output: 'ok',
+                error: null,
+              },
+              { type: 'clock_call', id: 'clk_1', call_id: 'call_clock' },
+              {
+                type: 'clock_call_output',
+                id: 'clk_1',
+                call_id: 'call_clock',
+                output: '2026-01-01T00:00:00Z',
+              },
+              {
+                type: 'current_time_reminder',
+                id: 'rem_1',
+                current_time: '2026-01-01T00:00:00Z',
+              },
+              {
+                type: 'reasoning_deadline',
+                id: 'dl_1',
+                deadline: '2026-01-01T00:05:00Z',
+                reason: 'activated',
+              },
+              {
+                type: 'configuration_update',
+                id: 'cfg_1',
+                reasoning: { effort: 'high' },
+                text: {
+                  format: {
+                    type: 'json_schema',
+                    name: 'fmt',
+                    description: 'fmt description',
+                    schema: configSchema,
+                  },
+                },
+              },
+              {
+                type: 'video_metadata_call',
+                id: 'vm_0',
+                call_id: 'call_vm0',
+                execution: 'client',
+                video_id: 'vid_meta',
+              },
+              {
+                type: 'video_read_call',
+                id: 'vr_0',
+                call_id: 'call_vr0',
+                execution: 'server',
+                status: 'completed',
+                execution_metadata: 'secret',
+              },
+              {
+                type: 'video_metadata_call_output',
+                id: 'vm_1',
+                call_id: 'call_vm1',
+                execution: 'client',
+                output: 'metadata note',
+              },
+              {
+                type: 'video_metadata_call_output',
+                id: 'vm_2',
+                call_id: 'call_vm2',
+                execution: 'client',
+                output: { duration_seconds: 12, has_audio: true, height: 1080, width: 1920 },
+              },
+              {
+                type: 'video_metadata_call_output',
+                id: 'vm_3',
+                call_id: 'call_vm3',
+                execution: 'client',
+                output: null,
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_1',
+                call_id: 'call_v1',
+                execution: 'client',
+                status: 'completed',
+                output: 'no video',
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_2',
+                call_id: 'call_v2',
+                execution: 'client',
+                status: 'completed',
+                output: { media: 'secret' },
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_3',
+                call_id: 'call_v3',
+                execution: 'client',
+                status: 'completed',
+                output: null,
+              },
+              {
+                type: 'video_read_call_output',
+                id: 'vr_4',
+                call_id: 'call_v4',
+                execution: 'client',
+                status: 'completed',
+              },
+            ],
+          })
+        ).conversation
+      ).toBe(
+        lines(
+          omit('user audio'),
+          omit('user video'),
+          seg('assistant MCP tool call: lookup', '{}'),
+          seg('MCP tool result', 'ok', 'boom'),
+          seg('assistant MCP tool call: lookup2', '{}'),
+          seg('MCP tool result', 'protocol boom'),
+          seg('assistant MCP tool call: lookup3', '{}'),
+          seg('MCP tool result', 'ok', 'exec boom'),
+          seg('assistant MCP tool call: lookup4', '{}'),
+          seg('MCP tool result', 'ok'),
+          seg('tool result', '2026-01-01T00:00:00Z'),
+          seg('current time reminder', '2026-01-01T00:00:00Z'),
+          seg('assistant reasoning deadline', '2026-01-01T00:05:00Z'),
+          seg('configuration update', 'fmt', 'fmt description', JSON.stringify(configSchema)),
+          seg('tool result', 'metadata note'),
+          seg('tool result', 'no video'),
+          omit('tool result video')
+        )
+      );
+    });
+
     it('returns server tool output from every turn', () => {
       expect(
         render(
@@ -1609,6 +1787,7 @@ describe('additional input', () => {
         seg('assistant tool call: apply_patch', 'file\nedited diff'),
         seg('assistant program', 'edited program'),
         omit('user image'),
+        omit('user audio'),
         omit('user file')
       ),
     });
@@ -1934,6 +2113,8 @@ describe('tool definitions and output formats', () => {
             server_url: 'https://example.com?token=secret',
             api_key: 'secret',
           },
+          { type: 'clock' },
+          { type: 'video_read', execution: 'server' },
         ],
         input: [
           {
@@ -1953,7 +2134,12 @@ describe('tool definitions and output formats', () => {
     expect(parts).toEqual({
       tools: seg('tool definition: MCP server remote', 'visible server description'),
       system: '',
-      conversation: lines(seg('user', 'visible text'), omit('user image'), omit('user file')),
+      conversation: lines(
+        seg('user', 'visible text'),
+        omit('user image'),
+        omit('user audio'),
+        omit('user file')
+      ),
     });
   });
 });

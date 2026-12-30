@@ -1407,8 +1407,8 @@ importers:
         specifier: 16.4.5
         version: 16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       openai:
-        specifier: 6.49.0
-        version: 6.49.0(@aws-sdk/credential-provider-node@3.972.21)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+        specifier: 7.74.0
+        version: 7.74.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.1)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       p-limit:
         specifier: 'catalog:'
         version: 7.3.0
@@ -2458,8 +2458,8 @@ importers:
         specifier: 16.4.5
         version: 16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       openai:
-        specifier: 6.49.0
-        version: 6.49.0(@aws-sdk/credential-provider-node@3.972.21)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+        specifier: 7.74.0
+        version: 7.74.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.1)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       p-limit:
         specifier: 'catalog:'
         version: 7.3.0
@@ -18803,12 +18803,15 @@ packages:
       zod:
         optional: true
 
-  openai@6.49.0:
-    resolution: {integrity: sha512-aYCc0C6L864eR6WSYIwQGyXriw/nIyZx0ObvhzOEVuk0zoBDpynjSbrionWI7q65B5H8jJX0DXR9snEzM6bfPg==}
+  openai@7.55.0:
+    resolution: {integrity: sha512-0r4snVSRN46m4wL2vXCW5Xw6CKGPbdNI8t79KZOpe8GKKPmhL8peDXN8YOY/2ipsOVWSfsP/vgkLjTmWB+kMug==}
+    engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
+      google-auth-library: 11.4.1
+      undici: 7.30.1
       ws: 8.23.2
       zod: 4.6.7
     peerDependenciesMeta:
@@ -18818,13 +18821,17 @@ packages:
         optional: true
       '@smithy/signature-v4':
         optional: true
+      google-auth-library:
+        optional: true
+      undici:
+        optional: true
       ws:
         optional: true
       zod:
         optional: true
 
-  openai@7.55.0:
-    resolution: {integrity: sha512-0r4snVSRN46m4wL2vXCW5Xw6CKGPbdNI8t79KZOpe8GKKPmhL8peDXN8YOY/2ipsOVWSfsP/vgkLjTmWB+kMug==}
+  openai@7.74.0:
+    resolution: {integrity: sha512-oXCaHYpjeG8YjWS6IwO885iX3895x+b7Dfbo2McTyuhMVjPJVvhy8ptjk3jlVYjRE8Pw6Z19UoDhtLfimzrQww==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
@@ -38885,13 +38892,15 @@ snapshots:
       ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
 
-  openai@6.49.0(@aws-sdk/credential-provider-node@3.972.21)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7):
+  openai@7.55.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.1)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.21
+      google-auth-library: 11.4.1
+      undici: 7.30.1
       ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
 
-  openai@7.55.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.1)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7):
+  openai@7.74.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.1)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.21
       google-auth-library: 11.4.1

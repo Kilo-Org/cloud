@@ -55,7 +55,7 @@
     "jsonwebtoken": "catalog:",
     "mailgun.js": "14.1.2",
     "next": "catalog:",
-    "openai": "6.49.0",
+    "openai": "7.74.0",
     "p-limit": "catalog:",
     "posthog-node": "6.9.0",
     "server-only": "0.0.1",

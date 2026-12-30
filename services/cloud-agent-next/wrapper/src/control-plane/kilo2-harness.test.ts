@@ -1587,7 +1587,7 @@ describe('Kilo v2 agent selection', () => {
     });
     const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
     const timeoutSpy = spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
-      originalTimeout(Math.min(ms, 50))
+      originalTimeout(ms === 3_000 ? 50 : ms)
     );
     try {
       const started = Date.now();

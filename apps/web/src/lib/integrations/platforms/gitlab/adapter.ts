@@ -990,20 +990,19 @@ export async function fetchGitLabBranches(
   const budget = new GitLabListingBudget('branch listing');
   try {
     const branches: GitLabBranch[] = [];
-    let page = 1;
     const perPage = 100;
+    const pageConcurrency = 5;
+    const authHeaders = {
+      Authorization: `Bearer ${accessToken}`,
+    };
 
-    while (true) {
+    const fetchPage = async (page: number) => {
       const response = await fetchGitLab(
         buildGitLabUrl(instanceUrl, `/api/v4/projects/${encodedProjectId}/repository/branches`, {
           per_page: perPage,
           page,
         }),
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
+        { headers: authHeaders },
         budget
       );
 
@@ -1015,14 +1014,49 @@ export async function fetchGitLabBranches(
         );
       }
 
-      const data = await readGitLabList<GitLabBranch>(response, 'branches fetch');
-      branches.push(...data);
+      return {
+        branches: await readGitLabList<GitLabBranch>(response, 'branches fetch'),
+        totalPages: parseTotalGitLabPages(response.headers.get('x-total-pages')) ?? 1,
+      };
+    };
 
-      const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
-      const totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
+    const firstPage = await fetchPage(1);
+    branches.push(...firstPage.branches);
+    const totalPages = firstPage.totalPages;
+    checkGitLabPaginationBounds(totalPages, branches.length, 'branch listing');
+
+    if (totalPages > 1) {
+      const pageCount = totalPages - 1;
+      const pageBranches: GitLabBranch[][] = new Array(pageCount);
+      let nextToFetch = 2;
+      let failed = false;
+      let failure: unknown;
+
+      const workers = Array.from({ length: Math.min(pageConcurrency, pageCount) }, async () => {
+        while (!failed) {
+          const page = nextToFetch;
+          if (page > totalPages) return;
+          nextToFetch += 1;
+          try {
+            const result = await fetchPage(page);
+            pageBranches[page - 2] = result.branches;
+          } catch (error) {
+            if (!failed) {
+              failed = true;
+              failure = error;
+              budget.abort(error);
+            }
+            return;
+          }
+        }
+      });
+      await Promise.all(workers);
+      if (failed) throw failure;
+
+      for (const page of pageBranches) {
+        branches.push(...page);
+      }
       checkGitLabPaginationBounds(totalPages, branches.length, 'branch listing');
-      if (page >= totalPages) break;
-      page++;
     }
 
     logExceptInTest('GitLab branches fetched', { projectId, count: branches.length });

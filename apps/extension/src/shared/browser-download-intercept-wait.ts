@@ -53,6 +53,14 @@ export interface InterceptWaitStep {
 }
 
 /**
+ * Short bounds for a test that runs on real timers: production leaves them unset and pays the constants above.
+ */
+export interface InterceptWaitBounds {
+  readonly startGraceMs?: number;
+  readonly waitMs?: number;
+}
+
+/**
  * The sign is a Document the call started that the interceptor has not answered yet. A plain click's `element.click()`
  * starts none — nothing on the fixture page is an attachment — so such a call releases after the start grace. A link
  * click on an attachment starts one, and its pause arrives a few milliseconds later; releasing there would answer it
@@ -60,8 +68,12 @@ export interface InterceptWaitStep {
  */
 export const interceptWait = (
   state: InterceptWaitState,
-  reading: InterceptWaitReading
+  reading: InterceptWaitReading,
+  bounds: InterceptWaitBounds = {}
 ): InterceptWaitStep => {
+  const waitMs = bounds.waitMs ?? INTERCEPT_WAIT_MS;
+  const startGraceMs = bounds.startGraceMs ?? INTERCEPT_START_GRACE_MS;
+
   if (state.kind === 'armed') {
     return { state, step: 'keep_armed' };
   }
@@ -69,7 +81,7 @@ export const interceptWait = (
   if (reading.documents.some(document => !reading.answeredIds.has(document.requestId))) {
     // The bound runs from the settle's own entry, never from this poll: a call that keeps seeing its Document
     // Unanswered must still stop blocking inside {@link INTERCEPT_WAIT_MS}, but the tab's interception stays armed.
-    const deadline = state.kind === 'owed' ? state.deadline : reading.now + INTERCEPT_WAIT_MS;
+    const deadline = state.kind === 'owed' ? state.deadline : reading.now + waitMs;
 
     return reading.now < deadline
       ? { state: { deadline, kind: 'owed' }, step: 'hold' }
@@ -77,7 +89,7 @@ export const interceptWait = (
   }
 
   // The call's own navigation request can be recorded after the tool answered, so hold for the start grace.
-  if (state.kind === 'entered' && reading.now < state.since + INTERCEPT_START_GRACE_MS) {
+  if (state.kind === 'entered' && reading.now < state.since + startGraceMs) {
     return { state, step: 'hold' };
   }
 

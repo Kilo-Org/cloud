@@ -1667,6 +1667,20 @@
       "toast_other": "Penyemak kod diaktifkan; {{count}} repositori telah dimatikan. Semak butiran di bawah.",
       "title_other": "{{count}} repositori telah dimatikan semasa mendayakan Penyemak kod",
       "description_other": "Penyemak kod didayakan untuk repositori lain yang anda pilih. Repositori di bawah tidak dapat disediakan dan telah dibuang daripada pilihan anda:"
+    },
+    "compute": {
+      "description": "Pilih mesin yang menjalankan setiap semakan kod. Lalai Kilo menggunakan komputasi semakan khusus.",
+      "kiloDefaultDescription": "Komputasi semakan khusus",
+      "rowTitle": "Peruntukan",
+      "rowLabel": "Komputasi: {{value}}",
+      "savedUnavailable": "Peruntukan pengiraan yang disimpan tidak tersedia. Pilih lalai Kilo atau pilihan lain.",
+      "loadFailed": "Tidak dapat memuatkan pilihan komputasi.",
+      "reason": {
+        "kiloHosted": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC.",
+        "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk semakan kod. Pilih lalai Kilo atau peruntukan BYOC yang disokong.",
+        "disabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini.",
+        "notOffered": "Peruntukan komputasi ini tidak lagi ditawarkan."
+      }
     }
   },
   "securityAgent": {

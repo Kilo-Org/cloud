@@ -128,6 +128,21 @@ describe('admin.users.listPlatformAdmins', () => {
     expect(adminIds).toContain(grandfathered.id);
   });
 
+  test('returns blocked_at alongside blocked_reason for roster rows', async () => {
+    const blockedAt = '2026-01-01T00:00:00.000Z';
+    const qualifying = await insertQualifyingAdmin({
+      blocked_reason: null,
+      blocked_at: blockedAt,
+    });
+    const unblockedAdmin = await insertQualifyingAdmin();
+    const caller = await createSessionCallerForUser(unblockedAdmin.id);
+
+    const result = await caller.admin.users.listPlatformAdmins();
+    const blockedAdmin = result.admins.find(admin => admin.id === qualifying.id);
+    expect(blockedAdmin?.blocked_reason).toBeNull();
+    expect(new Date(blockedAdmin?.blocked_at ?? '').toISOString()).toBe(blockedAt);
+  });
+
   test('reports canManageAdmins true for a superadmin', async () => {
     const qualifying = await insertQualifyingAdmin();
     const caller = await createSessionCallerForUser(qualifying.id);
@@ -171,6 +186,7 @@ describe('admin.users.searchPlatformAdminCandidates', () => {
 
     const eligible = await insertEligibleCandidate({
       google_user_email: `${searchToken}@kilocode.ai`,
+      blocked_at: '2026-01-01T00:00:00.000Z',
     });
     const anacondaEligible = await insertAnacondaEligibleCandidate({
       google_user_email: `${searchToken}@anaconda.com`,
@@ -224,6 +240,11 @@ describe('admin.users.searchPlatformAdminCandidates', () => {
     const resultIds = results.map(user => user.id);
     expect(resultIds).toEqual(expect.arrayContaining([eligible.id, anacondaEligible.id]));
     expect(resultIds).toHaveLength(2);
+    const eligibleResult = results.find(user => user.id === eligible.id);
+    expect(eligibleResult?.blocked_reason).toBeNull();
+    expect(new Date(eligibleResult?.blocked_at ?? '').toISOString()).toBe(
+      '2026-01-01T00:00:00.000Z'
+    );
     expect(resultIds).not.toContain(alreadyAdmin.id);
     expect(resultIds).not.toContain(fakeLoginUser.id);
     expect(resultIds).not.toContain(wrongDomainUser.id);
@@ -275,6 +296,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
 
     expect(result.changed).toBe(true);
     expect(result.user.is_admin).toBe(true);
+    expect(result.user).toMatchObject({ blocked_reason: null, blocked_at: null });
 
     const updated = await getUser(target.id);
     expect(updated.is_admin).toBe(true);
@@ -1179,6 +1201,7 @@ describe('admin.users.searchKFactoryCandidates', () => {
       google_user_email: `kfactory-${unique}@example.com`,
       google_user_name: `KFactory Person ${unique}`,
       can_access_factory: true,
+      blocked_at: '2026-01-01T00:00:00.000Z',
     });
     const caller = await createSessionCallerForUser(operator.id);
 
@@ -1190,8 +1213,13 @@ describe('admin.users.searchKFactoryCandidates', () => {
             id: target.id,
             can_access_factory: true,
             is_admin: false,
+            blocked_reason: null,
           }),
         ])
+      );
+      const targetResult = results.find(user => user.id === target.id);
+      expect(new Date(targetResult?.blocked_at ?? '').toISOString()).toBe(
+        '2026-01-01T00:00:00.000Z'
       );
     }
   });

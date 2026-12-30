@@ -8,6 +8,10 @@ import { Button } from '@/components/ui/button';
 import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-transcript';
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
+import {
+  SessionDollarVisibilityProvider,
+  useSessionDollarVisibility,
+} from '@/components/cloud-agent-next/session-dollar-visibility';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
@@ -38,6 +42,7 @@ export function WebhookRequestLogs({
   adminScope,
 }: WebhookRequestLogsProps) {
   const trpc = useTRPC();
+  const hideDollarValues = useSessionDollarVisibility(adminScope ? null : (organizationId ?? null));
   const reconciliation = useRef<{ key: string; until: number }>({ key: '', until: 0 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
@@ -179,13 +184,15 @@ export function WebhookRequestLogs({
             {hasTranscript && data.transcript ? (
               <div className="mx-auto max-w-3xl break-words">
                 <MessageErrorBoundary resetKey={dataUpdatedAt}>
-                  {data.transcript.version === 'v2' ? (
-                    <SharedSessionTranscript messages={data.transcript.messages} />
-                  ) : (
-                    data.transcript.messages.map((message, index) => (
-                      <LegacyMessageBubble key={`${message.ts}-${index}`} message={message} />
-                    ))
-                  )}
+                  <SessionDollarVisibilityProvider hideDollarValues={hideDollarValues}>
+                    {data.transcript.version === 'v2' ? (
+                      <SharedSessionTranscript messages={data.transcript.messages} />
+                    ) : (
+                      data.transcript.messages.map((message, index) => (
+                        <LegacyMessageBubble key={`${message.ts}-${index}`} message={message} />
+                      ))
+                    )}
+                  </SessionDollarVisibilityProvider>
                 </MessageErrorBoundary>
               </div>
             ) : null}

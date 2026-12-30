@@ -1697,6 +1697,20 @@
       "description_other": "Koodiülevaataja on lubatud sinu muude valitud hoidlate jaoks. Allolevaid hoidlaid ei õnnestunud seadistada ja need eemaldati sinu valikust:",
       "toast_one": "Koodiülevaataja on sisse lülitatud; {{count}} hoidla lülitati välja. Vaata üksikasju allpool.",
       "title_one": "{{count}} hoidla lülitati välja Koodiülevaataja sisselülitamisel"
+    },
+    "compute": {
+      "description": "Vali masin, millel iga koodi ülevaatus töötab. Kilo vaikevalik kasutab ülevaatuste jaoks mõeldud arvutusressurssi.",
+      "kiloDefaultDescription": "Ülevaatuste jaoks mõeldud arvutusressurss",
+      "rowTitle": "Arvutuseraldus",
+      "rowLabel": "Arvutusressurss: {{value}}",
+      "savedUnavailable": "Salvestatud arvutuseraldus pole saadaval. Vali Kilo vaikevalik või mõni muu valik.",
+      "loadFailed": "Arvutusressursside valikuid ei õnnestunud laadida.",
+      "reason": {
+        "kiloHosted": "Kilol majutatud konteineri suurused pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikevalik või BYOC-i arvutusressurss.",
+        "unsupportedProvider": "See arvutusressurssi pakkuja pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikevalik või toetatud BYOC-i arvutusressurss.",
+        "disabled": "Arvutusressursside valik pole selle organisatsiooni jaoks lubatud.",
+        "notOffered": "Seda arvutusressurssi enam ei pakuta."
+      }
     }
   },
   "securityAgent": {

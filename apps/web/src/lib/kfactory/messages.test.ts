@@ -138,6 +138,17 @@ async function appliedDocumentRevision(
   return result.response;
 }
 
+function countingSelectDb(db: KFactoryDatabase) {
+  let count = 0;
+  const wrapper = {
+    select: (...args: unknown[]) => {
+      count += 1;
+      return Reflect.apply(db.select, db, args);
+    },
+  } as unknown as KFactoryDatabase;
+  return { db: wrapper, count: () => count };
+}
+
 async function countRows(client: pg.Client, table: string) {
   const result = await client.query<{ count: number }>(
     `select count(*)::int as count from ${table}`
@@ -595,6 +606,36 @@ describe('KFactory task messages with real PostgreSQL', () => {
       'PRIVATE_MESSAGE_'
     );
     expect(JSON.stringify(openQuestions.messages)).not.toContain('PRIVATE_MESSAGE_');
+
+    const unfilteredCount = countingSelectDb(db);
+    const unfilteredRead = await listKFactoryMessages(unfilteredCount.db, ownerId, task.id, {
+      limit: 2,
+    });
+    expect(unfilteredRead.status).toBe('ok');
+    expect(unfilteredCount.count()).toBe(2);
+
+    const targetCount = countingSelectDb(db);
+    const targetedRead = await listKFactoryMessages(targetCount.db, ownerId, task.id, {
+      targetUnitId: 'B',
+    });
+    expect(targetedRead.status).toBe('ok');
+    expect(targetCount.count()).toBe(3);
+
+    const threadCount = countingSelectDb(db);
+    const threadRead = await listKFactoryMessages(threadCount.db, ownerId, task.id, {
+      threadId: question.id,
+      replyToMessageId: question.id,
+    });
+    expect(threadRead.status).toBe('ok');
+    expect(threadCount.count()).toBe(4);
+
+    const cursorCount = countingSelectDb(db);
+    const cursorRead = await listKFactoryMessages(cursorCount.db, ownerId, task.id, {
+      cursor: question.id,
+      limit: 2,
+    });
+    expect(cursorRead.status).toBe('ok');
+    expect(cursorCount.count()).toBe(3);
 
     const journalCountBeforeReads = await countRows(client!, 'factory.journal');
     const idempotencyCountBeforeReads = await countRows(client!, 'factory.idempotency_records');

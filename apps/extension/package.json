@@ -28,7 +28,7 @@
     "test": "vitest --run",
     "test:watch": "vitest",
     "validate:firefox": "web-ext lint --source-dir .output/firefox-mv3 --no-input",
-    "verify": "pnpm run typecheck && pnpm run lint && pnpm run test",
+    "verify": "node ../../scripts/ci/extension-verify.mjs",
     "postinstall": "wxt prepare"
   },
   "dependencies": {

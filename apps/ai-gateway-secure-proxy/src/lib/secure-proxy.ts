@@ -1,5 +1,7 @@
 import {
+  INFERENCE_BODY_LIMIT,
   SECURE_PROXY_BODY_KEY,
+  SECURE_PROXY_MAX_REQUEST_BYTES,
   SecureProxyRequestBodySchema,
   buildUpstreamOutputHeaders,
   parseTraceContext,
@@ -10,12 +12,10 @@ import type { WaitUntil } from '@kilocode/verify';
 import { NextResponse, after } from 'next/server';
 import { createServiceTokenAdmission } from './credential-admission';
 import {
-  createPinnedLookup,
   pinnedHttpsRequest,
   validateAndResolveUpstreamUrl,
   type ResolveHostAddresses,
   type UpstreamTransport,
-  type UpstreamUrlDecision,
 } from './upstream-url-policy';
 
 function wrapInSafeNextResponse(response: Response) {
@@ -60,18 +60,12 @@ type ForwardDeps = {
   sendUpstreamRequest: UpstreamTransport;
 };
 
-/** The gateway caps an inference body at the same size and adds only the small relay config. */
-const MAX_REQUEST_BYTES = 65 * 1024 * 1024;
-
-/** The gateway gives its own caller the same time to upload an inference body. */
-const BODY_READ_TIMEOUT_MS = 120_000;
-
 /**
  * Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read, also
  * because the caller disconnected or the upload passed its deadline.
  */
 async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; json?: unknown }> {
-  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
+  if (Number(request.headers.get('content-length')) > SECURE_PROXY_MAX_REQUEST_BYTES) {
     void request.body?.cancel().catch(() => undefined);
     return { tooLarge: true };
   }
@@ -86,7 +80,7 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
     // Cancelling ends a pending read as if the body were complete.
     void reader.cancel().catch(() => undefined);
   };
-  const timeout = setTimeout(stop, BODY_READ_TIMEOUT_MS);
+  const timeout = setTimeout(stop, INFERENCE_BODY_LIMIT.deadlineMs);
   request.signal.addEventListener('abort', stop, { once: true });
   if (request.signal.aborted) stop();
   try {
@@ -95,7 +89,7 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
       if (stopped.signal.aborted) return { tooLarge: false };
       if (done) break;
       totalBytes += value.byteLength;
-      if (totalBytes > MAX_REQUEST_BYTES) {
+      if (totalBytes > SECURE_PROXY_MAX_REQUEST_BYTES) {
         void reader.cancel().catch(() => undefined);
         return { tooLarge: true };
       }
@@ -171,49 +165,37 @@ async function forward(request: Request, deps: ForwardDeps): Promise<Response> {
 
   // Re-validate the upstream URL and resolve DNS once on the relay hop itself,
   // then dial only a verified public IP from that single resolution.
-  let decision: UpstreamUrlDecision;
+  let response: Response;
+  let headersAfterMs: number;
   try {
-    decision = await validateAndResolveUpstreamUrl(config.url, {
+    const decision = await validateAndResolveUpstreamUrl(config.url, {
       resolveHostAddresses: deps.resolveHostAddresses,
       signal: request.signal,
     });
-  } catch (error) {
-    const details = { upstreamHost, ...describeFetchError(error), ...traceFields };
-    if (request.signal.aborted) {
-      console.warn('[secure-proxy] Client disconnected before upstream responded', details);
-    } else {
-      console.error('[secure-proxy] Upstream request failed', details);
+    if (!decision.allowed) {
+      const transient = decision.violation === 'dns_lookup_failed';
+      const logRejection = transient ? console.warn : console.error;
+      logRejection('[secure-proxy] Upstream URL rejected', {
+        upstreamHost,
+        violation: decision.violation,
+        ...traceFields,
+      });
+      return transient
+        ? errorResponse(503, 'Upstream host could not be resolved')
+        : errorResponse(502, 'Upstream URL is not allowed');
     }
-    return errorResponse(502, 'Upstream request failed');
-  }
 
-  if (!decision.allowed) {
-    const transient = decision.violation === 'dns_lookup_failed';
-    const logRejection = transient ? console.warn : console.error;
-    logRejection('[secure-proxy] Upstream URL rejected', {
-      upstreamHost,
-      violation: decision.violation,
-      ...traceFields,
-    });
-    return transient
-      ? errorResponse(503, 'Upstream host could not be resolved')
-      : errorResponse(502, 'Upstream URL is not allowed');
-  }
-
-  const lookup = createPinnedLookup(decision.hostname, decision.addresses);
-  const startedAt = performance.now();
-  let response: Response;
-  try {
+    const startedAt = performance.now();
     response = await deps.sendUpstreamRequest({
       url: decision.url,
       hostname: decision.hostname,
       addresses: decision.addresses,
-      lookup,
       method: 'POST',
       headers,
       body: JSON.stringify(body),
       signal: request.signal,
     });
+    headersAfterMs = Math.round(performance.now() - startedAt);
   } catch (error) {
     const details = { upstreamHost, ...describeFetchError(error), ...traceFields };
     if (request.signal.aborted) {
@@ -223,7 +205,6 @@ async function forward(request: Request, deps: ForwardDeps): Promise<Response> {
     }
     return errorResponse(502, 'Upstream request failed');
   }
-  const headersAfterMs = Math.round(performance.now() - startedAt);
 
   if (isRedirect(response)) {
     await response.body?.cancel();

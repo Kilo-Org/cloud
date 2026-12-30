@@ -76,13 +76,14 @@ import {
 import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
   KiloPassOrgProcessingCondition,
   type STRIPE_SUBSCRIPTION_STATUSES,
 } from '@kilocode/app-shared/commerce';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
-export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
+export { KiloPassOrgAgreementState, KiloPassOrgBonusMode, KiloPassOrgProcessingCondition };
 export { SecurityAuditLogAction };
 
 export {
@@ -266,13 +267,6 @@ export const KiloPassOrgProcessingRunState = {
 
 export type KiloPassOrgProcessingRunState =
   (typeof KiloPassOrgProcessingRunState)[keyof typeof KiloPassOrgProcessingRunState];
-
-export const KiloPassOrgBonusMode = {
-  AfterBase: 'after_base',
-  Upfront: 'upfront',
-} as const;
-
-export type KiloPassOrgBonusMode = (typeof KiloPassOrgBonusMode)[keyof typeof KiloPassOrgBonusMode];
 
 export const KiloPassOrgIssuanceKind = {
   Regular: 'regular',

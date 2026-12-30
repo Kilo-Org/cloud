@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  HEAVY_WORKERD_SUITES,
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
   PACKED_CONCURRENCY,
@@ -75,7 +76,7 @@ function broad() {
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-2'));
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'scripts'));
   rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
-  for (let i = 1; i <= 8; i++) rows.push(row('kilo-extension', 'apps/extension', `shard-${i}`));
+  for (let i = 1; i <= 2; i++) rows.push(row('kilo-extension', 'apps/extension', `shard-${i}`));
   return rows;
 }
 const flat = matrix =>
@@ -96,7 +97,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 82);
+  assert.equal(rows.length, 76);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -112,9 +113,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 32);
-  assert.equal(matrix.filter(r => !r.bin).length, 11);
-  assert.equal(Object.keys(expected).length, 32);
+  assert.equal(packed.length, 47);
+  assert.equal(matrix.filter(r => !r.bin).length, 5);
+  assert.equal(Object.keys(expected).length, 47);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -160,7 +161,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 32);
+  assert.equal(on.matrix.filter(r => r.bin).length, 46);
 });
 
 test('full mode never packs, whatever the event or variable', () => {
@@ -216,12 +217,6 @@ test('isolated profiles retain their original runner and suite', () => {
     'cloudflare-uts#repo-script',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
-    'kilo-extension#shard-3',
-    'kilo-extension#shard-4',
-    'kilo-extension#shard-5',
-    'kilo-extension#shard-6',
-    'kilo-extension#shard-7',
-    'kilo-extension#shard-8',
   ]);
   assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
   // Python must never land in an ordinary bin.
@@ -253,15 +248,34 @@ test('packed bins are nonempty bounded and deterministic', () => {
     assert.equal(bin.runner, MED);
     // The heaviest packed member weighs 68s and runs alone in its lane,
     // so no predicted bin wall exceeds it; light lanes balance near the
-    // 18s target instead of the old 70s lane budget.
+    // 30s target instead of the old 70s lane budget.
     assert.ok(bin.predictedSeconds <= 68, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
   }
 });
 
-test('lane budget is 18s with two concurrent lanes per warm bin', () => {
-  assert.equal(TARGET_LANE_SECONDS, 18);
-  assert.equal(MAX_BINS, 32);
+test('lane budget is 30s with two concurrent lanes per warm bin', () => {
+  assert.equal(TARGET_LANE_SECONDS, 30);
+  assert.equal(MAX_BINS, 48);
   assert.equal(PACKED_CONCURRENCY, 2);
+});
+
+test('light lanes stay within the 30s lane target on broad selection', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  let lightLanes = 0;
+  for (const bin of matrix.filter(r => r.bin)) {
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.length === 0) continue;
+      if (members.some(m => weightFor(m) > TARGET_LANE_SECONDS)) continue;
+      lightLanes += 1;
+      const laneLoad = members.reduce((sum, m) => sum + weightFor(m), 0);
+      assert.ok(
+        laneLoad <= TARGET_LANE_SECONDS,
+        `bin ${bin.bin} lane ${lane} stacks ${members.map(logicalId).join(',')} to ${laneLoad}s > ${TARGET_LANE_SECONDS}s`
+      );
+    }
+  }
+  assert.ok(lightLanes > 0, 'broad selection has light lanes');
 });
 
 test('a member heavier than the lane target occupies its lane alone', () => {
@@ -281,6 +295,27 @@ test('a member heavier than the lane target occupies its lane alone', () => {
     }
   }
   assert.ok(heavyLanes > 0, 'broad selection has heavy rows');
+});
+
+test('heavy workerd suites never share a packed bin', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  let workerd = 0;
+  for (const bin of matrix.filter(r => r.bin)) {
+    const members = bin.members.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
+    if (members.length === 0) continue;
+    workerd += members.length;
+    assert.equal(
+      members.length,
+      1,
+      `bin ${bin.bin} co-locates ${members.map(logicalId).join(',')}`
+    );
+    assert.equal(
+      bin.members.length,
+      1,
+      `bin ${bin.bin} shares a container with ${members.map(logicalId).join(',')}`
+    );
+  }
+  assert.equal(workerd, 29);
 });
 
 test('saturated heavy lanes fall back to hard invariants instead of failing planning', () => {

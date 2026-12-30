@@ -70,8 +70,6 @@ import {
   useUsageCoverage,
   useResolveOrgUsers,
   useUsageDashboard,
-  useUsageTable,
-  useUsageTimeseries,
   useLoadUsageExport,
   shouldRetryUsageQuery,
   type UsageCoverage,
@@ -312,12 +310,11 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const showAdoptionScoreWithUsage =
     context === 'organization' && !isSalesDemo && (!hasEnterpriseUsageViews || isSupport);
 
-  // `organizations.list` is always available to the caller and returns the
-  // caller's role per org. We need it in both personal context (for the Scope
-  // dropdown) and organization context (role lookup is authoritative on the
-  // server via callerRole, but the list is still useful for the name).
+  // The app-shell prefetch hydrates `organizations.listSidebar`; it carries the
+  // caller's role per org plus the identity fields the personal Scope dropdown
+  // needs, and matches the shared sidebar query key.
   const { data: organizations } = useQuery({
-    ...trpc.organizations.list.queryOptions(),
+    ...trpc.organizations.listSidebar.queryOptions(),
     enabled: context === 'personal',
   });
 
@@ -452,7 +449,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   // Role in the effective org drives whether the caller may see all users.
   // - Organization context: prop `callerRole` from the server layout.
-  // - Personal context with an org selected: look it up via organizations.list.
+  // - Personal context with an org selected: look it up via organizations.listSidebar.
   const roleForEffectiveOrg: OrganizationRole | undefined = useMemo(() => {
     if (isOrgContext) return effectiveCallerRole;
     if (!personalEffectiveOrgId) return undefined;
@@ -545,54 +542,24 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return list;
   }, [filters]);
 
-  const shouldPreloadOrgUsers =
-    showDetailedUsage && userResolutionOrgIds.length > 0 && isOrgWideView && groupBy === 'user';
-
-  // Preload all visible org members in parallel with the usage queries only
-  // when the view breaks charts down by user, so they do not wait for
-  // userBreakdown/tableData to resolve before rendering user labels. The
-  // default org-wide view already receives labels for its top userBreakdown
-  // entries inline from getDashboard, active filter chips resolve through the
-  // targeted fallback lookup below, and any remaining ids resolve through the
-  // same lookup once the dashboard data arrives.
-  const preloadOrgUsersQuery = useResolveOrgUsers(userResolutionOrgIds, undefined, {
-    enabled: shouldPreloadOrgUsers,
-  });
-  const preloadedUsers = preloadOrgUsersQuery.data?.users ?? EMPTY_RESOLVED_USERS;
-  const preloadSettled = !shouldPreloadOrgUsers || preloadOrgUsersQuery.isPending === false;
-  const preloadedUserIds = useMemo(
-    () => new Set(preloadedUsers.map(user => user.id)),
-    [preloadedUsers]
-  );
-
   const filterUserIds = useMemo(
     () => Array.from(new Set([...filters.userIds, ...filters.excludedUserIds])),
     [filters.userIds, filters.excludedUserIds]
   );
+  // Active filter chips resolve immediately through a targeted ID lookup; the
+  // dashboard's inline `users` payload supplies labels for the breakdowns,
+  // chart series, and table rows.
   const missingFilterUserIds = useMemo(
     () =>
-      showDetailedUsage && preloadSettled && userResolutionOrgIds.length > 0
-        ? filterUserIds.filter(id => !preloadedUserIds.has(id))
+      showDetailedUsage && userResolutionOrgIds.length > 0
+        ? filterUserIds.slice(0, MAX_USER_LABEL_LOOKUP_IDS)
         : EMPTY_USER_IDS,
-    [
-      showDetailedUsage,
-      preloadSettled,
-      userResolutionOrgIds.length,
-      filterUserIds,
-      preloadedUserIds,
-    ]
+    [showDetailedUsage, userResolutionOrgIds.length, filterUserIds]
   );
-  // Active filter labels resolve immediately when no full preload is running;
-  // `preloadSettled` is already true unless a user-grouped chart is loading all
-  // members, in which case the preload itself supplies those labels.
   const filterFallbackQuery = useResolveOrgUsers(userResolutionOrgIds, missingFilterUserIds, {
-    enabled: showDetailedUsage && preloadSettled && missingFilterUserIds.length > 0,
+    enabled: showDetailedUsage && missingFilterUserIds.length > 0,
   });
-  const outerResolvedUsers = useMemo(() => {
-    const fallbackUsers = filterFallbackQuery.data?.users;
-    if (!fallbackUsers || fallbackUsers.length === 0) return preloadedUsers;
-    return [...preloadedUsers, ...fallbackUsers];
-  }, [preloadedUsers, filterFallbackQuery.data]);
+  const outerResolvedUsers = filterFallbackQuery.data?.users ?? EMPTY_RESOLVED_USERS;
   const outerResolvedUsersById = useMemo(
     () => new Map(outerResolvedUsers.map(user => [user.id, user])),
     [outerResolvedUsers]
@@ -852,7 +819,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                     onToggleFilter={toggleFilter}
                     userResolutionOrgIds={userResolutionOrgIds}
                     baseUsers={outerResolvedUsers}
-                    preloadSettled={preloadSettled}
                     coverage={coverageState?.coverage}
                     onExpandPeriod={handlePeriodChange}
                     onClearFilters={clearAllFilters}
@@ -1046,7 +1012,6 @@ type UsageDetailedReportProps = {
   onToggleFilter: (dimension: Dimension, value: string) => void;
   userResolutionOrgIds: string[];
   baseUsers: ResolvedOrgUser[];
-  preloadSettled: boolean;
   coverage: UsageCoverage | null | undefined;
   onExpandPeriod: (period: PeriodOption) => void;
   onClearFilters: () => void;
@@ -1070,7 +1035,6 @@ function UsageDetailedReport({
   onToggleFilter,
   userResolutionOrgIds,
   baseUsers,
-  preloadSettled,
   coverage,
   onExpandPeriod,
   onClearFilters,
@@ -1102,32 +1066,10 @@ function UsageDetailedReport({
     modelLimit: USAGE_BREAKDOWN_LIMITS.model,
     projectLimit: USAGE_BREAKDOWN_LIMITS.project,
     userLimit: USAGE_BREAKDOWN_LIMITS.user,
-    enabled,
-  });
-
-  const {
-    data: timeseries,
-    isLoading: timeseriesQueryLoading,
-    isError: timeseriesError,
-    error: timeseriesQueryError,
-    refetch: refetchTimeseries,
-  } = useUsageTimeseries({
-    ...commonArgs,
     metric: chartMetric,
     splitBy: splitByDimension,
-    enabled,
-  });
-
-  const {
-    data: tableData,
-    isLoading: tableQueryLoading,
-    isError: tableError,
-    error: tableQueryError,
-    refetch: refetchTable,
-  } = useUsageTable({
-    ...commonArgs,
-    groupBy: tableGroupBy,
-    limit: showAllRows ? USAGE_TABLE_DISPLAY_ROWS + 1 : USAGE_BREAKDOWN_LIMITS.table,
+    tableGroupBy,
+    tableLimit: showAllRows ? USAGE_TABLE_DISPLAY_ROWS + 1 : USAGE_BREAKDOWN_LIMITS.table,
     enabled,
   });
 
@@ -1138,6 +1080,8 @@ function UsageDetailedReport({
   const projectBreakdown = widgetErrors?.projectBreakdown ? undefined : dashboard?.projectBreakdown;
   const userBreakdown = widgetErrors?.userBreakdown ? undefined : dashboard?.userBreakdown;
   const benchmarkCharges = widgetErrors?.benchmarkCharges ? undefined : dashboard?.benchmarkCharges;
+  const timeseries = widgetErrors?.timeseries ? undefined : dashboard?.timeseries;
+  const tableData = widgetErrors?.table ? undefined : dashboard?.table;
 
   const widgetErrorFor = useCallback(
     (key: keyof DashboardErrors): DashboardWidgetError | undefined => widgetErrors?.[key],
@@ -1152,8 +1096,6 @@ function UsageDetailedReport({
   // Auth, validation, and step-up failures are non-retryable; surface them
   // without a misleading retry action.
   const dashboardRetryable = shouldRetryUsageQuery(0, dashboardQueryError);
-  const timeseriesRetryable = shouldRetryUsageQuery(0, timeseriesQueryError);
-  const tableRetryable = shouldRetryUsageQuery(0, tableQueryError);
   const dashboardWidgetRetryable = useCallback(
     (key: keyof DashboardErrors): boolean =>
       dashboardError ? dashboardRetryable : widgetErrorRetryable(widgetErrorFor(key)),
@@ -1166,6 +1108,8 @@ function UsageDetailedReport({
   const projectBreakdownError = dashboardError || widgetErrorFor('projectBreakdown') !== undefined;
   const userBreakdownError = dashboardError || widgetErrorFor('userBreakdown') !== undefined;
   const benchmarkChargesError = dashboardError || widgetErrorFor('benchmarkCharges') !== undefined;
+  const timeseriesError = dashboardError || widgetErrorFor('timeseries') !== undefined;
+  const tableError = dashboardError || widgetErrorFor('table') !== undefined;
 
   const blockingQueryErrors: unknown[] = [];
   if (dashboardError && dashboard === undefined) {
@@ -1173,10 +1117,12 @@ function UsageDetailedReport({
   } else if (widgetErrors) {
     const blockingWidgetKeys: (keyof DashboardErrors)[] = [
       'summary',
+      'timeseries',
       'featureBreakdown',
       'modelBreakdown',
       'projectBreakdown',
       'benchmarkCharges',
+      'table',
     ];
     if (isOrgWideView) blockingWidgetKeys.push('userBreakdown');
     for (const key of blockingWidgetKeys) {
@@ -1184,8 +1130,6 @@ function UsageDetailedReport({
       if (error) blockingQueryErrors.push({ data: { code: error.code } });
     }
   }
-  if (timeseriesError && timeseries === undefined) blockingQueryErrors.push(timeseriesQueryError);
-  if (tableError && tableData === undefined) blockingQueryErrors.push(tableQueryError);
   const usageDataRetryable =
     blockingQueryErrors.length > 0 &&
     blockingQueryErrors.every(error => shouldRetryUsageQuery(0, error));
@@ -1196,43 +1140,18 @@ function UsageDetailedReport({
   const projectBreakdownLoading = dashboardQueryLoading || awaitingScopeOrgs;
   const userBreakdownLoading = dashboardQueryLoading || awaitingScopeOrgs;
   const benchmarkChargesLoading = dashboardQueryLoading || awaitingScopeOrgs;
-  const timeseriesLoading = timeseriesQueryLoading || awaitingScopeOrgs;
-  const tableLoading = tableQueryLoading || awaitingScopeOrgs;
+  const timeseriesLoading = dashboardQueryLoading || awaitingScopeOrgs;
+  const tableLoading = dashboardQueryLoading || awaitingScopeOrgs;
 
   const retryDashboard = useCallback(() => void refetchDashboard(), [refetchDashboard]);
-  const retryTimeseries = useCallback(() => void refetchTimeseries(), [refetchTimeseries]);
-  const retryTable = useCallback(() => void refetchTable(), [refetchTable]);
-  const hasDashboardWidgetError = Object.keys(widgetErrors ?? {}).length > 0;
   const retryUsageQueries = useCallback(() => {
-    // Recover only the queries that failed so a partial failure does not fire
-    // another full burst of concurrent reads against the pool.
-    const refetches = [
-      ...(dashboardError || hasDashboardWidgetError ? [refetchDashboard] : []),
-      ...(timeseriesError ? [refetchTimeseries] : []),
-      ...(tableError ? [refetchTable] : []),
-    ];
-    if (refetches.length > 0) {
-      for (const refetch of refetches) void refetch();
-      return;
-    }
     void refetchDashboard();
-    void refetchTimeseries();
-    void refetchTable();
-  }, [
-    dashboardError,
-    hasDashboardWidgetError,
-    timeseriesError,
-    tableError,
-    refetchDashboard,
-    refetchTimeseries,
-    refetchTable,
-  ]);
+  }, [refetchDashboard]);
 
   const dashboardUsers = dashboard?.users ?? EMPTY_RESOLVED_USERS;
-  // Resolve only user IDs missing from the preload and the dashboard's inline
-  // label lookup. This covers legacy OAuth aliases and organizations whose
-  // membership exceeds the preload cap, and waits for the preload to settle so
-  // it never fires an interim refetch.
+  // Resolve only user IDs missing from the outer filter labels and the
+  // dashboard's inline label lookup. This covers legacy OAuth aliases and any
+  // ids outside the inline payload's lookup cap.
   const neededUserIds = useMemo(() => {
     if (userResolutionOrgIds.length === 0) return EMPTY_USER_IDS;
     const ids = new Set<string>();
@@ -1253,14 +1172,11 @@ function UsageDetailedReport({
     [baseUsers, dashboardUsers]
   );
   const missingUserIds = useMemo(
-    () =>
-      preloadSettled
-        ? neededUserIds.filter(id => !baseUserIds.has(id)).slice(0, MAX_USER_LABEL_LOOKUP_IDS)
-        : EMPTY_USER_IDS,
-    [preloadSettled, neededUserIds, baseUserIds]
+    () => neededUserIds.filter(id => !baseUserIds.has(id)).slice(0, MAX_USER_LABEL_LOOKUP_IDS),
+    [neededUserIds, baseUserIds]
   );
   const fallbackUsersQuery = useResolveOrgUsers(userResolutionOrgIds, missingUserIds, {
-    enabled: preloadSettled && missingUserIds.length > 0,
+    enabled: missingUserIds.length > 0,
   });
   const fallbackUsers = fallbackUsersQuery.data?.users ?? EMPTY_RESOLVED_USERS;
   const resolvedUsersById = useMemo(() => {
@@ -1494,7 +1410,7 @@ function UsageDetailedReport({
         onToggleSeries={onToggleSeries}
         period={period}
         isError={timeseriesError}
-        onRetry={timeseriesRetryable ? retryTimeseries : undefined}
+        onRetry={dashboardWidgetRetryable('timeseries') ? retryDashboard : undefined}
       />
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2 xl:[&>*:last-child:nth-child(odd)]:col-span-2">
@@ -1634,7 +1550,7 @@ function UsageDetailedReport({
         exporting={exporting}
         onExportCsv={onExportCsv}
         isError={tableError && tableData === undefined}
-        onRetry={tableRetryable ? retryTable : undefined}
+        onRetry={dashboardWidgetRetryable('table') ? retryDashboard : undefined}
       />
     </>
   );

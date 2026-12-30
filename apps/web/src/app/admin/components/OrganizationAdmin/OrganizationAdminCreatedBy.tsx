@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState } from 'react';
 import { useAdminOrganizationDetails } from '@/app/admin/api/organizations/hooks';
+import type { SearchUser } from '@/app/admin/api/users/search/contract';
 import { useSearchUsers } from '@/app/admin/api/users/hooks';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,12 +21,7 @@ import { toast } from 'sonner';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import Link from 'next/link';
-
-type User = {
-  id: string;
-  google_user_email: string;
-  google_user_name: string | null;
-};
+import { useDebouncedUserSearch } from './use-debounced-user-search';
 
 type OrganizationAdminCreatedByProps = {
   organizationId: string;
@@ -33,16 +29,14 @@ type OrganizationAdminCreatedByProps = {
 
 export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdminCreatedByProps) {
   const [open, setOpen] = useState(false);
-  const [email, setEmail] = useState('');
-  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
-  const [selectedUser, setSelectedUser] = useState<User | null>(null);
-  const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const { email, selectedUser, searchTerm, handleEmailChange, handleUserSelect, reset } =
+    useDebouncedUserSearch(open);
   const queryClient = useQueryClient();
   const trpc = useTRPC();
 
   const { data: organization } = useAdminOrganizationDetails(organizationId);
 
-  const searchUsersQuery = useSearchUsers(debouncedSearchTerm);
+  const searchUsersQuery = useSearchUsers(searchTerm);
   const filteredSearchResults = searchUsersQuery.data?.users || [];
 
   const updateCreatedByMutation = useMutation(
@@ -58,33 +52,6 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
       },
     })
   );
-
-  const handleEmailChange = (value: string) => {
-    setEmail(value);
-    setSelectedUser(null);
-
-    if (debounceTimeoutRef.current) {
-      clearTimeout(debounceTimeoutRef.current);
-    }
-
-    debounceTimeoutRef.current = setTimeout(() => {
-      setDebouncedSearchTerm(value);
-    }, 300);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (debounceTimeoutRef.current) {
-        clearTimeout(debounceTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  const handleUserSelect = (user: User) => {
-    setSelectedUser(user);
-    setEmail(user.google_user_email);
-    setDebouncedSearchTerm(''); // Clear search results
-  };
 
   const handleUpdateCreatedBy = () => {
     if (!selectedUser) {
@@ -124,21 +91,18 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
   };
 
   const handleReset = () => {
-    setEmail('');
-    setSelectedUser(null);
-    setDebouncedSearchTerm('');
+    reset();
   };
 
   const handleOpen = () => {
     setOpen(true);
     if (organization?.created_by_kilo_user_id && organization?.created_by_user_email) {
-      const currentUser: User = {
+      const currentUser: SearchUser = {
         id: organization.created_by_kilo_user_id,
         google_user_email: organization.created_by_user_email,
         google_user_name: organization.created_by_user_name,
       };
-      setSelectedUser(currentUser);
-      setEmail(organization.created_by_user_email);
+      handleUserSelect(currentUser);
     }
   };
 

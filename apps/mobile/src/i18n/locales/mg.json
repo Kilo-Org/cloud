@@ -1697,6 +1697,20 @@
       "description_other": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ireo tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy ireo:",
       "toast_one": "Nampiasaina ny Mpandinika kaody; novonoina ny tahirin-kaody {{count}}. Jereo etsy ambany ny antsipiriany.",
       "title_one": "Novonoina ny tahirin-kaody {{count}} teo am-pampiasana ny Mpandinika kaody"
+    },
+    "compute": {
+      "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny fitaovana kajy natokana ho an'ny fanamarinana.",
+      "kiloDefaultDescription": "Fitaovana kajy natokana ho an'ny fanamarinana",
+      "rowTitle": "Fizarana fikajiana",
+      "rowLabel": "Fitaovana kajy: {{value}}",
+      "savedUnavailable": "Tsy misy ny fizarana fikajiana voatahiry. Safidio ny Kilo default na safidy hafa.",
+      "loadFailed": "Tsy nety nampidirina ny safidy fitaovana kajy.",
+      "reason": {
+        "kiloHosted": "Tsy misy ny haben'ny kaontenera ampiantran'ny Kilo ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC.",
+        "unsupportedProvider": "Tsy misy ity mpamatsy fitaovana kajy ity ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC tohanana.",
+        "disabled": "Tsy mavitrika ho an'ity fikambanana ity ny safidin'ny fitaovana kajy.",
+        "notOffered": "Tsy atolotra intsony ity fizarana fitaovana kajy ity."
+      }
     }
   },
   "securityAgent": {

@@ -1135,6 +1135,20 @@
       "description_other": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repositories konden niet worden ingesteld en zijn uit je selectie verwijderd:",
       "toast_one": "Code Reviewer is ingeschakeld; {{count}} repository is uitgeschakeld. Bekijk de details hieronder.",
       "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer"
+    },
+    "compute": {
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de toegewijde compute voor reviews.",
+      "kiloDefaultDescription": "Toegewijde compute voor reviews",
+      "rowTitle": "Toewijzing",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "De opgeslagen compute-toewijzing is niet beschikbaar. Kies Kilo-standaard of een andere optie.",
+      "loadFailed": "Kan de compute-opties niet laden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies Kilo-standaard of een BYOC-toewijzing.",
+        "unsupportedProvider": "Deze compute-provider is niet beschikbaar voor code reviews. Kies Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+        "disabled": "Het kiezen van compute is niet ingeschakeld voor deze organisatie.",
+        "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
+      }
     }
   },
   "securityAgent": {

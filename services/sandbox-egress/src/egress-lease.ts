@@ -3,6 +3,7 @@ import type {
   AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import { isCanonicalEgressHostname } from '@kilocode/worker-utils/egress-allowlist';
 
 /** The grant fields that egress admission reads. */
 export type EgressPolicy = Pick<
@@ -29,17 +30,6 @@ type CompiledHostSets = {
   networkSecretHosts?: ReadonlySet<string>;
 };
 type WithCompiledHosts = { [compiledHosts]?: CompiledHostSets };
-
-/**
- * Canonical hostnames are the exact output of `egressDomainSchema`: lowercase ASCII DNS labels
- * with a letter in the final label, no trailing dot, and no IP address or URL syntax.
- */
-const CANONICAL_HOSTNAME =
-  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
-function isCanonicalHostname(hostname: string) {
-  return CANONICAL_HOSTNAME.test(hostname);
-}
 
 function compiledHostSet(policy: object, key: keyof CompiledHostSets) {
   return (policy as WithCompiledHosts)[compiledHosts]?.[key];
@@ -113,21 +103,21 @@ export type EgressLeases = {
 };
 
 export function permitted(policy: Pick<EgressPolicy, 'allowlist'>, hostname: string) {
-  if (!isCanonicalHostname(hostname)) return false;
+  if (!isCanonicalEgressHostname(hostname)) return false;
   if (policy.allowlist === undefined) return true;
   const compiled = compiledHostSet(policy, 'allowlist');
   return compiled ? compiled.has(hostname) : policy.allowlist.includes(hostname);
 }
 
 export function intercepted(policy: Pick<EgressPolicy, 'interceptedHosts'>, hostname: string) {
-  if (!isCanonicalHostname(hostname)) return false;
+  if (!isCanonicalEgressHostname(hostname)) return false;
   const compiled = compiledHostSet(policy, 'interceptedHosts');
   return compiled ? compiled.has(hostname) : policy.interceptedHosts.includes(hostname);
 }
 
 /** A network secret host is TLS-terminated so its placeholders can be replaced. */
 export function secretHost(policy: Pick<EgressPolicy, 'networkSecretHosts'>, hostname: string) {
-  if (!isCanonicalHostname(hostname)) return false;
+  if (!isCanonicalEgressHostname(hostname)) return false;
   if (policy.networkSecretHosts === undefined) return false;
   const compiled = compiledHostSet(policy, 'networkSecretHosts');
   return compiled ? compiled.has(hostname) : policy.networkSecretHosts.includes(hostname);

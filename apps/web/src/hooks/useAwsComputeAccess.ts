@@ -12,17 +12,17 @@ export function useAwsComputeAccess({
   enabled: boolean;
 }): boolean {
   const trpc = useTRPC();
-  const enrollment = useQuery({
-    ...(organizationId !== undefined
-      ? trpc.organizations.awsCompute.getEnrollment.queryOptions({ organizationId })
-      : trpc.awsCompute.getEnrollment.queryOptions()),
-    enabled,
-  });
   const status = useQuery({
     ...(organizationId !== undefined
       ? trpc.organizations.awsCompute.getStatus.queryOptions({ organizationId })
       : trpc.awsCompute.getStatus.queryOptions()),
     enabled,
+  });
+  const enrollment = useQuery({
+    ...(organizationId !== undefined
+      ? trpc.organizations.awsCompute.getEnrollment.queryOptions({ organizationId })
+      : trpc.awsCompute.getEnrollment.queryOptions()),
+    enabled: enabled && status.isSuccess && status.data === null,
   });
   return (
     (enrollment.isSuccess && enrollment.data.enrolled) ||

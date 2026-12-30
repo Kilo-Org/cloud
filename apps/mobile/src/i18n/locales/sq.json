@@ -1697,6 +1697,20 @@
       "description_other": "Shqyrtuesi i kodit është i aktivizuar për depot e tjera që ke zgjedhur. Depot më poshtë nuk mund të konfiguroheshin dhe u hoqën nga zgjedhja jote:",
       "toast_one": "Shqyrtuesi i kodit u aktivizua; {{count}} depo u çaktivizua. Shqyrto detajet më poshtë.",
       "title_one": "{{count}} depo u çaktivizua gjatë aktivizimit të Shqyrtuesit të kodit"
+    },
+    "compute": {
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar për shqyrtime.",
+      "kiloDefaultDescription": "Llogaritje e dedikuar për shqyrtime",
+      "rowTitle": "Alokimi",
+      "rowLabel": "Llogaritja: {{value}}",
+      "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm. Zgjidh parazgjedhjen e Kilo ose një opsion tjetër.",
+      "loadFailed": "Nuk u ngarkuan mundësitë e llogaritjes.",
+      "reason": {
+        "kiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk disponohen për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
+        "unsupportedProvider": "Ky ofrues i llogaritjes nuk disponohet për shqyrtimet e kodit. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
+        "disabled": "Zgjedhja e llogaritjes nuk është aktivizuar për këtë organizatë.",
+        "notOffered": "Ky alokim i llogaritjes nuk ofrohet më."
+      }
     }
   },
   "securityAgent": {

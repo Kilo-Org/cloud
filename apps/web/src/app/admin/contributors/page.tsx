@@ -558,14 +558,19 @@ export default function ContributorChampionsAdminPage() {
   }, [enrolledSorted, enrolledFilters]);
 
   const enrolledTotalPages = Math.max(1, Math.ceil(enrolledFiltered.length / PAGE_SIZE));
+  const enrolledEffectivePage = Math.min(enrolledPage, enrolledTotalPages);
   const enrolledPageRows = useMemo(
-    () => paginateRows(enrolledFiltered, enrolledPage).map(item => item.row),
-    [enrolledFiltered, enrolledPage]
+    () => paginateRows(enrolledFiltered, enrolledEffectivePage).map(item => item.row),
+    [enrolledFiltered, enrolledEffectivePage]
   );
 
   useEffect(() => {
     setEnrolledPage(1);
   }, [enrolledFilters, enrolledSort.sortConfig]);
+
+  useEffect(() => {
+    setEnrolledPage(page => Math.min(page, enrolledTotalPages));
+  }, [enrolledTotalPages]);
 
   const reviewSorted = useMemo(
     () =>
@@ -605,14 +610,19 @@ export default function ContributorChampionsAdminPage() {
   }, [reviewSorted, reviewFilters]);
 
   const reviewTotalPages = Math.max(1, Math.ceil(reviewFiltered.length / PAGE_SIZE));
+  const reviewEffectivePage = Math.min(reviewPage, reviewTotalPages);
   const reviewPageRows = useMemo(
-    () => paginateRows(reviewFiltered, reviewPage).map(item => item.row),
-    [reviewFiltered, reviewPage]
+    () => paginateRows(reviewFiltered, reviewEffectivePage).map(item => item.row),
+    [reviewFiltered, reviewEffectivePage]
   );
 
   useEffect(() => {
     setReviewPage(1);
   }, [reviewFilters, reviewSort.sortConfig]);
+
+  useEffect(() => {
+    setReviewPage(page => Math.min(page, reviewTotalPages));
+  }, [reviewTotalPages]);
 
   return (
     <AdminPage
@@ -950,7 +960,7 @@ export default function ContributorChampionsAdminPage() {
             </Table>
             {!isLoadingTables && enrolledFiltered.length > 0 ? (
               <TablePagination
-                page={enrolledPage}
+                page={enrolledEffectivePage}
                 totalPages={enrolledTotalPages}
                 total={enrolledFiltered.length}
                 onPageChange={setEnrolledPage}
@@ -1230,7 +1240,7 @@ export default function ContributorChampionsAdminPage() {
             </Table>
             {!isLoadingTables && reviewFiltered.length > 0 ? (
               <TablePagination
-                page={reviewPage}
+                page={reviewEffectivePage}
                 totalPages={reviewTotalPages}
                 total={reviewFiltered.length}
                 onPageChange={setReviewPage}

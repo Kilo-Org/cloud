@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { AlertCircle } from 'lucide-react';
 import type { BillingPayerPresentation } from './billing-payer-presentation';
 import { setReturnUrlAndRedirect } from '@/components/shared/InsufficientBalanceBanner.actions';
+import { useHideSessionDollarValues } from './session-dollar-visibility';
 
 type Props = {
   failure: CustomerBillingFailure;
@@ -41,6 +42,7 @@ export function billingBalanceCopy(failure: CustomerBillingFailure): string | nu
 
 export function CloudAgentBillingError({ failure, presentation }: Props) {
   const router = useRouter();
+  const hideDollarValues = useHideSessionDollarValues();
   const [redirecting, setRedirecting] = useState(false);
   const { payerName, action } = presentation;
   const balanceCopy = billingBalanceCopy(failure);
@@ -58,7 +60,7 @@ export function CloudAgentBillingError({ failure, presentation }: Props) {
       <AlertTitle>Compute billing</AlertTitle>
       <AlertDescription className="space-y-2">
         <p>{content}</p>
-        {failure.code === 'INSUFFICIENT_CREDITS' && (
+        {failure.code === 'INSUFFICIENT_CREDITS' && !hideDollarValues && (
           <>{balanceCopy && <p className="font-mono text-xs tabular-nums">{balanceCopy}</p>}</>
         )}
         {(action || presentation.memberGuidance) && (

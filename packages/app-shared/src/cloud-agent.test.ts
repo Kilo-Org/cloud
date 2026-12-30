@@ -15,8 +15,10 @@ import {
   CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
   COMPUTE_CHARGES_MAX_RANGE_DAYS,
   COMPUTE_CHARGES_MAX_RANGE_MS,
+  COMPUTE_CHARGE_PAGE_SIZE,
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
+  computeHourlyUsdFromCentsPerSecond,
   meetsCloudAgentMinimumBalance,
   parseGitHubPrUrl,
 } from './cloud-agent';
@@ -170,6 +172,18 @@ describe('Compute charges maximum range contract', () => {
   it('derives the millisecond limit from the canonical day count', () => {
     expect(COMPUTE_CHARGES_MAX_RANGE_DAYS).toBe(366);
     expect(COMPUTE_CHARGES_MAX_RANGE_MS).toBe(31_622_400_000);
+  });
+});
+
+describe('Compute billing contract', () => {
+  it('exposes the canonical charge page size', () => {
+    expect(COMPUTE_CHARGE_PAGE_SIZE).toBe(100);
+  });
+
+  it('converts cents per second to USD per hour using 36', () => {
+    expect(computeHourlyUsdFromCentsPerSecond(0)).toBe(0);
+    expect(computeHourlyUsdFromCentsPerSecond(10)).toBe(360);
+    expect(computeHourlyUsdFromCentsPerSecond(2.5)).toBe(90);
   });
 });
 

@@ -54,23 +54,81 @@ export async function readStreamTicketRefusalMessage(
   }
 }
 
+const MAX_RETRY_AFTER_MS = 60_000;
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs)) return undefined;
+  const deltaMs = dateMs - Date.now();
+  return deltaMs > 0 ? Math.min(deltaMs, MAX_RETRY_AFTER_MS) : undefined;
+}
+
+function combineRequestSignals(
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined
+): AbortSignal | undefined {
+  if (timeoutMs === undefined) return signal;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+}
+
 export type StreamTicketParseResult =
   | { ok: true; ticket: string; expiresAt: number }
   | { ok: false; reason: 'ticket' | 'expiresAt' };
 
+/**
+ * A transport, body-read, or response-contract failure. `retryable` is true
+ * for network/timeout/body-read failures; malformed 200 responses are not.
+ */
+export class StreamTicketFetchError extends Error {
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, retryable: boolean, retryAfterMs?: number) {
+    super(message);
+    this.name = 'StreamTicketFetchError';
+    this.retryable = retryable;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
+  }
+}
+
 /** The stream-ticket route refused the request with an HTTP status. */
 export class StreamTicketHttpError extends Error {
   readonly status: number;
+  /** True for 429 and 5xx; permanent refusals fail at once. */
+  readonly retryable: boolean;
+  /** Optional server-advertised retry cooldown in milliseconds (from `Retry-After`). */
+  readonly retryAfterMs?: number;
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    retryable: boolean = status === 429 || status >= 500,
+    retryAfterMs?: number
+  ) {
     super(message);
     this.name = 'StreamTicketHttpError';
     this.status = status;
+    this.retryable = retryable;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
   }
 }
 
 /** Per-request knobs; `signal` lets a bounded caller cancel the POST. */
-export type FetchStreamTicketOptions = { signal?: AbortSignal | undefined };
+export type FetchStreamTicketOptions = {
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+};
 
 export type StreamTicketRequestOptions = FetchStreamTicketOptions & {
   baseUrl: string;
@@ -87,6 +145,7 @@ export async function requestCloudAgentStreamTicket(
   options: StreamTicketRequestOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
   const token = options.token;
+  const signal = combineRequestSignals(options.signal, options.timeoutMs);
   const response = await fetch(`${options.baseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
     method: 'POST',
     redirect: 'manual',
@@ -97,20 +156,42 @@ export async function requestCloudAgentStreamTicket(
         : { Authorization: `Bearer ${token}` }),
     },
     body: JSON.stringify(buildStreamTicketRequestBody(sessionId, options.organizationId)),
-    ...(options.signal ? { signal: options.signal } : {}),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
+    const retryable = response.status === 429 || response.status >= 500;
+    const retryAfterMs = retryable
+      ? parseRetryAfterMs(response.headers?.get('retry-after') ?? null)
+      : undefined;
     throw new StreamTicketHttpError(
       response.status,
-      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
+      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket',
+      retryable,
+      retryAfterMs
     );
   }
-  const parsed = parseStreamTicketResponse(await response.json());
+  let rawText: string;
+  try {
+    rawText = await response.text();
+  } catch {
+    if (options.signal?.aborted) {
+      throw new StreamTicketFetchError('Failed to get stream ticket', false);
+    }
+    throw new StreamTicketHttpError(response.status, 'Failed to get stream ticket', true);
+  }
+  let rawPayload: unknown;
+  try {
+    rawPayload = JSON.parse(rawText);
+  } catch {
+    rawPayload = null;
+  }
+  const parsed = parseStreamTicketResponse(rawPayload);
   if (!parsed.ok) {
-    throw new Error(
+    throw new StreamTicketFetchError(
       parsed.reason === 'ticket'
         ? 'Missing ticket in stream-ticket response'
-        : 'Missing expiresAt in stream-ticket response'
+        : 'Missing expiresAt in stream-ticket response',
+      false
     );
   }
   return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };

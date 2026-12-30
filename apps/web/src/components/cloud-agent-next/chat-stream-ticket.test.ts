@@ -141,7 +141,7 @@ describe('requestChatStreamTicket', () => {
       })
     );
 
-    expect((error as Error).name).toBe('SyntaxError');
+    expect((error as Error).message).toBe('Invalid stream ticket response');
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
   });
 });

@@ -118,7 +118,41 @@ describe('requestCloudAgentStreamTicket', () => {
 
     await expect(
       requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
-    ).rejects.toMatchObject({ name: 'StreamTicketHttpError', status: 403, message: 'Forbidden' });
+    ).rejects.toMatchObject({
+      name: 'StreamTicketHttpError',
+      status: 403,
+      message: 'Forbidden',
+      retryable: false,
+    });
+  });
+
+  it('classifies 429 and 5xx as retryable and parses Retry-After', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json({ error: 'Rate limited' }, { status: 429, headers: { 'Retry-After': '5' } })
+      );
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toMatchObject({
+      name: 'StreamTicketHttpError',
+      status: 429,
+      message: 'Rate limited',
+      retryable: true,
+      retryAfterMs: 5_000,
+    });
+
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status: 502 }));
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toMatchObject({
+      name: 'StreamTicketHttpError',
+      status: 502,
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
   });
 
   it('falls back to the generic refusal message and rejects malformed ok payloads', async () => {
@@ -134,5 +168,16 @@ describe('requestCloudAgentStreamTicket', () => {
     await expect(
       requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
     ).rejects.toThrow('Missing ticket in stream-ticket response');
+
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('<html>not json</html>', { status: 200 }));
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Missing ticket in stream-ticket response',
+      retryable: false,
+    });
   });
 });

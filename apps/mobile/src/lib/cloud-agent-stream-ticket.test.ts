@@ -12,8 +12,16 @@ vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.test',
 }));
 
-function okResponse(body: unknown): { ok: boolean; json: () => Promise<unknown> } {
-  return { ok: true, json: vi.fn().mockResolvedValue(body) };
+function okResponse(body: unknown): {
+  ok: boolean;
+  json: () => Promise<unknown>;
+  text: () => Promise<string>;
+} {
+  return {
+    ok: true,
+    json: vi.fn().mockResolvedValue(body),
+    text: vi.fn().mockResolvedValue(JSON.stringify(body)),
+  };
 }
 
 function errorResponse(status: number, body: unknown): Response {

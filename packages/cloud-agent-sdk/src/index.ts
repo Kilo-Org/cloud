@@ -334,6 +334,7 @@ export type { CloudSessionMessagesWirePage } from './schemas';
 export {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  StreamTicketFetchError,
   StreamTicketHttpError,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,

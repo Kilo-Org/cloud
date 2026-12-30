@@ -378,6 +378,50 @@ describe('chunkCodeLines streamed fence extension', () => {
     }
   });
 
+  it('matches a fresh highlight when a markdown link closes outside the reuse window', () => {
+    const sources = ['[a **b** c](/x)', '[a **b** c][ref]', '![alt](https://example.test/x)'];
+
+    for (const source of sources) {
+      for (let length = 1; length <= source.length; length += 1) {
+        const text = source.slice(0, length);
+        const page = chunkCodeLines(text, 'markdown', Number.POSITIVE_INFINITY);
+        expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'markdown')));
+      }
+    }
+  });
+
+  it('reuses the tail prefix for a quote-rich minified line', () => {
+    const stream = Array.from(
+      { length: 120 },
+      (_, index) => `${index === 0 ? '' : ','}"k${index}":"v${index}"`
+    ).join('');
+    let text = '{';
+    let totalHighlightedCharacters = 0;
+    let longestHighlightedFragment = 0;
+    const published: { text: string; chunks: HighlightModule.HighlightToken[][][] }[] = [];
+    const publish = () => {
+      highlightCalls.lines = [];
+      const page = chunkCodeLines(text, 'json', CODE_FIRST_PAINT_CHUNKS);
+      for (const line of highlightCalls.lines) {
+        totalHighlightedCharacters += line.length;
+        longestHighlightedFragment = Math.max(longestHighlightedFragment, line.length);
+      }
+      published.push({ text, chunks: page.chunks });
+    };
+
+    publish();
+    for (const char of stream) {
+      text += char;
+      publish();
+    }
+
+    expect(longestHighlightedFragment).toBeLessThan(128);
+    expect(totalHighlightedCharacters).toBeLessThan(text.length * 32);
+    for (const entry of published) {
+      expect(entry.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(entry.text, 'json')));
+    }
+  });
+
   it('reuses a token prefix when a whitespace-free tail grows', () => {
     const head = 'const a = 1;\nconst b = 2;\n';
     let totalHighlightedCharacters = 0;

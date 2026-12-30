@@ -348,7 +348,7 @@ beforeEach(() => {
 });
 
 describe('KFactory task preview', () => {
-  it('reads only the old prompt and starts snapshot queries together for a prompt-only edit', async () => {
+  it('reads only the old prompt and keeps snapshot queries serial for a prompt-only edit', async () => {
     const harness = createHarness({ unitCount: 20, checklistPerUnit: 2 });
     const { result, reads } = preview(harness, {
       expectedVersion: 1,
@@ -368,11 +368,16 @@ describe('KFactory task preview', () => {
     });
     expect(reads).toEqual([`content/${harness.snapshot.promptContentId}`]);
     expect(harness.contentQueryIds).toEqual([[harness.snapshot.promptContentId]]);
-    expect(harness.snapshotLog.slice(0, 4).every(entry => entry.startsWith('start:'))).toBe(true);
-    expect(harness.snapshotLog.slice(0, 4).map(entry => entry.slice('start:'.length))).toEqual(
-      expect.arrayContaining(['milestones', 'units', 'conditions', 'checklist'])
-    );
-    expect(harness.snapshotLog).toHaveLength(8);
+    expect(harness.snapshotLog).toEqual([
+      'start:milestones',
+      'resolve:milestones',
+      'start:units',
+      'resolve:units',
+      'start:conditions',
+      'resolve:conditions',
+      'start:checklist',
+      'resolve:checklist',
+    ]);
   });
 
   it('compares supplied replacements for equality and reports unchanged text', async () => {

@@ -537,3 +537,61 @@ describe('CodingPlanDetail billing history startup', () => {
     });
   });
 });
+
+describe('CodingPlanDetail status alert', () => {
+  let detailState: QueryState;
+  let billingState: QueryState;
+  let usageState: QueryState;
+
+  beforeEach(() => {
+    mockUseQuery.mockReset();
+    detailState = makeLazyQuery();
+    billingState = makeLoadedSubscription({
+      data: { entries: [], cursor: null, hasMore: false },
+    });
+    usageState = makeLazyQuery();
+
+    mockUseQuery.mockImplementation((options: QueryOptions) => {
+      if (options.queryKey[0] === 'detail') return detailState;
+      if (options.queryKey[0] === 'billing') return billingState;
+      if (options.queryKey[0] === 'usage') return usageState;
+      throw new Error(`Unexpected query: ${String(options.queryKey[0])}`);
+    });
+  });
+
+  function renderWithSubscription(overrides: Record<string, unknown>): string {
+    detailState = makeLoadedSubscription({ data: { ...subscriptionData, ...overrides } });
+    return renderToStaticMarkup(React.createElement(CodingPlanDetail, { subscriptionId: 'sub-1' }));
+  }
+
+  test('shows scheduled cancellation copy for an active plan cancelling at period end', () => {
+    const html = renderWithSubscription({
+      status: 'active',
+      cancelAtPeriodEnd: true,
+    });
+
+    expect(html).toContain('remains active through');
+  });
+
+  test('shows past-due copy instead of scheduled cancellation copy when status is past_due', () => {
+    const html = renderWithSubscription({
+      status: 'past_due',
+      cancelAtPeriodEnd: true,
+      paymentGraceExpiresAt: '2026-02-05T00:00:00.000Z',
+    });
+
+    expect(html).toContain('Renewal requires Kilo Credits');
+    expect(html).not.toContain('remains active through');
+  });
+
+  test('shows canceled copy instead of scheduled cancellation copy when status is canceled', () => {
+    const html = renderWithSubscription({
+      status: 'canceled',
+      cancelAtPeriodEnd: true,
+      canceledAt: '2026-02-03T00:00:00.000Z',
+    });
+
+    expect(html).toContain('ended on');
+    expect(html).not.toContain('remains active through');
+  });
+});

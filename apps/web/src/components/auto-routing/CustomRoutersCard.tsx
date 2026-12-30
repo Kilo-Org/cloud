@@ -26,6 +26,7 @@ import {
   BASE_ROUTER_OPTIONS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
   MODE_OPTIONS,
+  aliasTargetsFromModels,
   customRoutersQueryKey,
   deleteCustomRouter,
   entryLabel,
@@ -213,13 +214,10 @@ function CustomRouterItem({
     entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
   );
   const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
+  const aliasTargets = useMemo(
+    () => aliasTargetsFromModels(modelsQuery.data?.data),
+    [modelsQuery.data]
+  );
 
   return (
     <li className="bg-card space-y-3 rounded-md border p-4">
@@ -249,7 +247,7 @@ function CustomRouterItem({
         ) : null}
       </div>
 
-      <PoolBenchmarkWarnings router={router} />
+      <PoolBenchmarkWarnings router={router} aliasTargets={aliasTargets} />
 
       <ul className="space-y-1.5">
         {router.entries.map(entry => {

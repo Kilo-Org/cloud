@@ -12,6 +12,7 @@ import { useId, useMemo, useRef, useState } from 'react';
 import {
   BASE_ROUTER_OPTIONS,
   MODE_OPTIONS,
+  aliasTargetsFromModels,
   entryLabel,
   entryRoutingStatus,
 } from '@/components/auto-routing/custom-router-display';
@@ -187,13 +188,10 @@ export function AutoRoutingPanel({
     )
   );
   const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
+  const aliasTargets = useMemo(
+    () => aliasTargetsFromModels(modelsQuery.data?.data),
+    [modelsQuery.data]
+  );
 
   const savedMode = mode.configuredMode ?? 'inherit';
   const modeSaving = modeFeedback.status === 'pending';

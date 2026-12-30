@@ -21,7 +21,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
 import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
-import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
+import {
+  formatKiloPassCadenceLabel,
+  formatKiloPassPrice,
+} from '@/components/subscriptions/helpers';
 import { getPlanChangeBlockedReason } from './kiloPassPlanChange.logic';
 import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { useKiloPassSubscriptionInfo } from './useKiloPassSubscriptionInfo';
@@ -171,19 +174,8 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     };
   }, [subscription.cadence, subscription.tier, effectiveAtLabel, targetTier, targetCadence]);
 
-  const currentPriceLabel = useMemo(() => {
-    const monthly = getMonthlyPriceUsd(subscription.tier);
-    const amount = subscription.cadence === KiloPassCadence.Monthly ? monthly : monthly * 12;
-    const cadenceLabel = subscription.cadence === KiloPassCadence.Monthly ? '/month' : '/year';
-    return `$${amount}${cadenceLabel}`;
-  }, [subscription.cadence, subscription.tier]);
-
-  const newPriceLabel = useMemo(() => {
-    const monthly = getMonthlyPriceUsd(targetTier);
-    const amount = targetCadence === KiloPassCadence.Monthly ? monthly : monthly * 12;
-    const cadenceLabel = targetCadence === KiloPassCadence.Monthly ? '/month' : '/year';
-    return `$${amount}${cadenceLabel}`;
-  }, [targetCadence, targetTier]);
+  const currentPriceLabel = formatKiloPassPrice(subscription.tier, subscription.cadence);
+  const newPriceLabel = formatKiloPassPrice(targetTier, targetCadence);
 
   const handleScheduleChange = async () => {
     if (isSameSelection || planChangeBlockedReason) return;

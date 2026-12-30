@@ -176,6 +176,43 @@ export type CodeReviewExportAttemptFields = {
 
 export type CodeReviewExportRow = CodeReviewExportBaseRow & CodeReviewExportAttemptFields;
 
+export type CodeReviewOutcomeCounts = {
+  completed: number;
+  failed: number;
+  cancelled: number;
+  interrupted: number;
+  billingErrors: number;
+};
+
+export type CodeReviewTerminalRates = {
+  billingRate: number;
+  successRate: number;
+  failureRate: number;
+  cancelledRate: number;
+};
+
+/**
+ * Compute outcome rates over terminal states only
+ * (completed + failed + interrupted + cancelled + billingErrors), excluding in-progress reviews.
+ */
+export function computeCodeReviewTerminalRates(
+  counts: CodeReviewOutcomeCounts
+): CodeReviewTerminalRates {
+  const terminalCount =
+    counts.completed + counts.failed + counts.cancelled + counts.interrupted + counts.billingErrors;
+
+  if (terminalCount === 0) {
+    return { billingRate: 0, successRate: 0, failureRate: 0, cancelledRate: 0 };
+  }
+
+  return {
+    billingRate: (counts.billingErrors / terminalCount) * 100,
+    successRate: (counts.completed / terminalCount) * 100,
+    failureRate: ((counts.failed + counts.interrupted) / terminalCount) * 100,
+    cancelledRate: (counts.cancelled / terminalCount) * 100,
+  };
+}
+
 export type CodeReviewOverviewStats = {
   totalReviews: number;
   retryAccountingMode?: RetryAccountingMode;

@@ -4,6 +4,9 @@ const allowlist = {
   membership: false,
   queryError: false,
   queries: 0,
+  innerJoinTable: undefined as unknown,
+  innerJoinCondition: undefined as unknown,
+  whereCondition: undefined as unknown,
 };
 const log = jest.fn();
 
@@ -20,13 +23,22 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: () => ({
-          limit: async () => {
-            allowlist.queries += 1;
-            if (allowlist.queryError) throw new Error('membership query failed');
-            return allowlist.membership ? [{ id: 'membership-1' }] : [];
-          },
-        }),
+        innerJoin: (table: unknown, condition: unknown) => {
+          allowlist.innerJoinTable = table;
+          allowlist.innerJoinCondition = condition;
+          return {
+            where: (condition: unknown) => {
+              allowlist.whereCondition = condition;
+              return {
+                limit: async () => {
+                  allowlist.queries += 1;
+                  if (allowlist.queryError) throw new Error('membership query failed');
+                  return allowlist.membership ? [{ id: 'membership-1' }] : [];
+                },
+              };
+            },
+          };
+        },
       }),
     }),
   },
@@ -36,6 +48,8 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: (message: string) => log(message),
 }));
 
+import { organizations } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 
 const KILO_USER_ID = 'user-1';
@@ -47,6 +61,9 @@ beforeEach(() => {
   allowlist.membership = false;
   allowlist.queryError = false;
   allowlist.queries = 0;
+  allowlist.innerJoinTable = undefined;
+  allowlist.innerJoinCondition = undefined;
+  allowlist.whereCondition = undefined;
   log.mockReset();
 });
 
@@ -78,6 +95,15 @@ describe('isGitHubUserSigningKeyEnabled', () => {
   it('disables an account without a membership row', async () => {
     await expect(isGitHubUserSigningKeyEnabled(KILO_USER_ID)).resolves.toBe(false);
     expect(allowlist.queries).toBe(1);
+  });
+
+  it('requires allowlisted organizations to be non-deleted', async () => {
+    allowlist.membership = true;
+    await expect(isGitHubUserSigningKeyEnabled(KILO_USER_ID)).resolves.toBe(true);
+    expect(allowlist.innerJoinTable).toBe(organizations);
+    expect(allowlist.innerJoinCondition).toBeDefined();
+    const whereQuery = new PgDialect().sqlToQuery(allowlist.whereCondition as never);
+    expect(whereQuery.sql).toContain('"organizations"."deleted_at" is null');
   });
 
   it('fails closed and logs one structured warning when the read fails', async () => {

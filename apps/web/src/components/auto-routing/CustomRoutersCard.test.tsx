@@ -9,6 +9,10 @@ import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
 globalThis.React = React;
 
 const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
+const mockModelsState: {
+  data: Array<{ id: string; alias_target?: string }>;
+} = { data: [] };
+const mockWarningState: { aliasTargets?: ReadonlyMap<string, string> } = {};
 const mockQueries: Array<{ queryKey?: unknown }> = [];
 const mockInvalidatedQueryKeys: unknown[] = [];
 const mockMutationState: {
@@ -68,7 +72,11 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false, error: null }),
+  useModelSelectorList: () => ({
+    data: { data: mockModelsState.data },
+    isLoading: false,
+    error: null,
+  }),
 }));
 
 jest.mock('./PoolBenchmarkButton', () => ({
@@ -76,7 +84,10 @@ jest.mock('./PoolBenchmarkButton', () => ({
 }));
 
 jest.mock('./PoolBenchmarkWarnings', () => ({
-  PoolBenchmarkWarnings: () => null,
+  PoolBenchmarkWarnings: (props: { aliasTargets?: ReadonlyMap<string, string> }) => {
+    mockWarningState.aliasTargets = props.aliasTargets;
+    return null;
+  },
 }));
 
 jest.mock('./CustomRouterDialog', () => ({
@@ -237,6 +248,47 @@ describe('CustomRoutersCard paused benchmark status', () => {
       expect(mockInvalidatedQueryKeys).toContainEqual(['auto-routing-custom-routers', 'personal']);
       expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
     } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('passes catalog-derived alias targets to benchmark warnings', async () => {
+    const router = routerWith();
+    router.entries = [
+      {
+        key: 'gateway:~vendor/model-latest',
+        entry: { kind: 'gateway', model: '~vendor/model-latest' },
+        needsClientEval: false,
+        variants: [{ variant: null, status: 'missing', failureReason: null, linked: false }],
+      },
+    ];
+    mockListState.routers = [router];
+    mockModelsState.data = [
+      { id: '~vendor/model-latest', alias_target: 'vendor/model-3' },
+      { id: 'vendor/model-3' },
+    ];
+    mockWarningState.aliasTargets = undefined;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      expect(mockWarningState.aliasTargets).toEqual(
+        new Map([['~vendor/model-latest', 'vendor/model-3']])
+      );
+    } finally {
+      mockModelsState.data = [];
+      mockWarningState.aliasTargets = undefined;
       if (root) act(() => root?.unmount());
       dom.cleanup();
     }

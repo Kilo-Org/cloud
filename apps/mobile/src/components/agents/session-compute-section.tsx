@@ -1,3 +1,4 @@
+import { computeHourlyUsdFromCentsPerSecond } from '@kilocode/app-shared/cloud-agent';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -13,7 +14,6 @@ import {
 } from '@/lib/format';
 import { useComputeRates } from '@/lib/hooks/use-session-compute';
 import {
-  computeHourlyUsdFromCentsPerSecond,
   type SessionComputeCharges,
   type SessionComputeRate,
   type SessionComputeRun,

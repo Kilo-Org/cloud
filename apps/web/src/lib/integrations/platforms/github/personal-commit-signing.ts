@@ -1,12 +1,14 @@
-import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organization_memberships } from '@kilocode/db/schema';
 import {
   GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS,
   GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS,
 } from '@kilocode/web-shared/lib/config.server';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { resolveGitHubPersonalCommitSigningAllowlist } from '@kilocode/worker-utils/personal-commit-signing';
+import {
+  GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT,
+  buildPersonalCommitSigningMembershipQuery,
+  resolveGitHubPersonalCommitSigningAllowlist,
+} from '@kilocode/worker-utils/personal-commit-signing';
 
 /**
  * Whether this account may use personal GitHub commit signing right now. The
@@ -28,21 +30,16 @@ export async function isGitHubUserSigningKeyEnabled(kiloUserId: string): Promise
   }
 
   try {
-    const [membership] = await db
-      .select({ id: organization_memberships.id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, kiloUserId),
-          inArray(organization_memberships.organization_id, [...allowlist.organizationIds])
-        )
-      )
-      .limit(1);
+    const [membership] = await buildPersonalCommitSigningMembershipQuery(
+      db,
+      kiloUserId,
+      allowlist.organizationIds
+    );
     return membership !== undefined;
   } catch {
     logExceptInTest(
       JSON.stringify({
-        event: 'github_personal_commit_signing_allowlist_unavailable',
+        event: GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT,
         reason: 'membership_lookup_failed',
       })
     );

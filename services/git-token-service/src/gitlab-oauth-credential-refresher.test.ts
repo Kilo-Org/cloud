@@ -1244,6 +1244,11 @@ describe('GitLabOAuthCredentialRefresher', () => {
   it.each<[string, Partial<ReturnType<typeof refreshInput>['credential']>, number]>([
     ['fresh', { access_token_expires_at: '2026-07-13T13:00:00.000Z' }, 1],
     [
+      'fresh just after the refresh buffer',
+      { access_token_expires_at: '2026-07-13T12:05:00.001Z' },
+      1,
+    ],
+    [
       'already refreshed',
       { credential_version: 2, access_token_expires_at: '2020-01-01T00:00:00.000Z' },
       2,
@@ -1289,6 +1294,42 @@ describe('GitLabOAuthCredentialRefresher', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     }
   );
+
+  it('treats an expiry exactly at the refresh buffer boundary as due', async () => {
+    const input = refreshInput();
+    const row = loadedRow(input, {
+      credential: { access_token_expires_at: '2026-07-13T12:05:00.000Z' },
+    });
+    const select = chainableSelectMock(async () => [row]);
+    const transaction = vi.fn(async () => {
+      throw new Error('stop after boundary precheck');
+    });
+    getWorkerDbMock.mockReturnValue({ select, transaction });
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
+      status: 'available',
+      token: 'refresh-token',
+    });
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: vi.fn() as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
 
   it.each<[string, (input: ReturnType<typeof refreshInput>) => PrecheckBailoutCase]>([
     ['a missing row', () => ({ rows: [], expected: 'reconnect_required' })],

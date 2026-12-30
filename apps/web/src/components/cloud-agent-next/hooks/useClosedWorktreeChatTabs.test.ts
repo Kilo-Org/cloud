@@ -275,9 +275,17 @@ describe('server-backed workspace chat tabs', () => {
       [SUMMARY_PATH, { input: { organizationId: null } }],
       OTHER_USER_ID
     );
+    const summaryKeyWithoutOrganization = sidebarUserQueryKey(
+      [SUMMARY_PATH, { input: {} }],
+      USER_ID
+    );
+    const oldWithoutOrganization = workspaceSummaryFixture({ name: 'Personal workspace' });
     const tabKeyA = sidebarUserQueryKey(TAB_KEY, USER_ID);
     const tabKeyB = sidebarUserQueryKey(TAB_KEY, OTHER_USER_ID);
     queryClient.setQueryData(summaryKeyA, { workspaces: [oldA] });
+    queryClient.setQueryData(summaryKeyWithoutOrganization, {
+      workspaces: [oldWithoutOrganization],
+    });
     queryClient.setQueryData(summaryKeyB, { workspaces: [oldB] });
     queryClient.setQueryData(tabKeyA, { chats: [] });
     queryClient.setQueryData(tabKeyB, { chats: [] });
@@ -287,6 +295,9 @@ describe('server-backed workspace chat tabs', () => {
     await flush();
 
     expect(queryClient.getQueryData(summaryKeyA)).toMatchObject({
+      workspaces: [{ name: 'Refreshed workspace' }],
+    });
+    expect(queryClient.getQueryData(summaryKeyWithoutOrganization)).toMatchObject({
       workspaces: [{ name: 'Refreshed workspace' }],
     });
     expect(queryClient.getQueryData(summaryKeyB)).toMatchObject({

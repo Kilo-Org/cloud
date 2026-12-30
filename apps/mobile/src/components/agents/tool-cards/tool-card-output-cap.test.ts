@@ -13,6 +13,7 @@ import { ListToolCardBody } from './list-tool-card';
 import { ReadToolCardBody } from './read-tool-card';
 import { TaskToolCardBody } from './task-tool-card';
 import { TodoToolCardBody } from './todo-tool-card';
+import { ToolErrorText } from './tool-error-text';
 import { WebSearchToolCardBody } from './web-search-tool-card';
 import { prepareMonoScrollContent } from '../mono-scroll-block-model';
 import { type ResultRowsModel } from '../tool-list-model';
@@ -331,6 +332,46 @@ describe('tool-card output caps removed', () => {
       expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
     }
   );
+
+  it('forwards the sheet header and places an error line in the result rows footer', () => {
+    const model: ResultRowsModel = {
+      caption: 'Found 1 result',
+      rows: [{ text: 'a.ts', emphasis: true }],
+      truncated: false,
+    };
+    const header = React.createElement('Text', null, 'sheet header');
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const completedRoot = GlobToolCardBody({
+      part: makeCompletedPart('glob', {}),
+      resultModel: model,
+      header,
+    }) as unknown as React.ReactElement;
+    const completedRows = findByType(completedRoot, 'ToolResultRows')[0];
+    if (!completedRows) {
+      throw new Error('row element not found');
+    }
+    expect((completedRows.props as { header?: unknown }).header).toBe(header);
+    expect((completedRows.props as { footer?: unknown }).footer).toBeNull();
+
+    const errorPart: ToolPart = {
+      ...makeCompletedPart('glob', {}),
+      state: { status: 'error', input: {}, error: 'boom', time: { start: 0, end: 1 } },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const errorRoot = GlobToolCardBody({
+      part: errorPart,
+      resultModel: model,
+    }) as unknown as React.ReactElement;
+    const errorRows = findByType(errorRoot, 'ToolResultRows')[0];
+    if (!errorRows) {
+      throw new Error('row element not found');
+    }
+    const footer = (errorRows.props as { footer?: React.ReactElement | null }).footer;
+    expect(footer).toBeTruthy();
+    const errors = findAll(footer, el => el.type === ToolErrorText);
+    expect(errors).toHaveLength(1);
+    expect((errors[0]?.props as { error?: string } | undefined)?.error).toBe('boom');
+  });
 
   it.each(resultRowBodies)(
     '$name reuses a provided result model without rebuilding',

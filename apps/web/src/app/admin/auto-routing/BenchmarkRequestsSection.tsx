@@ -46,7 +46,11 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
-import { CASE_STATUS_LABELS, CASE_STATUS_ORDER } from '@/components/auto-routing/benchmark-display';
+import {
+  CASE_STATUS_BADGE_VARIANT,
+  CASE_STATUS_LABELS,
+  CASE_STATUS_ORDER,
+} from '@/components/auto-routing/benchmark-display';
 
 const REQUESTS_POLL_INTERVAL_MS = 30_000;
 
@@ -226,15 +230,6 @@ export function requestSpendLine(request: PaidBenchmarkAdminRequest): string {
       ? ` · Kilo covered ${request.kiloCoveredModelRequests} ${request.kiloCoveredModelRequests === 1 ? 'request' : 'requests'} (${formatMicrodollars(request.kiloCoveredMicrodollars)})`
       : '';
   return `${spend} spent · estimated ${estimate} · full-cost ${maximum} · ${request.billedModelRequests} model ${request.billedModelRequests === 1 ? 'request' : 'requests'}${covered}`;
-}
-
-function caseStatusBadgeVariant(
-  status: PaidBenchmarkCaseStatus
-): 'default' | 'secondary' | 'destructive' | 'outline' {
-  if (status === 'done') return 'default';
-  if (status === 'failed') return 'destructive';
-  if (status === 'reused' || status === 'paused') return 'outline';
-  return 'secondary';
 }
 
 /**
@@ -948,7 +943,7 @@ export function RequestDetail({ request }: { request: PaidBenchmarkAdminRequest 
                       </TableCell>
                       <TableCell className="text-xs">
                         <Badge
-                          variant={caseStatusBadgeVariant(entry.status)}
+                          variant={CASE_STATUS_BADGE_VARIANT[entry.status]}
                           className="capitalize"
                         >
                           {entry.status}

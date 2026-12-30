@@ -19,6 +19,14 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
 jest.mock('@/lib/auth/email-signin-eligibility', () => ({
   checkDomainSignInEligibility: jest.fn(),
 }));
+jest.mock('@/lib/user', () => {
+  const actual = jest.requireActual('@/lib/user') as Record<string, unknown>;
+  const actualMailbox = actual.accountMailboxProofStanding as (...args: unknown[]) => unknown;
+  return {
+    ...actual,
+    accountMailboxProofStanding: jest.fn((...args: unknown[]) => actualMailbox(...args)),
+  };
+});
 
 import { POST } from './route';
 import {
@@ -35,6 +43,7 @@ import {
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { accountMailboxProofStanding } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { eq } from 'drizzle-orm';
 import { auth_audit_logs, uts_web_authority_versions } from '@kilocode/db/schema';
@@ -55,7 +64,12 @@ const mockMagic = jest.mocked(createMagicLinkToken);
 const mockFindPurpose = jest.mocked(findEmailCodeChallengePurpose);
 const mockRelease = jest.mocked(releaseSignInCode);
 const mockFindUser = jest.mocked(findUserById);
+const mockMailbox = jest.mocked(accountMailboxProofStanding);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
 
 function pendingRow(challengeId: string | null) {
   return {
@@ -191,6 +205,132 @@ describe('POST /api/auth/pending-link/verify', () => {
     );
     expect(mockConsume).not.toHaveBeenCalled();
     expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it('reads the user once and reuses it for mailbox and domain eligibility', async () => {
+    mockGetPending.mockResolvedValue(pendingRow(null));
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(409);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+    const user = expect.objectContaining({
+      id: 'user-1',
+      google_user_email: 'user@example.com',
+    });
+    expect(mockMailbox).toHaveBeenCalledWith(expect.anything(), user);
+    expect(mockEligibility).toHaveBeenCalledWith('user@example.com', {
+      knownExistingUser: user,
+    });
+  });
+
+  it('starts mailbox proof and domain eligibility together before either resolves', async () => {
+    let resolveMailbox!: (value: { quarantined: boolean; verified: boolean }) => void;
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockGetPending.mockResolvedValue(pendingRow(null));
+    mockMailbox.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveMailbox = resolve;
+        }) as never
+    );
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+
+    const pending = POST(verifyRequest());
+    await flushMicrotasks();
+
+    expect(mockMailbox).toHaveBeenCalledTimes(1);
+    expect(mockEligibility).toHaveBeenCalledTimes(1);
+
+    resolveMailbox({ quarantined: false, verified: true });
+    resolveDomain({ ok: true, existingUser: true });
+    const response = await pending;
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'CODE_NOT_REQUESTED' });
+  });
+
+  it('returns a mailbox refusal without waiting for the domain check to settle', async () => {
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockReserve).not.toHaveBeenCalled();
+    resolveDomain({ ok: true, existingUser: true });
+  });
+
+  it('refuses EMAIL_CODE_NOT_ALLOWED before a domain eligibility refusal', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'BLOCKED',
+    } as never);
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockReserve).not.toHaveBeenCalled();
+  });
+
+  it('propagates a domain eligibility rejection when the mailbox is verified', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockEligibility.mockRejectedValueOnce(new Error('domain eligibility unavailable'));
+
+    await expect(POST(verifyRequest())).rejects.toThrow('domain eligibility unavailable');
+    expect(mockReserve).not.toHaveBeenCalled();
+  });
+
+  it('handles a domain rejection on an early mailbox refusal without an unhandled rejection', async () => {
+    let rejectDomain!: (reason: unknown) => void;
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDomain = reject;
+        }) as never
+    );
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    rejectDomain(new Error('domain eligibility unavailable'));
+    await flushMicrotasks();
+  });
+
+  it('propagates a mailbox rejection without an unhandled domain rejection', async () => {
+    let rejectDomain!: (reason: unknown) => void;
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockRejectedValueOnce(new Error('mailbox proof unavailable'));
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDomain = reject;
+        }) as never
+    );
+
+    await expect(POST(verifyRequest())).rejects.toThrow('mailbox proof unavailable');
+    rejectDomain(new Error('domain eligibility unavailable'));
+    await flushMicrotasks();
   });
 
   it('refuses an account whose block timestamp is set', async () => {

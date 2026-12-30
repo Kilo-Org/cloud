@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { skipToken, useMutation, useQuery } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertCircle, ExternalLink } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -101,24 +101,23 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
   const trpc = useTRPC();
   const fieldId = useId();
   const [draft, setDraft] = useState<SpendAlertsDraft | null>(null);
+  const queryClient = useQueryClient();
 
   // A non-billing caller never has settings to read: skip the query rather than
   // asking the server for an answer the panel will not render.
   const roleCanManage = callerRole === undefined || canManageOrganizationBilling(callerRole);
+  const queryInput = organizationId ? { organizationId } : {};
 
-  const query = useQuery(
-    trpc.spendAlerts.get.queryOptions(
-      roleCanManage ? (organizationId ? { organizationId } : {}) : skipToken
-    )
-  );
+  const query = useQuery(trpc.spendAlerts.get.queryOptions(roleCanManage ? queryInput : skipToken));
 
   const saveMutation = useMutation(
     trpc.spendAlerts.save.mutationOptions({
-      onSuccess: () => {
+      onSuccess: saved => {
         toast.success(SPEND_ALERTS_SAVED);
-        // The save also writes the viewer's push category column, so re-read it
-        // to keep the channel-agreement note honest.
-        void query.refetch();
+        // The save returns the complete updated payload, including the viewer's
+        // push category, so seed the active scope's cache directly instead of
+        // refetching the rolling spend rollup.
+        queryClient.setQueryData(trpc.spendAlerts.get.queryKey(queryInput), saved);
       },
     })
   );

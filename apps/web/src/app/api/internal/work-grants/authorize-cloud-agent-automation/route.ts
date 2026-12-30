@@ -149,7 +149,9 @@ export async function POST(request: Request): Promise<Response> {
         scope: source.scope,
         target: source.target,
       };
-      linkOrTrigger = security ? activeFinding(link, input) : activeReview(link, input);
+      linkOrTrigger = security
+        ? activeFinding(link, input)
+        : activeReview(link, input, request.signal);
     } else {
       // The Worker checks the exact captured request and active grant on the Trigger DO. Web
       // independently verifies the configured payer's namespace and its declared target.

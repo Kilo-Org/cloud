@@ -34,7 +34,11 @@ import {
   KFACTORY_IMPLEMENTATION_REF_KINDS,
   type KFactoryImplementationRef,
 } from './handoff-schema';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  lockKFactoryTaskContext,
+} from './task-context';
 
 export const MAX_KFACTORY_HANDOFF_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_HANDOFF_TEXT_CHARS = 100_000;
@@ -915,9 +919,8 @@ export async function getKFactoryUnitDiscovery(
   unitId: string
 ): Promise<KFactoryUnitDiscoveryResult | null> {
   if (!kfactoryDocumentUnitIdSchema.safeParse(unitId).success) return null;
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return null;
-  if (!context.unitIds.has(unitId)) return null;
 
   const units = await db
     .select({
@@ -929,26 +932,25 @@ export async function getKFactoryUnitDiscovery(
     .from(taskRevisionUnits)
     .where(eq(taskRevisionUnits.revisionId, context.currentRevisionId))
     .orderBy(asc(taskRevisionUnits.position));
-
-  const conditions = await db
-    .select({
-      prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
-      prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
-      position: taskRevisionUnitConditions.position,
-    })
-    .from(taskRevisionUnitConditions)
-    .where(
-      and(
-        eq(taskRevisionUnitConditions.revisionId, context.currentRevisionId),
-        eq(taskRevisionUnitConditions.unitId, unitId)
-      )
-    )
-    .orderBy(asc(taskRevisionUnitConditions.position));
+  if (!units.some(unit => unit.unitId === unitId)) return null;
 
   const unitIds = units.map(unit => unit.unitId);
-  const handoffByUnit = new Map<string, KFactoryHandoffSummary>();
-  if (unitIds.length > 0) {
-    const handoffRows = await db
+  const [conditions, handoffRows, references] = await Promise.all([
+    db
+      .select({
+        prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+        prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+        position: taskRevisionUnitConditions.position,
+      })
+      .from(taskRevisionUnitConditions)
+      .where(
+        and(
+          eq(taskRevisionUnitConditions.revisionId, context.currentRevisionId),
+          eq(taskRevisionUnitConditions.unitId, unitId)
+        )
+      )
+      .orderBy(asc(taskRevisionUnitConditions.position)),
+    db
       .select(handoffSelection)
       .from(handoffs)
       .innerJoin(handoffRevisions, handoffRevisionJoin)
@@ -958,24 +960,43 @@ export async function getKFactoryUnitDiscovery(
           eq(handoffs.taskId, taskId),
           inArray(handoffs.producerUnitId, unitIds)
         )
-      );
-    const outputIds = await loadOutputPublicationIds(
+      ),
+    loadKFactoryLatestArtifactReferences(db, {
+      ownerId,
+      taskId,
+      producerUnitIds: unitIds,
+    }),
+  ]);
+
+  const targetHandoffRow = handoffRows.find(row => row.producerUnitId === unitId);
+  const loadRevisionSummaries = async (): Promise<KFactoryHandoffRevisionSummary[]> => {
+    if (!targetHandoffRow) return [];
+    const rows = await loadRevisionRows(db, {
+      ownerId,
+      taskId,
+      handoffId: targetHandoffRow.id,
+    });
+    const revisionOutputIds = await loadOutputPublicationIds(
+      db,
+      rows.map(row => row.id)
+    );
+    return rows.map(row => toRevisionSummary(row, revisionOutputIds.get(row.id) ?? []));
+  };
+  const [outputIds, revisions] = await Promise.all([
+    loadOutputPublicationIds(
       db,
       handoffRows.map(row => row.currentRevisionRowId)
-    );
-    for (const row of handoffRows) {
-      handoffByUnit.set(
-        row.producerUnitId,
-        toHandoffSummaryFromCurrent(row, outputIds.get(row.currentRevisionRowId) ?? [])
-      );
-    }
-  }
+    ),
+    loadRevisionSummaries(),
+  ]);
 
-  const references = await loadKFactoryLatestArtifactReferences(db, {
-    ownerId,
-    taskId,
-    producerUnitIds: unitIds,
-  });
+  const handoffByUnit = new Map<string, KFactoryHandoffSummary>();
+  for (const row of handoffRows) {
+    handoffByUnit.set(
+      row.producerUnitId,
+      toHandoffSummaryFromCurrent(row, outputIds.get(row.currentRevisionRowId) ?? [])
+    );
+  }
   const outputsByUnit = new Map<string, KFactoryArtifactPublicationReference[]>();
   for (const reference of references) {
     const list = outputsByUnit.get(reference.producerUnitId) ?? [];
@@ -984,15 +1005,6 @@ export async function getKFactoryUnitDiscovery(
   }
 
   const handoff = handoffByUnit.get(unitId) ?? null;
-  let revisions: KFactoryHandoffRevisionSummary[] = [];
-  if (handoff) {
-    const rows = await loadRevisionRows(db, { ownerId, taskId, handoffId: handoff.id });
-    const outputIds = await loadOutputPublicationIds(
-      db,
-      rows.map(row => row.id)
-    );
-    revisions = rows.map(row => toRevisionSummary(row, outputIds.get(row.id) ?? []));
-  }
 
   return {
     taskId,

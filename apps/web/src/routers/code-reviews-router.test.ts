@@ -5683,6 +5683,33 @@ describe('personalReviewAgent.getGitLabStatus P1-D-32 (omits webhook secret)', (
     }
   );
 
+  it.each([
+    { suspended_at: new Date().toISOString() },
+    { auth_invalid_at: new Date().toISOString() },
+  ])(
+    'asks for re-authorization without calling the credential broker for an active row with %o',
+    async unhealthyFields => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: testUser.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_installation_id: `inst-${crypto.randomUUID()}`,
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          webhook_secret: 'old-secret-do-not-leak',
+        },
+        ...unhealthyFields,
+      });
+
+      const caller = await createCallerForUser(testUser.id);
+      const status = await caller.personalReviewAgent.getGitLabStatus();
+
+      expect(status).toEqual({ connected: false, reconnectRequired: true, integration: null });
+      expect(mockIsGitLabCredentialConnected).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps the first-time connect state when the user has no integration', async () => {
     const caller = await createCallerForUser(testUser.id);
     const status = await caller.personalReviewAgent.getGitLabStatus();
@@ -5719,6 +5746,25 @@ describe('personalReviewAgent.getGitLabStatus P1-D-32 (omits webhook secret)', (
     expect(status.integration).toHaveProperty('accountLogin');
     expect(status.integration).toHaveProperty('repositorySelection');
     expect(status.integration).toHaveProperty('installedAt');
+    expect(mockIsGitLabCredentialConnected).toHaveBeenCalledWith(
+      expect.objectContaining({ id: expect.any(String) }),
+      { userId: testUser.id }
+    );
+  });
+
+  it('falls back to the default instance URL when the stored value is not a string', async () => {
+    await seedPersonalGitLabIntegration(testUser.id, {
+      gitlab_instance_url: 1234,
+    });
+
+    const caller = await createCallerForUser(testUser.id);
+    const status = await caller.personalReviewAgent.getGitLabStatus();
+
+    expect(status.connected).toBe(true);
+    expect(status.integration).toEqual(
+      expect.objectContaining({ instanceUrl: 'https://gitlab.com' })
+    );
+    expect(status.integration).not.toHaveProperty('webhookSecret');
   });
 });
 

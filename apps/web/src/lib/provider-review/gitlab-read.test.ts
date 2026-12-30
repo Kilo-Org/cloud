@@ -13,6 +13,7 @@ import {
 import {
   getFileLines,
   getMergeRequest,
+  getMergeRequestStateAndHead,
   getMergeState,
   listChangedFiles,
   listChecks,
@@ -469,6 +470,55 @@ describe('getMergeRequest', () => {
     expect(summary.changedFiles).toBe(151);
     expect(summary.additions).toBe(50 + 2);
     expect(summary.deletions).toBe(50 + 1);
+  });
+});
+
+describe('getMergeRequestStateAndHead', () => {
+  it('reads only the MR detail and returns state and the fence head sha', async () => {
+    const result = await getMergeRequestStateAndHead(OWNER, PROJECT_PATH, 12);
+
+    expect(result).toEqual({ state: 'open', headSha: 'sha-head' });
+    expect(mockFetchGitLabMergeRequest).toHaveBeenCalledWith({
+      accessToken: expect.any(String),
+      projectId: PROJECT_PATH,
+      mrIid: 12,
+      instanceUrl: INSTANCE_URL,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockGetMRHeadCommit).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the detail sha when diff refs are absent without fetching the head commit', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue({
+      ...mrFixture,
+      diff_refs: null,
+      sha: 'detail-sha',
+    });
+
+    const result = await getMergeRequestStateAndHead(OWNER, PROJECT_PATH, 12);
+
+    expect(result).toEqual({ state: 'open', headSha: 'detail-sha' });
+    expect(mockGetMRHeadCommit).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('maps merged and closed MR states for reconciliation', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce({ ...mrFixture, state: 'merged' });
+    await expect(getMergeRequestStateAndHead(OWNER, PROJECT_PATH, 12)).resolves.toMatchObject({
+      state: 'merged',
+    });
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce({ ...mrFixture, state: 'closed' });
+    await expect(getMergeRequestStateAndHead(OWNER, PROJECT_PATH, 12)).resolves.toMatchObject({
+      state: 'closed',
+    });
+  });
+
+  it('authorizes before any provider request', async () => {
+    await expect(getMergeRequestStateAndHead(OWNER, 'other/project', 12)).rejects.toMatchObject({
+      kind: 'not_found',
+    });
+    expect(mockFetchGitLabMergeRequest).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

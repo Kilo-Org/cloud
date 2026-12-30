@@ -23,6 +23,7 @@ const mockRetrieveCustomer = jest.fn<(customerId: string) => Promise<unknown>>()
 const mockGetStripeClient =
   jest.fn<() => Promise<{ customers: { retrieve: typeof mockRetrieveCustomer } }>>();
 const mockCaptureException = jest.fn<(error: unknown, context?: unknown) => void>();
+const mockRouterRefresh = jest.fn<() => void>();
 
 jest.mock('@/components/PageLayout', () => ({
   PageLayout: ({
@@ -68,6 +69,10 @@ jest.mock('@/components/invoices/ChangeBillingEmailDialog', () => ({
         'Update billing email in test'
       )
     ),
+}));
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: () => mockRouterRefresh() }),
 }));
 
 jest.mock('next/link', () => ({
@@ -281,7 +286,7 @@ describe('InvoicesPageClient', () => {
     expect(html).not.toContain('text-status-success');
   });
 
-  it('updates the visible billing email immediately when the dialog reports a save', () => {
+  it('refreshes server data when the dialog reports a save and keeps the server prop until refreshed', () => {
     const dom = installDom();
     let root: Root | undefined;
     try {
@@ -302,8 +307,9 @@ describe('InvoicesPageClient', () => {
         reactProps(updateButton).onClick();
       });
 
-      expect(dom.container.textContent).toContain('updated@example.com');
-      expect(dom.container.textContent).not.toContain('old@example.com');
+      expect(mockRouterRefresh).toHaveBeenCalledTimes(1);
+      expect(dom.container.textContent).toContain('old@example.com');
+      expect(dom.container.textContent).not.toContain('updated@example.com');
     } finally {
       if (root) {
         act(() => root?.unmount());

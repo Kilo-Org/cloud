@@ -304,6 +304,7 @@ vi.mock('@/lib/form-sheet', () => ({
     sheetGrabberVisible: true,
     headerShown: false,
     sheetShouldOverflowTopInset: true,
+    contentStyle: { backgroundColor: '#ffffff' },
   }),
 }));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({

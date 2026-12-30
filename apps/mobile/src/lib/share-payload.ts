@@ -39,6 +39,13 @@ export type SharePayload = {
 /** The cloud agent prompt cap; the composer clamps again on delivery. */
 export const SHARE_TEXT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
+/**
+ * Upper bound on the text handed to the three-line share preview. Longer text
+ * cannot be shown in the clamped preview, so native layout and bridge transfer
+ * should not scale with the full shared payload.
+ */
+export const SHARE_TEXT_PREVIEW_MAX_CHARS = 1000;
+
 export const SHARE_PAYLOAD_MAX_ENTRIES = 5;
 
 /** The files one share copies: the attachment limit, and one more to show it was passed. */
@@ -540,6 +547,24 @@ export function __setDeleteCachedFileForTests(fn: DeleteCachedFile | null): void
 /** Test-only: replace the file-existence check used by restore. */
 export function __setCheckFileExistsForTests(fn: FileExists | null): void {
   checkFileExists = fn ?? defaultFileExists;
+}
+
+/**
+ * Trims shared text once and caps it to what the clamped preview can show.
+ * Short text is returned unchanged; the full payload text stays untouched for
+ * delivery, validation, and prefill.
+ */
+export function sharePreviewText(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= SHARE_TEXT_PREVIEW_MAX_CHARS) {
+    return trimmed;
+  }
+  const lastCodePoint = trimmed.codePointAt(SHARE_TEXT_PREVIEW_MAX_CHARS - 1);
+  const end =
+    lastCodePoint !== undefined && lastCodePoint > 65_535
+      ? SHARE_TEXT_PREVIEW_MAX_CHARS - 1
+      : SHARE_TEXT_PREVIEW_MAX_CHARS;
+  return trimmed.slice(0, end);
 }
 
 export function composeShareText(shareIntent: ShareIntentLike): string {

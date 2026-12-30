@@ -1,15 +1,15 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryDatabase } from './database';
 import { createKFactoryDocument, getKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { readKFactoryJournalPage } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions } from './schema';
 import { createKFactoryTask, getKFactoryTaskSummary } from './tasks';
 import {
@@ -173,48 +173,30 @@ async function countMessageIdempotencyRows(client: pg.Client, ownerId: string) {
 }
 
 describe('KFactory task messages with real PostgreSQL', () => {
-  const databaseName = `kfactory_messages_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let client: pg.Client | undefined;
-  let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
+    testDatabase = await createKFactoryTestDatabase('kfactory_messages_test');
+    db = testDatabase.db;
     const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory message tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
+    client = new pg.Client({
+      host: url.hostname.replace(/^\[|\]$/g, ''),
       port: url.port ? Number(url.port) : 5432,
       user: decodeURIComponent(url.username),
       password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
+      database: testDatabase.databaseName,
+    });
     await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
   });
 
   afterAll(async () => {
-    await pool?.end();
     await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
-  it('applies the additive messages migration twice with expected schema and least-privilege grant', async () => {
+  it('applies the additive messages migration with expected schema and least-privilege grant', async () => {
     const migrations = await countRows(client!, 'factory_migrations.__drizzle_migrations');
     expect(migrations).toBe(16);
 

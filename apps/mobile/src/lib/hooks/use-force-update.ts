@@ -17,62 +17,81 @@ export function useForceUpdate() {
   const lastCheckAtRef = useRef(0);
   const inFlightRef = useRef<AbortController | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRefusalRecheckRef = useRef(false);
 
-  const check = useCallback(async (force = false) => {
-    if (!force && Date.now() - lastCheckAtRef.current < CHECK_SPACING_MS) {
-      return;
-    }
-    // Single-flight: abort any in-flight check before starting a new one.
-    inFlightRef.current?.abort();
-    if (timeoutRef.current !== null) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-
-    const controller = new AbortController();
-    inFlightRef.current = controller;
-    lastCheckAtRef.current = Date.now();
-
-    const timeout = setTimeout(() => {
-      controller.abort();
-    }, CHECK_TIMEOUT_MS);
-    timeoutRef.current = timeout;
-
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/app/min-version`, {
-        signal: controller.signal,
-        // The client dimensions every other mobile request carries. Without
-        // them the server's timing sampler treats this REST call as unknown
-        // traffic and drops it, so the launch's only REST line goes missing.
-        headers: { Accept: 'application/json', ...buildClientMetadataHeaders() },
-      });
-      const data = await response.json().catch(() => undefined);
-      const state = resolveForceUpdateState(
-        { ok: response.ok, data },
-        Application.nativeApplicationVersion,
-        Platform.OS === 'ios' ? 'ios' : 'android'
-      );
-
-      if (state.kind === 'update-required') {
-        setPollRequired(true);
-      } else if (state.kind === 'up-to-date') {
-        setPollRequired(false);
+  const check = useCallback((force = false): Promise<void> => {
+    const run = async (shouldForce: boolean): Promise<void> => {
+      if (!shouldForce && Date.now() - lastCheckAtRef.current < CHECK_SPACING_MS) {
+        return;
       }
-      // 'unknown' → fail-open: leave pollRequired unchanged.
-      setIsChecking(false);
-    } catch {
-      // Fail open — the client fails open on its own network error; the server
-      // middleware (G1) is the fail-closed half.
-      setIsChecking(false);
-    } finally {
-      clearTimeout(timeout);
-      if (timeoutRef.current === timeout) {
+      // Single-flight: abort any in-flight check before starting a new one.
+      // Refusal-driven rechecks are deferred while a check is in flight, so
+      // only non-refusal triggers reach this abort with an active controller.
+      inFlightRef.current?.abort();
+      if (timeoutRef.current !== null) {
+        clearTimeout(timeoutRef.current);
         timeoutRef.current = null;
       }
-      if (inFlightRef.current === controller) {
-        inFlightRef.current = null;
+
+      const controller = new AbortController();
+      inFlightRef.current = controller;
+      lastCheckAtRef.current = Date.now();
+
+      const timeout = setTimeout(() => {
+        controller.abort();
+      }, CHECK_TIMEOUT_MS);
+      timeoutRef.current = timeout;
+
+      let settledActive = false;
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/app/min-version`, {
+          signal: controller.signal,
+          // The client dimensions every other mobile request carries. Without
+          // them the server's timing sampler treats this REST call as unknown
+          // traffic and drops it, so the launch's only REST line goes missing.
+          headers: { Accept: 'application/json', ...buildClientMetadataHeaders() },
+        });
+        const data = await response.json().catch(() => undefined);
+        const state = resolveForceUpdateState(
+          { ok: response.ok, data },
+          Application.nativeApplicationVersion,
+          Platform.OS === 'ios' ? 'ios' : 'android'
+        );
+
+        // A refusal received while this check was in flight supersedes its
+        // result: the trailing forced check decides the state, so an older
+        // up-to-date response cannot clear a block the refusal established.
+        // An update-required result still raises the block, because a trailing
+        // check that fails open must not lose it.
+        if (state.kind === 'update-required') {
+          setPollRequired(true);
+        } else if (state.kind === 'up-to-date' && !pendingRefusalRecheckRef.current) {
+          setPollRequired(false);
+        }
+        // 'unknown' → fail-open: leave pollRequired unchanged.
+        setIsChecking(false);
+      } catch {
+        // Fail open — the client fails open on its own network error; the server
+        // middleware (G1) is the fail-closed half.
+        setIsChecking(false);
+      } finally {
+        clearTimeout(timeout);
+        if (timeoutRef.current === timeout) {
+          timeoutRef.current = null;
+        }
+        if (inFlightRef.current === controller) {
+          inFlightRef.current = null;
+          settledActive = true;
+        }
       }
-    }
+
+      if (!settledActive || !pendingRefusalRecheckRef.current) {
+        return;
+      }
+      pendingRefusalRecheckRef.current = false;
+      await run(true);
+    };
+    return run(force);
   }, []);
 
   useEffect(() => {
@@ -81,6 +100,7 @@ export function useForceUpdate() {
 
   useEffect(
     () => () => {
+      pendingRefusalRecheckRef.current = false;
       inFlightRef.current?.abort();
       inFlightRef.current = null;
       if (timeoutRef.current !== null) {
@@ -119,6 +139,10 @@ export function useForceUpdate() {
   useEffect(
     () =>
       subscribeToForceUpdateRecheck(() => {
+        if (inFlightRef.current !== null) {
+          pendingRefusalRecheckRef.current = true;
+          return;
+        }
         void check(true);
       }),
     [check]

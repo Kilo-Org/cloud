@@ -1,17 +1,17 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { and, count, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
+import type pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
 import { KFACTORY_CONTENT_READ_CONCURRENCY } from './content';
-import { kfactoryPgConfig, KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
+import { KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
 import {
   KFactoryJournalCursorError,
   readKFactoryJournalPage,
   readKFactoryTaskJournalPage,
 } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import {
   contentVersions,
   taskRevisionMilestones,
@@ -253,41 +253,18 @@ function constraintMessage(error: unknown): string {
 }
 
 describe('KFactory prompt-first tasks with real PostgreSQL', () => {
-  const databaseName = `factory_tasks_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory task tests require loopback PostgreSQL');
-    }
-    url.pathname = '/factory';
-    const config = kfactoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('factory_tasks_test');
+    pool = testDatabase.pool;
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('creates prompt-only, direct-unit and branching milestone tasks with immutable text and graph reads', async () => {
@@ -1997,7 +1974,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       milestones: [{ id: 'm1' }],
       units: [{ id: 'A', milestoneId: 'm1', description: 'Unit A.' }],
     });
-    const constraint = await client!.query<{
+    const constraint = await pool!.query<{
       condeferrable: boolean;
       condeferred: boolean;
       definition: string;
@@ -2012,7 +1989,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
 
     const otherRevisionId = randomUUID();
     await expect(
-      client!.query('update factory.tasks set current_revision_id = $1 where id = $2', [
+      pool!.query('update factory.tasks set current_revision_id = $1 where id = $2', [
         otherRevisionId,
         task.id,
       ])
@@ -2022,7 +1999,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       currentRevisionId: task.currentRevisionId,
     });
 
-    const badCondition = await client!
+    const badCondition = await pool!
       .query(
         `insert into factory.task_revision_unit_conditions
          (revision_id, unit_id, position, condition, prerequisite_unit_id, prerequisite_state)

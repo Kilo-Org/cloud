@@ -216,6 +216,15 @@ describe('ToolPartDetailBody routing', () => {
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
   });
 
+  it('forwards a todo model to the todo body', () => {
+    const todoModel = { tasks: [], truncated: false };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartDetailBody({ part: makeToolPart('todoread', completedState), todoModel });
+    const bodies = findByType(root, TodoToolCardBody);
+    expect(bodies).toHaveLength(1);
+    expect((bodies[0] as { props: { todoModel?: unknown } }).props.todoModel).toBe(todoModel);
+  });
+
   it('routes unknown tools to the generic body', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ToolPartDetailBody({ part: makeToolPart('some-new-tool', completedState) });

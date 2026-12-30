@@ -18,3 +18,9 @@ export type Registration = GlanceableSinkContext & {
 
 /** The kind the observed Live Activity's own registration carries. */
 export const GLANCEABLE_ACTIVITY_TOKEN_KIND = 'ios_activity';
+
+/**
+ * Outcome of one registration attempt, so the observer can distinguish
+ * retryable work from a cleanup-blocked token or an obsolete attempt.
+ */
+export type RegistrationOutcome = 'success' | 'transient-failure' | 'cleanup-blocked' | 'obsolete';

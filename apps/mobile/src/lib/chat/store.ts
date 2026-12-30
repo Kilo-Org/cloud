@@ -71,7 +71,7 @@ type SummaryRow = {
 };
 
 /**
- * The list, newest first.
+ * The columns of a chat row, shared by the list and the single-chat read.
  *
  * The title is the name the person gave the chat, else the first thing they
  * said, read as a subquery rather than by loading every turn of every
@@ -81,7 +81,7 @@ type SummaryRow = {
  * A chat whose session the SDK never wrote — a create that failed half way —
  * is left out by the join rather than drawn as a row that opens onto nothing.
  */
-const LIST = `
+const SUMMARY_SELECT = `
   select
     chats.session_id,
     sessions.model,
@@ -104,12 +104,21 @@ const LIST = `
     ) as preview
   from chats
   join sessions on sessions.id = chats.session_id
+`;
+
+/** The list, newest first. */
+const LIST = `${SUMMARY_SELECT}
   where chats.scope = ?
   order by chats.updated_at desc
 `;
 
-export function listChats(db: ChatDatabase, scope: string): ChatSummary[] {
-  return db.getAllSync<SummaryRow>(LIST, [scope]).map(row => ({
+const SUMMARY = `${SUMMARY_SELECT}
+  where chats.session_id = ? and chats.scope = ?
+  limit 1
+`;
+
+function summaryOfRow(row: SummaryRow): ChatSummary {
+  return {
     sessionId: row.session_id,
     model: row.model,
     // A name someone gave the chat is theirs and is shown as typed; the first
@@ -118,7 +127,25 @@ export function listChats(db: ChatDatabase, scope: string): ChatSummary[] {
     title: row.stored_title ?? derivedChatText(row.title ?? ''),
     preview: derivedChatText(row.preview ?? ''),
     updatedAt: row.updated_at,
-  }));
+  };
+}
+
+export function listChats(db: ChatDatabase, scope: string): ChatSummary[] {
+  return db.getAllSync<SummaryRow>(LIST, [scope]).map(row => summaryOfRow(row));
+}
+
+/**
+ * One chat's row, in the same shape the list draws, read through the chats
+ * session lookup and the parts session index. Missing sessions and chats in
+ * another scope answer null rather than another chat's row.
+ */
+export function summaryOfChat(
+  db: ChatDatabase,
+  scope: string,
+  sessionId: string
+): ChatSummary | null {
+  const [row] = db.getAllSync<SummaryRow>(SUMMARY, [sessionId, scope]);
+  return row === undefined ? null : summaryOfRow(row);
 }
 
 /** The scope a chat belongs to, or null when the chat is not one of ours. */

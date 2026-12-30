@@ -374,11 +374,17 @@ describe('createGatewayVoiceInputEngine', () => {
     expect(harness.deleteRecording).toHaveBeenCalledWith('file:///recordings/recording.m4a');
   });
 
-  it('emits client error and end when recording prep fails', async () => {
+  it('emits client error and end when recording prep fails without reading credentials', async () => {
+    const readModelId = vi.fn(async () => ({ id: 'whisper-large-v3', name: 'Whisper Large v3' }));
+    const readAuthToken = vi.fn(async (): Promise<string | null> => 'token-1');
+    const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-1');
     const { engine, events } = buildEngine({
       setAudioMode: async () => {
         throw new Error('audio mode refused');
       },
+      readModelId,
+      readAuthToken,
+      readOrganizationId,
     });
 
     engine.start(START_OPTIONS);
@@ -387,6 +393,62 @@ describe('createGatewayVoiceInputEngine', () => {
     });
     const errorPayload = events[0]?.payload as VoiceInputNativeEvent['error'];
     expect(errorPayload.error).toBe('client');
+    await drain();
+    expect(readModelId).not.toHaveBeenCalled();
+    expect(readAuthToken).not.toHaveBeenCalled();
+    expect(readOrganizationId).not.toHaveBeenCalled();
+  });
+
+  it('warms credentials once capture starts and reuses them for the upload', async () => {
+    const modelRead: { resolve?: (model: { id: string; name: string }) => void } = {};
+    const readModelId = vi.fn(
+      () =>
+        new Promise<{ id: string; name: string }>(resolve => {
+          modelRead.resolve = resolve;
+        })
+    );
+    const readAuthToken = vi.fn(async (): Promise<string | null> => 'token-2');
+    const readOrganizationId = vi.fn(async (): Promise<string | null> => 'org-2');
+    const harness = buildEngine({
+      readModelId,
+      readAuthToken,
+      readOrganizationId,
+    });
+
+    harness.engine.start(START_OPTIONS);
+    await vi.waitFor(() => {
+      expect(harness.recorder.record).toHaveBeenCalledTimes(1);
+    });
+    // Recording is live but nothing has stopped or rotated yet: credentials
+    // are already warming, and no upload has begun.
+    await vi.waitFor(() => {
+      expect(readModelId).toHaveBeenCalledTimes(1);
+    });
+    expect(readAuthToken).not.toHaveBeenCalled();
+    expect(readOrganizationId).not.toHaveBeenCalled();
+    expect(harness.upload).not.toHaveBeenCalled();
+    expect(harness.events.map(entry => entry.event)).toEqual(['start']);
+
+    modelRead.resolve?.({ id: 'whisper-large-v3', name: 'Whisper Large v3' });
+    harness.engine.stop();
+    await vi.waitFor(() => {
+      expect(harness.upload).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(() => {
+      expect(harness.events.map(entry => entry.event)).toEqual([
+        'start',
+        'transcribing',
+        'result',
+        'end',
+      ]);
+    });
+    expect(readModelId).toHaveBeenCalledTimes(1);
+    expect(readAuthToken).toHaveBeenCalledTimes(1);
+    expect(readOrganizationId).toHaveBeenCalledTimes(1);
+    const input = harness.upload.mock.calls[0]?.[0];
+    expect(input?.model).toEqual({ id: 'whisper-large-v3', name: 'Whisper Large v3' });
+    expect(input?.authToken).toBe('token-2');
+    expect(input?.organizationId).toBe('org-2');
   });
 
   it('abort during upload emits end with no result and aborts the upload signal', async () => {

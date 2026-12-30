@@ -4,24 +4,22 @@ import { useTranslation } from 'react-i18next';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 
 import { setPendingDeepLink } from '@/lib/deep-link-launch';
-import {
-  isActiveSessionNeedsInput,
-  useActiveSessionAttention,
-} from '@/lib/hooks/use-active-session-attention';
-import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
-import { deriveLauncherTargets, waitedSinceFor } from '@/lib/launcher-surfaces';
+import { deriveLauncherTargets } from '@/lib/launcher-surfaces';
 import {
   createLauncherSurfacesPublisher,
   type LauncherSurfacesPublisher,
 } from '@/lib/launcher-surfaces-publish';
-import { getLastOpenedSession, subscribeLastOpenedSession } from '@/lib/last-opened-session';
+import {
+  getLastOpenedSessionSnapshotForUser,
+  subscribeLastOpenedSession,
+} from '@/lib/last-opened-session';
+import { useLiveSessionAttention } from '@/lib/live-session-attention-context';
 import {
   clearLauncherSurfaces,
   consumePendingLaunchUrl,
   publishLauncherSurfaces,
 } from '@/lib/native-launcher-surfaces';
-import { useOrganization } from '@/lib/organization-context';
 
 /**
  * The launcher entry points, fed by the same `activeSessions.list` query the
@@ -43,30 +41,21 @@ export function LauncherSurfacesMount(): null {
     clearLauncherSurfaces
   );
   const publisher = publisherRef.current;
-  const { organizationId, isLoaded: orgLoaded } = useOrganization();
   const { userId } = useCurrentUserId();
-  const { activeSessions, isLoading, isError, hasAcceptedSuccess } = useLiveAgentSessions({
-    organizationId,
-    enabled: orgLoaded,
-  });
-  // The same reconciliation and filter the Agents tab runs, so an ack or
-  // expiry lands in the shortcut's wait list on the same revision the badge
-  // uses. `waitedSinceFor` maps the server's `statusUpdatedAt` raise timestamp
-  // to the sort key and reports `POSITIVE_INFINITY` for a row without one, so
-  // a timestamp-less row can never outrank a row that has a real wait.
-  const { attentionHydration, rows } = useActiveSessionAttention({ activeSessions, orgLoaded });
-  const waiting = rows
-    .filter(row => isActiveSessionNeedsInput(row))
-    .map(row => ({ id: row.id, waitedSince: waitedSinceFor(row.statusUpdatedAt) }));
+  const { orgLoaded, waiting, isLoading, isError, hasAcceptedSuccess, attentionHydration } =
+    useLiveSessionAttention();
 
+  // The account-scoped snapshot is pure, so an unrelated render never starts a
+  // SecureStore read; the subscription starts hydration and carries restores.
   const lastOpenedSessionId = useSyncExternalStore(subscribeLastOpenedSession, () =>
-    getLastOpenedSession(userId ?? null)
+    getLastOpenedSessionSnapshotForUser(userId ?? null)
   );
 
-  // Derived in render, like the Agents tab badge: the filter reads the
-  // module-level ack store, and the shared hook's attention subscription is
-  // what re-runs this render. The publisher is what keeps the OS write count
-  // down, so a repeated derivation costs one string compare.
+  // Derived in render from the shared, memoized waiting rows: the filter reads
+  // the module-level ack store, and the attention subscription is what re-runs
+  // this render. The publisher is what keeps the OS write count down, so a
+  // repeated derivation costs one string compare, and a boundary clear is
+  // noticed on the next render even when nothing else changed.
   const targets = deriveLauncherTargets({ waiting, lastOpenedSessionId });
 
   // Publish on the happy path only. `hasAcceptedSuccess` keeps an unconfirmed

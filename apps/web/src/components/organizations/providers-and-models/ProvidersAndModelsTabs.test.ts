@@ -1170,6 +1170,118 @@ describe('providers and models tabs', () => {
     }
   });
 
+  it('remeasures mounted rows whose cached height is pruned by the TTL', () => {
+    const globals = globalThis as typeof globalThis & Record<string, unknown>;
+    const previousObserver = globals.ResizeObserver;
+    const instances: Array<{
+      callback: ResizeObserverCallback;
+      observed: Set<Element>;
+    }> = [];
+    class TestResizeObserver {
+      callback: ResizeObserverCallback;
+      observed = new Set<Element>();
+      observe = (target: Element) => {
+        this.observed.add(target);
+      };
+      unobserve = (target: Element) => {
+        this.observed.delete(target);
+      };
+      disconnect = () => {
+        this.observed.clear();
+      };
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        instances.push(this);
+      }
+    }
+    globals.ResizeObserver = TestResizeObserver;
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+    try {
+      const rows: ModelRow[] = Array.from({ length: 60 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const spacerHeights = () =>
+        Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+          cell => (cell as HTMLElement).style.height
+        );
+      const row = (index: number) => {
+        const element = table.querySelector(`tbody tr[data-model-id="vendor/model-${index}"]`);
+        if (!element) throw new Error(`Model row ${index} missing`);
+        return element;
+      };
+      const tallRow = row(0);
+      const secondRow = row(1);
+      Object.defineProperty(tallRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ height: 96, width: 0 }),
+      });
+      Object.defineProperty(secondRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ height: 48, width: 0 }),
+      });
+      const observer = instances[0];
+      const notify = (target: Element) => {
+        act(() =>
+          observer.callback(
+            [{ target } as ResizeObserverEntry],
+            observer as unknown as ResizeObserver
+          )
+        );
+      };
+
+      notify(tallRow);
+      expect(spacerHeights()).toEqual(['1968px']);
+
+      nowSpy.mockReturnValue(realNow + modelsTabModule.MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS + 1);
+      notify(secondRow);
+      expect(spacerHeights()).toEqual(['1968px']);
+    } finally {
+      nowSpy.mockRestore();
+      if (previousObserver === undefined) Reflect.deleteProperty(globals, 'ResizeObserver');
+      else globals.ResizeObserver = previousObserver;
+    }
+  });
+
+  it('remeasures already-rendered rows without ResizeObserver when the window changes', () => {
+    const globals = globalThis as typeof globalThis & Record<string, unknown>;
+    const previousObserver = globals.ResizeObserver;
+    Reflect.deleteProperty(globals, 'ResizeObserver');
+    try {
+      const rows: ModelRow[] = Array.from({ length: 60 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const list = scrollableList(container);
+      const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-0"]');
+      if (!tallRow) throw new Error('First model row missing');
+      Object.defineProperty(tallRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ height: 96, width: 0 }),
+      });
+
+      list.scrollTo(48);
+      const spacerHeights = Array.from(
+        table.querySelectorAll('tbody tr[aria-hidden="true"] td')
+      ).map(cell => (cell as HTMLElement).style.height);
+      expect(spacerHeights).toEqual(['1920px']);
+    } finally {
+      if (previousObserver === undefined) Reflect.deleteProperty(globals, 'ResizeObserver');
+      else globals.ResizeObserver = previousObserver;
+    }
+  });
+
   it('reads each row height at most once and handles empty and invalid layouts', () => {
     const heights = Array.from({ length: 1000 }, (_, index) =>
       index % 7 === 0 ? 96 : index % 11 === 0 ? 72 : 48

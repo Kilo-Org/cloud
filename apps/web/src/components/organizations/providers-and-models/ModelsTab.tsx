@@ -537,18 +537,30 @@ const ModelsTableWindow = memo(function ModelsTableWindow({
 
   const measureRowsRef = useRef<(elements: Iterable<Element>) => void>(() => {});
   measureRowsRef.current = (elements: Iterable<Element>) => {
-    const measurements: Array<readonly [string, number]> = [];
-    for (const element of elements) {
-      const modelId = element.getAttribute('data-model-id');
-      if (!modelId) continue;
-      const height = readRenderedRowHeight(element);
-      if (height !== null) measurements.push([modelId, height]);
+    const cache = heightCacheRef.current.entries;
+    const collectMeasurements = (source: Iterable<Element>, onlyMissing: boolean) => {
+      const measurements: Array<readonly [string, number]> = [];
+      for (const element of source) {
+        const modelId = element.getAttribute('data-model-id');
+        if (!modelId || (onlyMissing && cache.has(modelId))) continue;
+        const height = readRenderedRowHeight(element);
+        if (height !== null) measurements.push([modelId, height]);
+      }
+      return measurements;
+    };
+    const measurements = collectMeasurements(elements, false);
+    let changed = updateModelsTableRowHeights(cache, measurements, Date.now());
+    if (changed) {
+      // Pruning can drop cached heights for rows that are still mounted. Re-measure
+      // them now because their size did not change, so ResizeObserver will not notify.
+      const renderedRows = listRef.current?.querySelectorAll('tbody tr[data-model-id]');
+      if (renderedRows) {
+        const remeasurements = collectMeasurements(renderedRows, true);
+        if (remeasurements.length > 0) {
+          changed = updateModelsTableRowHeights(cache, remeasurements, Date.now()) || changed;
+        }
+      }
     }
-    const changed = updateModelsTableRowHeights(
-      heightCacheRef.current.entries,
-      measurements,
-      Date.now()
-    );
     if (changed) setRowHeightVersion(version => version + 1);
   };
 
@@ -561,15 +573,13 @@ const ModelsTableWindow = memo(function ModelsTableWindow({
       observer?.unobserve(previous);
       observedRowsRef.current.delete(previous);
     }
-    const enteredRows: Element[] = [];
     for (const row of rows) {
       if (observedRowsRef.current.has(row)) continue;
       observedRowsRef.current.add(row);
-      if (observer) observer.observe(row);
-      else enteredRows.push(row);
+      observer?.observe(row);
     }
-    if (!observer && measureNewRows && enteredRows.length > 0) {
-      measureRowsRef.current(enteredRows);
+    if (!observer && measureNewRows && rows.length > 0) {
+      measureRowsRef.current(rows);
     }
   };
 

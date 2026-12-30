@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,7 +19,8 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
   SKILL_NAME_MAX_LENGTH,
   type SkillInputError,
-  skillNameFromMarkdown,
+  type SkillNameAutofillCandidate,
+  skillNameCandidateFromMarkdown,
   validateSkillInput,
 } from '@/lib/agent-profile-forms';
 import { useFormFieldScroll } from '@/lib/hooks/use-form-field-scroll';
@@ -90,6 +91,13 @@ export function SkillFormSheet({
   const nameEditedRef = useFormDraftRef(scope, 'nameEdited', false);
   const [prefill, setPrefill] = useFormDraftState(scope, 'prefill', skill?.name ?? '');
   const [error, setError] = useState<SkillInputError | null>(null);
+  const nameCandidateRef = useRef<SkillNameAutofillCandidate | null>(null);
+  useEffect(
+    () => () => {
+      nameCandidateRef.current = null;
+    },
+    []
+  );
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<
     'status' | 'name' | 'content'
   >();
@@ -212,7 +220,9 @@ export function SkillFormSheet({
             if (nameEditedRef.current) {
               return;
             }
-            const derived = skillNameFromMarkdown(value);
+            const candidate = skillNameCandidateFromMarkdown(value, nameCandidateRef.current);
+            nameCandidateRef.current = candidate.headerKey === null ? null : candidate;
+            const derived = candidate.name;
             if (derived === undefined || derived === prefill) {
               return;
             }

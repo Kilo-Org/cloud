@@ -92,8 +92,9 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // with Retry) instead of the load-failure block, which would push the kept
   // rows down. Treat it exactly like a failed pull when rows are still shown.
   const retryableRowsFailure = hasLiveRows && sessions.terminalError?.kind === 'retryable';
+  const [showFilterModal, setShowFilterModal] = useState(false);
 
-  const query = useLiveSessionQuery(activeSessions);
+  const query = useLiveSessionQuery(activeSessions, { filterSheetOpen: showFilterModal });
   // A failure or the offline state owns the whole surface: its centered card
   // takes the space the body would have used.
   const centeredSurface = offlineSurface || (query.hasLoaded && content === 'error');
@@ -132,7 +133,6 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
     showFab,
     keyboardLift.pad
   );
-  const [showFilterModal, setShowFilterModal] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const showSearch = searchOpen || query.searchQuery.length > 0;
   useEffect(() => {

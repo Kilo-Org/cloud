@@ -496,21 +496,91 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
   });
 
   it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'answers 403 for a %s access denial',
+    'answers 403 for a %s access denial while the snapshot build is in flight',
     async code => {
-      mockedAccess.mockRejectedValue(new TRPCError({ code }));
-      const response = await POST(request());
+      const accessGate = Promise.withResolvers<void>();
+      mockedAccess.mockImplementationOnce(async () => {
+        await accessGate.promise;
+        throw new TRPCError({ code });
+      });
+      const snapshotRejection = new Error('in-flight snapshot failure');
+      mockedBuild.mockRejectedValueOnce(snapshotRejection);
+
+      const responsePromise = POST(request());
+      for (let i = 0; i < 50 && mockedBuild.mock.calls.length === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      try {
+        expect(mockedBuild).toHaveBeenCalledTimes(1);
+        expect(mockedBuild).toHaveBeenCalledWith({
+          userId: 'oauth/user-1',
+          organizationId: 'org-1',
+        });
+      } finally {
+        accessGate.resolve();
+      }
+
+      const response = await responsePromise;
       expect(response.status).toBe(403);
-      expect(mockedBuild).not.toHaveBeenCalled();
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+      // Give the discarded snapshot rejection a turn to surface if unhandled.
+      await Promise.resolve();
     }
   );
 
-  it('answers 500 when the access check itself fails', async () => {
+  it('answers 500 when the access check itself fails and handles an in-flight snapshot rejection', async () => {
     // The worker ends every session card on a 403, so a database failure must
     // not look like a lost scope.
     mockedAccess.mockRejectedValue(new Error('connection reset'));
+    mockedBuild.mockRejectedValue(new Error('in-flight snapshot failure'));
     const response = await POST(request());
     expect(response.status).toBe(500);
-    expect(mockedBuild).not.toHaveBeenCalled();
+    expect(await response.json()).toEqual({ error: 'Organization access check failed' });
+    expect(mockedBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the snapshot build concurrently with the membership check', async () => {
+    const accessGate = Promise.withResolvers<void>();
+    let accessSettled = false;
+    mockedAccess.mockImplementationOnce(async () => {
+      await accessGate.promise;
+      accessSettled = true;
+      return 'member';
+    });
+    let buildStartedWhileAccessPending = false;
+    mockedBuild.mockImplementationOnce(async () => {
+      buildStartedWhileAccessPending = !accessSettled;
+      return {
+        response: {
+          snapshot: {
+            status: 'happy',
+            running: 0,
+            needsInput: 0,
+            needsInputSince: null,
+            updatedAt: new Date(0).toISOString(),
+          },
+          details: {},
+          home: {},
+          refreshAt: new Date(0).toISOString(),
+        },
+        liveActivitySnapshot: {},
+        sessionCards: [],
+      } as never;
+    });
+
+    const responsePromise = POST(request());
+    for (let i = 0; i < 50 && mockedBuild.mock.calls.length === 0; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    try {
+      expect(mockedBuild).toHaveBeenCalledTimes(1);
+      expect(accessSettled).toBe(false);
+    } finally {
+      accessGate.resolve();
+    }
+
+    const response = await responsePromise;
+    expect(buildStartedWhileAccessPending).toBe(true);
+    expect(response.status).toBe(200);
   });
 });

@@ -137,7 +137,14 @@ export async function POST(req: NextRequest) {
 
   const { userId, organizationId } = parsedBody.data;
 
+  const snapshotPromise = buildGlanceableDeliveryForUser({ userId, organizationId });
+
   if (typeof organizationId === 'string') {
+    // The snapshot read does not depend on the membership result, so start both
+    // and discard the snapshot if the membership check denies or fails. Attach
+    // a rejection handler immediately so a denied request's in-flight snapshot
+    // failure is still handled when the promise is discarded.
+    void snapshotPromise.catch(() => undefined);
     try {
       await ensureMemberOrganizationAccess({ id: userId }, organizationId);
     } catch (error) {
@@ -157,10 +164,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { response, liveActivitySnapshot, sessionCards } = await buildGlanceableDeliveryForUser({
-      userId,
-      organizationId,
-    });
+    const { response, liveActivitySnapshot, sessionCards } = await snapshotPromise;
     // The worker never copies the server-only fields into a data-only wake.
     const result = NextResponse.json({
       ...response.snapshot,

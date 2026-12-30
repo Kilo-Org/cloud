@@ -129,7 +129,10 @@ vi.mock('react-native-gesture-handler', () => ({
 // SegmentedControl is NOT mocked: the real control renders so its
 // radiogroup/radio semantics are under test.
 vi.mock('./tool-part-detail-body', () => ({
-  ToolPartDetailBody: ({ part }: { part: ToolPart }) => {
+  ToolPartDetailBody: ({ part, patchModel }: { part: ToolPart; patchModel?: unknown }) => {
+    if (patchModel || part.tool === 'patch' || part.tool === 'apply_patch') {
+      return createElement('ToolPartDetailBody', { part, patchModel });
+    }
     const input = part.state.input;
     const output = part.state.status === 'completed' ? part.state.output : undefined;
     const hasMono =
@@ -433,6 +436,28 @@ describe('PartDetailSheet mounted', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('renders a parseable patch preview without the sheet ScrollView', async () => {
+    const part = makeToolPartWithInput('patch-1', 'apply_patch', {
+      patchText: '*** Begin Patch\n*** Add File: src/app.ts\n+const x = 1;\n*** End Patch',
+    });
+    const renderer = await mountSheet(part);
+    expect(findByType(renderer.root, 'ScrollView')).toHaveLength(0);
+    const bodies = findByType(renderer.root, 'ToolPartDetailBody');
+    expect(bodies).toHaveLength(1);
+    expect(propOf(bodies[0], 'patchModel')).toBeTruthy();
+    await unmount(renderer);
+  });
+
+  it('keeps the sheet ScrollView for an unparseable patch fallback and passes the null model through', async () => {
+    const part = makeToolPartWithInput('patch-2', 'apply_patch', { patchText: 'not a patch' });
+    const renderer = await mountSheet(part);
+    expect(findByType(renderer.root, 'ScrollView')).toHaveLength(1);
+    const bodies = findByType(renderer.root, 'ToolPartDetailBody');
+    expect(bodies).toHaveLength(1);
+    expect(propOf(bodies[0], 'patchModel')).toBeNull();
+    await unmount(renderer);
   });
 
   it('defaults to wrap: Wrap radio selected, block renders no inner scroller', async () => {

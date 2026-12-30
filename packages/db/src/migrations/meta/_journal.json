@@ -4541,8 +4541,15 @@
     {
       "idx": 648,
       "version": "7",
-      "when": 1798681002000,
-      "tag": "0648_organizations_active_oss_sponsorship_created_at_id_index",
+      "when": 1798682000000,
+      "tag": "0648_security_audit_log_created_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 649,
+      "version": "7",
+      "when": 1798683000000,
+      "tag": "0649_organizations_active_oss_sponsorship_created_at_id_index",
       "breakpoints": true
     }
   ]

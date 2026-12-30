@@ -209,7 +209,8 @@ type UserConstrainedMetadata = {
 type CreateParams = Omit<Stripe.CustomerCreateParams, 'metadata'> & ConstrainedMetadata;
 
 export async function createStripeCustomer(
-  customer: CreateParams
+  customer: CreateParams,
+  options?: Stripe.RequestOptions
 ): Promise<Pick<Stripe.Customer, 'id'>> {
   if (isStripeApiSkipped()) {
     const metadataId =
@@ -219,7 +220,7 @@ export async function createStripeCustomer(
     return { id: `cus_local_${metadataId}` };
   }
 
-  return (await getStripeClient()).customers.create(customer);
+  return (await getStripeClient()).customers.create(customer, options);
 }
 
 export async function deleteStripeCustomer(stripeCustomerId: string) {

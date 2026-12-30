@@ -11452,6 +11452,14 @@ export const security_audit_log = pgTable(
       )
       .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
+    index('IDX_security_audit_log_org_created_id')
+      .on(table.owned_by_organization_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_created_id')
+      .on(table.owned_by_user_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

@@ -295,9 +295,6 @@ export async function observePersonalDomainSso(
           observeDomainCache.delete(domain);
         }
         reportObservePersonalDomainSsoTimeout(input, timeoutMs);
-        for (const waiter of entry.waiters) {
-          reportObservePersonalDomainSsoTimeout(waiter, timeoutMs);
-        }
         return;
       }
       domainSso = raced;

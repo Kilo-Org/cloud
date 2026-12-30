@@ -14,7 +14,7 @@ import {
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { rememberHomeWidgetData } from './home-widget-data';
 import { HomeWidgetRefresh } from './home-widget-refresh';
-import { persistGlanceableSink } from './persist';
+import { getRestoredSignedInScope, persistGlanceableSink } from './persist';
 import { getActiveUserId, getSelectedOrganizationId } from './scope';
 import { getGlanceableSinks } from './sink-registry';
 
@@ -74,11 +74,22 @@ export async function restoreNativeHomeWidgetData(): Promise<void> {
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
   try {
-    const [raw, userId, organizationId] = await Promise.all([
-      HomeWidgetRefresh.getData(),
-      getActiveUserId(),
-      getSelectedOrganizationId(),
-    ]);
+    // The launch restore just read and cached the signed-in scope. Reuse it
+    // instead of repeating both identity-hint keychain reads, falling back to
+    // the hint readers when no current cached scope exists.
+    const cachedScope = getRestoredSignedInScope();
+    const [raw, userId, organizationId]: [unknown, string | null, string | null] =
+      cachedScope === null
+        ? await Promise.all([
+            HomeWidgetRefresh.getData(),
+            getActiveUserId(),
+            getSelectedOrganizationId(),
+          ])
+        : [
+            await HomeWidgetRefresh.getData(),
+            cachedScope.status === 'known' ? cachedScope.userId : null,
+            cachedScope.status === 'known' ? cachedScope.organizationId : null,
+          ];
     const parsed = homeWidgetDataSchema.safeParse(raw);
     if (
       !parsed.success ||

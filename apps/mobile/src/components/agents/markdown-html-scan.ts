@@ -215,8 +215,8 @@ function codeSpanAt(value: string, start: number, index: BacktickRunIndex) {
  */
 export function scanMarkdownCode(value: string): MaskRange[] {
   const blocks = blockCodeRanges(value);
-  const breaks = paragraphBreaks(value);
   const ranges: MaskRange[] = [];
+  let breaks: number[] | null = null;
   let blockIndex = 0;
   let breakIndex = 0;
   let spans = 0;
@@ -246,6 +246,9 @@ export function scanMarkdownCode(value: string): MaskRange[] {
         break;
       }
       spans += 1;
+      // Paragraph breaks are only consulted while resolving code spans, so the
+      // index is built on the first span and reused for the rest of the scan.
+      breaks ??= paragraphBreaks(value);
       // The span closes within its inline run: the first blank line at or after
       // it, or the next code block, whichever comes first. Both cursors only
       // move forward, so the whole scan walks each of them once.

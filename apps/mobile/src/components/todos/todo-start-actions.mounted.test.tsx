@@ -3,7 +3,8 @@
 // suite mounts the real wrapper and the real sheet body: the press closes the
 // sheet and reports itself handled, and a press taken while the sheet is closed
 // is left to the navigator, so Back still leaves the to-do detail.
-import { createElement, type ReactNode } from 'react';
+import type * as TanStackQuery from '@tanstack/react-query';
+import { type ComponentProps, createElement, type ReactNode } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -16,7 +17,11 @@ import {
 } from '@/test/render-with-providers';
 import { type TodoItemDetail } from '@/lib/todos/todo-types';
 
-const platform = vi.hoisted(() => ({ backListeners: [] as (() => boolean)[] }));
+const platform = vi.hoisted(() => ({
+  backListeners: [] as (() => boolean)[],
+  observerCalls: 0,
+  fetchCalls: 0,
+}));
 
 type SheetProps = { index?: number };
 
@@ -83,16 +88,29 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
     primaryForeground: '#fff',
   }),
 }));
-vi.mock('@/lib/hooks/use-todos', () => ({
-  useTodoItemMutations: () => ({ linkSession: { mutate: vi.fn() } }),
-}));
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = (await importOriginal()) as typeof TanStackQuery;
+  const { useEffect } = await import('react');
+  const useInfiniteQuery = (...args: unknown[]) => {
+    useEffect(() => {
+      platform.observerCalls += 1;
+    }, []);
+    return (actual.useInfiniteQuery as (...inner: unknown[]) => unknown)(...args);
+  };
+  return { ...actual, useInfiniteQuery: useInfiniteQuery as typeof actual.useInfiniteQuery };
+});
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
       list: {
         infiniteQueryOptions: () => ({
           queryKey: ['stored-sessions'],
-          queryFn: () => Promise.resolve({ cliSessions: [] }),
+          queryFn: () => {
+            platform.fetchCalls += 1;
+            return Promise.resolve({
+              cliSessions: [{ session_id: 'session-1', title: 'Pick me', git_url: null }],
+            });
+          },
           initialPageParam: null,
           getNextPageParam: () => undefined,
           retryDelay: 0,
@@ -185,9 +203,24 @@ async function pressBack(): Promise<boolean> {
   return handled;
 }
 
+function bottomSheetProps(mounted: Mounted) {
+  return mounted.renderer.root.findAll(node => (node.type as string) === 'BottomSheet').at(0)
+    ?.props as { onDismiss?: () => void } | undefined;
+}
+
+function sheetBodyText(mounted: Mounted): string {
+  return mounted.renderer.root
+    .findAll(node => (node.type as string) === 'Text')
+    .map(node => textOf(node.props.children))
+    .join('\n');
+}
+
 async function mountHost() {
+  const linkSession = {
+    mutate: vi.fn(),
+  } as unknown as ComponentProps<typeof TodoStartActions>['linkSession'];
   const mounted = await renderWithProviders(
-    createElement(TodoStartActions, { todo: TODO, organizationId: 'org-1' })
+    createElement(TodoStartActions, { todo: TODO, organizationId: 'org-1', linkSession })
   );
   onTestFinished(mounted.unmount);
   return mounted;
@@ -196,6 +229,8 @@ async function mountHost() {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   platform.backListeners.length = 0;
+  platform.observerCalls = 0;
+  platform.fetchCalls = 0;
 });
 
 describe('TodoStartActions Back with the link-session sheet', () => {
@@ -213,6 +248,45 @@ describe('TodoStartActions Back with the link-session sheet', () => {
 
     expect(await pressBack()).toBe(true);
     await waitFor(() => presentationIndex(mounted) === -1);
+  });
+
+  it('keeps the link-sheet query unmounted while closed and through dismissal until it settles', async () => {
+    const mounted = await mountHost();
+    expect(platform.observerCalls).toBe(0);
+    expect(platform.fetchCalls).toBe(0);
+    expect(sheetBodyText(mounted)).not.toContain(i18n.t('todos.linkSession.title'));
+
+    const link = linkControl(mounted);
+    await act(async () => {
+      link?.onPress?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => sheetBodyText(mounted).includes('Pick me'));
+    expect(platform.observerCalls).toBe(1);
+    expect(platform.fetchCalls).toBe(1);
+
+    expect(await pressBack()).toBe(true);
+    await waitFor(() => presentationIndex(mounted) === -1);
+    // Still mounted while the native dismissal animates out.
+    expect(sheetBodyText(mounted)).toContain('Pick me');
+    expect(platform.observerCalls).toBe(1);
+
+    const sheet = bottomSheetProps(mounted);
+    await act(async () => {
+      sheet?.onDismiss?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => presentationIndex(mounted) === -1);
+    expect(bottomSheetProps(mounted)).toBeUndefined();
+    expect(sheetBodyText(mounted)).not.toContain('Pick me');
+    expect(platform.observerCalls).toBe(1);
+
+    await act(async () => {
+      link?.onPress?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => sheetBodyText(mounted).includes('Pick me'));
+    expect(platform.observerCalls).toBe(2);
   });
 
   it('leaves Back to the navigator while the sheet is closed', async () => {

@@ -31,6 +31,7 @@ vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 const mocks = vi.hoisted(() => {
   let snapshot: string | null = null;
   let deadline = 0;
+  let redrawTimes = '[]';
   const counters = { snapshotReads: 0, buildProps: 0 };
   return {
     counters,
@@ -38,6 +39,12 @@ const mocks = vi.hoisted(() => {
       setWidgetSnapshot: (next: string, expiresAt: number) => {
         snapshot = next;
         deadline = expiresAt;
+        redrawTimes = '[]';
+      },
+      setWidgetSnapshotWithRedraw: (next: string, expiresAt: number, times: string) => {
+        snapshot = next;
+        deadline = expiresAt;
+        redrawTimes = times;
       },
       getWidgetSnapshot: () => {
         counters.snapshotReads += 1;
@@ -50,9 +57,11 @@ const mocks = vi.hoisted(() => {
       isDeviceLocked: vi.fn(),
     },
     getDeadline: () => deadline,
+    getRedrawTimes: () => redrawTimes,
     resetNativeState: () => {
       snapshot = null;
       deadline = 0;
+      redrawTimes = '[]';
       counters.snapshotReads = 0;
       counters.buildProps = 0;
     },
@@ -443,6 +452,22 @@ describe('WorkManager Home-only refresh', () => {
     mocks.applyResponse.mockResolvedValue(true);
     await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
     expect(mocks.refresh.widgetsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('hands a landed Home-only refresh and its redraw boundaries to native storage', async () => {
+    const { handleHomeWidgetRefresh } = await registerAfterRestart(snapshotFor());
+    const home = await import('@/lib/glanceable/home-widget-data');
+    const refreshed = snapshotFor([{ status: 'busy' }]);
+    home.rememberHomeWidgetData({ snapshot: refreshed, details: emptyHomeWidgetDetails() });
+    mocks.applyResponse.mockResolvedValue(true);
+    mocks.getWidgetInfo.mockResolvedValue([WIDGET]);
+
+    await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
+
+    expect(JSON.parse(mocks.native.getWidgetSnapshot() ?? 'null')).toEqual(refreshed);
+    expect(mocks.getDeadline()).toBe(Date.parse(refreshed.expiresAt));
+    const times = JSON.parse(mocks.getRedrawTimes()) as number[];
+    expect(times).toContain(NOW + 30 * 60_000);
   });
 
   it('draws a neutral privacy refusal with no server response or private counts', async () => {

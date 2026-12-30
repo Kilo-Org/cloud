@@ -916,7 +916,12 @@ describe('adminCloudAgentNextRouter', () => {
         lastSeen: at(9),
         matchingEvents: 2,
       });
-      expect(queries).toHaveLength(3);
+      expect(queries).toHaveLength(2);
+      const pageQuery = queries.find(
+        query => /group by/i.test(query.sql) && /\blimit\b/i.test(query.sql)
+      );
+      expect(pageQuery).toBeDefined();
+      expect(pageQuery!.sql).toMatch(/COUNT\(\*\) OVER/i);
       const hydrationQuery = queries.find(query => /distinct on/i.test(query.sql));
       expect(hydrationQuery).toBeDefined();
       expect(hydrationQuery!.sql).toMatch(/\bin \(/i);
@@ -1408,8 +1413,8 @@ describe('adminCloudAgentNextRouter', () => {
         ...matchingError,
       });
       expect(sessions.totalSessions).toBe(1);
-      // Bounded page query, distinct-session count subquery, and separate count query.
-      expect(drilldownSelect).toHaveBeenCalledTimes(3);
+      // Bounded page query carrying the windowed distinct-session count; hydration uses selectDistinctOn.
+      expect(drilldownSelect).toHaveBeenCalledTimes(1);
     } finally {
       drilldownSelect.mockRestore();
     }
@@ -1425,13 +1430,14 @@ describe('adminCloudAgentNextRouter', () => {
     );
 
     expect(sessions.totalSessions).toBe(1);
-    expect(queries).toHaveLength(3);
-    expect(queries.map(query => query.sql).join('\n')).not.toMatch(/COUNT\(\*\) OVER/i);
+    expect(queries).toHaveLength(2);
+    expect(queries.map(query => query.sql).join('\n')).toMatch(/COUNT\(\*\) OVER/i);
 
     const pageQuery = queries.find(
       query => /group by/i.test(query.sql) && /\blimit\b/i.test(query.sql)
     );
     expect(pageQuery).toBeDefined();
+    expect(pageQuery!.sql).toMatch(/COUNT\(\*\) OVER/i);
     expect(pageQuery!.sql).not.toContain('error_message_redacted');
     expect(pageQuery!.sql).not.toContain('kilo_session_id');
     expect(pageQuery!.sql).not.toContain('sandbox_id');
@@ -1452,7 +1458,55 @@ describe('adminCloudAgentNextRouter', () => {
     );
 
     expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
-    expect(empty.queries).toHaveLength(2);
+    expect(empty.queries).toHaveLength(1);
     expect(empty.queries.some(query => /distinct on/i.test(query.sql))).toBe(false);
+  });
+
+  it('counts setup sessions in the same single query as the page without buffering diagnostics', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const { result: sessions, queries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(sessions.totalSessions).toBe(1);
+    expect(sessions.rows).toEqual([
+      expect.objectContaining({
+        cloudAgentSessionId: ids.setupFailed,
+        diagnostic: 'Initial admission failed',
+        matchingEvents: 1,
+      }),
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
+    const subqueryStart = queries[0].sql.indexOf('from (select');
+    const subqueryEnd = queries[0].sql.indexOf(') as', subqueryStart);
+    expect(subqueryStart).toBeGreaterThanOrEqual(0);
+    const setupPageQuery = queries[0].sql.slice(subqueryStart, subqueryEnd);
+    expect(setupPageQuery).toMatch(/COUNT\(\*\) OVER/i);
+    expect(setupPageQuery).not.toContain('error_message_redacted');
+    expect(setupPageQuery).not.toContain('kilo_session_id');
+
+    const empty = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        startDate: '2035-01-12T00:00:00.000Z',
+        endDate: '2035-01-13T00:00:00.000Z',
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
+    expect(empty.queries).toHaveLength(1);
+    expect(empty.queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
   });
 });

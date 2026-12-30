@@ -620,33 +620,41 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           lt(cloud_agent_sessions.failure_at, input.endDate),
           retainedSessionCondition()
         );
-        const [totals, rows] = await Promise.all([
-          db
-            .select({ total: sql<number>`COUNT(*)` })
-            .from(cloud_agent_sessions)
-            .where(where),
-          db
-            .select({
-              cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id,
-              kiloSessionId: cloud_agent_sessions.kilo_session_id,
-              sandboxId: cloud_agent_sessions.sandbox_id,
-              messageId: cloud_agent_sessions.initial_message_id,
-              diagnostic: sql<
-                string | null
-              >`CASE WHEN ${diagnosticNotExpired(cloud_agent_sessions.error_expires_at)} THEN ${cloud_agent_sessions.error_message_redacted} ELSE NULL END`,
-              diagnosticExpiresAt: cloud_agent_sessions.error_expires_at,
-              occurredAt: cloud_agent_sessions.failure_at,
-            })
-            .from(cloud_agent_sessions)
-            .where(where)
-            .orderBy(
-              desc(cloud_agent_sessions.failure_at),
-              desc(cloud_agent_sessions.cloud_agent_session_id)
-            )
-            .limit(HEALTH_ERROR_SESSION_LIMIT),
-        ]);
+        const setupPage = db
+          .select({
+            cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id,
+            occurredAt: cloud_agent_sessions.failure_at,
+            totalSessions: sql<number>`COUNT(*) OVER ()`.as('total_sessions'),
+          })
+          .from(cloud_agent_sessions)
+          .where(where)
+          .orderBy(
+            desc(cloud_agent_sessions.failure_at),
+            desc(cloud_agent_sessions.cloud_agent_session_id)
+          )
+          .limit(HEALTH_ERROR_SESSION_LIMIT)
+          .as('setup_session_page');
+        const rows = await db
+          .select({
+            cloudAgentSessionId: setupPage.cloudAgentSessionId,
+            kiloSessionId: cloud_agent_sessions.kilo_session_id,
+            sandboxId: cloud_agent_sessions.sandbox_id,
+            messageId: cloud_agent_sessions.initial_message_id,
+            diagnostic: sql<
+              string | null
+            >`CASE WHEN ${diagnosticNotExpired(cloud_agent_sessions.error_expires_at)} THEN ${cloud_agent_sessions.error_message_redacted} ELSE NULL END`,
+            diagnosticExpiresAt: cloud_agent_sessions.error_expires_at,
+            occurredAt: setupPage.occurredAt,
+            totalSessions: setupPage.totalSessions,
+          })
+          .from(setupPage)
+          .innerJoin(
+            cloud_agent_sessions,
+            eq(setupPage.cloudAgentSessionId, cloud_agent_sessions.cloud_agent_session_id)
+          )
+          .orderBy(desc(setupPage.occurredAt), desc(setupPage.cloudAgentSessionId));
         return {
-          totalSessions: count(totals[0]?.total),
+          totalSessions: count(rows[0]?.totalSessions),
           limit: HEALTH_ERROR_SESSION_LIMIT,
           rows: rows.map(row => ({
             cloudAgentSessionId: row.cloudAgentSessionId,
@@ -686,8 +694,13 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         ),
         ...terminalRunIntervalConditions(input)
       );
-      const distinctSessionCounts = db
-        .select({ cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id })
+      const pageRows = await db
+        .select({
+          cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
+          occurredAt: sql<string>`MAX(${cloud_agent_session_runs.terminal_at})`.as('occurred_at'),
+          matchingEvents: sql<number>`COUNT(*)`.as('matching_events'),
+          totalSessions: sql<number>`COUNT(*) OVER ()`.as('total_sessions'),
+        })
         .from(cloud_agent_session_runs)
         .innerJoin(
           cloud_agent_sessions,
@@ -698,32 +711,12 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         )
         .where(where)
         .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
-        .as('distinct_matching_sessions');
-      const [pageRows, totalRows] = await Promise.all([
-        db
-          .select({
-            cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
-            occurredAt: sql<string>`MAX(${cloud_agent_session_runs.terminal_at})`.as('occurred_at'),
-            matchingEvents: sql<number>`COUNT(*)`.as('matching_events'),
-          })
-          .from(cloud_agent_session_runs)
-          .innerJoin(
-            cloud_agent_sessions,
-            eq(
-              cloud_agent_session_runs.cloud_agent_session_id,
-              cloud_agent_sessions.cloud_agent_session_id
-            )
-          )
-          .where(where)
-          .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
-          .orderBy(
-            sql`MAX(${cloud_agent_session_runs.terminal_at}) DESC`,
-            desc(cloud_agent_session_runs.cloud_agent_session_id)
-          )
-          .limit(HEALTH_ERROR_SESSION_LIMIT),
-        db.select({ total: sql<number>`COUNT(*)` }).from(distinctSessionCounts),
-      ]);
-      const totalSessions = count(totalRows[0]?.total);
+        .orderBy(
+          sql`MAX(${cloud_agent_session_runs.terminal_at}) DESC`,
+          desc(cloud_agent_session_runs.cloud_agent_session_id)
+        )
+        .limit(HEALTH_ERROR_SESSION_LIMIT);
+      const totalSessions = count(pageRows[0]?.totalSessions);
       if (pageRows.length === 0) {
         return { totalSessions, limit: HEALTH_ERROR_SESSION_LIMIT, rows: [] };
       }

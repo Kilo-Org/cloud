@@ -21,17 +21,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { selectableRowA11y } from '@/lib/a11y/selectable-row';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { useTodoItem, useTodoItemMutations } from '@/lib/hooks/use-todos';
+import { type TodoItemMutations, useTodoItem, useTodoItemMutations } from '@/lib/hooks/use-todos';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 import { TODO_TITLE_MAX_LENGTH } from '@/lib/todos/todo-model';
 import { selectTodoItemQueryErrorView } from '@/lib/todos/todo-query-error';
 import { type TodoItemDetail } from '@/lib/todos/todo-types';
 
 /** One done circle, and it means task completion only. */
-function TodoCompletionCircle({ todo }: Readonly<{ todo: TodoItemDetail }>) {
+function TodoCompletionCircle({
+  todo,
+  update,
+}: Readonly<{ todo: TodoItemDetail; update: TodoItemMutations['update'] }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const { update } = useTodoItemMutations(todo.listId);
   const done = todo.doneAt !== null;
 
   return (
@@ -55,10 +57,12 @@ function TodoCompletionCircle({ todo }: Readonly<{ todo: TodoItemDetail }>) {
 }
 
 /** Marks a not-done task done once one of its sessions' pull request is verified. */
-function TodoDonePrompt({ todo }: Readonly<{ todo: TodoItemDetail }>) {
+function TodoDonePrompt({
+  todo,
+  update,
+}: Readonly<{ todo: TodoItemDetail; update: TodoItemMutations['update'] }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const { update } = useTodoItemMutations(todo.listId);
   const mayBeDone = todo.doneAt === null && todo.sessions.some(session => session.prVerified);
   if (!mayBeDone) {
     return null;
@@ -85,7 +89,7 @@ function TodoDonePrompt({ todo }: Readonly<{ todo: TodoItemDetail }>) {
 function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
   const { t } = useTranslation();
   const bottomClearance = useDetailScreenBottomPadding();
-  const { update, unlinkSession } = useTodoItemMutations(todo.listId);
+  const { update, unlinkSession, linkSession } = useTodoItemMutations(todo.listId);
   const [renaming, setRenaming] = useState(false);
   const listLabel = [todo.list.emoji, todo.list.name].filter(Boolean).join(' ');
 
@@ -101,15 +105,15 @@ function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
           setRenaming(true);
         }}
         onTitlePressAccessibilityHint={t('todos.item.renameTitle')}
-        inlineActions={<TodoCompletionCircle todo={todo} />}
+        inlineActions={<TodoCompletionCircle todo={todo} update={update} />}
       />
       <KeyboardAvoidingView className="flex-1" behavior="padding">
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingBottom: bottomClearance }}
         >
-          <TodoDonePrompt todo={todo} />
-          <TodoNotesSection todo={todo} />
+          <TodoDonePrompt todo={todo} update={update} />
+          <TodoNotesSection todo={todo} update={update} />
           {/* The notes block above ends flush, so the sessions header owns the
               break between the two sections: its own `py-2` leaves the label the
               same 8 dp of air every other section header has, above and below
@@ -129,7 +133,11 @@ function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
               />
             ))
           )}
-          <TodoStartActions todo={todo} organizationId={todo.list.organizationId} />
+          <TodoStartActions
+            todo={todo}
+            organizationId={todo.list.organizationId}
+            linkSession={linkSession}
+          />
         </ScrollView>
       </KeyboardAvoidingView>
       {renaming ? (

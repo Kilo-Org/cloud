@@ -896,7 +896,7 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     );
   });
 
-  it('emits timeout telemetry for coalesced callers when the shared lookup times out', async () => {
+  it('emits one timeout telemetry event for coalesced callers when the shared lookup times out', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
     const sso = vi.fn(async () => stalled.promise);
@@ -922,27 +922,16 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
       await first;
 
       const events = warn.mock.calls.map(call => JSON.parse(String(call[0])));
-      expect(events).toHaveLength(2);
-      expect(events).toEqual(
-        expect.arrayContaining([
-          {
-            event: 'uts.grant.personal_domain_sso_timeout',
-            flow: 'browser_token',
-            mode: 'observe',
-            hasProof: false,
-            clientKind: 'first_party',
-            timeoutMs: 10,
-          },
-          {
-            event: 'uts.grant.personal_domain_sso_timeout',
-            flow: 'ticket',
-            mode: 'observe',
-            hasProof: false,
-            clientKind: 'third_party',
-            timeoutMs: 10,
-          },
-        ])
-      );
+      expect(events).toEqual([
+        {
+          event: 'uts.grant.personal_domain_sso_timeout',
+          flow: 'browser_token',
+          mode: 'observe',
+          hasProof: false,
+          clientKind: 'first_party',
+          timeoutMs: 10,
+        },
+      ]);
     } finally {
       stalled.reject(new Error('late failure after timeout'));
       await Promise.resolve();

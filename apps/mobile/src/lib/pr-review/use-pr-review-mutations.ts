@@ -56,6 +56,7 @@ import {
   providerFingerprintInput,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
+import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   type ProviderCommentAnchor,
@@ -186,8 +187,12 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'create-comment'));
       // Fire-and-forget: a retryable/ambiguous failure can have landed on the
-      // server, and the inline error tells the user to check the PR.
-      void invalidateReviewCaches(queryClient, keys);
+      // server, and the inline error tells the user to check the PR. A
+      // deterministic rejection (bad request, forbidden, reconnect, terms)
+      // cannot have committed the write, so skip both cache round trips.
+      if (classifyPrReviewMutationError(error).kind === 'retryable') {
+        void invalidateReviewCaches(queryClient, keys);
+      }
     },
   });
 }
@@ -251,8 +256,12 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'submit-review'));
       // Fire-and-forget: a retryable/ambiguous failure can have submitted the
-      // review, so `reviewDecision` and the thread list must still refresh.
-      void invalidateReviewCaches(queryClient, keys);
+      // review, so `reviewDecision` and the thread list must still refresh. A
+      // deterministic rejection cannot have committed the write, so skip both
+      // cache round trips.
+      if (classifyPrReviewMutationError(error).kind === 'retryable') {
+        void invalidateReviewCaches(queryClient, keys);
+      }
     },
   });
 }

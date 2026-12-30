@@ -29,10 +29,51 @@ import {
   type AdminActionEntry,
   adminAuditErrorCode,
   recordAdminAction,
+  recordAdminActions,
   redactEmailAddressesInAuditText,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
+
+export const BULK_AUDIT_FLUSH_SIZE = 50;
+
+/**
+ * Buffers audit entries from concurrent workers and flushes them in bounded
+ * chunks. Entries arriving after the batch has settled still flush themselves,
+ * so a worker that finishes after a sibling rejects cannot strand its entry.
+ */
+export async function runWithBulkAudit<TOutcome>({
+  flushEntries,
+  run,
+  flushSize = BULK_AUDIT_FLUSH_SIZE,
+}: {
+  flushEntries: (entries: AdminActionEntry[]) => Promise<void>;
+  run: (onEntry: (entry: AdminActionEntry) => Promise<void>) => Promise<TOutcome>;
+  flushSize?: number;
+}): Promise<TOutcome> {
+  const auditBuffer: AdminActionEntry[] = [];
+  let finalized = false;
+
+  async function flushAuditBuffer(): Promise<void> {
+    if (auditBuffer.length === 0) return;
+    // Splice synchronously before awaiting so concurrent workers cannot
+    // add to the same chunk or duplicate entries already being written.
+    const chunk = auditBuffer.splice(0, auditBuffer.length);
+    await flushEntries(chunk);
+  }
+
+  try {
+    return await run(async entry => {
+      auditBuffer.push(entry);
+      if (finalized || auditBuffer.length >= flushSize) {
+        await flushAuditBuffer();
+      }
+    });
+  } finally {
+    finalized = true;
+    await flushAuditBuffer();
+  }
+}
 
 const BulkCancelSchema = z.object({
   emails: z.array(z.string().email()).min(1).max(KILO_PASS_BULK_CANCEL_MAX_EMAILS),
@@ -403,23 +444,27 @@ export const adminKiloPassRouter = createTRPCRouter({
           message: 'Block reason prefix is reserved for account deletion',
         });
       }
-      const outcome = await runBulkCancelAndRefundKiloPass({
-        emails: input.emails,
-        adminKiloUserId: ctx.user.id,
-        stripe: await getStripeClient(),
-        reason,
-        refundLatestPayment: input.refundLatestPayment,
-        onResult: async row => {
-          const entry = bulkAuditEntry(row, {
-            batchId,
+      const outcome = await runWithBulkAudit({
+        flushEntries: async chunk => {
+          await recordAdminActions(ctx, chunk);
+          recordedCount += chunk.length;
+        },
+        run: async onEntry =>
+          runBulkCancelAndRefundKiloPass({
+            emails: input.emails,
+            adminKiloUserId: ctx.user.id,
+            stripe: await getStripeClient(),
             reason,
             refundLatestPayment: input.refundLatestPayment,
-          });
-          if (entry) {
-            await recordAdminAction(ctx, entry);
-            recordedCount += 1;
-          }
-        },
+            onResult: async row => {
+              const entry = bulkAuditEntry(row, {
+                batchId,
+                reason,
+                refundLatestPayment: input.refundLatestPayment,
+              });
+              if (entry) await onEntry(entry);
+            },
+          }),
       });
       if (recordedCount === 0) {
         await recordAdminAction(ctx, {

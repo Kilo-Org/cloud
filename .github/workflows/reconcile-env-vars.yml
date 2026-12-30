@@ -249,7 +249,19 @@ jobs:
           repository: Kilo-Org/cloud
           ref: ${{ inputs.engine_ref }}
           path: engine
+          filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /patches/
+            /**/package.json
+            /packages/env-config/
+            /services/sts/policy/
+            /scripts/sync-eas-secrets.mjs
 
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -400,6 +412,10 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /${{ inputs.manifest_path }}
+            /${{ inputs.manifest_path }}/
 
       - name: Verify target source_sha provenance on main
         env:

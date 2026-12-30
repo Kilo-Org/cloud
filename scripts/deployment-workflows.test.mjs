@@ -5922,6 +5922,57 @@ test('reconcile-env-vars skips a superseded automatic push apply and still fails
   assert.equal(readFileSync(brokenOut, 'utf8').trim(), '');
 });
 
+test('reconcile-env-vars checkouts are minimal blobless sparse checkouts of their required inputs', () => {
+  const reconcileWf = workflow('reconcile-env-vars');
+  const prepareSteps = reconcileWf.jobs['prepare-engine'].steps;
+  const engineCheckout = prepareSteps.find(step => step.name === 'Checkout engine at pinned SHA');
+  assert.ok(engineCheckout, 'prepare-engine must check out the pinned engine');
+  assert.equal(engineCheckout.uses, blacksmithCheckout);
+  assert.equal(engineCheckout.with.repository, 'Kilo-Org/cloud');
+  assert.equal(engineCheckout.with.ref, '${{ inputs.engine_ref }}');
+  assert.equal(engineCheckout.with.path, 'engine');
+  assert.equal(engineCheckout.with.filter, 'blob:none');
+  assert.equal(engineCheckout.with['persist-credentials'], false);
+  assert.equal(engineCheckout.with['sparse-checkout-cone-mode'], false);
+  const enginePaths = engineCheckout.with['sparse-checkout'].trim().split('\n');
+  assert.deepEqual(enginePaths, [
+    '/.nvmrc',
+    '/package.json',
+    '/pnpm-lock.yaml',
+    '/pnpm-workspace.yaml',
+    '/patches/',
+    '/**/package.json',
+    '/packages/env-config/',
+    '/services/sts/policy/',
+    '/scripts/sync-eas-secrets.mjs',
+  ]);
+  const packRun = prepareSteps.find(step => step.id === 'pack')?.run ?? '';
+  assert.match(packRun, /packages\/env-config/);
+  assert.match(packRun, /services\/sts\/policy/);
+  assert.match(packRun, /scripts\/sync-eas-secrets\.mjs/);
+  assert.ok(
+    enginePaths.includes('/package.json'),
+    'engine checkout must include the packed root manifest'
+  );
+
+  const targetCheckout = reconcileWf.jobs.reconcile.steps.find(
+    step => step.name === 'Checkout target repo manifest (read-only)'
+  );
+  assert.ok(targetCheckout, 'reconcile must check out the target repo manifest');
+  assert.equal(targetCheckout.uses, blacksmithCheckout);
+  assert.equal(targetCheckout.with.ref, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(targetCheckout.with.path, 'target-repo');
+  // Full history and blobless trees are required for the provenance and manifest freshness diffs.
+  assert.equal(targetCheckout.with['fetch-depth'], 0);
+  assert.equal(targetCheckout.with.filter, 'blob:none');
+  assert.equal(targetCheckout.with['persist-credentials'], false);
+  assert.equal(targetCheckout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(targetCheckout.with['sparse-checkout'].trim().split('\n'), [
+    '/${{ inputs.manifest_path }}',
+    '/${{ inputs.manifest_path }}/',
+  ]);
+});
+
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
   const record = production.jobs['record-deployment'];
   assert.ok(record.needs.includes('sync-vercel-env'));

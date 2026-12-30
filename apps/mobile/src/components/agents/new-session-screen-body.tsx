@@ -123,6 +123,7 @@ import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/us
 import { type InstancePickerInstance, type ModelPickerSelection } from '@/lib/picker-bridge';
 import { profilePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { startPlanRefusal } from '@/lib/remote-spawn-admission';
+import { REMOTE_INSTANCE_LIST_STALE_TIME_MS } from '@/lib/resolve-live-instance';
 import {
   followLiveRunOn,
   PRESELECT_CLOUD_RUN_ON,
@@ -693,13 +694,14 @@ export function NewSessionScreenBody() {
   // Keep the inline selector and picker list in sync.
   const {
     data: instancesData,
+    dataUpdatedAt: instancesDataUpdatedAt,
     isLoading: isLoadingInstances,
     isFetching: isFetchingInstances,
     refetch: refetchInstances,
   } = useQuery({
     ...trpc.activeSessions.listInstances.queryOptions(undefined, {
       refetchOnWindowFocus: true,
-      staleTime: 5000,
+      staleTime: REMOTE_INSTANCE_LIST_STALE_TIME_MS,
     }),
     enabled: true,
   });
@@ -949,6 +951,7 @@ export function NewSessionScreenBody() {
     setRunOnInstance,
     refetchInstances,
     instanceList,
+    instancesDataUpdatedAt,
     folderPath,
     promptRef,
     attachments: attachments.attachments,

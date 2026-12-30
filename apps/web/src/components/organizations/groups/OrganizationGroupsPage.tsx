@@ -19,6 +19,7 @@ import {
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
 import { NamedPolicyKindPicker } from '@/components/organizations/groups/policies/permission-policy/NamedPolicyKindPicker';
+import { PermissionPolicySupportNotice } from '@/components/organizations/groups/policies/permission-policy/PermissionPolicySupportNotice';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import {
@@ -221,7 +222,10 @@ function GroupsPageContent({
 
   return (
     <div className="flex flex-col gap-10">
-      <OrganizationPageHeader organizationId={organizationId} title="Groups / Policies" />
+      <div className="grid gap-3">
+        <OrganizationPageHeader organizationId={organizationId} title="Groups / Policies" />
+        {showNamedPolicies && <PermissionPolicySupportNotice />}
+      </div>
 
       {canViewSettings && (
         <section className="grid gap-4">

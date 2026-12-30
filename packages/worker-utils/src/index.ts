@@ -29,7 +29,7 @@ export type { GeneratedMlDsa87Key } from './ml-dsa-87.js';
 
 export { formatError } from './format-error.js';
 
-export { extractBearerToken } from './extract-bearer-token.js';
+export { extractBearerToken, extractStrictBearerToken } from './extract-bearer-token.js';
 
 export { sha256Hex, sha384Hex, sha512Hex } from './sha256.js';
 
@@ -279,10 +279,8 @@ export type {
   ParsedConnectionTicket,
 } from './connection-ticket.js';
 export {
-  CALLBACK_TOKEN_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   verifyCallbackToken,
 } from './callback-token.js';

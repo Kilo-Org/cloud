@@ -32,6 +32,14 @@ export type ModelOptionEntryGroup = {
   entries: ModelOptionEntry[];
 };
 
+export type ModelOptionGroupSortKey =
+  | { readonly type: 'preferred'; readonly rank: number }
+  | { readonly type: 'other'; readonly order: number };
+
+export type ModelOptionGroupingIndex = {
+  readonly sortKeys: ReadonlyMap<IndexedModelOption, ModelOptionGroupSortKey>;
+};
+
 export type ModelListLayoutEntry =
   | {
       type: 'heading';
@@ -222,26 +230,116 @@ export function filterModelSearchIndex<T extends SearchableModelEntry>(
   });
 }
 
+/**
+ * Precompute preferred-model ranks and the name-sorted order of ungrouped
+ * non-preferred entries once per catalog and preferred-model list. Filtering
+ * returns subsets of the original index entries, so grouping can classify each
+ * filtered entry with O(1) lookups and no per-keystroke sorting.
+ */
+export function createModelOptionGroupingIndex(
+  index: IndexedModelOption[],
+  preferredModels: ReadonlyArray<string>
+): ModelOptionGroupingIndex {
+  const preferredRanks = new Map<string, number>();
+  for (let rank = 0; rank < preferredModels.length; rank += 1) {
+    const id = preferredModels[rank];
+    if (!preferredRanks.has(id)) preferredRanks.set(id, rank);
+  }
+
+  const sortKeys = new Map<IndexedModelOption, ModelOptionGroupSortKey>();
+  const otherEntries: IndexedModelOption[] = [];
+  for (const entry of index) {
+    if (entry.model.providerGroup) continue;
+    const rank = preferredRanks.get(entry.model.id);
+    if (rank !== undefined) sortKeys.set(entry, { type: 'preferred', rank });
+    else otherEntries.push(entry);
+  }
+
+  otherEntries.sort((left, right) => left.model.name.localeCompare(right.model.name));
+  for (let order = 0; order < otherEntries.length; order += 1) {
+    sortKeys.set(otherEntries[order], { type: 'other', order });
+  }
+  return { sortKeys };
+}
+
+function isModelOptionGroupingIndex(
+  value: ReadonlyArray<string> | ModelOptionGroupingIndex
+): value is ModelOptionGroupingIndex {
+  return !Array.isArray(value);
+}
+
 export function groupIndexedModelOptions(
   index: IndexedModelOption[],
-  preferredModels: ReadonlyArray<string>,
+  preferredModels: ReadonlyArray<string> | ModelOptionGroupingIndex,
   favoriteIds: ReadonlySet<string> = NO_FAVORITES
 ): ModelOptionEntryGroup[] {
-  const entries = index.map(entry => ({
-    ...entry,
-    isFavorite: isFavoriteOption(entry.model, favoriteIds),
-  }));
-  const groups = partitionModelOptions(
-    entries,
-    entry => entry.model,
-    entry => entry.isFavorite,
-    preferredModels
-  );
-  return groups.map(group => ({
-    id: group.id,
-    heading: group.heading,
-    entries: group.items,
-  }));
+  const groupingIndex = isModelOptionGroupingIndex(preferredModels)
+    ? preferredModels
+    : createModelOptionGroupingIndex(index, preferredModels);
+
+  const groups: ModelOptionEntryGroup[] = [];
+  const favorites: ModelOptionEntry[] = [];
+  const rest: Array<{ source: IndexedModelOption; entry: ModelOptionEntry }> = [];
+  for (const source of index) {
+    const entry: ModelOptionEntry = {
+      ...source,
+      isFavorite: isFavoriteOption(source.model, favoriteIds),
+    };
+    if (entry.isFavorite) favorites.push(entry);
+    else rest.push({ source, entry });
+  }
+  if (favorites.length > 0) {
+    groups.push({ id: 'favorites', heading: 'Favorites', entries: favorites });
+  }
+
+  const groupIndexes = new Map<string, number>();
+  const ungrouped: Array<{ source: IndexedModelOption; entry: ModelOptionEntry }> = [];
+  for (const item of rest) {
+    const providerGroup = item.source.model.providerGroup;
+    if (!providerGroup) {
+      ungrouped.push(item);
+      continue;
+    }
+
+    const groupId = `provider:${providerGroup.id}`;
+    const existingIndex = groupIndexes.get(groupId);
+    if (existingIndex !== undefined) {
+      groups[existingIndex].entries.push(item.entry);
+      continue;
+    }
+
+    groupIndexes.set(groupId, groups.length);
+    groups.push({ id: groupId, heading: providerGroup.label, entries: [item.entry] });
+  }
+
+  if (ungrouped.length === 0) return groups;
+
+  const preferred: Array<{ rank: number; entry: ModelOptionEntry }> = [];
+  const others: Array<{ order: number; entry: ModelOptionEntry }> = [];
+  for (const item of ungrouped) {
+    const sortKey = groupingIndex.sortKeys.get(item.source);
+    if (!sortKey) throw new Error(`Missing grouping sort key for model ${item.source.model.id}`);
+    if (sortKey.type === 'preferred') preferred.push({ rank: sortKey.rank, entry: item.entry });
+    else others.push({ order: sortKey.order, entry: item.entry });
+  }
+  preferred.sort((left, right) => left.rank - right.rank);
+  others.sort((left, right) => left.order - right.order);
+
+  if (preferred.length > 0) {
+    groups.push({
+      id: 'recommended',
+      heading: 'Recommended',
+      entries: preferred.map(item => item.entry),
+    });
+  }
+  if (others.length > 0) {
+    groups.push({
+      id: 'all-models',
+      heading: 'All Models',
+      entries: others.map(item => item.entry),
+    });
+  }
+  return groups;
 }
 
 export function buildModelListLayout(groups: ModelOptionEntryGroup[]): ModelListLayout {
@@ -343,4 +441,27 @@ export function computeVirtualWindowRange(
   const start = Math.max(0, Math.min(firstVisible, entries.length - 1) - clampedOverscan);
   const end = Math.min(entries.length, visibleEnd + clampedOverscan);
   return { start, end };
+}
+
+/**
+ * Evaluate a scroll offset against the latest layout and report whether the
+ * virtualized index range differs from the range currently mounted. Lists use
+ * this to skip React state updates when scrolling within the rendered window.
+ */
+export function resolveModelListScrollWindow(
+  entries: ReadonlyArray<{ top: number; height: number }>,
+  scrollTop: number,
+  viewportHeight: number,
+  pinnedOffset: number,
+  renderedRange: VirtualWindowRange
+): { range: VirtualWindowRange; changed: boolean } {
+  const range = computeVirtualWindowRange(
+    entries,
+    Math.max(0, scrollTop - pinnedOffset),
+    viewportHeight
+  );
+  return {
+    range,
+    changed: range.start !== renderedRange.start || range.end !== renderedRange.end,
+  };
 }

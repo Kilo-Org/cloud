@@ -38,20 +38,32 @@ function validOptionalHeader(raw: unknown, pattern: RegExp): string | undefined 
  * from JSON-RPC `params._meta`, falling back to standard HTTP request headers
  * when `_meta.traceparent` is absent.
  */
-export function extractTraceContext(params: unknown, request?: Request): TraceContext | undefined {
-  const meta =
-    typeof params === 'object' &&
+function metaObject(params: unknown): Record<string, unknown> | undefined {
+  return typeof params === 'object' &&
     params !== null &&
     !Array.isArray(params) &&
     typeof (params as Record<string, unknown>)['_meta'] === 'object' &&
     (params as Record<string, unknown>)['_meta'] !== null &&
     !Array.isArray((params as Record<string, unknown>)['_meta'])
-      ? ((params as Record<string, unknown>)['_meta'] as Record<string, unknown>)
-      : undefined;
+    ? ((params as Record<string, unknown>)['_meta'] as Record<string, unknown>)
+    : undefined;
+}
+
+function hasMetaTraceparent(meta: Record<string, unknown> | undefined): boolean {
+  return meta !== undefined && Object.prototype.hasOwnProperty.call(meta, 'traceparent');
+}
+
+export function extractTraceContext(params: unknown, request?: Request): TraceContext | undefined {
+  const meta = metaObject(params);
 
   const metaTraceparent = meta ? meta['traceparent'] : undefined;
-  const fromMeta = typeof metaTraceparent === 'string';
-  const rawTraceparent = fromMeta ? metaTraceparent : request?.headers.get('traceparent')?.trim();
+  // Treat any supplied `_meta.traceparent` value (even a non-string) as the
+  // authoritative one; a malformed value must not fall back to HTTP headers.
+  const fromMeta = hasMetaTraceparent(meta);
+  const rawMetaTraceparent = typeof metaTraceparent === 'string' ? metaTraceparent : undefined;
+  const rawTraceparent = fromMeta
+    ? rawMetaTraceparent
+    : request?.headers.get('traceparent')?.trim();
   const parsed = parseTraceparent(rawTraceparent);
   if (!parsed) return undefined;
 
@@ -78,6 +90,45 @@ export function extractTraceContext(params: unknown, request?: Request): TraceCo
     ...(tracestate !== undefined ? { tracestate } : {}),
     ...(baggage !== undefined ? { baggage } : {}),
   };
+}
+
+function randomHex(bytes: number): string {
+  const buffer = new Uint8Array(bytes);
+  for (;;) {
+    crypto.getRandomValues(buffer);
+    let hex = '';
+    for (const byte of buffer) hex += byte.toString(16).padStart(2, '0');
+    if (!/^0+$/.test(hex)) return hex;
+  }
+}
+
+/** Start a fresh sampled W3C trace context for an MCP operation with no inbound traceparent. */
+export function createServerTraceContext(): TraceContext {
+  const traceId = randomHex(16);
+  const spanId = randomHex(8);
+  const traceparent = `00-${traceId}-${spanId}-01`;
+  return { traceparent, traceId, spanId, traceFlags: '01' };
+}
+
+/**
+ * Resolve the trace context for an MCP request: use a valid inbound context
+ * when present, otherwise start a server trace. Outbound propagation keeps an
+ * absent inbound context unset only when the caller supplied a malformed one
+ * (which must never be forwarded); otherwise it propagates the server trace.
+ */
+export function resolveMcpTraceContext(
+  params: unknown,
+  request?: Request
+): { trace: TraceContext; propagationTrace: TraceContext | undefined } {
+  const inbound = extractTraceContext(params, request);
+  if (inbound) return { trace: inbound, propagationTrace: inbound };
+
+  const headerTraceparent = request?.headers.get('traceparent');
+  const supplied =
+    hasMetaTraceparent(metaObject(params)) ||
+    (headerTraceparent !== null && headerTraceparent !== undefined);
+  const trace = createServerTraceContext();
+  return { trace, propagationTrace: supplied ? undefined : trace };
 }
 
 /** Build upstream HTTP headers for a validated W3C trace context. */

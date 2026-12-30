@@ -11,6 +11,9 @@ import {
   packCloudAgentParts,
 } from './cloud-agent-plan.mjs';
 import { FULL_WEB_SHARDS, evaluateFilters, loadFilters } from './match-path-filters.mjs';
+import { SPECIAL_SUITES } from './pack-selected-tests.mjs';
+
+export { SPECIAL_SUITES };
 
 export const DEPLOY_GATE_VALUES = ['off', 'shadow', 'enforce', 'hold'];
 
@@ -36,20 +39,18 @@ export const DB_SUITES = [
   'worker-utils',
 ];
 
-export const SCRIPT_SHARDS = ['1/2', '2/2'];
+export const SCRIPT_SHARDS = ['1/4', '2/4', '3/4', '4/4'];
 
 export const WIRING_SHARDS = Array.from(
   { length: WIRING_SHARD_COUNT },
   (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
 );
 
-export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
+export const MOBILE_SHARDS = Array.from({ length: 16 }, (_value, index) => index + 1);
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 
 export const MOBILE_JOBS = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
@@ -61,14 +62,12 @@ export const MOBILE_JOBS = [
 export const EXTENSION_JOBS = ['verify', 'e2e-chrome-shard'];
 
 export const MOBILE_IDENTITIES = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
   'i18n-catalogs',
   'check-unused',
-  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/6`),
+  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/${MOBILE_SHARDS.length}`),
 ];
 
 export const EXTENSION_IDENTITIES = [
@@ -79,7 +78,7 @@ export const EXTENSION_IDENTITIES = [
 
 export const MOBILE_JOB_EXCLUSIONS = {
   'mobile-changes': 'the selection job itself; it runs no checks of its own',
-  'mobile-test-result': 'fan-in aggregate over the mobile family and its producers',
+  'mobile-test-result': 'fan-in aggregate over the mobile family',
 };
 
 export const EXTENSION_JOB_EXCLUSIONS = {
@@ -149,45 +148,6 @@ export function duplicateOwnershipProblems(inventory) {
     ? [`extension unit tests have more than one execution owner: ${[...owners].sort().join(', ')}`]
     : [];
 }
-
-export const SPECIAL_SUITES = {
-  'cloudflare-sts': [
-    'mint',
-    'rest-1',
-    'rest-2',
-    'rest-3',
-    'rest-4',
-    'rest-5',
-    'rest-6',
-    'rest-7',
-    'rest-8',
-    'rest-9',
-    'rest-10',
-    'rest-11',
-    'rest-12',
-    'node-1',
-    'node-2',
-  ],
-  'cloudflare-uts': [
-    'shard-1',
-    'shard-2',
-    'shard-3',
-    'shard-4',
-    'shard-5',
-    'shard-6',
-    'shard-7',
-    'shard-8',
-    'shard-9',
-    'shard-10',
-    'shard-11',
-    'shard-12',
-    'repo-script',
-  ],
-  'auto-routing-benchmark': ['vitest-1', 'vitest-2', 'vitest-3', 'vitest-4', 'deploy', 'python'],
-  'kilo-chat': ['shard-1', 'shard-2', 'shard-3'],
-  'kilo-extension': ['shard-1', 'shard-2'],
-  'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
-};
 
 export const WORKSPACE_EXCLUDES = [
   'services/cloud-agent-next',

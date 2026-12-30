@@ -561,6 +561,44 @@ function blacksmithDependencyKeys(text) {
       continue;
     }
     if (text[i] === '}') break;
+    // Skip spread elements (for example `...buildFsReadingDependencies(root)`)
+    // so explicit single-file keys placed after a spread still attribute their
+    // cross-workspace data globs to that one test file instead of the config.
+    if (text[i] === '.' && text[i + 1] === '.' && text[i + 2] === '.') {
+      i += 3;
+      let paren = 0;
+      let brace = 0;
+      let bracket = 0;
+      while (i < text.length) {
+        i = skipWsAndCommentsAt(text, i);
+        const ch = text[i];
+        if (!ch) break;
+        if (ch === "'" || ch === '"' || ch === '`') {
+          const q = ch;
+          i++;
+          while (i < text.length && text[i] !== q) {
+            if (text[i] === '\\') i++;
+            i++;
+          }
+          i++;
+          continue;
+        }
+        if (ch === '(') paren++;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (ch === '{') brace++;
+        else if (ch === '}') {
+          if (paren === 0 && brace === 0 && bracket === 0) break;
+          brace--;
+        } else if (ch === '[') bracket++;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+        else if (ch === ',' && paren === 0 && brace === 0 && bracket === 0) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
     const quote = text[i];
     if (quote !== "'" && quote !== '"') break;
     const end = text.indexOf(quote, i + 1);
@@ -1088,7 +1126,8 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
       const listed = listSourceFiles(target);
       if (!listed) return null;
       const siblings = resolveModuleFiles(target, statCache, moduleCache, dirCache) ?? [];
-      starts = [...new Set([...listed.filter(file => !TEST_FILE.test(file)), ...siblings])];
+      const nonTest = listed.filter(file => !TEST_FILE.test(file));
+      starts = [...new Set([...(nonTest.length > 0 ? nonTest : listed), ...siblings])];
     } else {
       const resolved = resolveModuleFiles(target, statCache, moduleCache, dirCache);
       if (!resolved) return null;

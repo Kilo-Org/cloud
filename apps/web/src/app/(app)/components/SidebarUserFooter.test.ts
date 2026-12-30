@@ -70,9 +70,6 @@ jest.mock('./SidebarMenuList', () => {
   };
 });
 jest.mock('./SidebarPromoBanner', () => () => null);
-jest.mock('next-auth/react', () => ({
-  signOut: (...args: unknown[]) => mockSignOut(...args),
-}));
 jest.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
 }));
@@ -93,6 +90,29 @@ jest.mock('@/components/ui/sidebar', () => {
 });
 jest.mock('@/components/ui/dropdown-menu', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
+  const OpenContext = React.createContext<{ onOpenChange?: (open: boolean) => void }>({});
+  function DropdownMenu({
+    children,
+    onOpenChange,
+  }: {
+    children: React.ReactNode;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }) {
+    return React.createElement(OpenContext.Provider, { value: { onOpenChange } }, children);
+  }
+  function Trigger({ children }: { children: React.ReactNode }) {
+    const context = React.useContext(OpenContext);
+    return React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-sidebar-user-trigger': 'true',
+        onClick: () => context.onOpenChange?.(true),
+      },
+      children
+    );
+  }
   function Item({
     children,
     disabled,
@@ -105,10 +125,10 @@ jest.mock('@/components/ui/dropdown-menu', () => {
     return React.createElement('button', { type: 'button', disabled, onClick }, children);
   }
   return {
-    DropdownMenu: Content,
+    DropdownMenu,
     DropdownMenuContent: Content,
     DropdownMenuItem: Item,
-    DropdownMenuTrigger: Content,
+    DropdownMenuTrigger: Trigger,
     DropdownMenuSeparator: () => null,
   };
 });
@@ -153,18 +173,16 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     return [...html.matchAll(/>(Cloud Agent|KFactory)<\/a>/g)].map(match => match[1]);
   }
 
-  it('shows the export entry only for a successful enabled result for this user', async () => {
+  it('keeps the export query disabled until the account menu opens', async () => {
     mockUseQuery.mockReturnValue({
       data: { enabled: true, email: user.google_user_email },
       isSuccess: true,
     });
 
-    const html = await renderFooter();
-    expect(html).toContain('Request data export');
-    expect(html).not.toContain('Request data deletion');
+    await renderFooter();
     const options = mockUseQuery.mock.calls[0]?.[0];
     expect(options.queryKey).toEqual(['userExports', 'uiAccess', user.id, user.google_user_email]);
-    expect(options.enabled).toBe(true);
+    expect(options.enabled).toBe(false);
     expect(options.staleTime).toBe(30_000);
     expect(options.gcTime).toBe(60_000);
     expect(options.refetchOnMount).toBe(true);
@@ -638,10 +656,15 @@ it('binds the footer sign-out to the rendered account so a newer sign-in is neve
     });
 
     // The retry names the account this footer rendered, so the replacement session stays intact.
-    expect(fetchSpy).toHaveBeenCalledWith('/api/auth/revoke-web-session', {
+    expect(fetchSpy).toHaveBeenCalledWith('/api/auth/uts/end', {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ expectedUserId: user.id }),
+      body: JSON.stringify({
+        action: 'prepare',
+        revokeAllBrowsers: true,
+        expectedUserId: user.id,
+      }),
     });
     expect(mockSignOut).not.toHaveBeenCalled();
   } finally {
@@ -730,6 +753,13 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
         );
       });
     };
+    const openMenu = async () => {
+      const trigger = container.querySelector('[data-sidebar-user-trigger]') as HTMLElement | null;
+      if (!trigger) throw new Error('Missing account menu trigger');
+      await act(async () => {
+        trigger.click();
+      });
+    };
     const cleanup = async () => {
       try {
         await act(async () => root.unmount());
@@ -741,7 +771,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
         }
       }
     };
-    return { container, client, render, unmount, cleanup };
+    return { container, client, render, unmount, openMenu, cleanup };
   }
 
   async function settle() {
@@ -753,17 +783,49 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     }
   }
 
+  it('does not fetch the export flag while closed, then fetches and resolves after opening', async () => {
+    let resolveAccess: (value: { enabled: boolean; email: string }) => void = () => {};
+    mockUiAccessQuery.mockReturnValue(
+      new Promise<{ enabled: boolean; email: string }>(resolve => {
+        resolveAccess = resolve;
+      })
+    );
+    const harness = await mountHarness();
+    try {
+      await harness.render();
+      await settle();
+      expect(mockUiAccessQuery).not.toHaveBeenCalled();
+      expect(harness.container.textContent).not.toContain('Request data export');
+      expect(harness.container.textContent).toContain('Request data deletion');
+
+      await harness.openMenu();
+      await settle();
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
+      expect(harness.container.textContent).not.toContain('Request data export');
+      expect(harness.container.textContent).toContain('Request data deletion');
+
+      resolveAccess({ enabled: true, email: user.google_user_email });
+      await settle();
+      expect(harness.container.textContent).toContain('Request data export');
+      expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
   it('reuses the cached result across sidebar unmount/remount within staleTime', async () => {
     mockUiAccessQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
     const harness = await mountHarness();
     try {
       await harness.render();
+      await harness.openMenu();
       await settle();
       expect(harness.container.textContent).toContain('Request data export');
       expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
 
       await harness.unmount();
       await harness.render();
+      await harness.openMenu();
       await settle();
 
       expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
@@ -782,6 +844,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const harness = await mountHarness();
     try {
       await harness.render();
+      await harness.openMenu();
       await settle();
       expect(harness.container.textContent).toContain('Request data export');
 
@@ -822,6 +885,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const harness = await mountHarness();
     try {
       await harness.render();
+      await harness.openMenu();
       await settle();
       expect(harness.container.textContent).toContain('Request data export');
       expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
@@ -829,6 +893,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
       await harness.unmount();
       now += 30_001;
       await harness.render();
+      await harness.openMenu();
       await settle();
 
       expect(mockUiAccessQuery).toHaveBeenCalledTimes(2);
@@ -883,7 +948,10 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
         google_user_email: `user-${index}@example.com`,
         google_user_name: `User ${index}`,
       }));
-      for (const currentUser of users) {
+      await harness.render(users[0]);
+      await harness.openMenu();
+      await settle();
+      for (const currentUser of users.slice(1)) {
         await harness.render(currentUser);
         await settle();
       }
@@ -907,6 +975,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const harness = await mountHarness();
     try {
       await harness.render();
+      await harness.openMenu();
       await settle();
       await harness.render(null);
       await settle();
@@ -926,6 +995,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const harness = await mountHarness();
     try {
       await harness.render();
+      await harness.openMenu();
       await settle();
       expect(mockUiAccessQuery).toHaveBeenCalledTimes(1);
       jest.useFakeTimers();

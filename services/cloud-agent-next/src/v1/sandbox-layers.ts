@@ -18,6 +18,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
+import type { EgressMode } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import { sessionReferenceOf } from '../environment-build/reference.js';
@@ -123,7 +124,7 @@ export type SandboxLayers = {
   provider: V1Provider;
   allocation: SandboxAllocation;
   binding: V1ResolvedPlacement['binding'];
-  egressMode?: 'allowlist' | 'unrestricted';
+  egressMode?: EgressMode;
   egressAllowlist?: string[];
   environment: SessionEnvironmentReference | null;
   environmentSetupCommandCount: number;
@@ -205,7 +206,7 @@ function environmentEgress(
   environment: EnvironmentForSession,
   repositories: readonly ResolvedRepository[]
 ): {
-  egressMode?: 'allowlist' | 'unrestricted';
+  egressMode?: EgressMode;
   egressAllowlist?: string[];
 } {
   if (environment.egressMode !== 'allowlist') return {};

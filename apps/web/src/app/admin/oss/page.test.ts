@@ -3,6 +3,8 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type OssSponsorshipPageComponent from './page';
+import { sponsorshipsCsv } from './export-csv';
+import { registerStepUpHandler } from '@/lib/trpc/step-up-link';
 
 type MockSponsorship = {
   organizationName: string;
@@ -44,9 +46,17 @@ let mockTotal: number | null = null;
 let downloadedBlobs: Blob[] = [];
 let mockProcessOssCsvCalls: unknown[] = [];
 let mockAddExistingOrgCalls: unknown[] = [];
+let mockFetchCalls: string[] = [];
+let mockFetchHandler: (url: string) => Response | Promise<Response>;
+
+const mockToast = {
+  success: jest.fn<(message: string) => void>(),
+  error: jest.fn<(message: string) => void>(),
+  warning: jest.fn<(message: string) => void>(),
+};
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
+  toast: mockToast,
 }));
 jest.mock('next/link', () => {
   const react = jest.requireActual<typeof React>('react');
@@ -204,6 +214,16 @@ describe('OssSponsorshipPage organization search', () => {
     downloadedBlobs = [];
     mockProcessOssCsvCalls = [];
     mockAddExistingOrgCalls = [];
+    mockFetchCalls = [];
+    mockFetchHandler = () => new Response('Not found', { status: 404 });
+    mockToast.success.mockReset();
+    mockToast.error.mockReset();
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      mockFetchCalls.push(url);
+      return mockFetchHandler(url);
+    }) as typeof fetch;
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
@@ -245,6 +265,7 @@ describe('OssSponsorshipPage organization search', () => {
     );
     Object.assign(globalThis, replacements);
     cleanup = () => {
+      globalThis.fetch = previousFetch;
       URL.createObjectURL = previousCreateObjectURL;
       URL.revokeObjectURL = previousRevokeObjectURL;
       if (anchorPrototype && originalAnchorClick) anchorPrototype.click = originalAnchorClick;
@@ -267,6 +288,7 @@ describe('OssSponsorshipPage organization search', () => {
   });
 
   afterEach(() => {
+    registerStepUpHandler(null);
     act(() => root?.unmount());
     cleanup?.();
   });
@@ -312,6 +334,10 @@ describe('OssSponsorshipPage organization search', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
       },
     ];
+    mockFetchHandler = () =>
+      new Response(sponsorshipsCsv(mockSponsorships as Parameters<typeof sponsorshipsCsv>[0]), {
+        status: 200,
+      });
     render();
 
     const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
@@ -320,10 +346,10 @@ describe('OssSponsorshipPage organization search', () => {
     if (!exportButton) throw new Error('Export CSV button missing');
     await act(async () => {
       exportButton.dispatchEvent(new Event('click', { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
 
+    expect(mockFetchCalls).toHaveLength(1);
     expect(downloadedBlobs).toHaveLength(1);
     const csv = await downloadedBlobs[0].text();
     const lines = csv.split('\n');
@@ -337,6 +363,35 @@ describe('OssSponsorshipPage organization search', () => {
     expect(csv).toContain(
       'Acme Corp,org_normal,hello@example.com,user_normal,Yes,Yes,Yes,Yes,Yes,Yes,2026-01-02T00:00:00.000Z,Growth,100.00,75.00,2026-01-01T00:00:00.000Z'
     );
+  });
+
+  it('retries the CSV export after completing an admin step-up challenge', async () => {
+    mockTotal = 1;
+    render();
+    registerStepUpHandler(async () => true);
+    let calls = 0;
+    mockFetchHandler = () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ error: 'MFA_REQUIRED', stepUp: { code: 'MFA_REQUIRED' } }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(sponsorshipsCsv([]), { status: 200 });
+    };
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(mockFetchCalls).toHaveLength(2);
+    expect(downloadedBlobs).toHaveLength(1);
   });
 
   it('neutralizes formula characters and quotes CSV fields in the skipped-rows export', async () => {
@@ -569,25 +624,118 @@ describe('OssSponsorshipPage organization search', () => {
     }
   });
 
-  it('exports every server page matching the current filters', async () => {
-    mockSponsorships = Array.from({ length: 201 }, (_, i) => ({
-      organizationName: `Export Org ${i}`,
-      organizationId: `org_export_${i}`,
-      email: `export${i}@example.com`,
-      kiloUserId: `user_export_${i}`,
-      hasKiloAccount: true,
-      hasGitHubIntegration: false,
-      hasCodeReviewsEnabled: false,
-      isOnboardingComplete: false,
-      hasCompletedCodeReview: false,
-      hasKiloClawInstance: false,
-      lastCodeReviewDate: null,
-      tier: 1,
-      monthlyCreditsUsd: 100,
-      currentBalanceUsd: 50,
-      createdAt: '2026-01-01T00:00:00.000Z',
-    }));
-    mockTotal = 201;
+  it('downloads the streamed export in a single request with the active filters and sort', async () => {
+    const exportRows = [
+      {
+        organizationName: 'Export Org 0',
+        organizationId: 'org_export_0',
+        email: 'export0@example.com',
+        kiloUserId: 'user_export_0',
+        hasKiloAccount: true,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        hasKiloClawInstance: false,
+        lastCodeReviewDate: null,
+        tier: 2,
+        monthlyCreditsUsd: 100,
+        currentBalanceUsd: 50,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        organizationName: 'Export Org 1',
+        organizationId: 'org_export_1',
+        email: 'export1@example.com',
+        kiloUserId: 'user_export_1',
+        hasKiloAccount: false,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        hasKiloClawInstance: false,
+        lastCodeReviewDate: null,
+        tier: 2,
+        monthlyCreditsUsd: null,
+        currentBalanceUsd: 0,
+        createdAt: '2026-01-02T00:00:00.000Z',
+      },
+    ];
+    mockSponsorships = exportRows;
+    mockTotal = 2;
+    mockFetchHandler = () => new Response(sponsorshipsCsv(exportRows), { status: 200 });
+    render();
+
+    const tierSelect = Array.from(container.querySelectorAll('select')).find(select =>
+      Array.from(select.options).some(option => option.textContent === 'Tier: All')
+    );
+    if (!tierSelect) throw new Error('Tier filter select missing');
+    const growthOption = Array.from(tierSelect.options).find(
+      option => option.textContent === 'Growth'
+    );
+    if (!growthOption) throw new Error('Growth tier option missing');
+    act(() => {
+      growthOption.selected = true;
+      tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    const nameHeader = Array.from(container.querySelectorAll('th')).find(header =>
+      header.textContent?.includes('Organization Name')
+    );
+    if (!nameHeader) throw new Error('Organization Name header missing');
+    act(() => {
+      nameHeader.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(mockFetchCalls).toHaveLength(1);
+    const url = new URL(mockFetchCalls[0], 'https://example.test');
+    expect(url.pathname).toBe('/admin/api/oss-sponsorships/export');
+    expect(url.searchParams.get('tier')).toBe('2');
+    expect(url.searchParams.get('sortField')).toBe('organizationName');
+    expect(url.searchParams.get('sortDirection')).toBe('asc');
+    expect(mockListInputs.some(input => input.limit === 200)).toBe(false);
+    expect(downloadedBlobs).toHaveLength(1);
+    const csv = await downloadedBlobs[0].text();
+    expect(csv).toBe(sponsorshipsCsv(exportRows));
+    expect(mockToast.success).toHaveBeenCalledWith('Exported 2 sponsorships');
+    expect(exportButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('surfaces export error responses without downloading and resets the export state', async () => {
+    mockSponsorships = [
+      {
+        organizationName: 'Export Error Org',
+        organizationId: 'org_export_error',
+        email: 'error@example.com',
+        kiloUserId: null,
+        hasKiloAccount: false,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        hasKiloClawInstance: false,
+        lastCodeReviewDate: null,
+        tier: 1,
+        monthlyCreditsUsd: null,
+        currentBalanceUsd: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockTotal = 1;
+    mockFetchHandler = () =>
+      new Response(JSON.stringify({ error: 'Export failed upstream' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
     render();
 
     const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
@@ -596,18 +744,50 @@ describe('OssSponsorshipPage organization search', () => {
     if (!exportButton) throw new Error('Export CSV button missing');
     await act(async () => {
       exportButton.dispatchEvent(new Event('click', { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
 
-    expect(mockListInputs).toContainEqual(expect.objectContaining({ limit: 200, offset: 0 }));
-    expect(mockListInputs).toContainEqual(expect.objectContaining({ limit: 200, offset: 200 }));
-    expect(mockListQueryOptionArgs).toContainEqual(expect.objectContaining({ staleTime: 0 }));
-    expect(downloadedBlobs).toHaveLength(1);
-    const csv = await downloadedBlobs[0].text();
-    expect(csv.split('\n')).toHaveLength(202);
-    expect(csv).toContain('Export Org 200');
+    expect(downloadedBlobs).toHaveLength(0);
+    expect(mockToast.error).toHaveBeenCalledWith('Export failed upstream');
+    expect(exportButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('uses a generic export error message when the response body is not JSON', async () => {
+    mockSponsorships = [
+      {
+        organizationName: 'Export Error Org',
+        organizationId: 'org_export_error',
+        email: 'error@example.com',
+        kiloUserId: null,
+        hasKiloAccount: false,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        hasKiloClawInstance: false,
+        lastCodeReviewDate: null,
+        tier: 1,
+        monthlyCreditsUsd: null,
+        currentBalanceUsd: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockTotal = 1;
+    mockFetchHandler = () => new Response('unavailable', { status: 503 });
+    render();
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(downloadedBlobs).toHaveLength(0);
+    expect(mockToast.error).toHaveBeenCalledWith('Failed to export CSV (503)');
+    expect(exportButton.hasAttribute('disabled')).toBe(false);
   });
 
   it('debounces organization search until input settles and hides stale results', () => {

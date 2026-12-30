@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_FAKE_DETERMINISTIC_MODEL_ID } from '@kilocode/app-shared/local-fake-llm';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+// @jest-needs-db
 import {
   appendLocalFakeDeterministicCatalogModels,
   getLocalFakeDeterministicCatalogEntry,

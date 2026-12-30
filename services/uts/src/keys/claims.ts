@@ -1,5 +1,7 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   isPersonalRuntimeControlScope,
   UTS_ACCESS_TOKEN_TYPE,
@@ -74,8 +76,8 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
     if (claims.automation_runtime !== true) return claims.workflow_source === undefined;
     return (
       claims.client_id === 'kilo-web' &&
-      claims.aud === 'kilo-gateway' &&
-      claims.scope === 'kilo-gateway:inference' &&
+      claims.aud === KILO_GATEWAY_AUDIENCE &&
+      claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
       claims.act?.sub === 'cloud-agent-next' &&
       claims.req === 'cloud-agent-next' &&
       claims.workflow_grant === true &&

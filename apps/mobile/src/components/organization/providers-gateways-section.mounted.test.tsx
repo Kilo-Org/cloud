@@ -9,6 +9,9 @@ import { GatewaySettingsSection } from './providers-gateways-section';
 const canonical = vi.hoisted(() => ({ regions: ['eu', 'jp'] as readonly string[] }));
 const mocks = vi.hoisted(() => ({
   mutate: vi.fn(),
+  newModelsMutate: vi.fn(),
+  gatewayPending: false,
+  newModelsPending: false,
   menus: [] as Record<string, unknown>[],
 }));
 
@@ -39,7 +42,11 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/screen-insets', () => ({ useSideInsetStyle: () => ({}) }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
-  useSaveOrgGatewaySettings: () => ({ mutate: mocks.mutate, isPending: false }),
+  useSaveOrgGatewaySettings: () => ({ mutate: mocks.mutate, isPending: mocks.gatewayPending }),
+  useSaveOrgNewModelsPolicy: () => ({
+    mutate: mocks.newModelsMutate,
+    isPending: mocks.newModelsPending,
+  }),
 }));
 
 type MenuProps = {
@@ -58,14 +65,35 @@ afterEach(() => {
     renderer = undefined;
   }
   mocks.mutate.mockReset();
+  mocks.newModelsMutate.mockReset();
+  mocks.gatewayPending = false;
+  mocks.newModelsPending = false;
   mocks.menus.length = 0;
 });
 
-function mount(dataRegion: 'eu' | 'jp' | null = null): ReactTestInstance {
+function mount(
+  options: {
+    dataRegion?: 'eu' | 'jp' | null;
+    disableNewModels?: boolean;
+    canEdit?: boolean;
+    gatewayPending?: boolean;
+    newModelsPending?: boolean;
+  } = {}
+): ReactTestInstance {
+  const {
+    dataRegion = null,
+    disableNewModels = false,
+    canEdit = true,
+    gatewayPending = false,
+    newModelsPending = false,
+  } = options;
+  mocks.gatewayPending = gatewayPending;
+  mocks.newModelsPending = newModelsPending;
   const settings = {
     available: true,
     disable_openrouter: false,
     data_region: dataRegion,
+    disable_new_models: disableNewModels,
   };
   act(() => {
     renderer = TestRenderer.create(
@@ -74,7 +102,7 @@ function mount(dataRegion: 'eu' | 'jp' | null = null): ReactTestInstance {
         settings: settings as Parameters<typeof GatewaySettingsSection>[0]['settings'],
         isError: false,
         isFetching: false,
-        canEdit: true,
+        canEdit,
         onRetry: () => undefined,
       })
     );
@@ -93,9 +121,17 @@ function lastMenu(): MenuProps {
   return menu;
 }
 
+function preferenceRowAt(rows: ReactTestInstance[], index: number): ReactTestInstance {
+  const row = rows[index];
+  if (row === undefined) {
+    throw new Error(`expected a PreferenceRow at index ${index}`);
+  }
+  return row;
+}
+
 describe('GatewaySettingsSection inference region picker', () => {
   it('follows the canonical region tuple for its choices and save values', () => {
-    const root = mount('eu');
+    const root = mount({ dataRegion: 'eu' });
     const row = root.findByType('SettingsValueRow');
     expect(row.props.value).toBe('organizationModelAccess.region.eu');
 
@@ -130,7 +166,7 @@ describe('GatewaySettingsSection inference region picker', () => {
   });
 
   it('shows Global when no region is saved', () => {
-    const root = mount(null);
+    const root = mount();
     const row = root.findByType('SettingsValueRow');
     expect(row.props.value).toBe('organizationModelAccess.region.global');
 
@@ -138,5 +174,64 @@ describe('GatewaySettingsSection inference region picker', () => {
       (row.props.onPress as () => void)();
     });
     expect(lastMenu().options.map(option => option.selected)).toEqual([true, false, false]);
+  });
+});
+
+describe('GatewaySettingsSection new models policy switch', () => {
+  it('reflects the enabled policy and sends the inverted value when toggled off', () => {
+    const root = mount({ disableNewModels: false });
+    const row = preferenceRowAt(root.findAllByType('PreferenceRow'), 0);
+    expect(row.props.value).toBe(true);
+    expect(row.props.subtitle).toBe('organizationModelAccess.enableNewModelsNote');
+    expect(row.props.inactiveSubtitle).toBe('organizationModelAccess.disableNewModelsNote');
+
+    act(() => {
+      (row.props.onValueChange as (enabled: boolean) => void)(false);
+    });
+    expect(mocks.newModelsMutate).toHaveBeenLastCalledWith({
+      organizationId: 'org-1',
+      disable_new_models: true,
+    });
+  });
+
+  it('reflects the disabled policy and sends the inverted value when toggled on', () => {
+    const root = mount({ disableNewModels: true });
+    const row = preferenceRowAt(root.findAllByType('PreferenceRow'), 0);
+    expect(row.props.value).toBe(false);
+    expect(row.props.subtitle).toBe('organizationModelAccess.disableNewModelsNote');
+    expect(row.props.inactiveSubtitle).toBe('organizationModelAccess.enableNewModelsNote');
+
+    act(() => {
+      (row.props.onValueChange as (enabled: boolean) => void)(true);
+    });
+    expect(mocks.newModelsMutate).toHaveBeenLastCalledWith({
+      organizationId: 'org-1',
+      disable_new_models: false,
+    });
+  });
+
+  it('disables the new models and gateway controls for a read-only reader', () => {
+    const root = mount({ canEdit: false });
+    const rows = root.findAllByType('PreferenceRow');
+    expect(rows).toHaveLength(2);
+    expect(rows.every(row => row.props.disabled === true)).toBe(true);
+    expect(root.findByType('SettingsValueRow').props.disabled).toBe(true);
+  });
+
+  it('disables and marks busy only the new models row while its save is pending', () => {
+    const root = mount({ newModelsPending: true });
+    const rows = root.findAllByType('PreferenceRow');
+    expect(preferenceRowAt(rows, 0).props.disabled).toBe(true);
+    expect(preferenceRowAt(rows, 0).props.busy).toBe(true);
+    expect(preferenceRowAt(rows, 1).props.disabled).toBe(false);
+    expect(root.findByType('SettingsValueRow').props.disabled).toBe(false);
+  });
+
+  it('keeps the gateway controls disabled while their own save is pending', () => {
+    const root = mount({ gatewayPending: true });
+    const rows = root.findAllByType('PreferenceRow');
+    expect(preferenceRowAt(rows, 0).props.disabled).toBe(false);
+    expect(preferenceRowAt(rows, 1).props.disabled).toBe(true);
+    expect(root.findByType('SettingsValueRow').props.disabled).toBe(true);
   });
 });

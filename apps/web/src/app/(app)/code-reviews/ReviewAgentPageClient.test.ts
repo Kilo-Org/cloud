@@ -141,6 +141,7 @@ type LinkedomModule = {
     options?: { location?: URL }
   ) => {
     window: Record<string, unknown> & {
+      location: { href: string };
       Event: typeof Event;
       MouseEvent: typeof MouseEvent;
       HTMLElement: typeof HTMLElement;
@@ -183,6 +184,17 @@ function installDom() {
     }),
     IS_REACT_ACT_ENVIRONMENT: true,
   };
+  const history = {
+    replaceState: (_state: unknown, _title: string, url?: string | URL | null) => {
+      if (url == null) return;
+      const next = new URL(String(url), window.location.href);
+      window.location.href = next.toString();
+    },
+  };
+  Object.defineProperty(window, 'history', {
+    configurable: true,
+    value: history,
+  });
   const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
   Object.assign(globals, values);
   const container = document.getElementById('root');
@@ -280,6 +292,27 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
         element => element.textContent?.trim() === text
       ) ?? null
     );
+  }
+
+  function providerTab(name: 'GitHub' | 'GitLab'): HTMLButtonElement | null {
+    return (
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(tab =>
+        tab.textContent?.trim().startsWith(name)
+      ) ?? null
+    );
+  }
+
+  async function activateProviderTab(tab: HTMLButtonElement | null) {
+    expect(tab).not.toBeNull();
+    await act(async () => {
+      const event = new Event('mousedown', { bubbles: true });
+      Object.defineProperties(event, {
+        button: { value: 0 },
+        ctrlKey: { value: false },
+      });
+      tab?.dispatchEvent(event);
+    });
+    await flush();
   }
 
   function preInstallTrigger(): HTMLButtonElement | null {
@@ -761,6 +794,87 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     await flush();
 
     expect(mockRefetchByRoute.config).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches provider tabs client-side without navigating and syncs the URL in place', async () => {
+    mockQueryStates.githubStatus = {
+      data: { connected: false },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mockQueryStates.gitlabStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    mockQueryStates.config = {
+      data: { actionRequired: null, platforms: {} },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+
+    await renderClient({ initialPlatform: 'github' });
+    expect(window.location.search).toBe('');
+
+    await activateProviderTab(providerTab('GitLab'));
+
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?platform=gitlab');
+    const gitlabConfig = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(gitlabConfig).not.toBeNull();
+    expect(gitlabConfig?.getAttribute('data-platform')).toBe('gitlab');
+
+    await activateProviderTab(providerTab('GitHub'));
+
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('');
+    const githubConfig = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(githubConfig).not.toBeNull();
+    expect(githubConfig?.getAttribute('data-platform')).toBe('github');
+  });
+
+  it('keeps provider switching working when history updates are unavailable', async () => {
+    await renderClient({ initialPlatform: 'github' });
+
+    const originalReplaceState = window.history.replaceState;
+    window.history.replaceState = () => {
+      throw new Error('history unavailable');
+    };
+    try {
+      await activateProviderTab(providerTab('GitLab'));
+
+      expect(mockPush).not.toHaveBeenCalled();
+      const gitlabConfig = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+      expect(gitlabConfig?.getAttribute('data-platform')).toBe('gitlab');
+    } finally {
+      window.history.replaceState = originalReplaceState;
+    }
+  });
+
+  it('resyncs the selected platform when the initialPlatform prop changes', async () => {
+    await renderClient({ initialPlatform: 'github' });
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-platform')
+    ).toBe('github');
+
+    await act(async () => {
+      root?.render(
+        createElement(ReviewAgentPageClient, {
+          userId: 'user-1',
+          userName: 'Test User',
+          initialPlatform: 'gitlab',
+        })
+      );
+    });
+    await flush();
+
+    const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(config?.getAttribute('data-platform')).toBe('gitlab');
   });
 
   it('shows the config error inside pre-install settings for disconnected users', async () => {

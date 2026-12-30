@@ -189,11 +189,17 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
   const showStreamView = status !== 'pending';
   const canRetry = canRetriggerReview(review);
   const canCancel = isCancellableReviewStatus(status);
+  const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
+    platform: review.platform,
+    organizationId: review.owned_by_organization_id ?? undefined,
+  });
   const failureRecovery = canRetry
-    ? getCodeReviewFailureRecovery(
+    ? (getCodeReviewFailureRecovery(
         review.error_message,
         review.owned_by_organization_id ?? undefined
-      )
+      ) ??
+      terminalReasonCopy?.recovery ??
+      null)
     : null;
   const prLabel = review.platform === 'gitlab' ? 'MR' : 'PR';
   const prUrl = toSafeHttpUrl(review.pr_url);
@@ -206,7 +212,6 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
   // cause is stated plainly and there is nothing broken on our side to alarm
   // about. Checked before the cancellation copy so the specific reason wins, and
   // both before the raw error_message.
-  const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason);
   const cancellationCopy = getCodeReviewCancellationCopy({
     status: review.status,
     terminalReason: review.terminal_reason,
@@ -434,6 +439,10 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
         <CodeReviewStreamView
           reviewId={reviewId}
           attempts={data.attempts}
+          reviewStatusHint={review.status}
+          agentVersionHint={review.agent_version}
+          organizationIdHint={review.owned_by_organization_id ?? undefined}
+          isOrganizationReviewHint={Boolean(review.owned_by_organization_id)}
           onComplete={handleComplete}
           onStatusChange={handleStreamStatusChange}
         />

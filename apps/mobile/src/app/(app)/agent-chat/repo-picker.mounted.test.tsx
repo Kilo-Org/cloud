@@ -498,7 +498,7 @@ describe('repository picker Bitbucket note', () => {
     // right-aligned line. `Text` adds the mark from the child tree it draws
     // (`rtlBaseMarkedChildren`); this suite mounts the screen with that primitive
     // stubbed to a host element, so the mark is proved in
-    // `components/ui/text.rtl-base-direction.mounted.test.tsx`, and a call-site
+    // `components/ui/text.rtl-tracking.mounted.test.tsx`, and a call-site
     // mark here would draw a second one.
 
     const renderer = await mount();

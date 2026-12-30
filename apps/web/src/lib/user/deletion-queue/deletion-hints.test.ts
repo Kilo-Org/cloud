@@ -61,6 +61,12 @@ describe('deletionAttentionHint', () => {
     expect(deletionAttentionHint('session_worktree_deleting')?.title).toBe(
       'A worktree deletion keeps refusing session deletes'
     );
+    expect(deletionAttentionHint('kfactory_erasure_failed')).toEqual({
+      title: 'KFactory database erasure failed',
+      action:
+        'Confirm KFactory database migrations and factory_app grants are applied and the database is reachable, then Retry.',
+    });
+    expect(deletionAttentionHint('kfactory_erasure_failed')?.action).not.toMatch(/Mark done/);
   });
 
   it('distinguishes 403 permission from expiration and explains TOTP reauth', () => {

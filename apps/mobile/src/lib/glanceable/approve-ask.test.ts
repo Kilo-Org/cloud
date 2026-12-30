@@ -59,6 +59,12 @@ const getWaitingAsk = vi.fn(() => null);
 vi.mock('./waiting-ask', () => ({ readWaitingAsk, recordWaitingAsk, getWaitingAsk }));
 const createGlanceablePublisher = vi.fn();
 vi.mock('./create-publisher', () => ({ createGlanceablePublisher }));
+// The suite exercises the answer and republish paths with injected deps; the
+// bounded ack-hydration wait has its own coverage in session-attention.test.ts
+// and would otherwise spend the 2 s settle budget in every refresh case.
+vi.mock('./ack-hydration', () => ({
+  whenGlanceableAckHydrationSettled: () => Promise.resolve(),
+}));
 
 const { answerSessionPermission, refreshGlanceableSnapshot, runGlanceableApprove } =
   await import('@/lib/glanceable/approve-ask');

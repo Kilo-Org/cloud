@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 
 export default async function SubscriptionsLayout({ children }: { children: ReactNode }) {
-  await getUserFromAuthOrRedirect();
+  await getServerComponentUserOrRedirect();
   return children;
 }

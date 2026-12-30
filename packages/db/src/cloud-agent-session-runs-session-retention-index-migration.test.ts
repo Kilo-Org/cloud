@@ -18,10 +18,10 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0613_cloud_agent_session_runs_session_retention_index';
+const MIGRATION_TAG = '0642_cloud_agent_session_runs_session_retention_index';
 const TABLE_NAME = 'cloud_agent_session_runs';
-const PREVIOUS_TAG = '0612_cloud_agent_code_review_attempts_created_at_index';
-const PREVIOUS_WHEN = 1798465464954;
+const PREVIOUS_TAG = '0641_cloud_agent_code_review_attempts_analytics_completed_index';
+const PREVIOUS_WHEN = 1798575467266;
 const RETENTION_INDEX = 'IDX_cloud_agent_session_runs_session_retention';
 
 describe('cloud_agent_session_runs session retention index migration', () => {
@@ -71,7 +71,7 @@ describe('cloud_agent_session_runs session retention index migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(613);
+    expect(entry.idx).toBe(642);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
@@ -108,6 +108,7 @@ describe('cloud_agent_session_runs session retention index migration', () => {
       ],
       isUnique: false,
       concurrently: true,
+      method: 'btree',
       with: {},
     });
   });

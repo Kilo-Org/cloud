@@ -63,6 +63,7 @@ import {
   resolveSsoAuthorityForDomain,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import type {
   UtsAuthMethodObservation,
@@ -281,6 +282,7 @@ import {
   type AuthErrorType,
   type SignupStepUpMethod,
 } from '@kilocode/web-shared/lib/auth/constants';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 import { shouldAutoProvisionPlatformAdmin } from '@/lib/admin/platform-admin';
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
@@ -1901,6 +1903,9 @@ export async function createOrUpdateUser(
     return txResult;
   }
   const savedUser = txResult.user;
+  if (options.ssoSignup) {
+    invalidateProfileRedirectPathCache(savedUser.id);
+  }
   console.info('[auth] Signup creation outcome', {
     operationId,
     outcome: 'created',
@@ -3846,6 +3851,7 @@ export async function softDeleteUser(userId: string) {
         return { value: undefined, effects };
       },
     });
+    invalidateAccountDeduplicationCache();
     invalidateOpenAiChatGptConnectorCache(userId);
     invalidateOpenAiChatGptLiveConnectionCache(personalOpenAiChatGptOwnerKey(userId));
     evictBotInferenceTokens({ subject: userId });
@@ -3862,6 +3868,7 @@ export async function softDeleteUser(userId: string) {
       await enqueueBotIdentityLinkPurge(tx, userId);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
+  invalidateAccountDeduplicationCache();
   invalidateOpenAiChatGptConnectorCache(userId);
   invalidateOpenAiChatGptLiveConnectionCache(personalOpenAiChatGptOwnerKey(userId));
   evictBotInferenceTokens({ subject: userId });

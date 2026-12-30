@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 import {
@@ -950,6 +951,10 @@ export const organizationsMembersRouter = createTRPCRouter({
             : null;
           const { added, removed, removedInstances } =
             heldWrite ?? (await withWebAuthorityWriter(tx => write(tx, false)));
+
+          if (added.length > 0 || removed.length > 0) {
+            invalidateProfileRedirectPathCache(memberId);
+          }
 
           const limitPostCommitInvalidation = pLimit(POST_COMMIT_INVALIDATION_CONCURRENCY);
           await Promise.all(

@@ -15,6 +15,7 @@ import {
   type CodeReviewFindingSecurityClass,
 } from '@kilocode/db/schema-types';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -471,6 +472,9 @@ export function buildCodeReviewAnalyticsImpactScoringSql() {
   };
 }
 
+const latestAttempt = alias(cloud_agent_code_review_attempts, 'latest_attempt');
+const newerAttempt = alias(cloud_agent_code_review_attempts, 'newer_attempt');
+
 function analyticsDashboardQuery(input: DashboardInput) {
   const { impactPointsSql, isHighImpactSql, impactEligibilitySql, lowConfidenceSql } =
     buildCodeReviewAnalyticsImpactScoringSql();
@@ -489,36 +493,33 @@ function analyticsDashboardQuery(input: DashboardInput) {
         ${cloud_agent_code_reviews.pr_author} AS pr_author,
         ${cloud_agent_code_reviews.pr_author_github_id} AS pr_author_github_id,
         NULLIF(BTRIM(${cloud_agent_code_reviews.model}), '') AS review_model,
-        latest_attempt.id AS source_attempt_id,
+        ${latestAttempt.id} AS source_attempt_id,
         ${code_review_analytics_results.id} AS analytics_result_id,
         COALESCE(${code_review_analytics_results.capture_status}, 'missing') AS capture_status,
         ${code_review_analytics_results.change_type} AS change_type,
         ${code_review_analytics_results.impact_level} AS impact_level,
         ${code_review_analytics_results.complexity_level} AS complexity_level,
         ${code_review_analytics_results.classification_confidence} AS classification_confidence,
-        COALESCE(${code_review_analytics_results.finalized_at}, latest_attempt.completed_at) AS finalized_at
-      FROM ${cloud_agent_code_reviews}
-      INNER JOIN LATERAL (
-        SELECT
-          ${cloud_agent_code_review_attempts.id} AS id,
-          ${cloud_agent_code_review_attempts.status} AS status,
-          ${cloud_agent_code_review_attempts.analytics_enabled_at_dispatch} AS analytics_enabled_at_dispatch,
-          ${cloud_agent_code_review_attempts.completed_at} AS completed_at
-        FROM ${cloud_agent_code_review_attempts}
-        WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
-        ORDER BY ${cloud_agent_code_review_attempts.attempt_number} DESC
-        LIMIT 1
-      ) latest_attempt ON TRUE
+        COALESCE(${code_review_analytics_results.finalized_at}, ${latestAttempt.completed_at}) AS finalized_at
+      FROM cloud_agent_code_review_attempts AS latest_attempt
+      INNER JOIN ${cloud_agent_code_reviews}
+        ON ${cloud_agent_code_reviews.id} = ${latestAttempt.code_review_id}
       LEFT JOIN ${code_review_analytics_results}
         ON ${code_review_analytics_results.code_review_id} = ${cloud_agent_code_reviews.id}
-        AND ${code_review_analytics_results.source_attempt_id} = latest_attempt.id
+        AND ${code_review_analytics_results.source_attempt_id} = ${latestAttempt.id}
       WHERE ${cloud_agent_code_reviews.status} = 'completed'
         AND ${cloud_agent_code_reviews.platform} = ${input.platform}
         AND ${cloud_agent_code_reviews.owned_by_organization_id} = ${input.owner.id}
-        AND latest_attempt.status = 'completed'
-        AND latest_attempt.analytics_enabled_at_dispatch IS TRUE
-        AND latest_attempt.completed_at >= ${input.startDate}
-        AND latest_attempt.completed_at < ${input.endDate}
+        AND ${latestAttempt.status} = 'completed'
+        AND ${latestAttempt.analytics_enabled_at_dispatch} IS TRUE
+        AND ${latestAttempt.completed_at} >= ${input.startDate}
+        AND ${latestAttempt.completed_at} < ${input.endDate}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM cloud_agent_code_review_attempts AS newer_attempt
+          WHERE ${newerAttempt.code_review_id} = ${latestAttempt.code_review_id}
+            AND ${newerAttempt.attempt_number} > ${latestAttempt.attempt_number}
+        )
     ), eligible_results AS MATERIALIZED (
       SELECT *
       FROM enrolled_reviews

@@ -1,4 +1,5 @@
-import { describe, expect, it } from '@jest/globals';
+// @jest-needs-db
+import { describe, expect, it, jest } from '@jest/globals';
 import type { NormalizedProvider } from '@kilocode/db/schema-types';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { VIRTUAL_PROVIDER } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
@@ -7,7 +8,11 @@ import {
   isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { getProviderGrants } from './providerGrants';
+import {
+  buildProviderGrantIndex,
+  getProviderGrants,
+  getProviderGrantsFromIndex,
+} from './providerGrants';
 
 const provider = (slug: string, models: string[], byokOnly = false) =>
   ({
@@ -119,5 +124,86 @@ describe('getProviderGrants', () => {
       getProviderGrants([withVariants(variants)], new Set(['one'])).get('grants-test/alpha');
     expect(label([undefined, 'tee'])).toEqual(['One']);
     expect(label(['free', 'tee'])).toEqual(['One (:free, :tee only)']);
+  });
+});
+
+describe('provider grant index', () => {
+  it('matches getProviderGrants for the same selections and BYOK rules', () => {
+    const rule = (modelId: string, slug: string) =>
+      slug === 'two' && modelId === 'grants-test/gamma';
+    const index = buildProviderGrantIndex(providers, rule);
+    const selections = [
+      new Set<string>(),
+      new Set(['one']),
+      new Set(['one', 'two', 'byok']),
+      new Set(['two', 'byok']),
+      new Set([VIRTUAL_PROVIDER.slug]),
+      new Set([VIRTUAL_PROVIDER.slug, 'three']),
+    ];
+    for (const selected of selections) {
+      expect([...getProviderGrantsFromIndex(index, selected)]).toEqual([
+        ...getProviderGrants(providers, selected, rule),
+      ]);
+    }
+  });
+
+  it('evaluates BYOK rules once for the index and never on selection toggles', () => {
+    let ruleCalls = 0;
+    let modelReads = 0;
+    const counted = providers.map(item => ({
+      ...item,
+      get models() {
+        modelReads += 1;
+        return item.models;
+      },
+    })) as NormalizedProvider[];
+    const index = buildProviderGrantIndex(counted, () => {
+      ruleCalls += 1;
+      return false;
+    });
+    const readsAfterBuild = modelReads;
+    const ruleCallsAfterBuild = ruleCalls;
+    expect(readsAfterBuild).toBeGreaterThan(0);
+    expect(ruleCallsAfterBuild).toBeGreaterThan(0);
+
+    for (const selected of [new Set(['one']), new Set(['one', 'two']), new Set(['byok'])]) {
+      getProviderGrantsFromIndex(index, selected);
+    }
+    expect(modelReads).toBe(readsAfterBuild);
+    expect(ruleCalls).toBe(ruleCallsAfterBuild);
+  });
+
+  it('skips unselected providers before collecting entries in getProviderGrants', () => {
+    const accessedSlugs: string[] = [];
+    const counted = providers.map(item => ({
+      ...item,
+      get models() {
+        accessedSlugs.push(item.slug);
+        return item.models;
+      },
+    })) as NormalizedProvider[];
+    getProviderGrants(counted, new Set(['three']));
+    expect(accessedSlugs).toEqual(['three']);
+  });
+
+  it('appends labels in place instead of copying existing label arrays', () => {
+    const manyProviders = Array.from({ length: 8 }, (_, index) =>
+      provider(`provider-${index}`, ['grants-test/shared'])
+    );
+    const index = buildProviderGrantIndex(manyProviders);
+    const pushSpy = jest.spyOn(Array.prototype, 'push');
+    const selected = new Set(manyProviders.map((_, index) => `provider-${index}`));
+    let grants: Map<string, string[]>;
+    let pushedInstances: unknown[];
+    try {
+      grants = getProviderGrantsFromIndex(index, selected);
+      pushedInstances = [...pushSpy.mock.instances];
+    } finally {
+      pushSpy.mockRestore();
+    }
+    const labels = grants.get('grants-test/shared');
+    expect(labels).toHaveLength(8);
+    const pushes = pushedInstances.filter(instance => instance === labels);
+    expect(pushes).toHaveLength(7);
   });
 });

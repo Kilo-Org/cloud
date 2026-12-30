@@ -26,6 +26,11 @@ import {
 import { triggerProblemMessage } from '@/lib/cloud-triggers/trigger-problem-copy';
 import { triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
 import {
+  sandboxAllocationBlocksSubmit,
+  type SandboxAllocationState,
+} from '@/lib/cloud-triggers/trigger-sandbox';
+import { useTriggerCapabilities } from '@/lib/cloud-triggers/use-trigger-options';
+import {
   type TriggerFormFailure,
   triggerSaveFailure,
 } from '@/lib/cloud-triggers/trigger-save-failure';
@@ -81,6 +86,21 @@ export function TriggerCreateScreen({ organizationId }: TriggerCreateScreenProps
   const [submittedDraft, setSubmittedDraft] = useState<TriggerDraft | null>(null);
   const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<TriggerFormFailure>();
   const create = useMutation(trpc.webhookTriggers.create.mutationOptions());
+  const capabilities = useTriggerCapabilities(
+    organizationId,
+    draft.repository,
+    organizationId !== undefined
+  );
+  const sandboxState: SandboxAllocationState = {
+    mode: 'create',
+    sandboxAllocation: draft.sandboxAllocation,
+    initialSandboxAllocation: null,
+    canSetSandboxAllocation: capabilities.canSetSandboxAllocation,
+    sandboxSelection: capabilities.sandboxSelection,
+    isLoadingCapabilities: capabilities.isLoading,
+    hasCapabilitiesError: capabilities.isError,
+  };
+  const sandboxBlocked = sandboxAllocationBlocksSubmit(sandboxState);
   const problems = triggerDraftProblems(draft, { mode: 'create', authConfigured: false });
   const submitting = feedback.status === 'pending';
   // A create that succeeded owns this screen's save until an edit starts a new
@@ -95,7 +115,7 @@ export function TriggerCreateScreen({ organizationId }: TriggerCreateScreenProps
   });
 
   const submit = async () => {
-    if (submitted) {
+    if (submitted || sandboxBlocked) {
       return;
     }
     const attempt = begin();
@@ -157,9 +177,19 @@ export function TriggerCreateScreen({ organizationId }: TriggerCreateScreenProps
             setDraft(next);
           }}
           authConfigured={false}
+          initialSandboxAllocation={null}
+          canSetSandboxAllocation={capabilities.canSetSandboxAllocation}
+          sandboxSelection={capabilities.sandboxSelection}
+          isLoadingCapabilities={capabilities.isLoading}
+          hasCapabilitiesError={capabilities.isError}
+          onRetryCapabilities={() => {
+            capabilities.refetch();
+          }}
           submitting={submitting}
           submitLabel={t('cloudAgent.triggers.create')}
-          canSubmit={!hasTriggerDraftProblems(problems) && !submitting && !submitted}
+          canSubmit={
+            !hasTriggerDraftProblems(problems) && !submitting && !submitted && !sandboxBlocked
+          }
           onSubmit={() => {
             void submit();
           }}

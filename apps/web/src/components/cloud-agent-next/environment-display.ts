@@ -29,9 +29,33 @@ export function memberMatchesRepository(
  */
 export function additionalEnvironmentMembers(
   environment: EnvironmentSummary,
-  repository: EnvironmentRepository
+  repository: EnvironmentRepository,
+  members: EnvironmentMemberResponse[] = environmentMembers(environment)
 ): EnvironmentMemberResponse[] {
-  const members = environmentMembers(environment);
   if (members.length <= 1) return [];
   return members.filter(member => !memberMatchesRepository(member, repository));
+}
+
+export type EnvironmentPickerOption = {
+  environment: EnvironmentSummary;
+  members: EnvironmentMemberResponse[];
+  additionalMembers: EnvironmentMemberResponse[];
+};
+
+/**
+ * Candidate environments for the picker, mapping each environment's
+ * repositories once for both its member count and additional members.
+ */
+export function environmentPickerOptions(
+  environments: EnvironmentSummary[],
+  repository: EnvironmentRepository
+): EnvironmentPickerOption[] {
+  return environments.map(environment => {
+    const members = environmentMembers(environment);
+    return {
+      environment,
+      members,
+      additionalMembers: additionalEnvironmentMembers(environment, repository, members),
+    };
+  });
 }

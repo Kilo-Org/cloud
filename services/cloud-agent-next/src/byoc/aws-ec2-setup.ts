@@ -62,7 +62,12 @@ import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
 import { enrolledByocOwner } from './owner.js';
-import { cloudAgentEnvelopeKeys, openByocEnvelope, type EnvelopeKeys } from '../kms-envelope.js';
+import {
+  cloudAgentEnvelopeKeys,
+  openByocEnvelope,
+  requiresCloudAgentKms,
+  type EnvelopeKeys,
+} from '../kms-envelope.js';
 
 function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
   if (
@@ -130,7 +135,9 @@ export async function awsEc2SetupEnrollment(
     const configuration = await readAwsBootstrapConfiguration(env, ctx);
     return {
       enrolled: true,
-      available: Boolean(configuration && (env.KMS_GCP || env.AGENT_ENV_VARS_PRIVATE_KEY)),
+      available: Boolean(
+        configuration && (requiresCloudAgentKms(env) ? env.KMS_GCP : env.AGENT_ENV_VARS_PRIVATE_KEY)
+      ),
     };
   } catch {
     return { enrolled: true, available: false };

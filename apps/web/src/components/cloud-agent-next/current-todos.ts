@@ -77,13 +77,13 @@ type CachedMessage = {
   sourcePartSource?: PartSourceSnapshot;
   partSources?: (PartSourceSnapshot | undefined)[];
   partsRef: Part[] | undefined;
-  partsItems: Part[] | undefined;
+  partsItems: (Part | undefined)[] | undefined;
+  processedFrom: number;
 };
 
 type CachedTranscript = {
   snapshots: (CachedMessage | undefined)[];
-  messagesItems: StoredMessage[];
-  messagesRef: readonly StoredMessage[];
+  anchor: StoredMessage;
   sourceIndex: number;
   continuationKey?: string;
 };
@@ -196,56 +196,63 @@ function matchesPartSource(part: Part, source: PartSourceSnapshot): boolean {
   return arrayItemsMatch(viewTodos, source.viewTodosItems);
 }
 
-function resolvePart(part: Part | undefined, now: number): CurrentTodos | null {
-  if (!part) return null;
-  if (part.type !== 'tool' || part.tool !== 'todowrite') return null;
-  const input = toolStateInput(part.state);
-  if (part.state.status === 'error' || !input) return null;
-  const cached = partCache.read(part, now);
-  if (cached !== CACHE_MISS && matchesPartSource(part, cached.source)) return cached.value;
-  if (!hasTodoSource(part)) return null;
+type PartResolution = {
+  value: CurrentTodos | null;
+  source?: PartSourceSnapshot;
+};
 
+function isTodoWritePart(part: Part | undefined): part is ToolPart {
+  return part !== undefined && part.type === 'tool' && part.tool === 'todowrite';
+}
+
+function resolvePartWithSource(
+  part: Part | undefined,
+  now: number,
+  knownSource?: PartSourceSnapshot,
+  mismatchedSource?: PartSourceSnapshot
+): PartResolution {
+  if (!part || part.type !== 'tool' || part.tool !== 'todowrite') return { value: null };
+  const state = part.state;
+  const input = toolStateInput(state);
+  if (knownSource !== undefined) {
+    if (state.status === 'error' || !input) return { value: null, source: knownSource };
+    const cached = partCache.read(part, now);
+    if (cached !== CACHE_MISS) {
+      if (cached.source === knownSource) return { value: cached.value, source: knownSource };
+      if (matchesPartSource(part, cached.source)) {
+        return { value: cached.value, source: cached.source };
+      }
+    }
+    if (!hasTodoSource(part)) return { value: null, source: knownSource };
+    const value: CurrentTodos = {
+      ...getTodoPresentation(input.todos, todoSourceMetadata(part)),
+      sourcePartId: part.id,
+    };
+    partCache.write(part, { value, source: knownSource }, now);
+    return { value, source: knownSource };
+  }
+
+  if (state.status === 'error' || !input) {
+    return { value: null, source: capturePartSourceSnapshot(part) };
+  }
+  const cached = partCache.read(part, now);
+  if (
+    cached !== CACHE_MISS &&
+    cached.source !== mismatchedSource &&
+    matchesPartSource(part, cached.source)
+  ) {
+    return { value: cached.value, source: cached.source };
+  }
+  if (!hasTodoSource(part)) {
+    return { value: null, source: capturePartSourceSnapshot(part) };
+  }
   const value: CurrentTodos = {
     ...getTodoPresentation(input.todos, todoSourceMetadata(part)),
     sourcePartId: part.id,
   };
-  partCache.write(part, { value, source: capturePartSourceSnapshot(part) }, now);
-  return value;
-}
-
-function partsArrayMatches(partsRef: Part[] | undefined, partsItems: Part[] | undefined): boolean {
-  if (!partsRef || !partsItems) return !partsRef && !partsItems;
-  if (partsRef.length !== partsItems.length) return false;
-  for (let index = 0; index < partsItems.length; index++) {
-    if (partsRef[index] !== partsItems[index]) return false;
-  }
-  return true;
-}
-
-function isSnapshotContentValid(snapshot: CachedMessage): boolean {
-  if (!partsArrayMatches(snapshot.partsRef, snapshot.partsItems)) return false;
-  const partSources = snapshot.partSources;
-  if (partSources) {
-    for (let index = 0; index < partSources.length; index++) {
-      const source = partSources[index];
-      if (!source) continue;
-      const part = snapshot.partsRef?.[index];
-      if (!part || part.type !== 'tool' || !matchesPartSource(part, source)) return false;
-    }
-  }
-  if (snapshot.sourcePart === undefined) return snapshot.sourcePartSource === undefined;
-  if (snapshot.sourcePartSource === undefined) return false;
-  if (
-    snapshot.sourcePartIndex < 0 ||
-    snapshot.partsRef?.[snapshot.sourcePartIndex] !== snapshot.sourcePart
-  ) {
-    return false;
-  }
-  return matchesPartSource(snapshot.sourcePart, snapshot.sourcePartSource);
-}
-
-function isMessageSnapshotValid(snapshot: CachedMessage): boolean {
-  return snapshot.message.parts === snapshot.partsRef && isSnapshotContentValid(snapshot);
+  const source = capturePartSourceSnapshot(part);
+  partCache.write(part, { value, source }, now);
+  return { value, source };
 }
 
 function messageIdentityKey(message: StoredMessage | undefined): string | undefined {
@@ -272,150 +279,225 @@ function sameMessageIdentity(left: StoredMessage | undefined, right: StoredMessa
   return leftKey !== undefined && leftKey === messageIdentityKey(right);
 }
 
+type ResolvedMessage = {
+  snapshot: CachedMessage;
+  changed: boolean;
+};
+
 function resolveMessage(
   message: StoredMessage,
   hint: CachedMessage | undefined,
-  now: number
-): CachedMessage {
+  now: number,
+  existing?: CachedMessage
+): ResolvedMessage {
   const parts = message.parts;
+  const snapshot = existing ?? {
+    message,
+    value: null,
+    sourcePartIndex: -1,
+    partsRef: undefined,
+    partsItems: undefined,
+    processedFrom: 0,
+  };
+  const messageChanged = snapshot.message !== message;
+  snapshot.message = message;
+
   if (!parts) {
-    return {
-      message,
-      value: null,
-      sourcePartIndex: -1,
-      partsRef: undefined,
-      partsItems: undefined,
-    };
+    const changed =
+      messageChanged ||
+      snapshot.partsRef !== undefined ||
+      snapshot.value !== null ||
+      snapshot.sourcePartIndex !== -1 ||
+      snapshot.sourcePart !== undefined ||
+      snapshot.sourcePartSource !== undefined ||
+      snapshot.partsItems !== undefined ||
+      snapshot.partSources !== undefined ||
+      snapshot.processedFrom !== 0;
+    snapshot.value = null;
+    snapshot.sourcePartIndex = -1;
+    snapshot.sourcePart = undefined;
+    snapshot.sourcePartSource = undefined;
+    snapshot.partsRef = undefined;
+    snapshot.partsItems = undefined;
+    snapshot.partSources = undefined;
+    snapshot.processedFrom = 0;
+    return { snapshot, changed };
   }
 
   const previousItems = hint?.partsItems;
   const previousSources = hint?.partSources;
-  const previousSource = hint?.sourcePartIndex ?? -1;
+  const previousProcessedFrom = hint?.processedFrom ?? 0;
+  const previousSourceIndex = hint?.sourcePartIndex ?? -1;
+  const previousSourcePart = hint?.sourcePart;
+  const previousSourcePartSource = hint?.sourcePartSource;
+  const previousValue = hint?.value ?? null;
+  const previousLength = previousItems?.length ?? 0;
+
+  const reuseArrays = existing !== undefined && hint === existing;
+  const partsItems: (Part | undefined)[] =
+    reuseArrays && previousItems !== undefined ? previousItems : parts.slice();
+  let partSources: (PartSourceSnapshot | undefined)[] | undefined =
+    reuseArrays && previousSources !== undefined ? previousSources : undefined;
+
   let value: CurrentTodos | null = null;
   let sourcePartIndex = -1;
   let sourcePart: ToolPart | undefined;
   let sourcePartSource: PartSourceSnapshot | undefined;
-  let partSources: (PartSourceSnapshot | undefined)[] | undefined;
+  let processedFrom = 0;
+  let changed =
+    messageChanged ||
+    snapshot.partsRef !== parts ||
+    (reuseArrays && previousLength !== parts.length);
 
-  const recordPartSource = (part: Part | undefined, index: number): void => {
-    if (!part || part.type !== 'tool' || part.tool !== 'todowrite') return;
-    partSources ??= [];
-    partSources[index] = capturePartSourceSnapshot(part);
-  };
-
-  const resolvePartAt = (index: number): CurrentTodos | null => {
-    const part = parts[index];
-    recordPartSource(part, index);
-    return resolvePart(part, now);
-  };
-
-  const reuseUnchangedPart = (index: number): boolean => {
-    if (!previousItems || index >= previousItems.length || previousItems[index] !== parts[index]) {
-      return false;
+  const setPartSource = (index: number, source: PartSourceSnapshot | undefined): void => {
+    if (source) {
+      partSources ??= [];
+      partSources[index] = source;
+    } else if (partSources && partSources[index] !== undefined) {
+      partSources[index] = undefined;
     }
-    const previousPartSource = previousSources?.[index];
-    if (previousPartSource === undefined) return true;
-    const part = parts[index];
-    if (
-      !part ||
-      part.type !== 'tool' ||
-      part.tool !== 'todowrite' ||
-      !matchesPartSource(part, previousPartSource)
-    ) {
-      return false;
-    }
-    partSources ??= [];
-    partSources[index] = previousPartSource;
-    return true;
   };
 
-  const record = (part: Part | undefined, resolved: CurrentTodos, index: number): void => {
-    value = resolved;
-    sourcePartIndex = index;
-    if (part && part.type === 'tool') {
+  const recordResolution = (
+    index: number,
+    part: Part | undefined,
+    resolved: PartResolution
+  ): boolean => {
+    setPartSource(index, resolved.source);
+    if (resolved.value && part && part.type === 'tool') {
+      value = resolved.value;
+      sourcePartIndex = index;
       sourcePart = part;
-      sourcePartSource = partSources?.[index] ?? capturePartSourceSnapshot(part);
+      sourcePartSource = resolved.source ?? capturePartSourceSnapshot(part);
+      setPartSource(index, sourcePartSource);
+      return true;
     }
+    return false;
   };
 
-  const hintSourceMatches =
-    hint !== undefined &&
-    hint.sourcePart !== undefined &&
-    hint.sourcePartSource !== undefined &&
-    matchesPartSource(hint.sourcePart, hint.sourcePartSource);
+  let sourceMismatchIndex = -1;
+  let sourceMismatchPart: ToolPart | undefined;
+  let sourceMismatchSource: PartSourceSnapshot | undefined;
 
-  if (
-    hint &&
-    previousItems !== undefined &&
-    previousSource >= 0 &&
-    previousSource < parts.length &&
-    parts[previousSource] === previousItems[previousSource] &&
-    hintSourceMatches
-  ) {
-    for (let index = parts.length - 1; index > previousSource; index--) {
-      if (reuseUnchangedPart(index)) continue;
-      const resolved = resolvePartAt(index);
-      if (resolved) {
-        record(parts[index], resolved, index);
-        break;
+  const canInspectSource =
+    previousSourceIndex >= 0 &&
+    previousSourceIndex < parts.length &&
+    previousSourcePart !== undefined &&
+    previousSourcePartSource !== undefined &&
+    parts[previousSourceIndex] === previousSourcePart;
+
+  if (canInspectSource && previousSourcePart && previousSourcePartSource) {
+    const index = previousSourceIndex;
+    const part = previousSourcePart;
+    const source = previousSourcePartSource;
+    if (matchesPartSource(part, source)) {
+      value = previousValue;
+      sourcePartIndex = index;
+      sourcePart = part;
+      sourcePartSource = source;
+      partsItems[index] = part;
+      setPartSource(index, source);
+      processedFrom = index;
+
+      // Walk the suffix from newest to oldest so newer sources win. This is a bounded
+      // identity/discriminator scan per delta; unchanged parts are not re-resolved and their
+      // todo payloads are never read.
+      for (let suffixIndex = parts.length - 1; suffixIndex > index; suffixIndex--) {
+        const suffixPart = parts[suffixIndex];
+        const sameItem =
+          previousItems !== undefined &&
+          suffixIndex < previousLength &&
+          previousItems[suffixIndex] === suffixPart;
+        const previousSource = previousSources?.[suffixIndex];
+        if (sameItem && suffixIndex >= previousProcessedFrom) {
+          if (previousSource === undefined) {
+            if (!isTodoWritePart(suffixPart)) continue;
+          } else if (isTodoWritePart(suffixPart) && matchesPartSource(suffixPart, previousSource)) {
+            setPartSource(suffixIndex, previousSource);
+            continue;
+          }
+          const resolved = resolvePartWithSource(suffixPart, now, undefined, previousSource);
+          partsItems[suffixIndex] = suffixPart;
+          changed = true;
+          if (recordResolution(suffixIndex, suffixPart, resolved)) {
+            processedFrom = suffixIndex;
+            break;
+          }
+          continue;
+        }
+        const resolved = resolvePartWithSource(suffixPart, now);
+        partsItems[suffixIndex] = suffixPart;
+        changed = true;
+        if (recordResolution(suffixIndex, suffixPart, resolved)) {
+          processedFrom = suffixIndex;
+          break;
+        }
       }
+    } else {
+      sourceMismatchIndex = index;
+      sourceMismatchPart = part;
+      sourceMismatchSource = source;
+      changed = true;
     }
-    if (sourcePartIndex === -1) {
-      value = hint.value;
-      sourcePartIndex = previousSource;
-      sourcePart = hint.sourcePart;
-      sourcePartSource = previousSources?.[previousSource] ?? hint.sourcePartSource;
-      if (sourcePartSource) {
-        partSources ??= [];
-        partSources[previousSource] = sourcePartSource;
-      }
-    }
-  } else if (hint && previousItems !== undefined && previousSource === -1 && hint.value === null) {
-    for (let index = parts.length - 1; index >= 0; index--) {
-      if (reuseUnchangedPart(index)) continue;
-      const resolved = resolvePartAt(index);
-      if (resolved) {
-        record(parts[index], resolved, index);
-        break;
-      }
-    }
-  } else {
-    for (let index = parts.length - 1; index >= 0; index--) {
-      const resolved = resolvePartAt(index);
-      if (resolved) {
-        record(parts[index], resolved, index);
-        break;
-      }
-    }
+  } else if (previousSourceIndex >= 0) {
+    changed = true;
   }
 
-  return {
-    message,
-    value,
-    sourcePartIndex,
-    sourcePart,
-    sourcePartSource,
-    partSources,
-    partsRef: parts,
-    partsItems: parts.slice(),
-  };
-}
+  if (sourcePartIndex === -1) {
+    for (let index = parts.length - 1; index >= 0; index--) {
+      const part = parts[index];
+      const sameItem =
+        previousItems !== undefined && index < previousLength && previousItems[index] === part;
+      const previousSource = previousSources?.[index];
+      const skipMatch = index === sourceMismatchIndex && part === sourceMismatchPart;
+      if (sameItem && index >= previousProcessedFrom) {
+        if (previousSource === undefined) {
+          if (!isTodoWritePart(part)) continue;
+        } else if (!skipMatch && isTodoWritePart(part) && matchesPartSource(part, previousSource)) {
+          const resolved = resolvePartWithSource(part, now, previousSource);
+          if (resolved.source) setPartSource(index, resolved.source);
+          if (recordResolution(index, part, resolved)) {
+            processedFrom = index;
+            break;
+          }
+          continue;
+        }
+      }
+      const resolved = resolvePartWithSource(
+        part,
+        now,
+        undefined,
+        skipMatch ? sourceMismatchSource : previousSource
+      );
+      partsItems[index] = part;
+      changed = true;
+      if (recordResolution(index, part, resolved)) {
+        processedFrom = index;
+        break;
+      }
+    }
+    if (sourcePartIndex === -1) processedFrom = 0;
+  }
 
-function refreshCachedMessage(
-  cached: CachedMessage,
-  message: StoredMessage,
-  now: number
-): CachedMessage {
-  const resolved = resolveMessage(message, cached, now);
-  cached.message = message;
-  cached.value = resolved.value;
-  cached.sourcePartIndex = resolved.sourcePartIndex;
-  cached.sourcePart = resolved.sourcePart;
-  cached.sourcePartSource = resolved.sourcePartSource;
-  cached.partSources = resolved.partSources;
-  cached.partsRef = resolved.partsRef;
-  cached.partsItems = resolved.partsItems;
-  return cached;
+  partsItems.length = parts.length;
+  if (partSources) partSources.length = parts.length;
+  if (processedFrom > 0) {
+    // Indices before the resolved source were not inspected this call; release retained
+    // part and snapshot references so replaced objects cannot stay pinned by the cache.
+    partsItems.fill(undefined, 0, processedFrom);
+    partSources?.fill(undefined, 0, processedFrom);
+  }
+
+  snapshot.value = value;
+  snapshot.sourcePartIndex = sourcePartIndex;
+  snapshot.sourcePart = sourcePart;
+  snapshot.sourcePartSource = sourcePartSource;
+  snapshot.partSources = partSources;
+  snapshot.partsRef = parts;
+  snapshot.partsItems = partsItems;
+  snapshot.processedFrom = processedFrom;
+
+  return { snapshot, changed };
 }
 
 function transcriptContinuationKey(message: StoredMessage): string | undefined {
@@ -445,7 +527,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
   let hints: (CachedMessage | undefined)[] | undefined;
   let rebindFrom: StoredMessage | undefined;
   if (cachedState) {
-    const cachedAnchor = cachedState.messagesItems[0];
+    const cachedAnchor = cachedState.anchor;
     if (cachedAnchor === anchor) {
       state = cachedState;
     } else if (sameMessageIdentity(cachedAnchor, anchor)) {
@@ -464,169 +546,59 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
   const snapshots: (CachedMessage | undefined)[] = state
     ? state.snapshots
     : new Array<CachedMessage | undefined>(messages.length);
-  const previous = state ? state.messagesItems : undefined;
-  let validateAll = state === undefined;
-  let appendFrom: number | undefined;
-
-  if (state && previous) {
-    const oldLength = previous.length;
-    let appendPrefixUnchanged = oldLength < messages.length && messages[0] === previous[0];
-    if (appendPrefixUnchanged) {
-      for (let index = 0; index < oldLength; index++) {
-        const message = messages[index];
-        if (message !== previous[index]) {
-          appendPrefixUnchanged = false;
-          break;
-        }
-        if (!message) continue;
-        const snapshot = snapshots[index];
-        if (snapshot === undefined) continue;
-        if (snapshot.message !== message || !isMessageSnapshotValid(snapshot)) {
-          appendPrefixUnchanged = false;
-          break;
-        }
-      }
-    }
-
-    if (appendPrefixUnchanged) {
-      appendFrom = oldLength;
-      snapshots.length = messages.length;
-      previous.length = messages.length;
-      for (let index = oldLength; index < messages.length; index++) {
-        snapshots[index] = undefined;
-        const message = messages[index];
-        if (message) previous[index] = message;
-      }
-    } else if (oldLength > messages.length) {
-      snapshots.length = messages.length;
-      previous.length = messages.length;
-    } else if (oldLength < messages.length) {
-      validateAll = true;
-      snapshots.length = messages.length;
-      previous.length = messages.length;
-      for (let index = oldLength; index < messages.length; index++) {
-        snapshots[index] = undefined;
-        const message = messages[index];
-        if (message) previous[index] = message;
-      }
-    }
-    if (snapshots.length !== messages.length) {
-      snapshots.length = messages.length;
-    }
+  if (snapshots.length > messages.length) {
+    snapshots.length = messages.length;
+  } else if (snapshots.length < messages.length) {
+    snapshots.length = messages.length;
   }
+
+  const resolveAt = (
+    index: number,
+    message: StoredMessage,
+    fallbackHint: CachedMessage | undefined
+  ): CachedMessage => {
+    const existing = snapshots[index];
+    if (existing && existing.message === message) {
+      const resolved = resolveMessage(message, existing, now, existing);
+      snapshots[index] = resolved.snapshot;
+      if (resolved.changed) messageCache.write(message, resolved.snapshot, now);
+      return resolved.snapshot;
+    }
+    if (existing && sameMessageIdentity(existing.message, message)) {
+      const previousMessage = existing.message;
+      const resolved = resolveMessage(message, existing, now, existing);
+      messageCache.delete(previousMessage);
+      messageCache.write(message, resolved.snapshot, now);
+      snapshots[index] = resolved.snapshot;
+      return resolved.snapshot;
+    }
+    const cachedMessage = messageCache.read(message, now);
+    if (cachedMessage !== CACHE_MISS) {
+      const resolved = resolveMessage(message, cachedMessage, now, cachedMessage);
+      snapshots[index] = resolved.snapshot;
+      if (resolved.changed) messageCache.write(message, resolved.snapshot, now);
+      return resolved.snapshot;
+    }
+    const hint = existing ?? fallbackHint;
+    const resolved = resolveMessage(message, hint, now);
+    messageCache.write(message, resolved.snapshot, now);
+    snapshots[index] = resolved.snapshot;
+    return resolved.snapshot;
+  };
 
   let result: CurrentTodos | null = null;
   let resultIndex = -1;
 
-  const syncRef = (index: number, message: StoredMessage) => {
-    if (previous && previous[index] !== message) previous[index] = message;
-  };
-
-  const resolveAt = (index: number): CachedMessage | undefined => {
-    const message = messages[index];
-    if (!message) return undefined;
-    const existing = snapshots[index];
-    if (existing && existing.message === message && isMessageSnapshotValid(existing)) {
-      return existing;
-    }
-    const sameIdentityExisting =
-      existing !== undefined &&
-      existing.message !== message &&
-      sameMessageIdentity(existing.message, message);
-    if (sameIdentityExisting) {
-      const previousMessage = existing.message;
-      const snapshot = refreshCachedMessage(existing, message, now);
-      messageCache.delete(previousMessage);
-      messageCache.write(message, snapshot, now);
-      snapshots[index] = snapshot;
-      return snapshot;
-    }
-    const cachedMessage = messageCache.read(message, now);
-    if (cachedMessage !== CACHE_MISS && isMessageSnapshotValid(cachedMessage)) {
-      if (snapshots[index] !== cachedMessage) snapshots[index] = cachedMessage;
-      return cachedMessage;
-    }
-    const hint = cachedMessage !== CACHE_MISS ? cachedMessage : (existing ?? hints?.[index]);
-    const snapshot = resolveMessage(message, hint, now);
-    messageCache.write(message, snapshot, now);
-    if (snapshots[index] !== snapshot) snapshots[index] = snapshot;
-    return snapshot;
-  };
-
-  if (validateAll || !state || !previous) {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index];
-      if (!message) {
-        continue;
-      }
-      syncRef(index, message);
-      const snapshot = resolveAt(index);
-      if (snapshot?.value) {
-        result = snapshot.value;
-        resultIndex = index;
-        break;
-      }
-    }
-  } else if (appendFrom !== undefined) {
-    for (let index = messages.length - 1; index >= appendFrom; index--) {
-      const message = messages[index];
-      if (!message) {
-        continue;
-      }
-      const snapshot = resolveAt(index);
-      if (snapshot?.value) {
-        result = snapshot.value;
-        resultIndex = index;
-        break;
-      }
-    }
-    if (resultIndex === -1) {
-      const cachedSource = state.sourceIndex;
-      if (cachedSource >= 0 && cachedSource < appendFrom) {
-        for (let index = cachedSource; index >= 0; index--) {
-          const message = messages[index];
-          if (!message) {
-            continue;
-          }
-          syncRef(index, message);
-          const snapshot = resolveAt(index);
-          if (snapshot?.value) {
-            result = snapshot.value;
-            resultIndex = index;
-            break;
-          }
-        }
-      }
-    }
-  } else {
-    const previousSource = state.sourceIndex;
-    const lowerBound = previousSource >= 0 && previousSource < messages.length ? previousSource : 0;
+  if (state) {
+    let lowerBound = state.sourceIndex;
+    if (lowerBound < 0 || lowerBound >= messages.length) lowerBound = 0;
     let completed = true;
 
     for (let index = messages.length - 1; index >= lowerBound; index--) {
       const message = messages[index];
-      if (!message) {
-        continue;
-      }
-      const refUnchanged = previous[index] === message;
-      const existing = snapshots[index];
-      if (
-        refUnchanged &&
-        existing !== undefined &&
-        existing.message === message &&
-        isMessageSnapshotValid(existing)
-      ) {
-        if (existing.value) {
-          result = existing.value;
-          resultIndex = index;
-          completed = false;
-          break;
-        }
-        continue;
-      }
-      syncRef(index, message);
-      const snapshot = resolveAt(index);
-      if (snapshot?.value) {
+      if (!message) continue;
+      const snapshot = resolveAt(index, message, hints?.[index]);
+      if (snapshot.value) {
         result = snapshot.value;
         resultIndex = index;
         completed = false;
@@ -634,49 +606,40 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
       }
     }
 
-    if (completed) {
+    if (completed && lowerBound > 0) {
       for (let index = lowerBound - 1; index >= 0; index--) {
         const message = messages[index];
-        if (!message) {
-          continue;
-        }
-        syncRef(index, message);
-        const snapshot = resolveAt(index);
-        if (snapshot?.value) {
+        if (!message) continue;
+        const snapshot = resolveAt(index, message, hints?.[index]);
+        if (snapshot.value) {
           result = snapshot.value;
           resultIndex = index;
           break;
         }
       }
     }
+  } else {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (!message) continue;
+      const snapshot = resolveAt(index, message, hints?.[index]);
+      if (snapshot.value) {
+        result = snapshot.value;
+        resultIndex = index;
+        break;
+      }
+    }
   }
 
-  if (state && previous) {
+  if (state) {
     if (rebindFrom && rebindFrom !== anchor) {
-      if (previous[0] !== anchor) previous[0] = anchor;
       const firstSnapshot = snapshots[0];
       if (firstSnapshot && firstSnapshot.message !== anchor) {
         snapshots[0] = undefined;
       }
     }
     if (snapshots.length !== messages.length) snapshots.length = messages.length;
-    if (previous.length !== messages.length) {
-      if (previous.length > messages.length) {
-        previous.length = messages.length;
-      } else {
-        const syncFrom = previous.length;
-        previous.length = messages.length;
-        for (let index = syncFrom; index < messages.length; index++) {
-          const message = messages[index];
-          if (message) previous[index] = message;
-        }
-      }
-    }
-    for (let index = 0; index < messages.length; index++) {
-      const message = messages[index];
-      if (message && previous[index] !== message) previous[index] = message;
-    }
-    state.messagesRef = messages;
+    state.anchor = anchor;
     state.sourceIndex = resultIndex;
     if (!state.continuationKey) {
       const continuationKey = transcriptContinuationKey(anchor);
@@ -690,8 +653,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
     const continuationKey = cachedState?.continuationKey ?? transcriptContinuationKey(anchor);
     const nextState: CachedTranscript = {
       snapshots,
-      messagesItems: messages.slice(),
-      messagesRef: messages,
+      anchor,
       sourceIndex: resultIndex,
       continuationKey,
     };

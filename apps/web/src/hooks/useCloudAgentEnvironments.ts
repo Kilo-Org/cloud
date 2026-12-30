@@ -233,10 +233,12 @@ export function useEnvironmentBuildMutations() {
   const pendingRequestIds = useRef(new Map<string, string>()).current;
 
   const invalidate = async () => {
-    await queryClient.invalidateQueries({
-      queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
-    });
-    await queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.buildLogs.queryKey() });
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+      }),
+      queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.buildLogs.queryKey() }),
+    ]);
   };
 
   const buildMutation = useMutation(

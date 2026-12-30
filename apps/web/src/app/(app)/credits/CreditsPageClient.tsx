@@ -24,7 +24,7 @@ import type { CreditGrantReason } from '@/lib/getCreditBlocks';
 import { CreditsDeductionRows } from '@/components/credits/CreditsDeductionRows';
 import { TableCell, TableHeaderCell } from '@/components/credits/table-cells';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { PageLayout } from '@/components/PageLayout';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -78,6 +78,8 @@ function CreditsPageContent() {
     Array<DeductionCursor | undefined>
   >([]);
   const [paymentPendingDismissed, setPaymentPendingDismissed] = useState(false);
+  const initialPendingBalanceRef = useRef<number | null>(null);
+  const refetchedPendingBalanceRef = useRef<number | null>(null);
 
   const transactionIdParam = searchParams.get(TOPUP_TRANSACTION_QUERY_STRING_KEY);
   const transactionIdIsValid = z.uuid().safeParse(transactionIdParam).success;
@@ -92,10 +94,7 @@ function CreditsPageContent() {
   } = useQuery(
     trpc.user.getCreditSummary.queryOptions(
       {},
-      {
-        refetchInterval: shouldPollPendingPayment ? 5000 : false,
-        refetchOnMount: true,
-      }
+      { refetchInterval: shouldPollPendingPayment ? 5000 : false }
     )
   );
   const {
@@ -119,12 +118,28 @@ function CreditsPageContent() {
   } = useQuery(
     trpc.user.getCreditPurchaseHistory.queryOptions(
       { cursor: historyCursor },
-      {
-        refetchInterval: shouldPollPendingPayment ? 5000 : false,
-        refetchOnMount: true,
-      }
+      { refetchInterval: false }
     )
   );
+  const polledBalance = creditData?.totalBalance_mUsd;
+  useEffect(() => {
+    if (!shouldPollPendingPayment || polledBalance === undefined) {
+      initialPendingBalanceRef.current = null;
+      refetchedPendingBalanceRef.current = null;
+      return;
+    }
+    if (initialPendingBalanceRef.current === null) {
+      initialPendingBalanceRef.current = polledBalance;
+      return;
+    }
+    if (
+      polledBalance !== initialPendingBalanceRef.current &&
+      refetchedPendingBalanceRef.current !== polledBalance
+    ) {
+      refetchedPendingBalanceRef.current = polledBalance;
+      void refetchPurchaseHistory();
+    }
+  }, [shouldPollPendingPayment, polledBalance, refetchPurchaseHistory]);
   const {
     data: grantHistoryData,
     isLoading: isGrantHistoryLoadingResult,

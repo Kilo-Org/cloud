@@ -88,7 +88,7 @@ describe('openStoredEnvelope', () => {
   });
 
   it.each(['byoc-credentials', 'cloud-agent-env'] as const)(
-    'refuses a legacy %s envelope from fresh Postgres reads without reading the RSA key when KMS is bound',
+    'refuses a legacy %s envelope without reading the RSA key when KMS is bound',
     async key => {
       const kms = fakeKmsBinding();
       const readKey = vi.fn(() => rsa.privateKey);
@@ -110,26 +110,38 @@ describe('openStoredEnvelope', () => {
     }
   );
 
-  it('opens a pre-cutover legacy cloud-agent-env DO snapshot with a warning only when opted in', async () => {
-    const kms = fakeKmsBinding();
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    try {
-      const value = await openStoredEnvelope(
+  it('refuses a legacy production snapshot even if the KMS binding is missing', async () => {
+    const readKey = vi.fn(() => rsa.privateKey);
+    const env = {
+      ENVIRONMENT: 'production',
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    };
+    await expect(
+      openStoredEnvelope(
         encryptWithPublicKey('legacy-snapshot-value', rsa.publicKey),
-        cloudAgentEnvelopeKeys(
-          { KMS_GCP: kms.binding, AGENT_ENV_VARS_PRIVATE_KEY: rsa.privateKey },
-          'cloud-agent-env',
-          { allowLegacyDoSnapshot: true }
-        )
-      );
-      expect(value).toBe('legacy-snapshot-value');
-      expect(kms.calls).toEqual([]);
-      expect(warnSpy).toHaveBeenCalledWith('[cloud-agent-kms] legacy_rsa_decrypt_used', {
-        key: 'cloud-agent-env',
-      });
-    } finally {
-      warnSpy.mockRestore();
-    }
+        cloudAgentEnvelopeKeys(env, 'cloud-agent-env')
+      )
+    ).rejects.toBeInstanceOf(EncryptionFormatError);
+    expect(readKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses a legacy production byoc-credentials snapshot even if the KMS binding is missing', async () => {
+    const readKey = vi.fn(() => rsa.privateKey);
+    const env = {
+      ENVIRONMENT: 'production',
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    };
+    await expect(
+      openStoredEnvelope(
+        encryptWithPublicKey('legacy-snapshot-value', rsa.publicKey),
+        cloudAgentEnvelopeKeys(env, 'byoc-credentials')
+      )
+    ).rejects.toBeInstanceOf(EncryptionFormatError);
+    expect(readKey).not.toHaveBeenCalled();
   });
 
   it('refuses a KMS envelope carried under another row AAD', async () => {

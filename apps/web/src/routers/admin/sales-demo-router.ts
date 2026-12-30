@@ -12,6 +12,7 @@ import {
 } from '@/lib/organizations/sales-demo';
 import { isAllowedSalesDemoEmail } from '@/lib/organizations/sales-demo-email';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import {
   organizationActionTarget,
   recordAdminAction,
@@ -48,6 +49,7 @@ export const salesDemoRouter = createTRPCRouter({
           })
         );
         invalidateOrganizationEntitlementCache(organization.id);
+        invalidateProfileRedirectPathCache(targetUser.id);
 
         await recordAdminAction(ctx, {
           action: 'sales_demo.create',

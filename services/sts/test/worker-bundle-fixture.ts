@@ -19,7 +19,28 @@ export function testBundle(workload: string, values: Record<string, string | und
   } satisfies BundleResult;
 }
 
-export function testStsWorker(workload: string, values: Record<string, string>) {
+/** `serviceToken`: the token every mint issues; without it the stub serves bundles only. */
+export function testStsWorker(
+  workload: string,
+  values: Record<string, string>,
+  serviceToken?: string
+) {
+  const mintTokens =
+    serviceToken === undefined
+      ? ''
+      : `mintTokens({ tokens }) {
+              return {
+                status: 'ok',
+                tokens: tokens.map(({ audience, scope }) => ({
+                  status: 'issued',
+                  audience,
+                  scope,
+                  token: ${JSON.stringify(serviceToken)},
+                  jti: crypto.randomUUID(),
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              };
+            }`;
   return {
     serviceBindings: { STS: { name: 'sts-test', entrypoint: 'SecretsBroker' } },
     workers: [
@@ -30,6 +51,7 @@ export function testStsWorker(workload: string, values: Record<string, string>) 
           import { WorkerEntrypoint } from 'cloudflare:workers';
           export class SecretsBroker extends WorkerEntrypoint {
             getBundle() { return ${JSON.stringify(testBundle(workload, values))}; }
+            ${mintTokens}
           }
         `,
       },

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { StsEnvironment } from './bundle';
+import { STS_ENVIRONMENTS, type StsEnvironment } from './bundle';
 
 /**
  * Audit events use a CloudEvents 1.0 envelope with an OCSF payload (design section 8.2).
@@ -36,7 +36,7 @@ export const AuditEventSchema = z.strictObject({
   /** Unique event id; sinks dedupe on it because queues deliver at least once. */
   id: z.uuid(),
   /** Producer and its deployment environment, for example `kilo:sts:production`. */
-  source: z.string().regex(/^kilo:[a-z0-9-]+:(development|production)$/),
+  source: z.string().regex(new RegExp(`^kilo:[a-z0-9-]+:(${STS_ENVIRONMENTS.join('|')})$`)),
   /** Reverse-DNS event type, for example `ai.kilo.sts.bundle.delivered`. */
   type: z.string().regex(/^ai\.kilo\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
   time: z.iso.datetime(),
@@ -125,7 +125,10 @@ export function utsSource(environment: string): string {
 }
 
 /** Every UTS audit event source accepted by `AuditEventSchema`. */
-export const UTS_AUDIT_EVENT_SOURCES = [utsSource('development'), utsSource('production')] as const;
+export const UTS_AUDIT_EVENT_SOURCES = [
+  utsSource(STS_ENVIRONMENTS[0]),
+  ...STS_ENVIRONMENTS.slice(1).map(utsSource),
+] as const;
 export const UtsAuditEventSourceSchema = z.enum(UTS_AUDIT_EVENT_SOURCES);
 
 /** The `ai.kilo.<producer>.` prefix every STS/UTS event type carries. */

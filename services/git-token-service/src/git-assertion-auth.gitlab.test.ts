@@ -12,9 +12,10 @@ import {
 import {
   readGitAssertionSigningKey,
   signGitUserAssertion,
+  type GitTokenRoute,
 } from '@kilocode/worker-utils/git-token-assertion';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { admitGitAssertion, type GitAssertionEnv } from './git-assertion-auth';
+import { admitGitAssertion, gitServiceReceiver, type GitAssertionEnv } from './git-assertion-auth';
 import {
   createEd25519KeyPair,
   signStsTestToken,
@@ -47,7 +48,9 @@ beforeAll(async () => {
   );
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  await uts.setRevokedSessions([]);
+  uts.setAvailable(true);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal(
@@ -129,6 +132,29 @@ async function webAssertion(fallback?: 'unenrolled'): Promise<string> {
     { route: PATH, environment: 'development', ...(fallback === undefined ? {} : { fallback }) },
     new Uint8Array(new TextEncoder().encode(WEB_BODY))
   );
+}
+
+function observedFeed() {
+  let calls = 0;
+  const feed: typeof uts.feed = {
+    head: (options, auth) => {
+      calls++;
+      return uts.feed.head(options, auth);
+    },
+    list: (listHash, auth) => {
+      calls++;
+      return uts.feed.list(listHash, auth);
+    },
+    bootstrap: (options, auth) => {
+      calls++;
+      return uts.feed.bootstrap(options, auth);
+    },
+    jwks: (options, auth) => {
+      calls++;
+      return uts.feed.jwks(options, auth);
+    },
+  };
+  return { feed, calls: () => calls };
 }
 
 async function admitWeb(path: string, assertion: string, unenrolledFallback = false) {
@@ -238,5 +264,101 @@ describe('web assertion route-family binding', () => {
     const admission = await admitWeb(FALLBACK_PATH, await webAssertion(), true);
     expect(admission.kind).toBe('refused');
     if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+  });
+});
+
+describe('concurrent STS and UTS verification', () => {
+  function requestWith(assertion: string, stsAuthorization = true) {
+    return new Request(`${ORIGIN}${PATH}`, {
+      method: 'POST',
+      headers: {
+        ...(stsAuthorization
+          ? { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'Bearer synthetic-sts-token' }
+          : {}),
+        [GIT_TOKEN_USER_ASSERTION_HEADER]: assertion,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        credential: 'project-exact',
+        integrationId: GRANT_ID,
+        projectId: '42',
+      }),
+    });
+  }
+
+  it('starts UTS verification while STS admission is still pending', async () => {
+    const observed = observedFeed();
+    let releaseSts!: () => void;
+    const sts = vi.spyOn(gitServiceReceiver, 'admitSts').mockImplementation(
+      (_request, _env, _route, options) =>
+        new Promise<Response | null>(resolve => {
+          releaseSts = () => {
+            options.onStsVerified?.('web');
+            resolve(null);
+          };
+        })
+    );
+    const pending = admitGitAssertion(
+      requestWith(await workflowToken()),
+      { ...env(), UTS_FEED: observed.feed },
+      PATH
+    );
+    await vi.waitFor(() => expect(observed.calls()).toBeGreaterThan(0), { timeout: 2_000 });
+    releaseSts();
+    await expect(pending).resolves.toMatchObject({ kind: 'uts', grantId: GRANT_ID });
+    expect(sts).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an STS refusal ahead of the speculative UTS decision', async () => {
+    const observed = observedFeed();
+    const stsRefusal = Response.json({ error: 'sts_refused' }, { status: 403 });
+    let releaseSts!: () => void;
+    vi.spyOn(gitServiceReceiver, 'admitSts').mockImplementation(
+      () =>
+        new Promise<Response | null>(resolve => {
+          releaseSts = () => resolve(stsRefusal);
+        })
+    );
+    const pending = admitGitAssertion(
+      requestWith(await workflowToken()),
+      { ...env(), UTS_FEED: observed.feed },
+      PATH
+    );
+    await vi.waitFor(() => expect(observed.calls()).toBeGreaterThan(0), { timeout: 2_000 });
+    releaseSts();
+    const admission = await pending;
+    expect(admission.kind).toBe('refused');
+    if (admission.kind === 'refused') expect(admission.response).toBe(stsRefusal);
+  });
+
+  it('does not start UTS verification without an STS authorization header', async () => {
+    const observed = observedFeed();
+    vi.spyOn(gitServiceReceiver, 'admitSts').mockResolvedValue(
+      Response.json({ error: 'unauthorized' }, { status: 401 })
+    );
+    const admission = await admitGitAssertion(
+      requestWith(await workflowToken(), false),
+      { ...env(), WORKER_ENV: 'production', UTS_FEED: observed.feed },
+      PATH
+    );
+    expect(admission).toMatchObject({ kind: 'refused' });
+    expect(observed.calls()).toBe(0);
+  });
+
+  it('does not start UTS verification for an unknown route', async () => {
+    const observed = observedFeed();
+    vi.spyOn(gitServiceReceiver, 'admitSts').mockImplementation(
+      async (_request, _env, _route, options) => {
+        options.onStsVerified?.('web');
+        return null;
+      }
+    );
+    const admission = await admitGitAssertion(
+      requestWith(await workflowToken()),
+      { ...env(), UTS_FEED: observed.feed },
+      FALLBACK_PATH as GitTokenRoute
+    );
+    expect(admission).toMatchObject({ kind: 'refused' });
+    expect(observed.calls()).toBe(0);
   });
 });

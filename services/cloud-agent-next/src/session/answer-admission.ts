@@ -24,6 +24,7 @@ import {
 } from './prompt-balance.js';
 import type {} from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { currentCallbackTraceContext } from '../trace.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
@@ -205,16 +206,18 @@ export async function answerWithAdmission(params: {
     input,
     continuationCtx,
     'kilo.answer',
-    () =>
-      getSandboxSessionStub(
-        params.env,
-        params.userId,
-        params.cloudAgentSessionId
-      ).admitAnswerContinuation({
+    () => {
+      const stub = getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId);
+      const payload = {
         sessionId: params.cloudAgentSessionId,
         reply: params.reply,
         intent,
-      }),
+      };
+      const traceContext = currentCallbackTraceContext();
+      return traceContext === undefined
+        ? stub.admitAnswerContinuation(payload)
+        : stub.admitAnswerContinuation(payload, traceContext);
+    },
     {
       metadata: metadataResult.value,
       runtimeAuthorization: statusResult.value,

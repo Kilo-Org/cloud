@@ -42,7 +42,7 @@ dynamic:
       - kiloapps.ai # cloud-agent.kiloapps.ai and *.cloud-agent.kiloapps.ai/*
       - kilosessions.ai # cloud-agent-next.kilosessions.ai custom domain
     intendedScripts: [cloud-agent-next]
-    scriptTags: { cloud-agent-next: 'c9d11be997b14c28934f5ba5161bfa96' }
+    scriptTags: reserved
     intendedRoutes: ['*.cloud-agent.kiloapps.ai/*']
     # 1 hour: the runtime token polls up to 40 minutes for the exact-SHA handoff
     # (TEMPORARY_CREDENTIAL_POLL_MS) before its `if: always()` revoke; a shorter TTL would fail

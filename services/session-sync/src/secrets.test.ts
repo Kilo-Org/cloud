@@ -1,24 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readSessionSyncSecret, type SessionSyncSecretName } from './secrets';
+import { makeOkBundle } from '@kilocode/secrets-client/testing';
+import {
+  clientGeoHashKey,
+  readSessionSyncSecret,
+  type SessionSyncSecretsEnv,
+  type SessionSyncSecretName,
+} from './secrets';
 
 const NAMES: SessionSyncSecretName[] = ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'];
-const ETAG = '"0123456789abcdef"';
 
-function okBundle(secrets: Record<string, string>, missing: string[] = []) {
-  return {
-    status: 'ok' as const,
-    workload: 'session-sync',
-    environment: 'production' as const,
-    etag: ETAG,
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
-  };
-}
+const okBundle = (secrets: Record<string, string>, missing: string[] = []) =>
+  makeOkBundle('session-sync', secrets, missing);
 
 const fullBundle = Object.fromEntries(NAMES.map(name => [name, 'bundle-value']));
 
@@ -124,5 +117,149 @@ describe('readSessionSyncSecret', () => {
         'NEXTAUTH_SECRET'
       )
     ).toBe('');
+  });
+});
+
+describe('clientGeoHashKey', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function captureWarnings() {
+    return vi.spyOn(console, 'warn').mockImplementation(() => {});
+  }
+
+  function loggedPayload(warn: ReturnType<typeof captureWarnings>) {
+    expect(warn).toHaveBeenCalledOnce();
+    const [line] = warn.mock.calls[0]!;
+    expect(typeof line).toBe('string');
+    return JSON.parse(line as string) as Record<string, unknown>;
+  }
+
+  it('returns a direct local string binding without resolving or warning', async () => {
+    const warn = captureWarnings();
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(fullBundle));
+    const env: SessionSyncSecretsEnv = {
+      CLIENT_GEO_HASH_KEY: 'direct-hash-key',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: { getBundle },
+    };
+    expect(await clientGeoHashKey(env)).toBe('direct-hash-key');
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('logs a bounded warning for an unprovisioned bundled secret', async () => {
+    const warn = captureWarnings();
+    const sts = stsBinding(okBundle({}, ['CLIENT_GEO_HASH_KEY']));
+    const env: SessionSyncSecretsEnv = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
+    expect(await clientGeoHashKey(env)).toBeUndefined();
+    expect(loggedPayload(warn)).toEqual({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: 'missing',
+      errorName: 'SecretUnavailableError',
+      failureCode: 'configuration',
+      retryable: false,
+    });
+  });
+
+  it('logs a retryable warning when STS is unavailable', async () => {
+    const warn = captureWarnings();
+    const env: SessionSyncSecretsEnv = {
+      ENVIRONMENT: 'staging',
+      CLIENT_GEO_HASH_KEY: {
+        get: async () => {
+          throw new SecretUnavailableError('unavailable', {
+            code: 'upstream_unavailable',
+          });
+        },
+      },
+    };
+    expect(await clientGeoHashKey(env)).toBeUndefined();
+    expect(loggedPayload(warn)).toEqual({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: 'unavailable',
+      errorName: 'SecretUnavailableError',
+      failureCode: 'upstream_unavailable',
+      retryable: true,
+    });
+  });
+
+  it('logs a bounded warning when the STS binding is missing', async () => {
+    const warn = captureWarnings();
+    const env: SessionSyncSecretsEnv = {
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    };
+    expect(await clientGeoHashKey(env)).toBeUndefined();
+    expect(loggedPayload(warn)).toEqual({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: 'read_failed',
+      errorName: 'WorkerSecretsConfigError',
+      failureCode: 'STS_BINDING_MISSING',
+    });
+  });
+
+  it('does not leak raw error details when a local binding rejects', async () => {
+    const warn = captureWarnings();
+    const env: SessionSyncSecretsEnv = {
+      ENVIRONMENT: 'staging',
+      CLIENT_GEO_HASH_KEY: {
+        get: async () => {
+          const error = new Error('secret-value-should-not-leak');
+          error.name = 'DynamicSecretName';
+          throw error;
+        },
+      },
+    };
+    expect(await clientGeoHashKey(env)).toBeUndefined();
+    const payload = loggedPayload(warn);
+    expect(payload).toEqual({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: 'read_failed',
+      errorName: 'Error',
+    });
+    expect(JSON.stringify(payload)).not.toContain('secret-value-should-not-leak');
+    expect(JSON.stringify(payload)).not.toContain('DynamicSecretName');
+  });
+
+  it('classifies a non-Error rejection without leaking it', async () => {
+    const warn = captureWarnings();
+    const env: SessionSyncSecretsEnv = {
+      ENVIRONMENT: 'staging',
+      CLIENT_GEO_HASH_KEY: {
+        get: async () => {
+          throw 'secret-value-should-not-leak';
+        },
+      },
+    };
+    expect(await clientGeoHashKey(env)).toBeUndefined();
+    const payload = loggedPayload(warn);
+    expect(payload).toEqual({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: 'read_failed',
+      errorName: 'NonErrorThrow',
+    });
+    expect(JSON.stringify(payload)).not.toContain('secret-value-should-not-leak');
+  });
+
+  it('logs a bounded warning for an unprovisioned staging direct binding', async () => {
+    const warn = captureWarnings();
+    const env: SessionSyncSecretsEnv = { ENVIRONMENT: 'staging' };
+    expect(await clientGeoHashKey(env)).toBeUndefined();
+    expect(loggedPayload(warn)).toEqual({
+      event: 'session_sync_client_geo_hash_key_read_failed',
+      secretName: 'CLIENT_GEO_HASH_KEY',
+      reason: 'read_failed',
+      errorName: 'Error',
+    });
   });
 });

@@ -8,6 +8,7 @@ import { AgentSessionListScreen } from './session-list-screen';
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
+import { LiveSessionAttentionProvider } from '@/lib/live-session-attention-context';
 
 const organization = vi.hoisted(() => ({
   organizationId: null as string | null,
@@ -31,8 +32,13 @@ const routerNavigate = vi.hoisted(() => vi.fn());
 const segments = vi.hoisted(() => ({
   current: ['(app)', '(tabs)', '(0_home)'] as readonly string[],
 }));
+const secureStore = vi.hoisted(() => ({
+  getItemAsync: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
+  setItemAsync: vi.fn().mockResolvedValue(undefined),
+  deleteItemAsync: vi.fn().mockResolvedValue(undefined),
+}));
 
-export { attentionKv, fetchSessions, organization, routerNavigate, segments };
+export { attentionKv, fetchSessions, organization, routerNavigate, secureStore, segments };
 
 vi.mock('@/lib/persist/encrypted-kv', () => attentionKv);
 vi.mock('@/lib/hooks/use-session-mutations', () => {
@@ -80,7 +86,7 @@ vi.mock('expo-router', () => ({
   useScrollToTop: () => undefined,
 }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
-vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn().mockResolvedValue(null) }));
+vi.mock('expo-secure-store', () => secureStore);
 vi.mock('@/lib/auth/account-metadata-write', () => ({
   setAccountMetadata: vi.fn().mockResolvedValue(undefined),
 }));
@@ -203,10 +209,9 @@ export function sessions(
 
 export function CountSurfaces() {
   return createElement(
-    Fragment,
+    LiveSessionAttentionProvider,
     null,
-    createElement(TabsLayout),
-    createElement(AgentSessionListScreen)
+    createElement(Fragment, null, createElement(TabsLayout), createElement(AgentSessionListScreen))
   );
 }
 

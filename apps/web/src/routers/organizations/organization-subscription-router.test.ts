@@ -17,10 +17,7 @@ import {
   retrieveSubscription,
 } from '@/lib/stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import {
-  MAX_ORGANIZATION_SEATS,
-  MAX_ORGANIZATION_SEATS_MESSAGE,
-} from '@kilocode/web-shared/lib/organizations/constants';
+import { MAX_ORGANIZATION_SEATS_MESSAGE } from '@kilocode/web-shared/lib/organizations/constants';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { scheduleOrganizationPassCapacity } from '@/lib/kilo-pass-org/service';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
@@ -1275,7 +1272,7 @@ describe('resubscribe defaults of an organization', () => {
     return { resubscribeOrgId, sharedSubscriptionId };
   }
 
-  it('clamps Stripe paid-only seat counts above the shared maximum', async () => {
+  it('preserves Stripe paid-only seat counts above the shared maximum', async () => {
     const { resubscribeOrgId, sharedSubscriptionId } = await insertResubscribePurchases(5);
     const paidItem = subscription.items.data[0]!;
     jest.mocked(retrieveSubscription).mockReset();
@@ -1294,10 +1291,10 @@ describe('resubscribe defaults of an organization', () => {
 
     await expect(
       caller.getResubscribeDefaults({ organizationId: resubscribeOrgId })
-    ).resolves.toEqual({ defaultSeatCount: MAX_ORGANIZATION_SEATS, billingCycle: 'annual' });
+    ).resolves.toEqual({ defaultSeatCount: 150, billingCycle: 'annual' });
   });
 
-  it('clamps DB fallback seat counts above the shared maximum', async () => {
+  it('preserves DB fallback seat counts above the shared maximum', async () => {
     const { resubscribeOrgId } = await insertResubscribePurchases(150);
     jest.mocked(retrieveSubscription).mockReset();
     jest.mocked(retrieveSubscription).mockRejectedValueOnce(new Error('Stripe unavailable'));
@@ -1308,7 +1305,7 @@ describe('resubscribe defaults of an organization', () => {
 
     await expect(
       caller.getResubscribeDefaults({ organizationId: resubscribeOrgId })
-    ).resolves.toEqual({ defaultSeatCount: MAX_ORGANIZATION_SEATS, billingCycle: 'annual' });
+    ).resolves.toEqual({ defaultSeatCount: 150, billingCycle: 'annual' });
   });
 });
 

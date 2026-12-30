@@ -59,9 +59,8 @@ import {
 } from '@/lib/subscriptions/subscription-center';
 import {
   MIN_ORGANIZATION_SEATS,
-  clampOrganizationSeatCount,
+  SubscriptionsSeatQuantitySchema,
 } from '@kilocode/web-shared/lib/organizations/constants';
-import { SubscriptionsSeatQuantitySchema } from '@/app/payments/subscriptions/types';
 
 const SubscriptionRequestSchema = OrganizationIdInputSchema.extend({
   seats: SubscriptionsSeatQuantitySchema,
@@ -165,7 +164,11 @@ const BillingCycleChangeResponseSchema = z.object({
 });
 
 const ResubscribeDefaultsResponseSchema = z.object({
-  defaultSeatCount: SubscriptionsSeatQuantitySchema,
+  // Legacy enterprise subscriptions may exceed the self-serve maximum; the
+  // purchase UIs surface MAX_ORGANIZATION_SEATS_MESSAGE instead of silently
+  // lowering the prefilled quantity. Keep integer/minimum validation so legacy
+  // rows and Stripe quantities still reject non-whole or non-positive values.
+  defaultSeatCount: z.number().int('Quantity must be a whole number').min(MIN_ORGANIZATION_SEATS),
   billingCycle: BillingCycleSchema,
 });
 
@@ -281,7 +284,10 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       // Try to derive paid-only seat count from the ended Stripe subscription.
       // seat_count in the DB includes all line items (paid + free); for resubscribe
       // we only want paid seats to avoid overcharging.
-      let defaultSeatCount = lastActive?.seat_count ?? MIN_ORGANIZATION_SEATS;
+      let defaultSeatCount = Math.max(
+        MIN_ORGANIZATION_SEATS,
+        lastActive?.seat_count ?? MIN_ORGANIZATION_SEATS
+      );
       try {
         const sub = await retrieveSubscription(endedPurchase.subscription_stripe_id);
         const paidOnly = sub.items.data
@@ -296,7 +302,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       const dbCycle = lastActive?.billing_cycle ?? endedPurchase.billing_cycle;
       const billingCycle = dbCycle === 'yearly' ? ('annual' as const) : ('monthly' as const);
 
-      return { defaultSeatCount: clampOrganizationSeatCount(defaultSeatCount), billingCycle };
+      return { defaultSeatCount, billingCycle };
     }),
 
   getByStripeSessionId: organizationMemberProcedure

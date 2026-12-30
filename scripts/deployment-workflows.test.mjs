@@ -9438,13 +9438,13 @@ function jobRuns(job, { vars, target_environment, inputs = {}, needs = {} }) {
 const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
 const PUBLISHER_STS_HELPER = `bash "$GITHUB_WORKSPACE/${PUBLISHER_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
 
-test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
-  assert.deepEqual(runtimePublish.concurrency, {
+test('runtime publication serializes publish-sts without queueing read-only admit runs', () => {
+  assert.equal(runtimePublish.concurrency, undefined);
+  assert.deepEqual(runtimePublish.jobs['publish-sts'].concurrency, {
     group: 'cloud-agent-runtime-publisher',
     queue: 'max',
     'cancel-in-progress': false,
   });
-  assert.equal(runtimePublish.jobs['publish-sts'].concurrency, undefined);
   const { steps } = runtimePublish.jobs['publish-sts'];
   const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
   const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);

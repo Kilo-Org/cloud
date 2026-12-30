@@ -14,11 +14,6 @@ on:
         required: true
         type: string
 
-concurrency:
-  group: cloud-agent-runtime-publisher
-  queue: max
-  cancel-in-progress: false
-
 permissions:
   contents: read
   actions: read
@@ -109,6 +104,12 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')
+    # Serialize only actual publications so read-only admit checks for unrelated main merges do not
+    # fill GitHub's 100-pending concurrency queue and fail main runs with zero jobs.
+    concurrency:
+      group: cloud-agent-runtime-publisher
+      queue: max
+      cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
     # linux/amd64`) without QEMU emulation, so this job must run on an x86_64 runner even when

@@ -80,7 +80,7 @@ describe('environment repository list', () => {
     );
   });
 
-  it('derives the GitLab project path from the clone URL when the names match canonically', () => {
+  it('derives the GitLab project path from the clone URL even when the saved name is stale', () => {
     expect(
       entryToRepository({
         platform: 'gitlab',
@@ -88,6 +88,30 @@ describe('environment repository list', () => {
         gitlabCloneUrl: 'https://gitlab.com/Group/Tool.git',
       })
     ).toEqual({ platform: 'gitlab', projectPath: 'Group/Tool' });
+    // A stale name with fewer segments must not truncate the clone URL's path.
+    expect(
+      entryToRepository({
+        platform: 'gitlab',
+        repoFullName: 'group/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+      })
+    ).toEqual({ platform: 'gitlab', projectPath: 'group/sub/project' });
+    // A stale name that happens to be a path suffix must not act as the base path.
+    expect(
+      entryToRepository({
+        platform: 'gitlab',
+        repoFullName: 'sub/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+      })
+    ).toEqual({ platform: 'gitlab', projectPath: 'group/sub/project' });
+    // A stale name with more segments still prefers the clone URL's path.
+    expect(
+      entryToRepository({
+        platform: 'gitlab',
+        repoFullName: 'group/sub/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+      })
+    ).toEqual({ platform: 'gitlab', projectPath: 'group/project' });
   });
 
   it('adds a repository once and keeps the order', () => {

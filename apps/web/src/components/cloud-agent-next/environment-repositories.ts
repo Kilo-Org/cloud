@@ -1,4 +1,5 @@
 import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
+import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import type {
   EnvironmentIdentityResponse,
   EnvironmentRepositoryEntry,
@@ -17,16 +18,67 @@ export function repositoryKey(repository: EnvironmentRepository): string {
     : `${repository.platform}:${canonicalRepoFullName(repositoryName(repository))}`;
 }
 
+function gitlabSaaSInstance(hostname: string): boolean {
+  return hostname === 'gitlab.com';
+}
+
+function gitlabCloneUrlHost(cloneUrl: string): string | null {
+  const scpStyle = /^[^@/]+@([^:]+):.+$/.exec(cloneUrl);
+  if (scpStyle) {
+    return scpStyle[1].toLowerCase();
+  }
+  try {
+    return new URL(cloneUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 /** Project path derived from the GitLab clone URL when present, preserving original case. */
 export function gitlabProjectPath(
   repoFullName: string,
   cloneUrl: string | null | undefined
 ): string {
-  const projectPath = parseGitLabProjectPath(cloneUrl ?? '')
-    ?.split('/')
-    .slice(-repoFullName.split('/').length)
-    .join('/');
-  return projectPath ?? repoFullName;
+  const trimmed = cloneUrl?.trim();
+  if (!trimmed) {
+    return repoFullName;
+  }
+  const clonePath = parseGitLabProjectPath(trimmed);
+  if (clonePath === null) {
+    return repoFullName;
+  }
+
+  const canonicalName = canonicalRepoFullName(repoFullName);
+  const segments = clonePath.split('/');
+  const nameSegments = canonicalName.split('/');
+  const suffix =
+    segments.length >= nameSegments.length ? segments.slice(-nameSegments.length).join('/') : null;
+  const matchesSavedName = suffix !== null && canonicalRepoFullName(suffix) === canonicalName;
+  const host = gitlabCloneUrlHost(trimmed);
+  if (host !== null && gitlabSaaSInstance(host)) {
+    const parsed = parseGitLabCloneUrl(trimmed);
+    return parsed.success ? parsed.projectPath : clonePath;
+  }
+  // Self-hosted clone URLs may include the instance base path. Strip it only
+  // when the saved name canonically matches the path suffix; otherwise prefer
+  // the clone URL path rather than slicing by a possibly stale name.
+  const basePath =
+    matchesSavedName && segments.length > nameSegments.length
+      ? segments.slice(0, -nameSegments.length).join('/')
+      : '';
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol === 'https:' && url.username === '' && url.password === '') {
+      const instanceUrl = basePath === '' ? url.origin : `${url.origin}/${basePath}`;
+      const parsed = parseGitLabCloneUrl(trimmed, instanceUrl);
+      if (parsed.success) {
+        return parsed.projectPath;
+      }
+    }
+  } catch {
+    // Fall through to the path-based fallback for non-URL clone strings.
+  }
+  return matchesSavedName ? (suffix ?? clonePath) : clonePath;
 }
 
 /** A stored V2 repository as the create and update inputs take it. */

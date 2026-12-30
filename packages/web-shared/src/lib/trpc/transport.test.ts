@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import {
@@ -45,6 +47,29 @@ function shapeFor(error: TRPCError) {
     },
   };
 }
+
+describe('tRPC catalog family contract', () => {
+  const workspaceYaml = readFileSync(
+    new URL('../../../../../pnpm-workspace.yaml', import.meta.url),
+    'utf8'
+  );
+
+  function catalogVersion(name: string): string {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`^  '${escaped}': (.+)$`, 'm').exec(workspaceYaml);
+    if (match === null) throw new Error(`missing catalog entry for ${name}`);
+    return match[1].trim();
+  }
+
+  test('keeps the @trpc v11 family on one exact version', () => {
+    const versions = [
+      catalogVersion('@trpc/client'),
+      catalogVersion('@trpc/server'),
+      catalogVersion('@trpc/tanstack-react-query'),
+    ];
+    expect(versions).toEqual(['11.36.15', '11.36.15', '11.36.15']);
+  });
+});
 
 describe('TrpcErrorDataSchema clientError contract', () => {
   const baseData = {

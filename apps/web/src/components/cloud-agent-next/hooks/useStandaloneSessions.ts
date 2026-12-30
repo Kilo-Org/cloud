@@ -37,7 +37,7 @@ type PrRefreshScope = {
 
 type PendingPrRefresh = {
   scope: PrRefreshScope;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
 };
 
 export type PrLinkVerificationRecord = {
@@ -305,31 +305,53 @@ export function useStandaloneSessions({
     const pending = pendingPrRefresh.current;
     if (!pending || (scope && pending.scope !== scope)) return;
     pendingPrRefresh.current = null;
-    clearTimeout(pending.timer);
+    if (pending.timer) clearTimeout(pending.timer);
     pending.scope.callback();
   }, []);
-  const requestPrRefresh = useCallback(
+  const queuePrRefresh = useCallback(
     (scope: PrRefreshScope) => {
       const pending = pendingPrRefresh.current;
       if (!scope.active) {
         if (pending?.scope === scope) {
-          pendingPrRefresh.current = null;
-          clearTimeout(pending.timer);
+          flushPendingPrRefresh(scope);
+        } else {
+          scope.callback();
         }
-        scope.callback();
         return;
       }
       if (pending) {
         if (pending.scope === scope) return;
         flushPendingPrRefresh();
       }
+      pendingPrRefresh.current = { scope, timer: null };
+    },
+    [flushPendingPrRefresh]
+  );
+  const clearPendingPrRefreshTimer = useCallback(() => {
+    const pending = pendingPrRefresh.current;
+    if (!pending?.timer) return;
+    clearTimeout(pending.timer);
+    pending.timer = null;
+  }, []);
+  const schedulePendingPrRefresh = useCallback(
+    (scope: PrRefreshScope) => {
+      const pending = pendingPrRefresh.current;
+      if (!pending || pending.scope !== scope || pending.timer !== null) return;
+      if (!scope.active) {
+        flushPendingPrRefresh(scope);
+        return;
+      }
       const timer = setTimeout(() => {
         const current = pendingPrRefresh.current;
         if (!current || current.timer !== timer) return;
+        if (verificationInFlight.current) {
+          current.timer = null;
+          return;
+        }
         pendingPrRefresh.current = null;
         current.scope.callback();
       }, PR_LINK_REFRESH_COALESCE_MS);
-      pendingPrRefresh.current = { scope, timer };
+      pending.timer = timer;
     },
     [flushPendingPrRefresh]
   );
@@ -349,7 +371,7 @@ export function useStandaloneSessions({
     retry: false,
     onSuccess: result => {
       if (result.results.some(item => item.associatedPr)) {
-        requestPrRefresh(activeBatchScope.current ?? scopeRef.current);
+        queuePrRefresh(activeBatchScope.current ?? scopeRef.current);
       }
       for (const item of result.results) {
         if (!item.error) continue;
@@ -390,7 +412,12 @@ export function useStandaloneSessions({
     resumeExpiredPrLinkVerifications(verificationState.current, now);
     if (isPending || verificationInFlight.current) return;
     const batch = nextPrLinkVerificationBatch(rows, verificationState.current);
-    if (batch.length === 0) return;
+    if (batch.length === 0) {
+      const pending = pendingPrRefresh.current;
+      if (pending) schedulePendingPrRefresh(pending.scope);
+      return;
+    }
+    clearPendingPrRefreshTimer();
     for (const candidate of batch) {
       recordPrLinkVerificationAttempt(
         verificationState.current,
@@ -401,7 +428,16 @@ export function useStandaloneSessions({
     verificationInFlight.current = true;
     activeBatchScope.current = scopeRef.current;
     verifyPrLinks({ sessionIds: batch.map(candidate => candidate.session_id) });
-  }, [dataUpdatedAt, isPending, resumeTick, rows, verificationTick, verifyPrLinks]);
+  }, [
+    clearPendingPrRefreshTimer,
+    dataUpdatedAt,
+    isPending,
+    resumeTick,
+    rows,
+    schedulePendingPrRefresh,
+    verificationTick,
+    verifyPrLinks,
+  ]);
   useEffect(() => {
     if (!rows) return;
     const now = Date.now();

@@ -336,6 +336,7 @@ export {
   CloudAgentQueueReportSchema,
   CloudAgentRunStatuses,
   CloudAgentRunFailureClassifications,
+  CLOUD_AGENT_REPORT_RETENTION_DAYS,
   DIAGNOSTIC_RETENTION_MS,
 } from './cloud-agent-queue-report';
 export type { CloudAgentQueueReport, CloudAgentRunStateReport } from './cloud-agent-queue-report';

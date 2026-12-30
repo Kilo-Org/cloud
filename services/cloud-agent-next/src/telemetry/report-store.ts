@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
+  CLOUD_AGENT_REPORT_RETENTION_DAYS,
   CloudAgentFailedRunDiagnosticSchema,
   DIAGNOSTIC_RETENTION_MS,
   type CloudAgentQueueReport,
@@ -15,7 +16,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { SESSION_ID_RE } from '../shared/protocol.js';
 
-export const CLOUD_AGENT_REPORT_RETENTION_DAYS = 90;
+export { CLOUD_AGENT_REPORT_RETENTION_DAYS };
 export const CLOUD_AGENT_RETENTION_BATCH_SIZE = 500;
 export const CLOUD_AGENT_RETENTION_MAX_BATCHES = 10;
 const DIAGNOSTIC_RETENTION_DAYS = DIAGNOSTIC_RETENTION_MS / (24 * 60 * 60 * 1000);

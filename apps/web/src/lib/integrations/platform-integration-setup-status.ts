@@ -7,6 +7,7 @@ import {
 import {
   GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
   getGitHubIntegrationUnavailableReason,
+  isPlatformIntegrationActive,
   isPlatformIntegrationHealthy,
 } from '@/lib/integrations/core/health';
 
@@ -184,7 +185,7 @@ function toSetupStatus(
 
   return {
     platform: integration.platform,
-    installed: integration.integration_status === INTEGRATION_STATUS.ACTIVE,
+    installed: isPlatformIntegrationActive(integration),
     installation: buildInstallationSummary(integration),
   };
 }

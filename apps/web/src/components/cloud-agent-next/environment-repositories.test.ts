@@ -67,14 +67,27 @@ describe('environment repository list', () => {
     ).toEqual([bitbucket]);
   });
 
-  it('identifies a repository without case, and a Bitbucket one by its UUID pair', () => {
+  it('identifies repositories without case or whitespace, and Bitbucket by UUID pair', () => {
     expect(repositoryKey(web)).toBe(repositoryKey({ platform: 'github', fullName: 'acme/web' }));
+    expect(repositoryKey(web)).toBe(
+      repositoryKey({ platform: 'github', fullName: '  Acme/Web  ' })
+    );
     expect(repositoryKey(web)).not.toBe(
       repositoryKey({ platform: 'gitlab', projectPath: 'acme/web' })
     );
     expect(repositoryKey(bitbucket)).toBe(
       repositoryKey({ ...bitbucket, fullName: 'team/new-name' })
     );
+  });
+
+  it('derives the GitLab project path from the clone URL when the names match canonically', () => {
+    expect(
+      entryToRepository({
+        platform: 'gitlab',
+        repoFullName: '  group/tool  ',
+        gitlabCloneUrl: 'https://gitlab.com/Group/Tool.git',
+      })
+    ).toEqual({ platform: 'gitlab', projectPath: 'Group/Tool' });
   });
 
   it('adds a repository once and keeps the order', () => {

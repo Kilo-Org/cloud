@@ -1,3 +1,4 @@
+import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
 import type {
   EnvironmentIdentityResponse,
   EnvironmentRepositoryEntry,
@@ -13,15 +14,19 @@ export function repositoryName(repository: EnvironmentRepository): string {
 export function repositoryKey(repository: EnvironmentRepository): string {
   return repository.platform === 'bitbucket'
     ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${repositoryName(repository).toLowerCase()}`;
+    : `${repository.platform}:${canonicalRepoFullName(repositoryName(repository))}`;
 }
 
-function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undefined): string {
+/** Project path derived from the GitLab clone URL when present, preserving original case. */
+export function gitlabProjectPath(
+  repoFullName: string,
+  cloneUrl: string | null | undefined
+): string {
   const projectPath = parseGitLabProjectPath(cloneUrl ?? '')
     ?.split('/')
     .slice(-repoFullName.split('/').length)
     .join('/');
-  return projectPath?.toLowerCase() === repoFullName.toLowerCase() ? projectPath : repoFullName;
+  return projectPath ?? repoFullName;
 }
 
 /** A stored V2 repository as the create and update inputs take it. */

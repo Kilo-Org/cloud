@@ -256,7 +256,21 @@ export async function resolveModelAndBalanceAdmission(params: {
   modelResult?: PromiseSettledResult<boolean>;
   eligibilityResult?: PromiseSettledResult<BalanceCheckModelEligibility | null>;
   organizationId: string | null;
+  balance: number;
+}): Promise<Response>;
+export async function resolveModelAndBalanceAdmission(params: {
+  modelResult?: PromiseSettledResult<boolean>;
+  eligibilityResult?: PromiseSettledResult<BalanceCheckModelEligibility | null>;
+  organizationId: string | null;
   payer: User;
+  balance?: number;
+}): Promise<Response>;
+export async function resolveModelAndBalanceAdmission(params: {
+  modelResult?: PromiseSettledResult<boolean>;
+  eligibilityResult?: PromiseSettledResult<BalanceCheckModelEligibility | null>;
+  organizationId: string | null;
+  payer?: User;
+  balance?: number;
 }): Promise<Response> {
   if (params.modelResult && !unwrapSettled(params.modelResult)) return admissionOutcome(403);
   if (params.eligibilityResult) {
@@ -265,6 +279,12 @@ export async function resolveModelAndBalanceAdmission(params: {
       if (eligibility.reconnectRequired) return admissionOutcome(403);
       if (eligibility.isFree || eligibility.hasUserByokAvailable) return admissionOutcome(204);
     }
+  }
+  if (params.balance !== undefined) {
+    return admissionOutcome(meetsCloudAgentMinimumBalance(params.balance) ? 204 : 402);
+  }
+  if (!params.payer) {
+    throw new Error('resolveModelAndBalanceAdmission requires a payer when balance is absent');
   }
   const { balance } = await getBalanceAndOrgSettings(
     params.organizationId ?? undefined,

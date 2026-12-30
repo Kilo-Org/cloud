@@ -1904,11 +1904,14 @@ const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 
 /**
  * A to-do item carries notes capped at 10,000 characters
- * (`todo_items_notes_check` in `packages/db/src/schema.ts`). Fifty rows of multibyte
- * notes stay inside the 2 MB page budget, where the 4,000-row narrow-table default can
- * exceed it.
+ * (`todo_items_notes_check` in `packages/db/src/schema.ts`) and a title capped at 500
+ * (`todo_items_title_check`). Both are stored as JSON values, so commas, quotes and
+ * control characters can expand under `JSON.stringify`: a worst-case row of 10,000 NUL
+ * notes plus a 500-NUL title is roughly 64 KB across its five record envelopes. Twenty-five
+ * rows stay comfortably inside the 2 MB page budget, where the 4,000-row narrow-table
+ * default can exceed it.
  */
-const TODO_ITEMS_PAGE_SIZE = 50;
+const TODO_ITEMS_PAGE_SIZE = 25;
 
 /**
  * The one source that overrides the default UPWARD rather than down, because it is the

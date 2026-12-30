@@ -3929,8 +3929,25 @@ describe('todo export sources', () => {
     expect(page?.nextCursor).toEqual({ key: ['item-canary-1'] });
 
     const pageSize = requireAdapter(adapters, 'todo_items').pageSize ?? Infinity;
-    expect(pageSize).toBe(50);
-    expect(pageSize * 10_000 * 4).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(pageSize).toBe(25);
+    // Bound the page by the serialized worst case, not the raw character counts: both
+    // capped text columns can be control characters (six bytes each as JSON escapes), and
+    // each row emits five record envelopes.
+    const id = '00000000-0000-0000-0000-000000000000';
+    const worstRowRecords = [
+      { source: 'todo_items', id, field: 'list_id', value: id },
+      { source: 'todo_items', id, field: 'title', value: '\u0000'.repeat(500) },
+      { source: 'todo_items', id, field: 'notes', value: '\u0000'.repeat(10_000) },
+      {
+        source: 'todo_items',
+        id,
+        field: 'done_at',
+        value: '2026-08-02T00:00:00.000Z',
+      },
+      { source: 'todo_items', id, field: 'position', value: '' },
+    ];
+    const worstRowBytes = Buffer.byteLength(JSON.stringify(worstRowRecords));
+    expect(pageSize * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
   it('pages todo item sessions on their primary key and keys records by session id', async () => {

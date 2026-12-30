@@ -2674,7 +2674,7 @@ test('web-test starts from a Jest test-only file, not any web test-only package'
   assert.doesNotMatch(
     condition,
     /test_only_packages/,
-    'a non-Jest apps/web file must not fan out all 36 web-test shards'
+    'a non-Jest apps/web file must not fan out all 56 web-test shards'
   );
 });
 
@@ -2687,7 +2687,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ fromJSON(needs.changes.outputs.web_test_shards) }}',
     'web-test shards come from changes outputs'
   );
-  assert.match(job.name, /web-test \(\{0\}\/36\)/);
+  assert.match(job.name, /web-test \(\{0\}\/56\)/);
   assert.match(
     job.name,
     /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
@@ -2700,7 +2700,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ needs.changes.outputs.web_test_shard_count }}',
     'the related shard total comes from changes outputs'
   );
-  assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/36"/);
+  assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/56"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches
@@ -3456,7 +3456,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 67);
+  assert.equal(cloudAgentFullRows.length, 68);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -6486,8 +6486,8 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
   }
   assert.deepEqual(
     kiloAppJobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    'all ten shards share the job install'
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    'all sixteen shards share the job install'
   );
 
   // No workflow sets the upstream skip variables any more.
@@ -6569,7 +6569,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'cloudflare-internal-read-proxy' && matrix.workspace.name != 'kilo-extension' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -6851,7 +6851,7 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   );
   assert.deepEqual(
     mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
   );
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
 });
@@ -7681,7 +7681,7 @@ test('the typecheck script caps the workspace concurrency', () => {
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // twelve shards and the node suite in two shards.
+  // twelve shards and the node suite in four shards.
   const suites = [
     'mint',
     'rest-1',
@@ -7698,6 +7698,8 @@ test('the STS suite partitions are in the required test fan-in', () => {
     'rest-12',
     'node-1',
     'node-2',
+    'node-3',
+    'node-4',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -7744,7 +7746,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(node?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     node?.run,
-    /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/2"/
+    /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/4"/
   );
 });
 
@@ -9699,8 +9701,16 @@ test('packed commands and install filters match the legacy workflow steps', () =
     [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'mint' }, 'Run STS mint tests'],
     [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'rest-12' }, 'Run remaining STS tests'],
     [
-      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-2' },
+      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-4' },
       'Run STS repo and runtime tests',
+    ],
+    [
+      {
+        name: 'cloudflare-internal-read-proxy',
+        dir: 'services/internal-read-proxy',
+        suite: 'shard-1',
+      },
+      'Run internal-read-proxy test shards',
     ],
     [
       { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },

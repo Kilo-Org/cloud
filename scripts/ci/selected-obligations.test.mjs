@@ -1785,7 +1785,12 @@ const CASES = [
         rowsByFamily(doc, 'workspace-tests')
           .filter(id => id.startsWith('workspace-tests/cloudflare-sts'))
           .sort(),
-        ['workspace-tests/cloudflare-sts#node-1', 'workspace-tests/cloudflare-sts#node-2']
+        [
+          'workspace-tests/cloudflare-sts#node-1',
+          'workspace-tests/cloudflare-sts#node-2',
+          'workspace-tests/cloudflare-sts#node-3',
+          'workspace-tests/cloudflare-sts#node-4',
+        ]
       );
     },
   },
@@ -2301,7 +2306,7 @@ const malformedInputs = [
         web_test_shards: '[1]',
       },
     }),
-    /36 known shards/,
+    /56 known shards/,
   ],
   [
     'empty web file list when web is selected',
@@ -2500,7 +2505,7 @@ test('strict inputs: affected.base_valid false widens even when baseValid is tru
     })
   );
   assert.equal(doc.event.baseValid, false);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
 });
 
 test('full mode ignores caller-supplied narrow plans', () => {
@@ -2516,7 +2521,7 @@ test('full mode ignores caller-supplied narrow plans', () => {
     })
   );
   assert.equal(doc.event.full, true);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
@@ -2531,7 +2536,7 @@ test('unknown event emits the full set and ignores narrow plans', () => {
     })
   );
   assert.equal(doc.event.full, true);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
   assert.deepEqual(validateSelectedObligations(doc), { ok: true, problems: [] });
 });
@@ -2546,14 +2551,14 @@ test('invalid base ignores caller-supplied narrow plans', () => {
     })
   );
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
 });
 
 test('mobile and extension selections absent emit every identity, including on merge_group', () => {
   const doc = buildSelectedObligations(
     baseInput({ eventName: 'merge_group', mobile: undefined, extension: undefined })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2569,7 +2574,7 @@ test('mobile and extension absent emit every identity even when the main tree wa
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
@@ -2862,9 +2867,9 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
 
@@ -2883,7 +2888,7 @@ test('unknown event ignores narrow mobile and extension selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2895,7 +2900,7 @@ test('union keeps file-less earlier rows whose changed files still differ', () =
       affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
     })
   );
-  assert.equal(rowsByFamily(first, 'web-test').length, 36);
+  assert.equal(rowsByFamily(first, 'web-test').length, 56);
   const second = buildSelectedObligations(
     baseInput({
       eventName: 'merge_group',
@@ -2990,7 +2995,7 @@ test('union keeps workspace rows that list only the reader test while its cause 
   );
 });
 
-test('union drops web file rows when all 36 shards survive and targeted rows when all parts survive', () => {
+test('union drops web file rows when all 56 shards survive and targeted rows when all parts survive', () => {
   const first = buildSelectedObligations(
     baseInput({
       eventName: 'merge_group',
@@ -3010,7 +3015,7 @@ test('union drops web file rows when all 36 shards survive and targeted rows whe
   assert.ok(web.includes('web-test/shard-1'), 'earlier shards survive');
   assert.ok(
     !web.some(id => id.startsWith('web-test/file:')),
-    'file rows drop when all 36 shards are present'
+    'file rows drop when all 56 shards are present'
   );
 
   const agentFirst = buildSelectedObligations(
@@ -3184,7 +3189,7 @@ test('full mode replaces earlier file rows', () => {
     })
   );
   const web = rowsByFamily(full, 'web-test');
-  assert.equal(web.length, 36);
+  assert.equal(web.length, 56);
   assert.ok(web.every(id => id.startsWith('web-test/shard-')));
 });
 

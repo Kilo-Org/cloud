@@ -1,20 +1,14 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'tsconfig-paths/register';
 
-import {
-  cleanupDbForTest,
-  closeAllDrizzleConnections,
-  Client,
-  resetDbTouched,
-  wasDbTouched,
-} from '@kilocode/web-shared/lib/drizzle';
-import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
-import { kiloclaw_subscriptions } from '@kilocode/db/schema';
+import { resetDbTouched, wasDbTouched } from '@kilocode/web-shared/lib/db-touch';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
+import type * as DbModule from '@kilocode/db';
+import type * as DbSchema from '@kilocode/db/schema';
+import type * as TemplateDbModule from './template-db';
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
-import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
-import { cloneWorkerDatabase, ensureTemplateDatabase, templateDbNameFor } from './template-db';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- shared CJS helper also loaded by timing-sequencer.cjs
 const { isDbTestFile } = require('./db-test-detection.cjs') as {
   isDbTestFile: (testPath: string | undefined) => boolean;
@@ -38,11 +32,28 @@ const markSetupCompleted = (workerId: string) => {
   writeFileSync(join(flagDir, `jest-worker-${workerId}-setup.flag`), 'completed');
 };
 
-// Existing tests use direct Drizzle inserts as fixtures. Default those fixtures to
-// legacy pricing while keeping the database column default-free, so raw SQL and
-// production writers still fail unless they set the price version explicitly.
-(kiloclaw_subscriptions.kiloclaw_price_version as { defaultFn: () => string }).defaultFn = () =>
-  LEGACY_KILOCLAW_PRICE_VERSION;
+// Pure unit suites never load drizzle, the schema, template-db, or posthog-node: lazy-loading
+// them only for DB suites keeps the shared setup lightweight for the thousands of suites that
+// never touch Postgres.
+const dbSetup = needsDb
+  ? (() => {
+      const drizzle = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
+      const templateDb = jest.requireActual<typeof TemplateDbModule>('./template-db');
+      const { LEGACY_KILOCLAW_PRICE_VERSION } = jest.requireActual<typeof DbModule>('@kilocode/db');
+      const { kiloclaw_subscriptions } = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
+
+      // Existing tests use direct Drizzle inserts as fixtures. Default those fixtures to
+      // legacy pricing while keeping the database column default-free, so raw SQL and
+      // production writers still fail unless they set the price version explicitly.
+      // The schema column type does not surface its default factory.
+      const priceVersionColumn = kiloclaw_subscriptions.kiloclaw_price_version as unknown as {
+        defaultFn: () => string;
+      };
+      priceVersionColumn.defaultFn = () => LEGACY_KILOCLAW_PRICE_VERSION;
+
+      return { drizzle, templateDb };
+    })()
+  : null;
 
 // apps/ai-gateway inlines this at build time (its next.config.mjs `env`), and
 // its tests run in this suite, so they get the gateway's value.
@@ -50,25 +61,26 @@ if (expect.getState().testPath?.startsWith(resolve(__dirname, '../../../../ai-ga
   process.env.KILO_BROWSER_SESSIONS = 'disabled';
 }
 
-if (needsDb) {
+if (dbSetup) {
+  const { drizzle, templateDb } = dbSetup;
   beforeAll(async () => {
     const workerId = getEnvVariable('JEST_WORKER_ID');
     if (!workerId) throw new Error('JEST_WORKER_ID environment variable is not set.');
     if (isSetupCompleted(workerId)) return;
     const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
-    await ensureTemplateDatabase(originalUrl, getSetupFlagDir());
+    await templateDb.ensureTemplateDatabase(originalUrl, getSetupFlagDir());
 
     const url = new URL(originalUrl);
     const targetDbName = url.pathname.slice(1); // Remove leading slash
-    const templateName = templateDbNameFor(targetDbName);
+    const templateName = templateDb.templateDbNameFor(targetDbName);
     const dbName = `${targetDbName}-${workerId}`;
 
-    const client = new Client({
+    const client = new drizzle.Client({
       connectionString: originalUrl.replace('sslmode=require&', ''),
     });
     await client.connect();
     try {
-      await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
+      await templateDb.cloneWorkerDatabase({ adminClient: client, dbName, templateName });
     } finally {
       await client.end();
     }
@@ -100,11 +112,14 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  const posthogPromise = shutdownPosthog();
-  if (!needsDb) {
+  const posthogPromise = globalThis.__kilocodePosthogShutdown?.() ?? Promise.resolve();
+  if (!dbSetup) {
     const touched = wasDbTouched();
     resetDbTouched();
     if (touched) {
+      const { closeAllDrizzleConnections } = jest.requireActual<typeof DrizzleModule>(
+        '@kilocode/web-shared/lib/drizzle'
+      );
       await closeAllDrizzleConnections();
       await posthogPromise;
       throw new Error(
@@ -118,11 +133,11 @@ afterAll(async () => {
   // DB-classified suites that never actually queried Postgres leave their worker database clean.
   if (wasDbTouched()) {
     try {
-      await cleanupDbForTest();
+      await dbSetup.drizzle.cleanupDbForTest();
     } finally {
       resetDbTouched();
     }
   }
-  await closeAllDrizzleConnections();
+  await dbSetup.drizzle.closeAllDrizzleConnections();
   await posthogPromise;
 }, 10000);

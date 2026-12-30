@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "start": "node --import tsx ../../dev/local/auth/worker.ts",
-    "test": "vitest run && vitest run --config vitest.node.config.ts",
+    "test": "vitest run & main_pid=$!; VITEST_MAX_WORKERS=1 vitest run --config vitest.node.config.ts & node_pid=$!; wait $main_pid; main_ec=$?; wait $node_pid; node_ec=$?; test $main_ec -eq 0 -a $node_ec -eq 0",
     "cf-typegen": "wrangler types",
     "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/notifications/src"

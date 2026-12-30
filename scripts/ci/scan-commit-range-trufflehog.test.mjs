@@ -1469,6 +1469,33 @@ test('scanCommitRange keeps unverified GitLab findings in comments', t => {
     183,
     'a matching identifier in a comment must still fail the scan'
   );
+
+  const blockRepo = makeRepo(t);
+  const blockBase = commitFile(
+    blockRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n/*\n*/\n`,
+    'init'
+  );
+  const blockHead = commitFile(
+    blockRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n/*\n${GL_KEYWORD}\n${identifier}\n*/\n`,
+    'add identifier in block comment'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: blockRepo,
+      base: blockBase,
+      head: blockHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'an added bare identifier line inside a block comment must still fail the scan'
+  );
 });
 
 test('scanCommitRange classifies identifiers using parser-aware lexical context', t => {
@@ -1505,7 +1532,8 @@ test('scanCommitRange classifies identifiers using parser-aware lexical context'
     'src/provider.ts',
     `export const provider = "${GL_KEYWORD}";\n` +
       `const re = /"/;\n` +
-      `export type ${identifier} = 'absent';\n`,
+      `export type ${identifier} = 'absent';\n` +
+      `export const ${GL_KEYWORD} = true;\n`,
     'add bare identifier after regex'
   );
   assert.equal(
@@ -1519,6 +1547,7 @@ test('scanCommitRange classifies identifiers using parser-aware lexical context'
     `export const provider = "${GL_KEYWORD}";\n` +
       `const re = /"/;\n` +
       `export type ${identifier} = 'absent';\n` +
+      `export const ${GL_KEYWORD} = true;\n` +
       `export const ${GL_KEYWORD}Token = "${identifier}";\n`,
     'add string literal after regex'
   );
@@ -1540,6 +1569,7 @@ test('scanCommitRange classifies identifiers using parser-aware lexical context'
     'src/provider.tsx',
     `export const provider = "${GL_KEYWORD}";\n` +
       `export type ${identifier} = 'absent';\n` +
+      `export const ${GL_KEYWORD} = true;\n` +
       `export const view = <p>don't</p>;\n`,
     'add bare identifier with JSX apostrophe'
   );
@@ -1553,6 +1583,7 @@ test('scanCommitRange classifies identifiers using parser-aware lexical context'
     'src/provider.tsx',
     `export const provider = "${GL_KEYWORD}";\n` +
       `export type ${identifier} = 'absent';\n` +
+      `export const ${GL_KEYWORD} = true;\n` +
       `export const view = <p>don't</p>;\n` +
       `export const ${GL_KEYWORD}Token = '${identifier}';\n`,
     'add string literal after JSX apostrophe'
@@ -1574,7 +1605,8 @@ test('scanCommitRange classifies identifiers using parser-aware lexical context'
     templateRepo,
     'src/provider.ts',
     `export const provider = "${GL_KEYWORD}";\n` +
-      `export const nested = \`a \${${identifier}} b\`;\n`,
+      `export const nested = \`a \${${identifier}} b\`;\n` +
+      `export const ${GL_KEYWORD} = true;\n`,
     'add bare identifier in template expression'
   );
   assert.equal(
@@ -1586,6 +1618,7 @@ test('scanCommitRange classifies identifiers using parser-aware lexical context'
     templateRepo,
     'src/provider.ts',
     `export const provider = "${GL_KEYWORD}";\n` +
+      `export const ${GL_KEYWORD} = true;\n` +
       `export const ${GL_KEYWORD}Nested = \`a \${"${identifier}"} b\`;\n`,
     'add string literal in template expression'
   );
@@ -1979,5 +2012,291 @@ test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM,
     }),
     0,
     'findings inherited by a new schema snapshot from the previous base snapshot must be suppressed'
+  );
+});
+
+function makeFallbackScanner(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'th-fallback-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'scan-commit-range-trufflehog.mjs');
+  copyFileSync(new URL('./scan-commit-range-trufflehog.mjs', import.meta.url), script);
+  return script;
+}
+
+function runFallbackScan(script, repo, base, head, trufflehogBin) {
+  return spawnSync(
+    process.execPath,
+    [
+      script,
+      '--base',
+      base,
+      '--head',
+      head,
+      '--repo',
+      repo,
+      '--trufflehog-bin',
+      trufflehogBin,
+      '--exclude-paths',
+      '',
+      '--results',
+      'verified,unknown',
+      '--no-verification',
+    ],
+    { encoding: 'utf8' }
+  );
+}
+
+test('scanCommitRange lexical fallback classifies JSX, comments, regex, and templates without oxc-parser', t => {
+  const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
+  const script = makeFallbackScanner(t);
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  const scanCase = (relPath, addedLines, expected, message) => {
+    const repo = makeRepo(t);
+    const base = commitFile(repo, relPath, `export const provider = "${GL_KEYWORD}";\n`, 'init');
+    const head = commitFile(
+      repo,
+      relPath,
+      `export const provider = "${GL_KEYWORD}";\n${addedLines}`,
+      'add case'
+    );
+    const result = runFallbackScan(script, repo, base, head, fakeBin);
+    assert.equal(result.status, expected, `${message}: ${result.stderr}`);
+  };
+
+  scanCase(
+    'src/provider.tsx',
+    `const view = <p>${identifier}</p>;\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a token in single-line JSX text must not be exempted'
+  );
+  scanCase(
+    'src/provider.tsx',
+    `const view = (\n  <div>\n    ${identifier}\n  </div>\n);\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a token in multi-line JSX text must not be exempted'
+  );
+  scanCase(
+    'src/provider.tsx',
+    `export type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\nconst view = <p>don't</p>;\n`,
+    0,
+    'a code identifier in TSX with JSX apostrophe text must still be exempted'
+  );
+  for (const [label, expression] of [
+    ['postfix increment', 'const x = a++ / 2;'],
+    ['member keyword', 'const x = obj.return / 2;'],
+    ['object literal brace', 'const x = { a: 1 } / 2;'],
+  ]) {
+    scanCase(
+      'src/provider.ts',
+      `${expression} /*\n${identifier}\n*/\nexport const ${GL_KEYWORD} = true;\n`,
+      183,
+      `a block comment after ${label} must not be treated as code`
+    );
+  }
+  scanCase(
+    'src/provider.ts',
+    `const re = /"/;\nexport type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\n`,
+    0,
+    'a bare identifier after a regex quote must still be exempted'
+  );
+  scanCase(
+    'src/provider.ts',
+    `const re = /"/;\nexport const ${GL_KEYWORD}Token = "${identifier}";\n`,
+    183,
+    'a string literal after a regex quote must not be exempted'
+  );
+  scanCase(
+    'src/provider.ts',
+    `export const nested = \`a \${${identifier}} b\`;\nexport const ${GL_KEYWORD} = true;\n`,
+    0,
+    'a template expression identifier must still be exempted'
+  );
+  scanCase(
+    'src/provider.ts',
+    `export const ${GL_KEYWORD}Nested = \`a \${"${identifier}"} b\`;\n`,
+    183,
+    'a string literal inside a template expression must not be exempted'
+  );
+  scanCase(
+    'src/provider.ts',
+    `export const tagged = tag\`\${/${identifier}/}\`;\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a regex literal in a tagged template interpolation must not be exempted'
+  );
+  scanCase(
+    'src/provider.ts',
+    `export const chained = \`\${a} \${/${identifier}/}\`;\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a regex literal in a second template interpolation must not be exempted'
+  );
+  scanCase(
+    'src/provider.tsx',
+    `const view = <div a={x} b={/${identifier}/} />;\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a regex literal in a second JSX attribute expression must not be exempted'
+  );
+  scanCase(
+    'src/provider.tsx',
+    `const view = <div>{x}{/${identifier}/}</div>;\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a regex literal in a second JSX child expression must not be exempted'
+  );
+  scanCase(
+    'src/provider.ts',
+    `export const value = \`\${a} \${{ k: 1 } / 2}\`;\n` +
+      `export type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\n`,
+    0,
+    'an immediate object literal in a nested template interpolation must still be classified'
+  );
+  scanCase(
+    'src/provider.tsx',
+    `const view = <Comp<T> prop={x} />;\n` +
+      `export type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'a generic JSX opening tag must fail closed'
+  );
+  scanCase(
+    'src/provider.ts',
+    `const x = 1);\nexport type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'an unmatched closing parenthesis must fail closed'
+  );
+  for (const [label, addedLines] of [
+    [
+      'regex after export default',
+      `export default /${identifier}/g;\nexport const ${GL_KEYWORD} = true;\n`,
+    ],
+    [
+      'regex after control-flow header',
+      `if (cond) /${identifier}/.test(x);\nexport const ${GL_KEYWORD} = true;\n`,
+    ],
+    [
+      'division after object literal following a logical operator',
+      `const x = cond && { a: 1 } / 2;\nconst y = /${identifier}/g;\nexport const ${GL_KEYWORD} = true;\n`,
+    ],
+    [
+      'division after TypeScript postfix assertion',
+      `const x = a! / 2;\nconst y = /${identifier}/g;\nexport const ${GL_KEYWORD} = true;\n`,
+    ],
+  ]) {
+    scanCase(
+      'src/provider.ts',
+      addedLines,
+      183,
+      `${label} must not exempt identifiers inside regex literals`
+    );
+  }
+  scanCase(
+    'src/provider.ts',
+    `export const ${GL_KEYWORD}Token = "${identifier};\n`,
+    183,
+    'unterminated string source must fail closed'
+  );
+  scanCase(
+    'src/provider.ts',
+    `export type ${identifier} = ;\nexport const ${GL_KEYWORD} = true;\n`,
+    183,
+    'invalid initializer source must fail closed'
+  );
+});
+
+test('scanCommitRange does not exempt a token that was non-code in an earlier same-batch commit', t => {
+  const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export const ${GL_KEYWORD}Token = "${identifier}";\n`,
+    'add token in string'
+  );
+  const head = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\n`,
+    'replace with bare identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'an earlier commit that added the token as non-code must prevent exemption'
+  );
+});
+
+test('scanCommitRange clears staged source commits between flushed batches', t => {
+  const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\nexport const ${GL_KEYWORD} = true;\n`,
+    'add bare identifier'
+  );
+  const head = commitFile(
+    repo,
+    'src/provider.ts',
+    Buffer.from(`\0${GL_KEYWORD} ${identifier}\n`),
+    'overwrite with binary'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a flushed batch must not reuse stale source commits for a later batch'
   );
 });

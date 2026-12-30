@@ -12,7 +12,6 @@
  * identically, then runs `trufflehog filesystem .` (~1-3s total).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { parseSync } from 'oxc-parser';
 import {
   appendFileSync,
   existsSync,
@@ -20,12 +19,22 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+
+// The pull request workflow runs this script with only Node and the
+// TruffleHog binary installed, so the root devDependency is optional at
+// runtime. Fall back to a conservative lexer when it is unavailable.
+let parseSync = null;
+try {
+  ({ parseSync } = await import('oxc-parser'));
+} catch (error) {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  parseSync = null;
+}
 
 function parseArgs(argv) {
   const args = {
@@ -216,7 +225,14 @@ function findingAlreadyInBase(finding, baseFindingsCache) {
   return baseFindingsCache.get(relPath)?.has(key) === true;
 }
 
-function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
+function runTrufflehogFilesystem(
+  scanDir,
+  args,
+  baseSha,
+  baseFindingsCache,
+  sourceCommits,
+  sourceContentCache
+) {
   const thArgs = ['filesystem', '.', '--no-update', '--fail', '--json'];
   if (args.noVerification) {
     thArgs.push('--no-verification');
@@ -265,7 +281,28 @@ function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
       finding !== null &&
       scanCompleted &&
       (findingAlreadyInBase(finding, baseFindingsCache) ||
-        isUnverifiedGitLabSourceIdentifier(finding, scanDir))
+        isUnverifiedGitLabSourceIdentifier(finding, scanDir, relPath => {
+          const commits = sourceCommits.get(relPath);
+          if (commits === undefined || commits.size === 0) return null;
+          const contents = [];
+          for (const commit of commits) {
+            const cacheKey = `${commit}:${relPath}`;
+            let content;
+            if (sourceContentCache.has(cacheKey)) {
+              content = sourceContentCache.get(cacheKey);
+            } else {
+              try {
+                content = git(args.repoDir, ['show', cacheKey]);
+              } catch {
+                content = null;
+              }
+              sourceContentCache.set(cacheKey, content);
+            }
+            if (content === null) return null;
+            contents.push(content);
+          }
+          return contents;
+        }))
     ) {
       continue;
     }
@@ -362,20 +399,483 @@ function collectNonCodeSpans(program, comments) {
   return merged;
 }
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'await',
+  'case',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'yield',
+]);
+
+const CONTROL_PAREN_KEYWORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
+
+const EXPRESSION_BRACE_PREV = new Set([
+  '{',
+  '=',
+  '(',
+  '[',
+  ',',
+  ':',
+  '?',
+  '!',
+  '~',
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+  '&',
+  '|',
+  '^',
+  '<',
+  '>',
+  'return',
+  'yield',
+  'await',
+  'throw',
+  'case',
+  'new',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'instanceof',
+  'of',
+]);
+
+const JSX_SOURCE_PATH_RE = /\.(?:[cm]?jsx|tsx)$/iu;
+
 /**
- * Counts whole-token occurrences of `token` in JavaScript/TypeScript source
- * outside and inside comments or string/template/JSX/regex literals. The
- * legacy GitLab token shape is ambiguous with 20-character code identifiers,
- * so an unverified finding is only discarded when every match is a bare source
- * identifier rather than a literal or comment. Uses the Oxc parser instead of
- * hand-rolled lexical state so regex literals, JSX text, and nested template
- * expressions cannot desynchronise the classification; unparseable source
- * returns null so the caller does not exempt the finding.
+ * Lexes JavaScript/TypeScript source into non-code spans without requiring the
+ * parser dependency. Line comments, block comments, strings, regex literals,
+ * template text, and JSX text are non-code; `${...}` template expressions,
+ * `{...}` JSX expressions, and nested templates are scanned as code.
+ * Returns null when the source cannot be classified unambiguously so the
+ * caller fails closed instead of exempting a potential secret.
  */
-function classifyTokenOccurrences(content, token, filename) {
-  const { program, comments, errors } = parseSync(filename, content);
-  if (errors.length > 0) return null;
-  const spans = collectNonCodeSpans(program, comments);
+function collectLexicalNonCodeSpans(content, filename = '') {
+  const spans = [];
+  const length = content.length;
+  const jsxEnabled = JSX_SOURCE_PATH_RE.test(filename);
+  let index = 0;
+  let regexAllowed = true;
+  let lastToken = '';
+  let ambiguous = false;
+  const braceStack = [];
+  const parenStack = [];
+
+  const pushSpan = (start, end) => {
+    if (end > start) spans.push({ start, end });
+  };
+
+  function scanString(quote) {
+    const start = index;
+    index += 1;
+    let closed = false;
+    while (index < length) {
+      const ch = content[index];
+      if (ch === '\\') {
+        index += 2;
+        continue;
+      }
+      if (ch === quote) {
+        index += 1;
+        closed = true;
+        break;
+      }
+      if (ch === '\n' || ch === '\r') break;
+      index += 1;
+    }
+    if (!closed) ambiguous = true;
+    pushSpan(start, index);
+    regexAllowed = false;
+    lastToken = 'value';
+  }
+
+  function scanTagString(quote) {
+    const start = index;
+    index += 1;
+    let closed = false;
+    while (index < length) {
+      if (content[index] === quote) {
+        index += 1;
+        closed = true;
+        break;
+      }
+      index += 1;
+    }
+    if (!closed) ambiguous = true;
+    pushSpan(start, index);
+  }
+
+  function scanTemplate() {
+    index += 1;
+    let spanStart = index - 1;
+    while (index < length) {
+      const ch = content[index];
+      if (ch === '\\') {
+        index += 2;
+        continue;
+      }
+      if (ch === '`') {
+        index += 1;
+        pushSpan(spanStart, index);
+        regexAllowed = false;
+        lastToken = 'value';
+        return;
+      }
+      if (ch === '$' && content[index + 1] === '{') {
+        pushSpan(spanStart, index);
+        index += 2;
+        regexAllowed = true;
+        lastToken = '{';
+        scanCode(true);
+        regexAllowed = false;
+        lastToken = 'value';
+        spanStart = index;
+        continue;
+      }
+      index += 1;
+    }
+    ambiguous = true;
+    pushSpan(spanStart, index);
+    regexAllowed = false;
+    lastToken = 'value';
+  }
+
+  function scanJsxTag() {
+    index += 1;
+    const closing = content[index] === '/';
+    if (closing) index += 1;
+    if (content[index] === '>') {
+      index += 1;
+      return { closing, selfClosing: false, fragment: true };
+    }
+    const nameStart = index;
+    while (index < length && /[A-Za-z0-9_$.:-]/u.test(content[index])) index += 1;
+    if (index === nameStart) {
+      ambiguous = true;
+      return { closing, selfClosing: false, fragment: false };
+    }
+    while (index < length) {
+      const ch = content[index];
+      if (ch === '>') {
+        index += 1;
+        return { closing, selfClosing: false, fragment: false };
+      }
+      if (ch === '/' && content[index + 1] === '>') {
+        index += 2;
+        return { closing, selfClosing: true, fragment: false };
+      }
+      if (ch === '"' || ch === "'") {
+        scanTagString(ch);
+        continue;
+      }
+      if (ch === '{') {
+        index += 1;
+        regexAllowed = true;
+        lastToken = '{';
+        scanCode(true);
+        regexAllowed = false;
+        lastToken = 'value';
+        continue;
+      }
+      if (ch === '<') {
+        ambiguous = true;
+        return { closing, selfClosing: false, fragment: false };
+      }
+      index += 1;
+    }
+    ambiguous = true;
+    return { closing, selfClosing: false, fragment: false };
+  }
+
+  function scanJsxElement() {
+    const opening = scanJsxTag();
+    if (opening.closing) {
+      ambiguous = true;
+      return;
+    }
+    if (opening.selfClosing) return;
+    while (index < length) {
+      const ch = content[index];
+      if (ch === '{') {
+        index += 1;
+        regexAllowed = true;
+        lastToken = '{';
+        scanCode(true);
+        regexAllowed = false;
+        lastToken = 'value';
+        continue;
+      }
+      if (ch === '<') {
+        if (content[index + 1] === '/') {
+          const closing = scanJsxTag();
+          if (!closing.closing) ambiguous = true;
+          return;
+        }
+        scanJsxElement();
+        continue;
+      }
+      const start = index;
+      while (index < length && content[index] !== '<' && content[index] !== '{') index += 1;
+      if (index === start) {
+        index += 1;
+        continue;
+      }
+      pushSpan(start, index);
+    }
+    ambiguous = true;
+  }
+
+  function scanCode(endOnBrace) {
+    let depth = endOnBrace ? 1 : 0;
+    while (index < length) {
+      const ch = content[index];
+      if (ch === '/' && content[index + 1] === '/') {
+        const start = index;
+        index += 2;
+        while (index < length && content[index] !== '\n') index += 1;
+        pushSpan(start, index);
+        continue;
+      }
+      if (ch === '/' && content[index + 1] === '*') {
+        const start = index;
+        index += 2;
+        let closed = false;
+        while (index < length) {
+          if (content[index] === '*' && content[index + 1] === '/') {
+            index += 2;
+            closed = true;
+            break;
+          }
+          index += 1;
+        }
+        if (!closed) ambiguous = true;
+        pushSpan(start, index);
+        continue;
+      }
+      if (ch === '/') {
+        if (regexAllowed) {
+          const start = index;
+          index += 1;
+          let inClass = false;
+          let closed = false;
+          while (index < length) {
+            const c = content[index];
+            if (c === '\\') {
+              index += 2;
+              continue;
+            }
+            if (c === '\n' || c === '\r') break;
+            if (c === '[') inClass = true;
+            else if (c === ']') inClass = false;
+            else if (c === '/' && !inClass) {
+              // A closing slash immediately followed by `*` or `/` is almost
+              // certainly a division operator before a comment, not a regex.
+              if (content[index + 1] === '*' || content[index + 1] === '/') {
+                ambiguous = true;
+              }
+              index += 1;
+              closed = true;
+              break;
+            }
+            index += 1;
+          }
+          if (!closed) ambiguous = true;
+          while (index < length && /[A-Za-z]/u.test(content[index])) index += 1;
+          pushSpan(start, index);
+          regexAllowed = false;
+          lastToken = 'value';
+        } else {
+          index += 1;
+          regexAllowed = true;
+          lastToken = '/';
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        scanString(ch);
+        continue;
+      }
+      if (ch === '`') {
+        scanTemplate();
+        continue;
+      }
+      if (ch === '<' && jsxEnabled && regexAllowed) {
+        const next = content[index + 1];
+        if (next === '>' || (next !== undefined && /[A-Za-z_$]/u.test(next))) {
+          scanJsxElement();
+          regexAllowed = false;
+          lastToken = 'value';
+          continue;
+        }
+      }
+      if (ch === '{') {
+        const kind = EXPRESSION_BRACE_PREV.has(lastToken) ? 'object' : 'block';
+        braceStack.push(kind);
+        depth += 1;
+        index += 1;
+        regexAllowed = true;
+        lastToken = '{';
+        continue;
+      }
+      if (ch === '}') {
+        index += 1;
+        depth -= 1;
+        if (endOnBrace && depth === 0) {
+          regexAllowed = false;
+          lastToken = 'value';
+          return;
+        }
+        const kind = braceStack.pop();
+        if (kind === undefined) {
+          ambiguous = true;
+          regexAllowed = false;
+          lastToken = 'value';
+        } else {
+          regexAllowed = kind === 'block';
+          lastToken = kind === 'block' ? 'block' : 'value';
+        }
+        continue;
+      }
+      if (ch === '(') {
+        parenStack.push(CONTROL_PAREN_KEYWORDS.has(lastToken));
+        index += 1;
+        regexAllowed = true;
+        lastToken = '(';
+        continue;
+      }
+      if (ch === ')') {
+        const isControlHeader = parenStack.pop();
+        index += 1;
+        if (isControlHeader === undefined) {
+          ambiguous = true;
+          regexAllowed = false;
+          lastToken = 'value';
+        } else {
+          regexAllowed = isControlHeader;
+          lastToken = ')';
+        }
+        continue;
+      }
+      if (ch === '!') {
+        const prefix = regexAllowed;
+        index += 1;
+        regexAllowed = prefix;
+        lastToken = prefix ? '!' : 'value';
+        continue;
+      }
+      if ((ch === '+' || ch === '-') && content[index + 1] === ch) {
+        const prefix = regexAllowed;
+        index += 2;
+        regexAllowed = prefix;
+        lastToken = prefix ? 'prefix' : 'value';
+        continue;
+      }
+      if (ch === '=' && content[index + 1] === '>') {
+        index += 2;
+        regexAllowed = true;
+        lastToken = '=>';
+        continue;
+      }
+      if (ch === '?' && content[index + 1] === '.') {
+        index += 2;
+        regexAllowed = false;
+        lastToken = '.';
+        continue;
+      }
+      if (ch === '.') {
+        index += 1;
+        regexAllowed = false;
+        lastToken = '.';
+        continue;
+      }
+      if (/[A-Za-z_$]/u.test(ch)) {
+        const start = index;
+        index += 1;
+        while (index < length && /[A-Za-z0-9_$]/u.test(content[index])) index += 1;
+        const word = content.slice(start, index);
+        if (lastToken === '.') {
+          regexAllowed = false;
+          lastToken = 'value';
+        } else if (REGEX_PREFIX_KEYWORDS.has(word)) {
+          regexAllowed = true;
+          lastToken = word;
+        } else if (CONTROL_PAREN_KEYWORDS.has(word)) {
+          regexAllowed = false;
+          lastToken = word;
+        } else {
+          regexAllowed = false;
+          lastToken = 'value';
+        }
+        continue;
+      }
+      if (/[0-9]/u.test(ch)) {
+        index += 1;
+        while (index < length && /[0-9A-Za-z_.]/u.test(content[index])) index += 1;
+        regexAllowed = false;
+        lastToken = 'value';
+        continue;
+      }
+      if (ch === ']') {
+        index += 1;
+        regexAllowed = false;
+        lastToken = ch;
+        continue;
+      }
+      if (/\s/u.test(ch)) {
+        index += 1;
+        continue;
+      }
+      if (
+        ch === ';' &&
+        [
+          '=',
+          '+',
+          '-',
+          '*',
+          '/',
+          '%',
+          '&',
+          '|',
+          '^',
+          '!',
+          '~',
+          '<',
+          '>',
+          ',',
+          ':',
+          '?',
+          '.',
+        ].includes(lastToken)
+      ) {
+        ambiguous = true;
+      }
+      index += 1;
+      regexAllowed = true;
+      lastToken = ch;
+    }
+  }
+
+  scanCode(false);
+  if (braceStack.length !== 0 || parenStack.length !== 0) ambiguous = true;
+  if (ambiguous) return null;
+  spans.sort((left, right) => left.start - right.start || left.end - right.end);
+  return spans;
+}
+
+function countTokenInSpans(content, token, spans) {
   let code = 0;
   let nonCode = 0;
   let spanIndex = 0;
@@ -396,7 +896,28 @@ function classifyTokenOccurrences(content, token, filename) {
   return { code, nonCode };
 }
 
-function isUnverifiedGitLabSourceIdentifier(finding, scanDir) {
+/**
+ * Counts whole-token occurrences of `token` in JavaScript/TypeScript source
+ * outside and inside comments or string/template/JSX/regex literals. The
+ * legacy GitLab token shape is ambiguous with 20-character code identifiers,
+ * so an unverified finding is only discarded when every match is a bare source
+ * identifier rather than a literal or comment. Uses the Oxc parser when the
+ * dependency is installed so regex literals, JSX text, and nested template
+ * expressions cannot desynchronise the classification; unparseable source
+ * returns null so the caller does not exempt the finding. Without Oxc, falls
+ * back to the conservative lexer above.
+ */
+function classifyTokenOccurrences(content, token, filename) {
+  if (parseSync === null) {
+    const spans = collectLexicalNonCodeSpans(content, filename);
+    return spans === null ? null : countTokenInSpans(content, token, spans);
+  }
+  const { program, comments, errors } = parseSync(filename, content);
+  if (errors.length > 0) return null;
+  return countTokenInSpans(content, token, collectNonCodeSpans(program, comments));
+}
+
+function isUnverifiedGitLabSourceIdentifier(finding, scanDir, readSources) {
   if (finding?.Verified !== false) return false;
   if (finding?.DecoderName !== 'PLAIN') return false;
   const detector =
@@ -417,18 +938,15 @@ function isUnverifiedGitLabSourceIdentifier(finding, scanDir) {
     return false;
   }
   if (!targetStat.isFile()) return false;
-  let realRoot;
-  let realTarget;
-  try {
-    realRoot = realpathSync(root);
-    realTarget = realpathSync(target);
-  } catch {
-    return false;
+  const contents = readSources(relPath);
+  if (contents === null || contents.length === 0) return false;
+  let sawCode = false;
+  for (const content of contents) {
+    const counts = classifyTokenOccurrences(content, finding.Raw, relPath);
+    if (counts === null || counts.nonCode > 0) return false;
+    if (counts.code > 0) sawCode = true;
   }
-  if (!realTarget.startsWith(`${realRoot}${sep}`)) return false;
-  const content = readFileSync(realTarget, 'utf8');
-  const counts = classifyTokenOccurrences(content, finding.Raw, relPath);
-  return counts !== null && counts.code > 0 && counts.nonCode === 0;
+  return sawCode;
 }
 
 /**
@@ -616,13 +1134,26 @@ export function scanCommitRange(args) {
   let stagedCount = 0;
   const binaryPathsInBatch = new Set();
   const baseFindingsCache = new Map();
+  const sourceCommits = new Map();
+  const sourceContentCache = new Map();
 
   const flushBatch = () => {
     const status =
-      stagedCount === 0 ? 0 : runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache);
+      stagedCount === 0
+        ? 0
+        : runTrufflehogFilesystem(
+            scanDir,
+            args,
+            baseSha,
+            baseFindingsCache,
+            sourceCommits,
+            sourceContentCache
+          );
     rmSync(scanDir, { recursive: true, force: true });
     stagedCount = 0;
     binaryPathsInBatch.clear();
+    sourceCommits.clear();
+    sourceContentCache.clear();
     batchIndex++;
     scanDir = join(workRoot, `batch-${batchIndex}`);
     return status;
@@ -691,6 +1222,14 @@ export function scanCommitRange(args) {
           if (addedText.length > 0) {
             mkdirSync(dirname(target), { recursive: true });
             appendFileSync(target, addedText);
+            if (SOURCE_CODE_PATH_RE.test(relPath)) {
+              let commits = sourceCommits.get(relPath);
+              if (commits === undefined) {
+                commits = new Set();
+                sourceCommits.set(relPath, commits);
+              }
+              commits.add(commit);
+            }
             stagedCount++;
           }
         }

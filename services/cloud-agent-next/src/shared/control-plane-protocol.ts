@@ -825,13 +825,21 @@ export const controlPlaneRegistrationRouteSpecSchema = controlPlaneRouteSpecSche
  * and re-issue the route's Git and Kilo credential grant. It must never be
  * serialized into a wrapper frame.
  */
+// Mirrored locally (type-only worker-utils imports above) so the standalone
+// wrapper bundle never resolves a workspace package at runtime.
+// hosted-workspace-github-repositories.parity.test.ts holds the two equal.
+const hostedGitHubRepositoryFullNameSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_.-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/, 'Invalid repository format')
+  .refine(
+    value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+    'Repository path segments must not be . or ..'
+  );
+
 export const hostedGitHubRepositoryIdentitySchema = z
   .object({
-    id: z.number().int().positive(),
-    fullName: z
-      .string()
-      .max(500)
-      .regex(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/),
+    id: z.int().positive(),
+    fullName: hostedGitHubRepositoryFullNameSchema,
   })
   .strict();
 

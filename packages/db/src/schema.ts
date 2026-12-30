@@ -8713,6 +8713,11 @@ export const sharedCliSessions = pgTable(
     index('IDX_shared_cli_sessions_session_id').on(table.session_id),
     index('IDX_shared_cli_sessions_kilo_user_id').on(table.kilo_user_id).concurrently(),
     index('IDX_shared_cli_sessions_created_at').on(table.created_at),
+    // Supports organization adoption queries that aggregate a member's shared
+    // sessions over a `created_at` window. Built concurrently — the table is large.
+    index('IDX_shared_cli_sessions_user_created')
+      .on(table.kilo_user_id, table.created_at)
+      .concurrently(),
     enumCheck('shared_cli_sessions_shared_state_check', table.shared_state, CliSessionSharedState),
   ]
 );
@@ -9256,6 +9261,24 @@ export const cli_sessions_v2 = pgTable(
       )
       .where(
         sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the hosted workspace PR refresh candidate lookup, which filters
+    // by worktree, owner, and organization (personal or organization scope),
+    // orders by verified PR first then most recently updated, and reads
+    // `session_id`. Covers the ordered read for an index-only scan. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_worktree_owner_org_pr_refresh')
+      .on(
+        table.cloud_agent_worktree_id,
+        table.kilo_user_id,
+        table.organization_id,
+        sql`(${table.pr_link_verified_at} IS NOT NULL) DESC`,
+        table.updated_at.desc().nullsFirst(),
+        table.session_id
+      )
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
       )
       .concurrently(),
   ]
@@ -9846,6 +9869,12 @@ export const cloud_agent_session_runs = pgTable(
       table.cloud_agent_session_id,
       table.queued_at
     ),
+    index('IDX_cloud_agent_session_runs_session_retention_at')
+      .on(
+        table.cloud_agent_session_id,
+        sql`coalesce(${table.queued_at}, ${table.terminal_at}) DESC`
+      )
+      .concurrently(),
     index('IDX_cloud_agent_session_runs_latest')
       .on(
         table.cloud_agent_session_id,

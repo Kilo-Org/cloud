@@ -51,6 +51,7 @@ import { toast } from 'sonner-native';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { i18n } from '@/i18n';
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
+import { AttachmentProgressProvider } from '@/lib/agent-attachments/attachment-progress';
 import { SharePrefillFailure } from '@/components/agents/share-prefill-failure';
 import { ChatToolbar, type ChatToolbarModeControl } from '@/components/agents/chat-toolbar';
 import { useInsideKeyboardFollowPane } from '@/components/keyboard-follow-pane';
@@ -1655,13 +1656,15 @@ export function ChatComposer({
         ) : null}
 
         {showAttachments ? (
-          <AttachmentPreviewStrip
-            attachments={upload.attachments}
-            onRemove={removeAttachment}
-            onRetry={retryAttachment}
-            onMove={moveAttachment}
-            onReorder={reorderAttachments}
-          />
+          <AttachmentProgressProvider store={upload.attachmentProgress}>
+            <AttachmentPreviewStrip
+              attachments={upload.attachments}
+              onRemove={removeAttachment}
+              onRetry={retryAttachment}
+              onMove={moveAttachment}
+              onReorder={reorderAttachments}
+            />
+          </AttachmentProgressProvider>
         ) : null}
 
         {upload.attachments.some(attachment => attachment.metadataStripFailed === true) ? (

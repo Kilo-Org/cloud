@@ -38,6 +38,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   agent_briefing_context_preferences,
+  ai_gateway_config,
   cloud_agent_environments,
   github_review_repository_assignments,
   cli_sessions_v2,
@@ -528,7 +529,10 @@ export type ClientProfileAttachedPolicy = Pick<
   'kind' | 'schema_version' | 'document' | 'restrict_to_organization'
 > & { policy_id: string };
 
+export type ClientProfilePermissionPolicyState = 'managed' | 'unmanaged' | 'invalid';
+
 export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
+  permissionPolicyState: ClientProfilePermissionPolicyState;
   attachedClientConfigurationPolicies: ClientProfileAttachedPolicy[];
 };
 
@@ -538,13 +542,43 @@ export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
  * resolved from the same point in time as the membership rows without a
  * transaction or follow-up reads. Correlated subqueries keep exactly one row
  * per direct live membership (no join fan-out), and the enterprise gate means
- * non-enterprise rows never touch the policy tables.
+ * non-enterprise rows never touch the gateway config or policy tables.
  */
 export async function readClientProfileOrganizationRows(
   userId: User['id'],
   options: GetProfileOrganizationsOptions,
   fromDb: DrizzleConnection = db
 ): Promise<ClientProfileOrganizationRow[]> {
+  const permissionPolicyState = sql<ClientProfilePermissionPolicyState>`CASE
+    WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
+      SELECT CASE
+        WHEN jsonb_typeof(config) <> 'object' THEN 'invalid'
+        WHEN NOT (config ? 'organization_features') THEN 'unmanaged'
+        WHEN jsonb_typeof(config -> 'organization_features') <> 'object' THEN 'invalid'
+        WHEN NOT (config -> 'organization_features' ? 'org_permission_policy') THEN 'unmanaged'
+        WHEN jsonb_typeof(config -> 'organization_features' -> 'org_permission_policy') <> 'array'
+          THEN 'invalid'
+        WHEN EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            config -> 'organization_features' -> 'org_permission_policy'
+          ) AS entries(entry)
+          WHERE jsonb_typeof(entry) <> 'string'
+        ) THEN 'invalid'
+        WHEN EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            config -> 'organization_features' -> 'org_permission_policy'
+          ) AS entries(entry)
+          WHERE lower(entry #>> '{}') = lower(${organizations.id}::text)
+        ) THEN 'managed'
+        ELSE 'unmanaged'
+      END
+      FROM ${ai_gateway_config}
+      WHERE ${ai_gateway_config.id} = 1
+    ), 'unmanaged')
+    ELSE 'unmanaged'
+  END`;
   const attachedClientConfigurationPolicies = sql<ClientProfileAttachedPolicy[]>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
       SELECT jsonb_agg(
@@ -599,6 +633,7 @@ export async function readClientProfileOrganizationRows(
   return await fromDb
     .select({
       ...profileOrganizationSelection(options),
+      permissionPolicyState,
       attachedClientConfigurationPolicies,
     })
     .from(organizations)

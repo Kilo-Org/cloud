@@ -142,6 +142,15 @@ export const SIGNER_SIGN_DEADLINE_MS = 5 * 1000;
 /** Upper bound on the DO RPC bundle read a signing call may trigger before its own deadline. */
 export const SIGNER_DO_RPC_MINT_TIMEOUT_MS = KEYS_READ_TIMEOUT_MS;
 
+/** At most one runtime replay of a stateless signer RPC within its deadline. */
+const SIGNER_RPC_MAX_RETRIES = 1;
+
+/** The runtime retry budget for one signer RPC, bounded by the signing deadline. */
+function signerStubRetry(deadlineAt: number) {
+  const retry = stubRetryForDeadline(deadlineAt);
+  return 'timeoutMs' in retry ? { ...retry, maxRetries: SIGNER_RPC_MAX_RETRIES } : retry;
+}
+
 const AUTH_CACHE_MAX_ENTRIES = 64;
 
 /** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
@@ -269,7 +278,7 @@ export function signerAccess(
       if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
-          getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(
+          getSignerStub(env, config, signer, { retry: signerStubRetry(deadlineAt) }).signMany(
             claims,
             auth,
             deadlineAt
@@ -407,7 +416,7 @@ export function signerWithIdTokenAccess(
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
           getSignerStub(env, config, signer, {
-            retry: stubRetryForDeadline(deadlineAt),
+            retry: signerStubRetry(deadlineAt),
           }).signManyWithIdToken(claims, idClaims, auth, { ...options, deadlineAt })
         )
       );
@@ -556,7 +565,7 @@ async function signRelyingPartyToken(
     if (auth === 'unavailable' || Date.now() >= deadlineAt) return { status: 'unavailable' };
     const signOptions = { ...options, deadlineAt };
     result = await withCallScope({ deadlineAt }, () => {
-      const stub = getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) });
+      const stub = getSignerStub(env, config, signer, { retry: signerStubRetry(deadlineAt) });
       return plainRpcResult(
         method === 'signIdToken'
           ? stub.signIdToken(claims, auth, signOptions)

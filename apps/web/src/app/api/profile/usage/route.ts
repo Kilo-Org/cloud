@@ -3,10 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   admitsSsoPolicy,
-  browserSsoProof,
-  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -23,6 +20,7 @@ import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
 import { reportProfileRouteError } from '../error-reporting';
+import { browserSsoProofFromAuth } from '@/lib/organizations/organization-sso-admission';
 
 const refusalHeaders = { 'Cache-Control': 'no-store' };
 
@@ -76,17 +74,13 @@ export async function GET(request: NextRequest) {
 
   const isUtsBearer = userBearerFamily === 'uts';
   const isBotCredential = user.is_bot || auth.botId !== undefined;
-  const isBrowserSession =
-    auth.webSessionId !== undefined ||
-    auth.browserSessionFamily !== undefined ||
-    auth.ssoSourceOrganizationId !== undefined ||
-    auth.browserSessionSsoOrganization !== undefined;
-  const ssoProof: SsoProof = isBrowserSession
-    ? browserSsoProof({
-        kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
-        workosOrganizationId: auth.browserSessionSsoOrganization,
-      })
-    : NO_SSO_PROOF;
+  const ssoProof = browserSsoProofFromAuth({
+    userBearerFamily,
+    webSessionId: auth.webSessionId,
+    browserSessionFamily: auth.browserSessionFamily,
+    ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
+    browserSessionSsoOrganization: auth.browserSessionSsoOrganization,
+  });
 
   const scope = await resolveScope();
 

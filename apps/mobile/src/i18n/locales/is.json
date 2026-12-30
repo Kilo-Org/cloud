@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Dráttarbeiðnin í Bitbucket breyttist, svo þessari yfirferð var skipt út.",
       "cancelReasonCancelled": "Þessari yfirferð var hætt.",
       "cancelReasonInterrupted": "Þessi yfirferð var trufluð.",
-      "gitlabCredentialRejected": "GitLab hafnaði tengdum skilríkjum við undirbúning þessarar yfirferðar."
+      "gitlabCredentialRejected": "GitLab hafnaði tengdum skilríkjum við undirbúning þessarar yfirferðar.",
+      "selectAttempt": "Veldu tilraun",
+      "attemptNumber": "Tilraun {{number}}"
     },
     "reviewMemory": {
       "title": "Rýniminni",

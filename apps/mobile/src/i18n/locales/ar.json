@@ -895,7 +895,9 @@
       "cancelReasonBitbucketPullRequestChanged": "تغيّر طلب السحب في Bitbucket، لذلك تم استبدال هذه المراجعة.",
       "cancelReasonCancelled": "تم إلغاء هذه المراجعة.",
       "cancelReasonInterrupted": "تمت مقاطعة هذه المراجعة.",
-      "gitlabCredentialRejected": "رفض GitLab بيانات الاعتماد المتصلة أثناء تحضير هذه المراجعة."
+      "gitlabCredentialRejected": "رفض GitLab بيانات الاعتماد المتصلة أثناء تحضير هذه المراجعة.",
+      "selectAttempt": "اختر المحاولة",
+      "attemptNumber": "المحاولة {{number}}"
     },
     "reviewList": {
       "configureProvider": "إعداد المزوّد",

@@ -48,7 +48,15 @@ const state = vi.hoisted(() => ({
   statusError: undefined as unknown,
   statusFetching: false,
   removeQueries: vi.fn(),
-  options: undefined as Record<string, unknown> | undefined,
+  options: undefined as
+    | undefined
+    | {
+        queryKey?: unknown;
+        queryFn?: (context: { signal: AbortSignal }) => Promise<BriefingReport>;
+        refetchInterval: (query: { state: { data?: BriefingReport } }) => number | false;
+        networkMode?: string;
+        staleTime?: number;
+      },
   statusOptions: undefined as
     | undefined
     | {
@@ -68,11 +76,12 @@ const briefingInvalidation = vi.hoisted(() => ({ hook: vi.fn() }));
 const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
 const organization = vi.hoisted(() => ({ setOrganizationId: vi.fn() }));
 const openExternalUrl = vi.hoisted(() => vi.fn());
-const readMark = vi.hoisted(() => ({
+const openReport = vi.hoisted(() => ({
   mutate: vi.fn(),
-  options: undefined as
-    | undefined
-    | { onError?: (error: Error, variables: { reportId: string }) => void },
+  queryKey: vi.fn((input: { reportId: string }) => [
+    ['agentBriefing', 'get'],
+    { input, type: 'query' },
+  ]),
 }));
 const announce = vi.hoisted(() => ({ error: vi.fn() }));
 const sonner = vi.hoisted(() => ({ error: vi.fn() }));
@@ -110,10 +119,6 @@ vi.mock('@tanstack/react-query', () => ({
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
-  useMutation: (options: typeof readMark.options) => {
-    readMark.options = options;
-    return { mutate: readMark.mutate };
-  },
   useQueryClient: () => ({ removeQueries: state.removeQueries }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
@@ -127,17 +132,17 @@ vi.mock('@/lib/agent-briefing', () => ({
   useBriefingInvalidation: briefingInvalidation.hook,
 }));
 vi.mock('@/lib/trpc', () => ({
+  trpcClient: { agentBriefing: { open: { mutate: openReport.mutate } } },
   useTRPC: () => ({
     agentBriefing: {
-      get: {
-        queryOptions: () => ({ __query: 'get' }),
-        queryKey: ({ reportId }: { reportId: string }) => ['agentBriefing.get', reportId],
-      },
+      get: { queryKey: openReport.queryKey },
       summaryStatus: {
         queryOptions: () => ({ __query: 'summaryStatus' }),
-        queryKey: ({ reportId }: { reportId: string }) => ['agentBriefing.summaryStatus', reportId],
+        queryKey: ({ reportId }: { reportId: string }) => [
+          ['agentBriefing', 'summaryStatus'],
+          { input: { reportId }, type: 'query' },
+        ],
       },
-      read: { mutationOptions: (options: unknown) => options },
     },
   }),
 }));
@@ -202,16 +207,21 @@ beforeEach(() => {
   state.getError = undefined;
   state.queryFetching = false;
   state.refetch.mockReset();
+  state.refetch.mockResolvedValue({ isSuccess: true });
   state.statusData = undefined;
   state.statusError = undefined;
   state.statusFetching = false;
   state.removeQueries.mockReset();
   state.options = undefined;
   state.statusOptions = undefined;
-  readMark.options = undefined;
   flashListState.props = undefined;
   flashListState.renderedIds = [];
   vi.clearAllMocks();
+  openReport.mutate.mockReset();
+  openReport.mutate.mockImplementation(() => ({
+    report: state.report,
+    readMarkFailed: false,
+  }));
 });
 afterEach(() => act(() => renderer?.unmount()));
 function mount() {
@@ -244,7 +254,7 @@ it('polls the narrow summary status without refetching the full report until com
   state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
   mount();
   expect(state.options).toBeDefined();
-  expect('refetchInterval' in (state.options ?? {})).toBe(false);
+  expect(state.options?.refetchInterval({ state: { data: state.report } })).toBe(false);
   expect(state.statusOptions).toMatchObject({
     enabled: true,
     initialData: { status: 'pending' },
@@ -342,6 +352,52 @@ it('refetches the full report once when the summary reaches a terminal status', 
   expect(state.refetch).toHaveBeenCalledTimes(2);
 });
 
+it('retries the completion refetch after a failed attempt instead of staying on the cached report', async () => {
+  vi.useFakeTimers();
+  try {
+    state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+    state.statusData = { status: 'ready' };
+    state.refetch.mockResolvedValue({ isSuccess: false });
+    const mounted = mount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mounted.update(createElement(BriefingDetailScreen));
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('falls back to polling the full report when the summary status procedure is missing', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  state.statusData = { status: 'pending' };
+  const mounted = mount();
+  state.statusError = {
+    message: 'No "query"-procedure on path "agentBriefing.summaryStatus"',
+    data: { code: 'NOT_FOUND' },
+  };
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.removeQueries).not.toHaveBeenCalled();
+  expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
+  expect(state.statusOptions?.enabled).toBe(false);
+  expect(state.options?.refetchInterval({ state: { data: state.report } })).toBe(15_000);
+});
+
 it('clears both caches and shows missing when summary status reports NOT_FOUND', () => {
   state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
   state.statusData = { status: 'pending' };
@@ -351,11 +407,14 @@ it('clears both caches and shows missing when summary status reports NOT_FOUND',
     mounted.update(createElement(BriefingDetailScreen));
   });
   expect(state.removeQueries).toHaveBeenCalledWith({
-    queryKey: ['agentBriefing.get', 'report-1'],
+    queryKey: [['agentBriefing', 'get'], { input: { reportId: 'report-1' }, type: 'query' }],
     exact: true,
   });
   expect(state.removeQueries).toHaveBeenCalledWith({
-    queryKey: ['agentBriefing.summaryStatus', 'report-1'],
+    queryKey: [
+      ['agentBriefing', 'summaryStatus'],
+      { input: { reportId: 'report-1' }, type: 'query' },
+    ],
     exact: true,
   });
   const queryError = mounted.root.findByType('QueryError' as ElementType);
@@ -506,51 +565,72 @@ it('keeps the sources section label and an empty list for activity with no sourc
 
 const unreadReport: BriefingReport = { ...report, readAt: null };
 
-it('announces one localized failure when the read mark fails', () => {
+it('loads and marks an unread report through one open mutation under the read query key', async () => {
   state.report = unreadReport;
   mount();
-  readMark.options?.onError?.(new Error('read mark failed'), { reportId: 'report-1' });
+  expect(state.options?.queryKey).toEqual([
+    ['agentBriefing', 'get'],
+    { input: { reportId: 'report-1' }, type: 'query' },
+  ]);
+  expect(state.options?.networkMode).toBeUndefined();
+  expect(state.options?.staleTime).toBe(0);
+  const signal = new AbortController().signal;
+  const result = await state.options?.queryFn?.({ signal });
+  expect(openReport.mutate).toHaveBeenCalledTimes(1);
+  expect(openReport.mutate).toHaveBeenCalledWith({ reportId: 'report-1' }, { signal });
+  expect(result).toBe(unreadReport);
+  expect(announce.error).not.toHaveBeenCalled();
+});
+
+it('announces one localized failure when the open reports a failed read mark', async () => {
+  state.report = unreadReport;
+  openReport.mutate.mockResolvedValue({ report: unreadReport, readMarkFailed: true });
+  mount();
+  const signal = new AbortController().signal;
+  await state.options?.queryFn?.({ signal });
+  await state.options?.queryFn?.({ signal });
   expect(announce.error).toHaveBeenCalledTimes(1);
   expect(announce.error).toHaveBeenCalledWith('agentBriefing.readMarkFailed');
   expect(announce.error).not.toHaveBeenCalledWith('common.somethingWentWrong');
   expect(sonner.error).not.toHaveBeenCalled();
 });
 
-it('announces a failing mark once per report in the visit', () => {
+it('does not announce a failed read mark after the request aborts or the screen unmounts', async () => {
   state.report = unreadReport;
-  mount();
-  readMark.options?.onError?.(new Error('first failure'), { reportId: 'report-1' });
-  readMark.options?.onError?.(new Error('second failure'), { reportId: 'report-1' });
-  expect(announce.error).toHaveBeenCalledTimes(1);
-});
 
-it('does not announce the same report again after a later payload fails', () => {
-  state.report = unreadReport;
+  let resolveAborted: (value: { report: BriefingReport; readMarkFailed: boolean }) => void = () =>
+    undefined;
+  openReport.mutate.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveAborted = resolve;
+      })
+  );
   const mounted = mount();
-  readMark.options?.onError?.(new Error('first failure'), { reportId: 'report-1' });
-  state.dataUpdatedAt = 2;
-  act(() => {
-    mounted.update(createElement(BriefingDetailScreen));
-  });
-  expect(readMark.mutate).toHaveBeenCalledTimes(2);
-  readMark.options?.onError?.(new Error('polled failure'), { reportId: 'report-1' });
-  expect(announce.error).toHaveBeenCalledTimes(1);
-});
+  const aborted = new AbortController();
+  const abortedPromise = state.options?.queryFn?.({ signal: aborted.signal });
+  aborted.abort();
+  resolveAborted({ report: unreadReport, readMarkFailed: true });
+  await abortedPromise;
+  expect(announce.error).not.toHaveBeenCalled();
 
-it('marks an unread report once per mount and payload, then again after refetch', () => {
-  state.report = unreadReport;
-  const mounted = mount();
-  expect(readMark.mutate).toHaveBeenCalledTimes(1);
-  expect(readMark.mutate).toHaveBeenCalledWith({ reportId: 'report-1' });
+  let resolveUnmounted: (value: { report: BriefingReport; readMarkFailed: boolean }) => void = () =>
+    undefined;
+  openReport.mutate.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveUnmounted = resolve;
+      })
+  );
+  const options = state.options;
+  const unmountedPromise = options?.queryFn?.({ signal: new AbortController().signal });
   act(() => {
-    mounted.update(createElement(BriefingDetailScreen));
+    mounted.unmount();
   });
-  expect(readMark.mutate).toHaveBeenCalledTimes(1);
-  state.dataUpdatedAt = 2;
-  act(() => {
-    mounted.update(createElement(BriefingDetailScreen));
-  });
-  expect(readMark.mutate).toHaveBeenCalledTimes(2);
+  renderer = undefined;
+  resolveUnmounted({ report: unreadReport, readMarkFailed: true });
+  await unmountedPromise;
+  expect(announce.error).not.toHaveBeenCalled();
 });
 
 function openSource(source: BriefingReport['sources'][number]) {

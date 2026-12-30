@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
 
+import {
+  AttachmentProgressProvider,
+  createAttachmentProgressStore,
+} from '@/lib/agent-attachments/attachment-progress';
 import { type AgentAttachment } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import type * as AttachmentChipDescription from '@/components/agents/attachment-chip-description';
 import { describeAttachmentChip } from '@/components/agents/attachment-chip-description';
@@ -410,6 +414,44 @@ beforeEach(() => {
 });
 
 describe('AttachmentPreviewStrip — mounted accessibility contract', () => {
+  it('rerenders only the affected chip when per-chip progress is published', async () => {
+    const store = createAttachmentProgressStore();
+    const attachments = [
+      makeAttachment({ id: 'a1', filename: 'first.pdf', status: 'uploading', progress: 0 }),
+      makeAttachment({ id: 'b1', filename: 'second.pdf', status: 'uploading', progress: 0 }),
+    ];
+    const describeMock = vi.mocked(describeAttachmentChip);
+    describeMock.mockClear();
+    const renderer = await act(async () => {
+      await Promise.resolve();
+      return TestRenderer.create(
+        <AttachmentProgressProvider store={store}>
+          {stripElement(attachments)}
+        </AttachmentProgressProvider>
+      );
+    });
+    expect(describeMock).toHaveBeenCalledTimes(2);
+
+    describeMock.mockClear();
+    act(() => {
+      store.publish('a1', 0.5);
+    });
+    expect(describeMock).toHaveBeenCalledTimes(1);
+    expect(describeMock.mock.calls[0]?.[0]).toMatchObject({ filename: 'first.pdf', progress: 0.5 });
+    const bodies = chipBodies(renderer.root);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 50 });
+    expect(bodies[1]?.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 0 });
+
+    describeMock.mockClear();
+    act(() => {
+      store.delete('a1');
+    });
+    expect(describeMock).toHaveBeenCalledTimes(1);
+    expect(describeMock.mock.calls[0]?.[0]).toMatchObject({ filename: 'first.pdf', progress: 0 });
+    renderer.unmount();
+  });
+
   it('exposes determinate progress value on a button while uploading', async () => {
     const renderer = await mount([makeAttachment({ status: 'uploading', progress: 0.42 })]);
 

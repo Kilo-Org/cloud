@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request өзгергендіктен, бұл тексеру алмастырылды.",
       "cancelReasonCancelled": "Бұл тексеру тоқтатылды.",
       "cancelReasonInterrupted": "Бұл тексеру үзілді.",
-      "gitlabCredentialRejected": "Осы тексеруді дайындау барысында GitLab қосылған тіркелгі деректерін қабылдамады."
+      "gitlabCredentialRejected": "Осы тексеруді дайындау барысында GitLab қосылған тіркелгі деректерін қабылдамады.",
+      "selectAttempt": "Талпынысты таңдаңыз",
+      "attemptNumber": "Талпыныс {{number}}"
     },
     "reviewMemory": {
       "title": "Тексеру жады",

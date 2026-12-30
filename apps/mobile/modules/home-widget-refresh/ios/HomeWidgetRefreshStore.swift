@@ -333,7 +333,7 @@ enum HomeWidgetRefreshStore {
   private static func clearWidgetDataLocked(_ defaults: UserDefaults) {
     defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
     defaults.removeObject(forKey: "homeWidgetGeneration")
-    for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
+    for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey, timelineGenerationKey] {
       defaults.removeObject(forKey: key)
     }
     HomeWidgetUts.clearServerNoncesLocked(defaults)
@@ -348,6 +348,7 @@ enum HomeWidgetRefreshStore {
       defaults.removeObject(forKey: "homeWidgetRefreshAt")
       defaults.removeObject(forKey: "homeWidgetRefreshDelay")
       defaults.removeObject(forKey: "homeWidgetGeneration")
+      defaults.removeObject(forKey: timelineGenerationKey)
       defaults.removeObject(forKey: "homeWidgetUtsPending")
       HomeWidgetUts.clearServerNoncesLocked(defaults)
       defaults.synchronize()
@@ -535,6 +536,7 @@ enum HomeWidgetRefreshStore {
   }
 
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
+  static var timelineGenerationKey: String { "homeWidgetTimelineGeneration" }
 
   /// The press marker the stored timeline still carries, if any.
   ///
@@ -589,6 +591,12 @@ enum HomeWidgetRefreshStore {
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
+        return nil
+      }
+      if readJSON(defaults, "homeWidgetData")?["snapshot"] is [String: Any],
+         defaults.double(forKey: "homeWidgetRefreshAt") > HomeWidgetUts.now,
+         defaults.string(forKey: timelineGenerationKey) == generation,
+         defaults.array(forKey: timelineKey) as? [[String: Any]] != nil {
         return nil
       }
       return (config, generation)
@@ -707,6 +715,7 @@ enum HomeWidgetRefreshStore {
             entries[0]["props"] = props
           }
           defaults.set(entries, forKey: timelineKey)
+          defaults.set(generation, forKey: timelineGenerationKey)
         }
         defaults.synchronize()
       }

@@ -1,6 +1,6 @@
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,6 +17,7 @@ import {
   type SummaryPollState,
   SummaryStatusPoller,
 } from './briefing-summary-status-poller';
+import { useBriefingCompletionRefetch } from './use-briefing-completion-refetch';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { Button } from '@/components/ui/button';
@@ -31,6 +32,7 @@ import {
   useBriefingDismissals,
   useBriefingInvalidation,
 } from '@/lib/agent-briefing';
+import { rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
 import {
   briefingAccessDenied,
   briefingReportMissing,
@@ -39,7 +41,8 @@ import {
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { parseParam } from '@/lib/route-params';
-import { useTRPC } from '@/lib/trpc';
+import { trpcClient, useTRPC } from '@/lib/trpc';
+import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 export function BriefingDetailScreen() {
   const { 'report-id': rawReportId } = useLocalSearchParams<{ 'report-id': string }>();
@@ -54,9 +57,44 @@ export function BriefingDetailScreen() {
   const dismissals = useBriefingDismissals();
   const [goneReportId, setGoneReportId] = useState<string | null>(null);
   const gone = goneReportId === reportId;
+  const mounted = useRef(true);
+  const announcedFailureFor = useRef(new Set<string>());
+  const summaryStatusUnsupportedRef = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Loading and marking read share one authorized pass under the read query's
+  // key, so the persisted read cache and its report shape stay unchanged while
+  // offline pauses the call on React Query's default online network mode.
   const query = useQuery({
-    ...trpc.agentBriefing.get.queryOptions({ reportId }),
+    queryKey: trpc.agentBriefing.get.queryKey({ reportId }),
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.agentBriefing.open.mutate({ reportId }, { signal });
+      if (
+        result.readMarkFailed &&
+        !signal.aborted &&
+        mounted.current &&
+        !announcedFailureFor.current.has(reportId)
+      ) {
+        rememberAnnouncedDismissal(announcedFailureFor.current, reportId);
+        announcingToast.error(t('agentBriefing.readMarkFailed'));
+      }
+      return result.report;
+    },
     enabled: access.enabled && Boolean(reportId) && !gone,
+    // A cached unread report must still attempt its read mark on reopen.
+    staleTime: 0,
+    // Older servers do not expose the narrow status query; fall back to the
+    // full report poll until that report adopts its terminal summary.
+    refetchInterval: state =>
+      summaryStatusUnsupportedRef.current &&
+      (state.state.data?.summary.status === 'pending' ||
+        state.state.data?.summary.status === 'running')
+        ? 15_000
+        : false,
     retry: (failureCount, error) => !briefingReportMissing(error) && failureCount < 3,
   });
   const reportDataUpdatedAt = query.dataUpdatedAt;
@@ -92,17 +130,21 @@ export function BriefingDetailScreen() {
       : { ...EMPTY_SUMMARY_POLL_STATE, generation: summaryGeneration };
   const statusError = pollState.error;
   const statusAccessDenied = briefingAccessDenied(statusError);
+  const summaryStatusUnsupported = isMissingQueryProcedureError(statusError);
+  summaryStatusUnsupportedRef.current = summaryStatusUnsupported;
   const summaryPollEnabled =
     access.enabled &&
     Boolean(reportId) &&
     !gone &&
     summaryPolling &&
     !statusAccessDenied &&
+    !summaryStatusUnsupported &&
     !briefingReportMissing(statusError);
   const invalidationError =
     statusAccessDenied && !briefingAccessDenied(query.error) ? statusError : query.error;
   useBriefingInvalidation(invalidationError);
-  const reportMissing = briefingReportMissing(query.error) || briefingReportMissing(statusError);
+  const statusReportMissing = !summaryStatusUnsupported && briefingReportMissing(statusError);
+  const reportMissing = briefingReportMissing(query.error) || statusReportMissing;
   const missing = gone || reportId === '' || reportMissing;
   useEffect(() => {
     if (!reportMissing || gone) {
@@ -125,63 +167,15 @@ export function BriefingDetailScreen() {
     summaryStatus === 'failed' ||
     summaryStatus === 'unavailable' ||
     summaryStatus === 'disabled';
-  const completionRefetchedFor = useRef<string | null>(null);
-  useEffect(() => {
-    if (
-      !report ||
-      !summaryPolling ||
-      !summaryStatusTerminal ||
-      offline ||
-      pollState.isFetching ||
-      reportFetching
-    ) {
-      return;
-    }
-    const generation = `${reportId}:${reportDataUpdatedAt}`;
-    if (completionRefetchedFor.current === generation) {
-      return;
-    }
-    completionRefetchedFor.current = generation;
-    void refetchReport();
-  }, [
-    offline,
-    pollState.isFetching,
-    refetchReport,
-    report,
-    reportDataUpdatedAt,
-    reportFetching,
+  useBriefingCompletionRefetch({
     reportId,
-    summaryPolling,
-    summaryStatusTerminal,
-  ]);
-  const announcedFailureFor = useRef<string | null>(null);
-  const read = useMutation(
-    trpc.agentBriefing.read.mutationOptions({
-      onError: (_error, variables) => {
-        // The mark retries on a later payload, so a brief whose summary is still
-        // generating polls and can fail more than once; the person hears the
-        // failure once per report in this visit.
-        if (announcedFailureFor.current === variables.reportId) {
-          return;
-        }
-        announcedFailureFor.current = variables.reportId;
-        announcingToast.error(t('agentBriefing.readMarkFailed'));
-      },
-    })
-  );
-  // One attempt per fetched payload. A keyed-by-report-id attempt made a failure
-  // sticky for the rest of the visit; keying by the payload generation tries the
-  // mark again on the next fetch or the next visit, without a retry timer or a
-  // counter that could loop. The failure itself is announced once per report, so
-  // a poll while the summary is still generating does not repeat it.
-  const attemptedAt = useRef<number | null>(null);
-  useEffect(() => {
-    if (!report || offline || report.readAt || attemptedAt.current === reportDataUpdatedAt) {
-      return;
-    }
-    attemptedAt.current = reportDataUpdatedAt;
-    read.mutate({ reportId: report.id });
-  }, [offline, report, reportDataUpdatedAt, read]);
+    reportDataUpdatedAt,
+    active: report !== undefined && summaryPolling && summaryStatusTerminal,
+    offline,
+    isFetching: pollState.isFetching,
+    reportFetching,
+    refetchReport,
+  });
   const phase = selectBriefingDetailPhase({
     hasReport: report !== undefined,
     offline,

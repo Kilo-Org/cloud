@@ -1360,7 +1360,9 @@
       "cancelReasonBitbucketPullRequestChanged": "pull request របស់ Bitbucket បានផ្លាស់ប្តូរ ដូច្នេះការត្រួតពិនិត្យនេះត្រូវបានជំនួស។",
       "cancelReasonCancelled": "ការត្រួតពិនិត្យនេះត្រូវបានបោះបង់។",
       "cancelReasonInterrupted": "ការត្រួតពិនិត្យនេះត្រូវបានរំខាន។",
-      "gitlabCredentialRejected": "GitLab បានបដិសេធព័ត៌មានសម្ងាត់ដែលបានតភ្ជាប់ ខណៈពេលកំពុងរៀបចំការត្រួតពិនិត្យនេះ។"
+      "gitlabCredentialRejected": "GitLab បានបដិសេធព័ត៌មានសម្ងាត់ដែលបានតភ្ជាប់ ខណៈពេលកំពុងរៀបចំការត្រួតពិនិត្យនេះ។",
+      "selectAttempt": "ជ្រើសរើសការព្យាយាម",
+      "attemptNumber": "ការព្យាយាម {{number}}"
     },
     "reviewMemory": {
       "title": "អង្គចងចាំសម្រាប់ការត្រួតពិនិត្យ",

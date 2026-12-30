@@ -1539,7 +1539,10 @@ describe('batched owner-locked credit adjustments', () => {
         /refund_principal_microdollars"?\s*<=/.test(statement) &&
         /amount_microdollars"?\s*<=/.test(statement)
     );
-    expect(refundDebtScans).toHaveLength(2);
+    expect(refundDebtScans).toHaveLength(1);
+    expect(refundDebtScans[0]).toMatch(/"credit_transactions"\."organization_id" in/i);
+    expect(refundDebtScans[0]).toMatch(/"credit_transactions"\."kilo_user_id" in/i);
+    expect(refundDebtScans[0]).toMatch(/ or /i);
     expect(
       statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
     ).toHaveLength(2);

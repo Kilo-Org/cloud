@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "A Bitbucket pull request megváltozott, ezért ez a kódellenőrzés lecserélésre került.",
       "cancelReasonCancelled": "Ez a kódellenőrzés megszakadt.",
       "cancelReasonInterrupted": "Ez a kódellenőrzés félbeszakadt.",
-      "gitlabCredentialRejected": "A GitLab elutasította a csatlakoztatott hitelesítő adatokat a kódellenőrzés előkészítése közben."
+      "gitlabCredentialRejected": "A GitLab elutasította a csatlakoztatott hitelesítő adatokat a kódellenőrzés előkészítése közben.",
+      "selectAttempt": "Kísérlet kiválasztása",
+      "attemptNumber": "{{number}}. kísérlet"
     },
     "reviewMemory": {
       "title": "Kódellenőrzési memória",

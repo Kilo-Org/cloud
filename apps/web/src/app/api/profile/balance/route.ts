@@ -1,4 +1,4 @@
-import { browserSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
+import { NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   findOrganizationMemberDisplayBalanceWithAccessRow,
@@ -7,7 +7,10 @@ import {
   type OrganizationMemberDisplayBalanceWithAccess,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
-import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
+import {
+  browserSsoProofFromAuth,
+  enforceOrganizationSsoPolicy,
+} from '@/lib/organizations/organization-sso-admission';
 import {
   deferredOrganizationMembershipErrorResponse,
   getUserFromAuth,
@@ -85,13 +88,15 @@ export async function GET(
     !user.is_bot &&
     botId === undefined &&
     cloudAgentAuthority === undefined;
-  const ssoProof =
-    shouldCheckSso && webSessionId !== undefined
-      ? browserSsoProof({
-          kiloSourceOrganizationId: ssoSourceOrganizationId,
-          workosOrganizationId: browserSessionSsoOrganization,
-        })
-      : NO_SSO_PROOF;
+  const ssoProof = shouldCheckSso
+    ? browserSsoProofFromAuth({
+        userBearerFamily,
+        webSessionId,
+        browserSessionFamily,
+        ssoSourceOrganizationId,
+        browserSessionSsoOrganization,
+      })
+    : NO_SSO_PROOF;
   // Start the independent policy lookup alongside the membership read so a cache miss overlaps
   // the two database round trips. Capture the outcome so a membership refusal or error returns
   // without waiting for the lookup, leaking an unhandled rejection, or reporting a policy error

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket jijjirame, kanaafuu sakatta'i kun bakka bu'e.",
       "cancelReasonCancelled": "Sakatta'i kun haqame.",
       "cancelReasonInterrupted": "Sakatta'i kun addaan kutame.",
-      "gitlabCredentialRejected": "GitLab mirkaneessa walqabate kana sakatta'a qopheessuu irratti didde."
+      "gitlabCredentialRejected": "GitLab mirkaneessa walqabate kana sakatta'a qopheessuu irratti didde.",
+      "selectAttempt": "Yaalii filadhu",
+      "attemptNumber": "Yaalii {{number}}"
     },
     "reviewMemory": {
       "title": "Yaadannoo sakatta'aa",

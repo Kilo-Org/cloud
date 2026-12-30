@@ -1,18 +1,44 @@
 /* eslint-disable max-lines -- transcript cursor merge tests share one behavior suite */
+import { type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
+import { i18n } from '@/i18n';
 import {
+  formatReviewAttemptLabel,
+  formatReviewAttemptStatusLabel,
   getCodeReviewDisplayBehavior,
   mergeSessionMessages,
   mergeSpectatorRows,
+  orderReviewAttempts,
   readSessionMessagesCursor,
   readSessionMessagesStreamInfo,
+  resolveDefaultReviewAttemptId,
+  resolveEffectiveReviewAttemptId,
   resolveReviewSpectatorMode,
   retainPolledSpectatorRows,
+  type ReviewAttemptSummary,
   type ReviewSpectatorStreamInfo,
   reviewSpectatorStreamInfoInterval,
 } from './review-spectator-behavior';
 import { type GetSessionMessagesResult, spectatorRowsFromEntries } from './review-spectator-rows';
+
+const t = i18n.t as TFunction;
+const ATTEMPT_ONE = '00000000-0000-4000-8000-000000000001';
+const ATTEMPT_TWO = '00000000-0000-4000-8000-000000000002';
+const ATTEMPT_THREE = '00000000-0000-4000-8000-000000000003';
+
+function attempt(over: Partial<ReviewAttemptSummary> = {}): ReviewAttemptSummary {
+  return {
+    id: ATTEMPT_ONE,
+    attempt_number: 1,
+    status: 'completed',
+    retry_reason: null,
+    session_id: null,
+    cli_session_id: null,
+    terminal_reason: null,
+    ...over,
+  };
+}
 
 type TranscriptEntry = {
   timestamp: string;
@@ -408,5 +434,86 @@ describe('resolveReviewSpectatorMode', () => {
       shouldLoadHistory: true,
       liveCloudId: null,
     });
+  });
+});
+
+describe('review attempts', () => {
+  it('orders attempts ascending by attempt number without mutating the input', () => {
+    const input = [
+      attempt({ id: ATTEMPT_THREE, attempt_number: 3 }),
+      attempt({ id: ATTEMPT_ONE, attempt_number: 1 }),
+      attempt({ id: ATTEMPT_TWO, attempt_number: 2 }),
+    ];
+
+    expect(orderReviewAttempts(input).map(item => item.attempt_number)).toEqual([1, 2, 3]);
+    expect(input.map(item => item.attempt_number)).toEqual([3, 1, 2]);
+  });
+
+  it('defaults to the latest attempt while it is in flight', () => {
+    expect(
+      resolveDefaultReviewAttemptId([
+        attempt({ id: ATTEMPT_ONE, attempt_number: 1, status: 'completed' }),
+        attempt({ id: ATTEMPT_TWO, attempt_number: 2, status: 'running' }),
+      ])
+    ).toBe(ATTEMPT_TWO);
+  });
+
+  it('defaults to the latest completed attempt when the latest attempt is terminal', () => {
+    expect(
+      resolveDefaultReviewAttemptId([
+        attempt({ id: ATTEMPT_ONE, attempt_number: 1, status: 'completed' }),
+        attempt({ id: ATTEMPT_TWO, attempt_number: 2, status: 'failed' }),
+      ])
+    ).toBe(ATTEMPT_ONE);
+  });
+
+  it('falls back to the latest attempt when none completed and returns undefined when empty', () => {
+    expect(
+      resolveDefaultReviewAttemptId([
+        attempt({ id: ATTEMPT_ONE, attempt_number: 1, status: 'failed' }),
+        attempt({ id: ATTEMPT_TWO, attempt_number: 2, status: 'cancelled' }),
+      ])
+    ).toBe(ATTEMPT_TWO);
+    expect(resolveDefaultReviewAttemptId([])).toBeUndefined();
+  });
+
+  it('keeps a selected attempt while present and falls back when it disappears', () => {
+    const attempts = [
+      attempt({ id: ATTEMPT_ONE, attempt_number: 1, status: 'completed' }),
+      attempt({ id: ATTEMPT_TWO, attempt_number: 2, status: 'running' }),
+    ];
+
+    expect(resolveEffectiveReviewAttemptId(attempts, ATTEMPT_ONE)).toBe(ATTEMPT_ONE);
+    expect(resolveEffectiveReviewAttemptId(attempts, ATTEMPT_THREE)).toBe(ATTEMPT_TWO);
+    expect(resolveEffectiveReviewAttemptId(attempts, undefined)).toBe(ATTEMPT_TWO);
+  });
+
+  it('formats the attempt label with localized status and session id', () => {
+    expect(
+      formatReviewAttemptLabel(
+        attempt({
+          attempt_number: 2,
+          status: 'running',
+          session_id: 'abcdef1234567890',
+        }),
+        t
+      )
+    ).toBe('Attempt 2 · Running · abcdef123456...');
+  });
+
+  it('falls back to terminal and retry reasons when no session id is stored', () => {
+    expect(
+      formatReviewAttemptLabel(attempt({ status: 'failed', terminal_reason: 'dispatch_failed' }), t)
+    ).toBe('Attempt 1 · Failed · dispatch_failed');
+    expect(
+      formatReviewAttemptLabel(
+        attempt({ status: 'completed', retry_reason: 'user_requested_retry' }),
+        t
+      )
+    ).toBe('Attempt 1 · Completed · user requested retry');
+  });
+
+  it('title-cases an unknown attempt status', () => {
+    expect(formatReviewAttemptStatusLabel('paused', t)).toBe('Paused');
   });
 });

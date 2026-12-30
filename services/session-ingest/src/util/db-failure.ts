@@ -36,7 +36,8 @@ export type DbOperation =
   | 'personal_diff_provenance_read'
   | 'kilo_user_pepper_read'
   | 'metadata_projection_write'
-  | 'partial_metadata_flush_write';
+  | 'partial_metadata_flush_write'
+  | 'workspace_checkout_write';
 
 /** PostgreSQL SQLSTATE class 08: connection exception. Every code in it retries. */
 const CONNECTION_STATES = new Set(['08000', '08001', '08003', '08004', '08006', '08007', '08P01']);

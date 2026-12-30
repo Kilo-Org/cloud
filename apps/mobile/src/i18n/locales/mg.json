@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Niova ny pull request Bitbucket, ka nosoloina ity fandinihana ity.",
       "cancelReasonCancelled": "Natsahatra ity fandinihana ity.",
       "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity.",
-      "gitlabCredentialRejected": "Nolavin'i GitLab ny fahazoan-dalana nifandraisina teo am-panomanana ity fanamarinana ity."
+      "gitlabCredentialRejected": "Nolavin'i GitLab ny fahazoan-dalana nifandraisina teo am-panomanana ity fanamarinana ity.",
+      "selectAttempt": "Fidio ny fikasana",
+      "attemptNumber": "Fikasana {{number}}"
     },
     "reviewMemory": {
       "title": "Fitadidiana ny fandinihana",

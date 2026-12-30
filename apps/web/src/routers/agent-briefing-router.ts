@@ -32,6 +32,7 @@ import {
   listBriefings,
   loadBriefingOrganizationContext,
   loadBriefingPreferencesState,
+  openBriefingReport,
   personalBriefingContext,
   saveBriefingPreferences,
   type BriefingContextPreferenceRow,
@@ -408,6 +409,15 @@ export const agentBriefingRouter = createTRPCRouter({
     .output(briefingSummaryStatusSchema)
     .query(({ ctx, input }) =>
       getBriefingSummaryStatus(ctx.user.id, input.reportId, {
+        authorize: ({ context, membershipRole }) =>
+          assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
+      })
+    ),
+  open: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite, mcpExcluded: true })
+    .input(reportInput)
+    .mutation(({ ctx, input }) =>
+      openBriefingReport(ctx.user.id, input.reportId, {
         authorize: ({ context, membershipRole }) =>
           assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
       })

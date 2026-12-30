@@ -163,9 +163,15 @@ describe('GitLab webhook route', () => {
     const response = await POST(gitlabRequest(WEBHOOK_SECRET));
 
     expect(response.status).toBe(202);
-    expect(mockLogExceptInTest).toHaveBeenCalledWith('Error updating webhook event:', updateError);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('Error updating webhook event:', {
+      errorName: 'Error',
+      code: null,
+    });
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    expect(mockCaptureException).toHaveBeenCalledWith(updateError, {
+    const capturedError = mockCaptureException.mock.calls[0][0] as Error;
+    expect(capturedError.message).toBe('database unavailable');
+    expect(capturedError).not.toBe(updateError);
+    expect(mockCaptureException).toHaveBeenCalledWith(capturedError, {
       tags: { source: 'gitlab_webhook_event_update' },
       extra: {
         event_id: STORED_WEBHOOK_EVENT.id,
@@ -183,6 +189,96 @@ describe('GitLab webhook route', () => {
     expect(JSON.stringify(captureOptions)).not.toContain(WEBHOOK_SECRET);
     expect(JSON.stringify(captureOptions)).not.toContain('Add widget endpoint');
     expect(mockReleaseWebhookEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['logWebhook catch', 'gitlab_webhook_event_logging'],
+    ['updateWebhookEvent catch', 'gitlab_webhook_event_update'],
+    ['releaseClaimedDelivery catch', 'gitlab_webhook_event_release'],
+    ['top-level POST catch', 'gitlab_webhook_handler'],
+  ])('redacts canary markers from database errors in the %s', async (_, source) => {
+    const canary = 'CANARY_PII_MARKER_7f3a9c';
+    const makeError = () => {
+      const driverError = Object.assign(new Error(`driver failure ${WEBHOOK_SECRET}`), {
+        detail: `${canary} ${WEBHOOK_SECRET}`,
+        params: [canary, WEBHOOK_SECRET],
+      });
+      return Object.assign(
+        new Error(
+          `Failed query: insert into webhook_events_v2 values ($1, $2)\nparams: ${canary}, ${WEBHOOK_SECRET}`
+        ),
+        {
+          name: 'DrizzleQueryError',
+          query: 'insert into webhook_events_v2 values ($1, $2)',
+          params: [canary, WEBHOOK_SECRET],
+          code: '23505',
+          cause: driverError,
+          stack: `DrizzleQueryError: Failed query: insert into webhook_events_v2\nparams: ${canary}, ${WEBHOOK_SECRET}\n    at handler (webhook-events.ts:1:1)`,
+        }
+      );
+    };
+
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+    if (source === 'gitlab_webhook_event_logging') {
+      mockLogWebhookEvent.mockRejectedValueOnce(makeError());
+    } else if (source === 'gitlab_webhook_event_update') {
+      mockUpdateWebhookEvent.mockRejectedValueOnce(makeError());
+    } else if (source === 'gitlab_webhook_event_release') {
+      mockHandleMergeRequest.mockRejectedValueOnce(new Error('transient provider failure'));
+      mockReleaseWebhookEvent.mockRejectedValueOnce(makeError());
+    } else {
+      mockHandleMergeRequest.mockRejectedValueOnce(makeError());
+    }
+
+    const response = await POST(gitlabRequest(WEBHOOK_SECRET));
+
+    expect(response.status).toBe(
+      source === 'gitlab_webhook_event_logging' || source === 'gitlab_webhook_event_update'
+        ? 202
+        : 500
+    );
+    const expectedLogMessage =
+      source === 'gitlab_webhook_event_logging'
+        ? 'Error logging webhook event:'
+        : source === 'gitlab_webhook_event_update'
+          ? 'Error updating webhook event:'
+          : source === 'gitlab_webhook_event_release'
+            ? 'Error releasing webhook event:'
+            : 'GitLab webhook error:';
+    const matchingLogs = mockLogExceptInTest.mock.calls.filter(
+      ([message]) => message === expectedLogMessage
+    );
+    expect(matchingLogs).toHaveLength(1);
+    expect(matchingLogs[0][1]).toEqual({ errorName: 'DrizzleQueryError', code: '23505' });
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(WEBHOOK_SECRET);
+
+    const captured = mockCaptureException.mock.calls.find(
+      ([, options]) => (options as { tags?: { source?: string } })?.tags?.source === source
+    );
+    expect(captured).toBeDefined();
+    expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain(WEBHOOK_SECRET);
+    const sanitized = captured?.[0] as Error & {
+      code?: string;
+      query?: string;
+      params?: unknown[];
+      cause?: Error;
+    };
+    expect(sanitized).toBeInstanceOf(Error);
+    expect(sanitized.name).toBe('DrizzleQueryError');
+    expect(sanitized.code).toBe('23505');
+    expect(sanitized.params).toEqual(['[redacted]', '[redacted]']);
+    expect(sanitized.message).not.toContain(canary);
+    expect(sanitized.message).not.toContain(WEBHOOK_SECRET);
+    expect(sanitized.stack).not.toContain(canary);
+    expect(sanitized.stack).not.toContain(WEBHOOK_SECRET);
+    expect(sanitized.cause).toBeInstanceOf(Error);
+    expect(sanitized.cause?.message).not.toContain(canary);
+    expect(sanitized.cause?.message).not.toContain(WEBHOOK_SECRET);
+    expect(sanitized.cause?.stack).not.toContain(canary);
+    expect(sanitized.cause?.stack).not.toContain(WEBHOOK_SECRET);
+    expect((sanitized.cause as { detail?: unknown }).detail).toBeUndefined();
   });
 
   it('refuses an oversized delivery without storing or handling it', async () => {

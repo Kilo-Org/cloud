@@ -2670,10 +2670,7 @@ export const githubPrReviewRouter = createTRPCRouter({
               0,
               REVIEW_THREADS_MAX_BYTES - reviewThreadsEnvelopeByteLength(nextCursor)
             );
-            const initialConversationBytes = conversationState.comments.reduce(
-              (total, comment) => total + serializedCommentByteSize(comment),
-              0
-            );
+            const initialConversationBytes = conversationState.budget.usedBytes;
             const retainedThreads = retainThreadsWithinByteBudget(
               connection.nodes,
               Math.max(0, contentBudget - initialConversationBytes)
@@ -2743,10 +2740,7 @@ export const githubPrReviewRouter = createTRPCRouter({
               signal.removeEventListener('abort', forwardOuterAbort);
             }
 
-            const finalConversationBytes = conversationComments.reduce(
-              (total, comment) => total + serializedCommentByteSize(comment),
-              0
-            );
+            const finalConversationBytes = conversationState.budget.usedBytes;
             let finalRetainedThreads = retainedThreads;
             let finalCommentsByThread = allThreadComments.commentsByThread;
             let threadCommentsTruncated = allThreadComments.truncated;

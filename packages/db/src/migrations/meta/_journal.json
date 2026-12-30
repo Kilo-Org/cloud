@@ -4544,6 +4544,13 @@
       "when": 1798682000000,
       "tag": "0648_security_audit_log_created_id_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 649,
+      "version": "7",
+      "when": 1798682001000,
+      "tag": "0649_external_side_effect_outbox_invite_terminal_indexes",
+      "breakpoints": true
     }
   ]
 }

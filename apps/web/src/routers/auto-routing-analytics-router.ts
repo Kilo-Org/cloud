@@ -343,7 +343,7 @@ async function readSavings(
     readSavingsStart(),
     getCachedSavingsBaselines(),
   ]);
-  const read = savingsRead(built, savingsStart, split);
+  const read = savingsRead(built, savingsStart, { split });
   const rows = await queryUsage(
     {
       ctx,

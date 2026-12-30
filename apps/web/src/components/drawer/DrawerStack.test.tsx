@@ -12,7 +12,12 @@ import { createRequire } from 'node:module';
 import React, { act, createElement, useEffect } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type * as DrawerStackModule from './DrawerStack';
-import type { DrawerStackApi, DrawerStackRenderContent } from './DrawerStack';
+import type {
+  DrawerStackActions,
+  DrawerStackApi,
+  DrawerStackHelpers,
+  DrawerStackRenderContent,
+} from './DrawerStack';
 
 // Jest compiles JSX with the classic runtime, so component modules loaded after this point need
 // a global React binding even though Next.js compiles them with the automatic runtime.
@@ -44,6 +49,7 @@ type DrawerStackHook = () => DrawerStackApi<string>;
 let createDrawerStack: typeof DrawerStackModule.createDrawerStack;
 let createRoot: typeof createReactRoot;
 let useDrawerStack: DrawerStackHook;
+let useDrawerStackActions: () => DrawerStackActions<string>;
 
 type LinkedomModule = {
   parseHTML: (
@@ -143,6 +149,7 @@ describe('DrawerStack focus trap', () => {
     const stack = createDrawerStack<string>();
     Provider = stack.DrawerStackProvider;
     useDrawerStack = stack.useDrawerStack as DrawerStackHook;
+    useDrawerStackActions = stack.useDrawerStackActions;
   });
 
   afterAll(() => {
@@ -259,5 +266,213 @@ describe('DrawerStack focus trap', () => {
     });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(dialog.isConnected).toBe(false);
+  });
+
+  async function renderStack(renderContent: DrawerStackRenderContent<string>) {
+    let api: DrawerStackApi<string> | undefined;
+    const currentRoot = createRoot(container);
+    root = currentRoot;
+    await act(async () => {
+      currentRoot.render(
+        createElement(Provider, {
+          renderContent,
+          children: createElement(Harness, {
+            onReady: value => {
+              api = value;
+            },
+          }),
+        })
+      );
+    });
+    if (!api) throw new Error('Drawer stack api not captured');
+    return {
+      getApi: () => {
+        if (!api) throw new Error('Drawer stack api not captured');
+        return api;
+      },
+    };
+  }
+
+  it('keeps actions stable and skips action-only consumers on stack changes', async () => {
+    let actionRenders = 0;
+    let actions: DrawerStackActions<string> | undefined;
+    function ActionsProbe() {
+      actionRenders += 1;
+      actions = useDrawerStackActions();
+      return null;
+    }
+
+    let api: DrawerStackApi<string> | undefined;
+    const currentRoot = createRoot(container);
+    root = currentRoot;
+    const renderContent: DrawerStackRenderContent<string> = entry => entry;
+    await act(async () => {
+      currentRoot.render(
+        createElement(Provider, {
+          renderContent,
+          children: [
+            createElement(Harness, {
+              onReady: value => {
+                api = value;
+              },
+            }),
+            createElement(ActionsProbe),
+          ],
+        })
+      );
+    });
+    if (!api || !actions) throw new Error('Drawer stack state not captured');
+    const initialActions = actions;
+    const initialActionRenders = actionRenders;
+    const firstApi = api;
+
+    await act(async () => {
+      api?.push('a');
+    });
+    expect(actionRenders).toBe(initialActionRenders);
+    expect(actions).toBe(initialActions);
+    expect(api).not.toBe(firstApi);
+    expect(api?.stack).toEqual(['a']);
+    expect(api?.push).toBe(initialActions.push);
+    expect(api?.open).toBe(initialActions.open);
+    expect(api?.pop).toBe(initialActions.pop);
+    expect(api?.replace).toBe(initialActions.replace);
+    expect(api?.closeAll).toBe(initialActions.closeAll);
+
+    await act(async () => {
+      api?.replace('b');
+    });
+    await act(async () => {
+      api?.pop();
+    });
+    expect(actionRenders).toBe(initialActionRenders);
+    expect(actions).toBe(initialActions);
+  });
+
+  it('invokes renderContent once per entry and skips unchanged background entries', async () => {
+    const contentCalls: string[] = [];
+    const probeRenders: Record<string, number> = {};
+    function Probe({ entry }: { entry: string }) {
+      probeRenders[entry] = (probeRenders[entry] ?? 0) + 1;
+      return createElement('div', null, entry);
+    }
+    const { getApi } = await renderStack(entry => {
+      contentCalls.push(entry);
+      return createElement(Probe, { entry });
+    });
+
+    await act(async () => {
+      getApi().push('a');
+    });
+    await act(async () => {
+      getApi().push('b');
+    });
+    expect(contentCalls).toEqual(['a', 'b']);
+    expect(probeRenders).toEqual({ a: 1, b: 1 });
+
+    await act(async () => {
+      getApi().replace('c');
+    });
+    expect(contentCalls).toEqual(['a', 'b', 'c']);
+    expect(probeRenders).toEqual({ a: 1, b: 1, c: 1 });
+
+    await act(async () => {
+      getApi().pop();
+    });
+    expect(contentCalls).toEqual(['a', 'b', 'c']);
+    expect(probeRenders).toEqual({ a: 1, b: 1, c: 1 });
+  });
+
+  it('preserves per-entry helper semantics across stack changes', async () => {
+    const helpersByEntry = new Map<string, DrawerStackHelpers<string>>();
+    const { getApi } = await renderStack((entry, helpers) => {
+      helpersByEntry.set(entry, helpers);
+      return entry;
+    });
+
+    await act(async () => {
+      getApi().push('a');
+    });
+    await act(async () => {
+      getApi().push('b');
+    });
+    const backgroundHelpers = helpersByEntry.get('a');
+    const topHelpers = helpersByEntry.get('b');
+    if (!backgroundHelpers || !topHelpers) throw new Error('Drawer helpers missing');
+
+    await act(async () => {
+      topHelpers.pop();
+    });
+    expect(getApi().stack).toEqual(['a']);
+
+    await act(async () => {
+      getApi().push('b');
+    });
+    const nextTopHelpers = helpersByEntry.get('b');
+    if (!nextTopHelpers) throw new Error('Drawer helpers missing');
+    await act(async () => {
+      nextTopHelpers.close();
+    });
+    expect(getApi().stack).toEqual(['a']);
+
+    await act(async () => {
+      getApi().push('b');
+    });
+    const lowerHelpers = helpersByEntry.get('b');
+    if (!lowerHelpers) throw new Error('Drawer helpers missing');
+    await act(async () => {
+      getApi().push('c');
+    });
+    await act(async () => {
+      lowerHelpers.pop();
+    });
+    expect(getApi().stack).toEqual(['a', 'b', 'c']);
+
+    await act(async () => {
+      backgroundHelpers.close();
+    });
+    expect(getApi().stack).toEqual([]);
+
+    await act(async () => {
+      getApi().open('same');
+    });
+    const firstHelpers = helpersByEntry.get('same');
+    await act(async () => {
+      getApi().replace('same');
+    });
+    const replacedHelpers = helpersByEntry.get('same');
+    if (!firstHelpers || !replacedHelpers) throw new Error('Drawer helpers missing');
+    expect(replacedHelpers).not.toBe(firstHelpers);
+
+    await act(async () => {
+      replacedHelpers.closeAll();
+    });
+    expect(getApi().stack).toEqual([]);
+  });
+
+  it('keeps background layer attributes and DOM when replacing the top entry', async () => {
+    const { getApi } = await renderStack(entry => createElement('div', null, entry));
+
+    await act(async () => {
+      getApi().push('a');
+    });
+    await act(async () => {
+      getApi().push('b');
+    });
+    const before = [...container.querySelectorAll<HTMLElement>('[role="dialog"]')];
+    expect(before).toHaveLength(2);
+    expect(before[0].getAttribute('aria-hidden')).toBe('true');
+    expect(before[0].hasAttribute('inert')).toBe(true);
+    expect(before[1].getAttribute('aria-modal')).toBe('true');
+
+    await act(async () => {
+      getApi().replace('c');
+    });
+    const after = [...container.querySelectorAll<HTMLElement>('[role="dialog"]')];
+    expect(after).toHaveLength(2);
+    expect(after[0]).toBe(before[0]);
+    expect(after[0].getAttribute('aria-hidden')).toBe('true');
+    expect(after[0].hasAttribute('inert')).toBe(true);
+    expect(after[1].textContent).toContain('c');
   });
 });

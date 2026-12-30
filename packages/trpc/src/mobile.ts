@@ -23,6 +23,8 @@ import { creditsRouter } from '@/routers/credits-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { modelsRouter } from '@/routers/models-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
+import { autoRoutingRouter } from '@/routers/auto-routing-router';
+import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
 import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
 import { providerReviewRouter } from '@/routers/provider-review-router';
@@ -60,6 +62,8 @@ const mobileRouter = createTRPCRouter({
   credits: creditsRouter,
   codingPlans: codingPlansRouter,
   models: modelsRouter,
+  autoRouting: autoRoutingRouter,
+  customRouterBenchmarks: customRouterBenchmarksRouter,
   activeSessions: activeSessionsRouter,
   modelPreferences: modelPreferencesRouter,
   githubPrReview: githubPrReviewRouter,

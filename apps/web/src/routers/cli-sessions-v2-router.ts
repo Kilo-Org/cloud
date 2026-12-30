@@ -112,6 +112,7 @@ import {
   hostedWorkspacePullRequestRefreshFailureCause as failureCause,
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
   sessionTitleSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -554,11 +555,17 @@ const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
   workspaceMatch: 'joined',
   tenant: 'mixed',
 });
-const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
+export const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
   workspaceMatch: 'joined',
   tenant: 'mixed',
   rawObservations: true,
 });
+
+export const associatedPrRefreshRowSelect = {
+  session: cli_sessions_v2,
+  ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
+  ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
+} as const;
 
 type SessionAssociatedPrQuery = ReturnType<typeof createSessionAssociatedPr>;
 
@@ -1447,8 +1454,8 @@ const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
     )
     .optional(),
   tabState: z.enum(['open', 'closed']).optional(),
-  sessionId: z.string().min(1).max(200).optional(),
-  includeSessionId: z.string().min(1).max(200).optional(),
+  sessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
+  includeSessionId: z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
 }).refine(({ tabState, cursor }) => !tabState || !cursor || cursor.tabOrderVersion !== undefined, {
   path: ['cursor', 'tabOrderVersion'],
   message: 'Tab pagination requires the tabOrderVersion from nextCursor',
@@ -1808,7 +1815,7 @@ function manifestChatStatus(
 const REFRESH_ASSOCIATED_PR_BATCH_LIMIT = 20;
 const REFRESH_ASSOCIATED_PR_BATCH_CONCURRENCY = 4;
 
-type AssociatedPrRefreshRow = AssociatedPrRow & {
+export type AssociatedPrRefreshRow = AssociatedPrRow & {
   session: CliSessionV2;
   cache_updated_at: string | null;
   cache_git_url?: string | null;
@@ -1831,7 +1838,7 @@ type RefreshAssociatedPullRequestDeps = {
   ) => Promise<AssociatedPrCacheRow | null>;
 };
 
-type RefreshAssociatedPullRequestResult = {
+export type RefreshAssociatedPullRequestResult = {
   associatedPr: ReturnType<typeof formatAssociatedPr> | null;
 };
 
@@ -1881,11 +1888,24 @@ async function revokeSessionPrLinkVerification(sessionId: string, userId: string
     );
 }
 
-async function refreshAssociatedPullRequestForSession(
-  ctx: TRPCContext,
+export async function refreshAssociatedPullRequestForSession(
+  ownerUserId: string,
   row: AssociatedPrRefreshRow,
   sessionId: string,
-  deps: RefreshAssociatedPullRequestDeps
+  deps: RefreshAssociatedPullRequestDeps = {
+    getIntegration: session =>
+      session.organization_id
+        ? getIntegrationForOwner({ type: 'org', id: session.organization_id }, PLATFORM.GITHUB)
+        : getIntegrationForOwner({ type: 'user', id: ownerUserId }, PLATFORM.GITHUB),
+    loadFallbackCache: async cacheIdentity => {
+      const [existingCache] = await db
+        .select()
+        .from(github_branch_pull_requests)
+        .where(cacheIdentity)
+        .limit(1);
+      return existingCache ?? null;
+    },
+  }
 ): Promise<RefreshAssociatedPullRequestResult> {
   const { session } = row;
 
@@ -1943,7 +1963,7 @@ async function refreshAssociatedPullRequestForSession(
   // verification is revoked.
   if (!fromWorkspace && !pullRequestUrlMatchesRepo(sessionPrUrl, gitUrl)) {
     if (session.pr_link_verified_at !== null) {
-      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+      await revokeSessionPrLinkVerification(sessionId, ownerUserId);
     }
     return { associatedPr: null };
   }
@@ -1957,17 +1977,17 @@ async function refreshAssociatedPullRequestForSession(
   ) {
     if (fromWorkspace) return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
     if (session.pr_link_verified_at !== null) {
-      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+      await revokeSessionPrLinkVerification(sessionId, ownerUserId);
     }
     return { associatedPr: null };
   }
 
-  const cacheIdentity = associatedPrCacheIdentity(session, ctx.user.id, gitUrl, parsed.number);
+  const cacheIdentity = associatedPrCacheIdentity(session, ownerUserId, gitUrl, parsed.number);
   // An unverified session is excluded from the join even if another session cached this PR.
   if (cacheUpdatedAt === null) {
     const existingCache = await deps.loadFallbackCache(
       cacheIdentity,
-      associatedPrCacheIdentityKey(gitUrl, parsed.number, session.organization_id, ctx.user.id)
+      associatedPrCacheIdentityKey(gitUrl, parsed.number, session.organization_id, ownerUserId)
     );
     if (existingCache) {
       cacheRow = existingCache;
@@ -2014,7 +2034,7 @@ async function refreshAssociatedPullRequestForSession(
     installationId: String(installationId),
     owner: session.organization_id
       ? { type: 'org', id: session.organization_id }
-      : { type: 'user', id: ctx.user.id },
+      : { type: 'user', id: ownerUserId },
     repo: `${parsed.owner}/${parsed.repo}`,
     number: parsed.number,
   });
@@ -2121,7 +2141,7 @@ async function refreshAssociatedPullRequestForSession(
   if (!verification.verified || !fetched) {
     // Revoke any stale verification; show nothing rather than a guess.
     if (!fromWorkspace && session.pr_link_verified_at !== null) {
-      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+      await revokeSessionPrLinkVerification(sessionId, ownerUserId);
     }
     return { associatedPr: null };
   }
@@ -2185,7 +2205,7 @@ async function refreshAssociatedPullRequestForSession(
         owned_by_organization_id: session.organization_id,
         owned_by_user_id: null,
       }
-    : { owned_by_organization_id: null, owned_by_user_id: ctx.user.id };
+    : { owned_by_organization_id: null, owned_by_user_id: ownerUserId };
 
   // Cache keyed by PR identity (git_url, pr_number, owner), never by branch.
   const conflictTarget = session.organization_id
@@ -2301,7 +2321,7 @@ async function refreshAssociatedPullRequestForSession(
       .where(
         and(
           eq(cli_sessions_v2.session_id, sessionId),
-          eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+          eq(cli_sessions_v2.kilo_user_id, ownerUserId),
           eq(cli_sessions_v2.pr_url, sessionPrUrl),
           eq(cli_sessions_v2.git_url, gitUrl),
           sql`${cli_sessions_v2.pr_head_sha} IS NOT DISTINCT FROM ${session.pr_head_sha}`,
@@ -3934,11 +3954,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       //    identity so the throttle can be evaluated without a second query.
       //    The join only matches when the session already has a verified link.
       const [row] = await db
-        .select({
-          session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
-        })
+        .select(associatedPrRefreshRowSelect)
         .from(cli_sessions_v2)
         .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
@@ -3965,20 +3981,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         await ensureOrganizationAccess(ctx, session.organization_id);
       }
 
-      return refreshAssociatedPullRequestForSession(ctx, row, sessionId, {
-        getIntegration: session =>
-          session.organization_id
-            ? getIntegrationForOwner({ type: 'org', id: session.organization_id }, PLATFORM.GITHUB)
-            : getIntegrationForOwner({ type: 'user', id: ctx.user.id }, PLATFORM.GITHUB),
-        loadFallbackCache: async cacheIdentity => {
-          const [existingCache] = await db
-            .select()
-            .from(github_branch_pull_requests)
-            .where(cacheIdentity)
-            .limit(1);
-          return existingCache ?? null;
-        },
-      });
+      return refreshAssociatedPullRequestForSession(ctx.user.id, row, sessionId);
     }),
 
   /**
@@ -4009,11 +4012,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const sessionIds = [...new Set(input.sessionIds)];
       const rows = (await db
-        .select({
-          session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
-        })
+        .select(associatedPrRefreshRowSelect)
         .from(cli_sessions_v2)
         .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
@@ -4095,11 +4094,16 @@ export const cliSessionsV2Router = createTRPCRouter({
             return { sessionId, associatedPr: null, error: batchRefreshError(organizationError) };
           }
           try {
-            const result = await refreshAssociatedPullRequestForSession(ctx, row, sessionId, {
-              getIntegration,
-              loadFallbackCache: async (_cacheIdentity, identityKey) =>
-                fallbackCaches.get(identityKey) ?? null,
-            });
+            const result = await refreshAssociatedPullRequestForSession(
+              ctx.user.id,
+              row,
+              sessionId,
+              {
+                getIntegration,
+                loadFallbackCache: async (_cacheIdentity, identityKey) =>
+                  fallbackCaches.get(identityKey) ?? null,
+              }
+            );
             return { sessionId, associatedPr: result.associatedPr, error: null };
           } catch (error) {
             return { sessionId, associatedPr: null, error: batchRefreshError(error) };

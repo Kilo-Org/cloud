@@ -36,6 +36,7 @@ import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/model
 import { buildReviewMdConversionPrompt } from '@/lib/code-reviews/prompts/review-md-conversion-prompt';
 import { isFeatureFlagEnabledOrDevelopment } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
+import { launchOwnerScopedSession } from '@/lib/code-reviews/core/session-launch';
 import { buildAllowedRepositoryFullNames } from '@/lib/code-reviews/core/selectable-repositories';
 import {
   githubRepoPathSchema,
@@ -273,17 +274,9 @@ export async function POST(request: NextRequest) {
       autoCommit: false,
     };
 
-    const session = organizationId
-      ? await caller.organizations.cloudAgentNext.prepareSession({
-          ...sessionInput,
-          organizationId,
-        })
-      : await caller.cloudAgentNext.prepareSession(sessionInput);
+    const chatHref = await launchOwnerScopedSession({ caller, sessionInput, organizationId });
 
-    const chatPath = organizationId ? `/organizations/${organizationId}/cloud/chat` : '/cloud/chat';
-    const params = new URLSearchParams({ sessionId: session.kiloSessionId });
-
-    return relativeRedirect(`${chatPath}?${params.toString()}`, 303);
+    return relativeRedirect(chatHref, 303);
   } catch (error) {
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {

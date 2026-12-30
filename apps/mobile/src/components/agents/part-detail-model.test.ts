@@ -473,6 +473,48 @@ describe('shouldCenterPartDetail', () => {
   });
 });
 
+describe('shouldCenterPartDetail shared model options', () => {
+  it('uses a provided read display without resolving the part again', () => {
+    const part = makeToolPart({
+      tool: 'read',
+      state: {
+        ...completedState,
+        input: { filePath: 'src/main.ts' },
+        output: 'raw envelope',
+        metadata: {},
+      },
+    });
+    const emptyDisplay = {
+      path: 'src/main.ts',
+      text: '',
+      lineStart: 1,
+      lineEnd: 0,
+      totalLines: 0,
+      truncated: false,
+    };
+    const contentDisplay = { ...emptyDisplay, text: 'content', lineEnd: 1, totalLines: 1 };
+    expect(shouldCenterPartDetail(part, false, { readDisplay: emptyDisplay })).toBe(true);
+    expect(shouldCenterPartDetail(part, false, { readDisplay: contentDisplay })).toBe(false);
+    expect(shouldCenterPartDetail(part, false, { readDisplay: null })).toBe(false);
+  });
+
+  it('uses a provided todo model including a cached null result', () => {
+    const part = makeToolPart({
+      tool: 'todoread',
+      state: { ...completedState, input: {}, output: '' },
+    });
+    expect(
+      shouldCenterPartDetail(part, false, { todoModel: { tasks: [], truncated: false } })
+    ).toBe(true);
+    expect(
+      shouldCenterPartDetail(part, false, {
+        todoModel: { tasks: [{ content: 'Task', status: 'pending' }], truncated: false },
+      })
+    ).toBe(false);
+    expect(shouldCenterPartDetail(part, false, { todoModel: null })).toBe(false);
+  });
+});
+
 describe('shouldAutoFollowPartDetail', () => {
   it('returns false for a null part', () => {
     expect(shouldAutoFollowPartDetail(null)).toBe(false);

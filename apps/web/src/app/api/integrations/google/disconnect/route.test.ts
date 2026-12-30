@@ -75,10 +75,6 @@ describe('POST /api/integrations/google/disconnect', () => {
 
     mockedGetActiveInstance.mockResolvedValue({ id: INSTANCE_ID } as never);
     mockedGetActiveOrgInstance.mockResolvedValue({ id: INSTANCE_ID } as never);
-    mockedGetKiloClawGoogleOAuthConnection.mockResolvedValue({
-      account_email: 'user@example.com',
-      account_subject: 'sub-1',
-    } as never);
     mockedClearKiloClawGoogleOAuthConnection.mockResolvedValue();
     mockedClearGoogleOAuthConnection.mockResolvedValue({
       googleOAuthConnected: false,
@@ -123,7 +119,7 @@ describe('POST /api/integrations/google/disconnect', () => {
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith({ adminOnly: false });
     expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
     expect(mockedGetActiveInstance).toHaveBeenCalledWith(USER_ID);
-    expect(mockedGetKiloClawGoogleOAuthConnection).toHaveBeenCalledWith(INSTANCE_ID);
+    expect(mockedGetKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
     expect(mockedClearKiloClawGoogleOAuthConnection).toHaveBeenCalledWith(INSTANCE_ID);
     expect(mockedClearGoogleOAuthConnection).toHaveBeenCalledWith(USER_ID, INSTANCE_ID);
 

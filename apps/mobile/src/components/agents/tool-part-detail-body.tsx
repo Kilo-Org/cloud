@@ -24,6 +24,7 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
+import { type ReadFileDisplay } from './read-tool-markdown';
 import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
 import { buildToolPatchModel, type ToolPatchModel } from './tool-patch-model';
 import { ToolPatchPreview } from './tool-patch-preview';
@@ -31,13 +32,20 @@ import { resolveToolPresentationKind } from './tool-presentation';
 
 function renderToolBody(
   part: ToolPart,
-  resultModel?: ResultRowsModel,
-  todoModel?: TodoListModel | null
+  {
+    resultModel,
+    readDisplay,
+    todoModel,
+  }: {
+    resultModel?: ResultRowsModel;
+    readDisplay?: ReadFileDisplay | null;
+    todoModel?: TodoListModel | null;
+  }
 ): ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
   switch (kind) {
     case 'read': {
-      return <ReadToolCardBody part={part} />;
+      return <ReadToolCardBody part={part} readDisplay={readDisplay} />;
     }
     case 'edit': {
       return <EditToolCardBody part={part} />;
@@ -86,6 +94,7 @@ function renderToolBody(
 export function ToolPartDetailBody({
   part,
   resultModel,
+  readDisplay,
   todoModel,
   imageFailed,
   onImageError,
@@ -94,6 +103,7 @@ export function ToolPartDetailBody({
 }: Readonly<{
   part: ToolPart;
   resultModel?: ResultRowsModel;
+  readDisplay?: ReadFileDisplay | null;
   todoModel?: TodoListModel | null;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
@@ -177,7 +187,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part, resultModel, todoModel)}
+      {renderToolBody(part, { resultModel, readDisplay, todoModel })}
     </View>
   );
 }

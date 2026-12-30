@@ -49,6 +49,7 @@ import {
   connectedInstancesResponseSchema,
   interruptTicketResponseSchema,
   rosterSelectionSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
   webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -140,7 +141,7 @@ const listInputSchema = z
      * older deployments, which keep returning the full roster for the caller
      * to filter.
      */
-    sessionId: z.string().trim().min(1).max(200).optional(),
+    sessionId: z.string().trim().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
   })
   .optional();
 

@@ -25,7 +25,7 @@ export function TodoToolCardBody({
   const { t } = useTranslation();
   const output = part.state.status === 'completed' ? part.state.output : undefined;
   const error = part.state.status === 'error' ? part.state.error : undefined;
-  const todoModel = providedTodoModel === undefined ? buildTodoListModel(part) : providedTodoModel;
+  const todoModel = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
 
   return (
     <View className="gap-2">

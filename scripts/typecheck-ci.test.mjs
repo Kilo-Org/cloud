@@ -1555,6 +1555,11 @@ const warmCheckoutJobs = {
     ['verify', 1],
   ],
   'pr-test-flake-gate.yml': [['flake-gate', 2]],
+  'mobile-native-build.yml': [
+    ['gate', 1],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 1],
+  ],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
@@ -3922,6 +3927,7 @@ const scriptSuiteInputs = [
   'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
+  'packages/web-shared/sentry-next-config.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
   'apps/web/src/lib/load-env.ts',
@@ -4771,7 +4777,8 @@ test('the extension verify job installs the closure its steps read', () => {
 // The Chrome bundle resolves the extension and the workspace packages it
 // imports, so each shard installs that closure and the root project. Four
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/4` command.
+// the `--shard=$SHARD/4` command and PWTEST_SHARD_WEIGHTS must carry one
+// positive integer weight per shard (Playwright fails closed on a mismatch).
 test('the Chrome e2e shards install the extension closure and run four shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
@@ -4784,6 +4791,13 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
+  assert.equal(run.env.PWTEST_SHARD_WEIGHTS, '9:12:9:11');
+  const weights = run.env.PWTEST_SHARD_WEIGHTS.split(':');
+  assert.equal(weights.length, job.strategy.matrix.shard.length, 'one weight per shard');
+  assert.ok(
+    weights.every(weight => /^[1-9]\d*$/.test(weight)),
+    'every shard weight is a positive integer'
+  );
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 

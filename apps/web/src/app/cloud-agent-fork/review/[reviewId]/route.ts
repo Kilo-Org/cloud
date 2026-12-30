@@ -26,6 +26,7 @@ import {
   REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
 } from '@/lib/code-reviews/core/constants';
 import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
+import { launchOwnerScopedSession } from '@/lib/code-reviews/core/session-launch';
 import { selectFixReviewCommentsForReview } from '@/lib/code-reviews/fix-review/select-comments';
 import { resolveBotModelSlug } from '@/lib/bot/model';
 import { getIntegrationForFixSession } from '@/lib/integrations/db/platform-integrations';
@@ -217,17 +218,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
       autoInitiate: true,
       autoCommit: false,
     };
-    const session = organizationId
-      ? await caller.organizations.cloudAgentNext.prepareSession({
-          ...sessionInput,
-          organizationId,
-        })
-      : await caller.cloudAgentNext.prepareSession(sessionInput);
+    const chatHref = await launchOwnerScopedSession({ caller, sessionInput, organizationId });
 
-    const chatPath = organizationId ? `/organizations/${organizationId}/cloud/chat` : '/cloud/chat';
-    const params = new URLSearchParams({ sessionId: session.kiloSessionId });
-
-    return relativeRedirect(`${chatPath}?${params.toString()}`, 303);
+    return relativeRedirect(chatHref, 303);
   } catch {
     return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
   }

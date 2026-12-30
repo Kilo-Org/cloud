@@ -36,7 +36,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       }
     },
@@ -11556,7 +11556,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -12089,7 +12089,7 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 255
           }
         },
         "sessionOrderByWorktree": {
@@ -12104,7 +12104,7 @@
             "items": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             }
           }
         }
@@ -12603,7 +12603,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -12648,14 +12648,14 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "beforeSessionId": {
           "anyOf": [
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             },
             {
               "type": "null"
@@ -12707,12 +12707,12 @@
         "oldSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "newSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -13045,12 +13045,12 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "includeSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50793,7 +50793,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50890,7 +50890,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50947,7 +50947,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "origin": {
           "type": "string",
@@ -51067,7 +51067,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -53770,7 +53770,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -54252,7 +54252,7 @@
             "sessionId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             }
           },
           "required": [

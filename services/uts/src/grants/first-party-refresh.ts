@@ -7,6 +7,7 @@ import {
   KILO_MOBILE_CLIENT_ID,
   SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   type UtsOrgRole,
+  type UtsOrgsListItem,
 } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
@@ -79,11 +80,38 @@ const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
  * organization; grants without matching proof or misconfigured SSO policies return non-terminal
  * `interaction_required` so the client keeps its healthy personal grant.
  */
-const MOBILE_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
+export const MOBILE_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
+  KILO_API_UTS_SCOPES.autoRoutingRead,
+  KILO_API_UTS_SCOPES.autoRoutingWrite,
   KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   KILO_API_UTS_SCOPES.codeReviewsWrite,
 ];
+
+/** Refresh and every use of a silent-org delegation require the same live membership and proof. */
+export function mobileSilentOrgAuthority(
+  orgId: string,
+  authority: OrgAuthorityAnswer | null,
+  amr: readonly string[],
+  proof: { connection: string | null; organization: string | null }
+): UtsOrgsListItem | 'org_denied' | 'interaction_required' {
+  if (authority === null || authority.kind === 'unavailable') orgAuthorityUnavailable();
+  if (
+    authority.kind !== 'member' ||
+    authority.organization.id.toLowerCase() !== orgId.toLowerCase()
+  ) {
+    return 'org_denied';
+  }
+  if (
+    authority.organization.ssoEnforcement === 'required' &&
+    (!amr.includes('sso') || !selectedOrgAuthorityIsCurrent(authority, proof))
+  ) {
+    // A missing or mismatched proof must not invalidate the healthy personal grant.
+    return 'interaction_required';
+  }
+  return authority.organization;
+}
 
 type GrantAuthorityState = {
   storedAllowed: boolean;
@@ -367,25 +395,13 @@ export async function refreshFirstParty(
         invalidScope('silent_org_scope_not_granted');
         return { outcome: 'invalid_scope' };
       }
-      authorityForBoundRow(silentOrgId, authority);
-      if (authority === null || authority.kind === 'unavailable') orgAuthorityUnavailable();
-      if (authority.kind === 'not_member') return { outcome: 'org_denied' };
-      // An SSO-enforced organization requires `'sso'` AMR and live WorkOS proof matching the
-      // organization. Missing proof, proof for another organization, or a misconfigured SSO
-      // policy all answer non-terminal `interaction_required` so the client keeps its healthy
-      // personal refresh grant.
-      if (
-        authority.organization.ssoEnforcement === 'required' &&
-        (!grant.amr.includes('sso') ||
-          !selectedOrgAuthorityIsCurrent(authority, {
-            connection: grant.selectedSsoConnection,
-            organization: grant.selectedSsoOrganization,
-          }))
-      ) {
-        return { outcome: 'interaction_required' };
-      }
-      mintedOrgId = authority.organization.id;
-      mintedOrgRole = authority.organization.role;
+      const org = mobileSilentOrgAuthority(silentOrgId, authority, grant.amr, {
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+      });
+      if (typeof org === 'string') return { outcome: org };
+      mintedOrgId = org.id;
+      mintedOrgRole = org.role;
       chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole, scopeSelectionObserver);
       if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
     } else {

@@ -18,6 +18,7 @@ import {
   _resetGlanceablePersistForTests,
   _setLastGlanceableSnapshotForTests,
   _setSecureStoreForTests,
+  adoptGlanceableScopeKey,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
   persistGlanceableSink,
@@ -1970,20 +1971,24 @@ describe('glanceable publication storage fences', () => {
   });
 
   it('drops a push when a restored known scope does not rebuild the local scope', async () => {
+    // A live publish already set this process's scope to SCOPE_KEY. The
+    // restored record belongs to u2/org-9, and the identity hints match that
+    // record, so the restore retains a known scope that rebuilds a different
+    // key. The push matches the local scope key, so it reaches the restored
+    // scope rebuild check rather than the earlier local-scope-key fence.
+    const persistedScope = buildOpaqueScopeKey({ userId: 'u2', organizationId: 'org-9' });
     _setLastGlanceableSnapshotForTests(null);
+    adoptGlanceableScopeKey(SCOPE_KEY);
     secureStore.set(
       'glanceable-snapshot',
-      JSON.stringify(
-        glanceableSnapshot({
-          revision: 1,
-          scopeKey: buildOpaqueScopeKey({ userId: 'u2', organizationId: 'org-9' }),
-        })
-      )
+      JSON.stringify(glanceableSnapshot({ revision: 1, scopeKey: persistedScope }))
     );
+    secureStore.set('glanceable-scope-key', persistedScope);
     secureStore.set(ACTIVE_USER_ID_KEY, 'u2');
     secureStore.set(ORGANIZATION_STORAGE_KEY, 'org-9');
     await restorePersistedGlanceable();
     mocks.getItemAsync.mockClear();
+    expect(getLocalScopeKey()).toBe(SCOPE_KEY);
     const current = getLastGlanceableSnapshot();
 
     const applied = await applyGlanceablePushData(

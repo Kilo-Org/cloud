@@ -2632,3 +2632,20 @@ test('the watch workflow wires the integrity env vars', () => {
     '${{ vars.STS_WATCH_EXPECTED_SCRIPT_TAG }}'
   );
 });
+
+test('both workflows sparse-checkout only the watch script and its two policy files', () => {
+  for (const workflow of [watchWorkflow, healthWorkflow]) {
+    const job = Object.values(workflow.jobs)[0];
+    const checkout = job.steps.find(step => step.name === 'Checkout code');
+    assert.deepEqual(checkout.with, {
+      'fetch-depth': 1,
+      filter: 'blob:none',
+      'persist-credentials': false,
+      'sparse-checkout-cone-mode': false,
+      'sparse-checkout':
+        '/scripts/sts-deployment-watch.mjs\n' +
+        '/services/sts/src/policy/cloudflare-catalog.json\n' +
+        '/services/sts/src/policy/compiled.generated.json\n',
+    });
+  }
+});

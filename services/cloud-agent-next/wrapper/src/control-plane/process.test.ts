@@ -231,7 +231,7 @@ describe('control-plane wrapper process', () => {
       stderr: 'ignore',
     });
     try {
-      await Bun.sleep(1_500);
+      await waitFor(() => server.state.attempts >= 2);
       expect(child.exitCode).toBeNull();
       expect(server.state.attempts).toBeGreaterThanOrEqual(2);
     } finally {

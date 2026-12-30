@@ -49,7 +49,10 @@ const SURFACES = [
     dir: 'apps/web',
     evidence: [
       ['apps/web/src/lib/internal-api-auth.ts', 'primitive'],
-      ['apps/web/src/app/(app)/integrations/slack/reinstall/route.ts', 'helper-call'],
+      [
+        'apps/web/src/app/(app)/organizations/[id]/integrations/slack/reinstall/route.ts',
+        'helper-call',
+      ],
     ],
   },
   {

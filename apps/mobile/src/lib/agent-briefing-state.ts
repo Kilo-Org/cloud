@@ -2,7 +2,7 @@
 import {
   BRIEFING_MAX_DURATION_SECONDS,
   briefingHasActivity,
-  type BriefingReport,
+  type BriefingListItem,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
@@ -34,11 +34,11 @@ export function canReadBriefingContext(
   return authenticated && (organizationId === null || organizationIds.includes(organizationId));
 }
 
-export function visibleHomeBriefing(
-  reports: readonly BriefingReport[],
+export function visibleHomeBriefing<T extends BriefingListItem>(
+  reports: readonly T[],
   organizationId: string | null,
   { dismissedReportIds, now }: { dismissedReportIds: readonly string[]; now: number }
-): BriefingReport | undefined {
+): T | undefined {
   return reports.find(
     report =>
       report.context.organizationId === organizationId &&
@@ -49,7 +49,7 @@ export function visibleHomeBriefing(
 }
 
 function homeBriefingBoundaryTimes(
-  report: BriefingReport,
+  report: BriefingListItem,
   organizationId: string | null,
   dismissedReportIds: readonly string[]
 ): readonly [number, number] | null {
@@ -83,7 +83,7 @@ function homeBriefingBoundaryTimes(
  * boundary exists.
  */
 export function nextHomeBriefingBoundaryAt(
-  reports: readonly BriefingReport[],
+  reports: readonly BriefingListItem[],
   organizationId: string | null,
   { dismissedReportIds, now }: { dismissedReportIds: readonly string[]; now: number }
 ): number | null {
@@ -111,7 +111,7 @@ export const MAX_BRIEFING_TIMER_DELAY_MS = 2_147_483_647;
  * list, and data the cache does not hold yet all stop the poll.
  */
 export function currentBriefingRefetchInterval(
-  reports: readonly Pick<BriefingReport, 'summary'>[] | undefined,
+  reports: readonly Pick<BriefingListItem, 'summary'>[] | undefined,
   routeFocused: boolean
 ): number | false {
   if (!routeFocused || !reports || reports.length === 0) {

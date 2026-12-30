@@ -21,41 +21,40 @@ const SECURITY_SCOPE_QUERY_SCOPES = [
   'config',
 ] as const satisfies readonly SecurityQueryScope[];
 
+const VOLATILE_SECURITY_QUERY_SCOPES = ['findings', 'findingDetails', 'analysis'] as const;
+
 type SecurityRefreshDeps = {
   trpc: ReturnType<typeof useTRPC>;
   queryClient: QueryClient;
 };
 
-/**
- * Leading-edge window during which overlapping foreground, reconnect, and
- * route foreground triggers share one invalidation pass.
- */
+/** Leading-edge window during which overlapping recovery triggers share one pass. */
 export const FULL_INVALIDATION_COALESCE_MS = 1000;
 
 type SecurityRefreshState = {
   scopes: Map<string, number>;
   allRefreshedAt: number;
-  allExcludedScopes: Set<string>;
   deps?: SecurityRefreshDeps;
 };
 
 type RefreshExclusions = {
   personal: boolean;
   organizations: ReadonlySet<string>;
+  volatileOnly?: boolean;
 };
 
 const refreshStates = new WeakMap<QueryClient, SecurityRefreshState>();
 
 function getRefreshState(queryClient: QueryClient): SecurityRefreshState {
-  let state = refreshStates.get(queryClient);
-  if (!state) {
-    state = {
-      scopes: new Map(),
-      allRefreshedAt: Number.NEGATIVE_INFINITY,
-      allExcludedScopes: new Set(),
-    };
-    refreshStates.set(queryClient, state);
+  const existing = refreshStates.get(queryClient);
+  if (existing) {
+    return existing;
   }
+  const state: SecurityRefreshState = {
+    scopes: new Map(),
+    allRefreshedAt: Number.NEGATIVE_INFINITY,
+  };
+  refreshStates.set(queryClient, state);
   return state;
 }
 
@@ -67,23 +66,15 @@ function pruneRefreshState(state: SecurityRefreshState, now: number): void {
   }
   if (now - state.allRefreshedAt >= FULL_INVALIDATION_COALESCE_MS) {
     state.allRefreshedAt = Number.NEGATIVE_INFINITY;
-    state.allExcludedScopes.clear();
   }
 }
 
-/**
- * Keeps the latest tRPC deps for a QueryClient so route-level refreshes can
- * reuse the same scope-aware invalidation helpers as the app-wide lifecycle
- * subscription without importing expo-notifications.
- */
+/** Keeps the latest tRPC deps for a QueryClient without importing expo-notifications. */
 export function registerSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
   getRefreshState(deps.queryClient).deps = deps;
 }
 
-/**
- * Removes the registered deps and coalescing window for a QueryClient when the
- * lifecycle subscription unmounts, so a remount or route fallback starts clean.
- */
+/** Removes the deps and coalescing window when the lifecycle subscription unmounts. */
 export function unregisterSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
   const state = refreshStates.get(deps.queryClient);
   if (!state || state.deps !== deps) {
@@ -92,10 +83,7 @@ export function unregisterSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
   refreshStates.delete(deps.queryClient);
 }
 
-/**
- * Clears the coalescing window for one QueryClient (used when connectivity goes
- * offline so the next reconnect refreshes immediately).
- */
+/** Clears the coalescing window when connectivity goes offline. */
 export function resetSecurityRefreshCoalescing(queryClient: QueryClient): void {
   const state = refreshStates.get(queryClient);
   if (!state) {
@@ -103,17 +91,21 @@ export function resetSecurityRefreshCoalescing(queryClient: QueryClient): void {
   }
   state.scopes.clear();
   state.allRefreshedAt = Number.NEGATIVE_INFINITY;
-  state.allExcludedScopes.clear();
+}
+
+function personalCommandMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
+  return [
+    trpc.securityAgent.getCommandStatuses.queryKey(),
+    trpc.securityAgent.getCommandStatus.queryKey(),
+    trpc.securityAgent.listActiveCommands.queryKey(),
+  ];
 }
 
 function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
-  const agent = trpc.securityAgent;
   return [
-    agent.getCommandStatuses.queryKey(),
-    agent.getCommandStatus.queryKey(),
-    agent.listActiveCommands.queryKey(),
-    agent.getOrphanedRepositories.queryKey(),
-    agent.getAuditReport.queryKey(),
+    ...personalCommandMetadataKeys(trpc),
+    trpc.securityAgent.getOrphanedRepositories.queryKey(),
+    trpc.securityAgent.getAuditReport.queryKey(),
   ];
 }
 
@@ -131,11 +123,28 @@ function organizationRecoveryMetadataKeys(
   ];
 }
 
-function organizationPrefixMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
+function organizationVolatilePrefixKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
   const agent = trpc.organizations.securityAgent;
   return [
     agent.getFinding.queryKey(),
     agent.getAnalysis.queryKey(),
+    agent.getCommandStatuses.queryKey(),
+    agent.getCommandStatus.queryKey(),
+    agent.listActiveCommands.queryKey(),
+  ];
+}
+
+function organizationPrefixMetadataKeys(
+  trpc: ReturnType<typeof useTRPC>,
+  volatileOnly = false
+): (readonly unknown[])[] {
+  const volatileKeys = organizationVolatilePrefixKeys(trpc);
+  if (volatileOnly) {
+    return volatileKeys;
+  }
+  const agent = trpc.organizations.securityAgent;
+  return [
+    ...volatileKeys,
     agent.getStats.queryKey(),
     agent.getDashboardStats.queryKey(),
     agent.getLastSyncTime.queryKey(),
@@ -143,9 +152,6 @@ function organizationPrefixMetadataKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getRepositoryCount.queryKey(),
     agent.getPermissionStatus.queryKey(),
     agent.getConfig.queryKey(),
-    agent.getCommandStatuses.queryKey(),
-    agent.getCommandStatus.queryKey(),
-    agent.listActiveCommands.queryKey(),
     agent.getOrphanedRepositories.queryKey(),
     agent.getAuditReport.queryKey(),
   ];
@@ -220,25 +226,31 @@ function invalidateAllSecurityScopesInternal(
   exclusions?: RefreshExclusions
 ): void {
   const { trpc, queryClient } = deps;
+  const volatileOnly = exclusions?.volatileOnly === true;
   if (!exclusions?.personal) {
-    void invalidateSecurityQueryScopes(deps, 'personal', SECURITY_SCOPE_QUERY_SCOPES);
-    invalidateKeys(queryClient, personalRecoveryMetadataKeys(trpc));
+    const scopes = volatileOnly ? VOLATILE_SECURITY_QUERY_SCOPES : SECURITY_SCOPE_QUERY_SCOPES;
+    void invalidateSecurityQueryScopes(deps, 'personal', scopes);
+    const keys = volatileOnly
+      ? personalCommandMetadataKeys(trpc)
+      : personalRecoveryMetadataKeys(trpc);
+    invalidateKeys(queryClient, keys);
   }
 
   const excludedOrganizations = exclusions?.organizations ?? new Set<string>();
+  const orgKeys = organizationPrefixMetadataKeys(trpc, volatileOnly);
   const orgPrefix = trpc.organizations.securityAgent.listFindings.queryKey();
   if (excludedOrganizations.size === 0) {
     scheduleCacheMaintenance(() => {
       void reconcileFirstPage(queryClient, orgPrefix);
     });
-    invalidateKeys(queryClient, organizationPrefixMetadataKeys(trpc));
+    invalidateKeys(queryClient, orgKeys);
     return;
   }
 
   const predicate = (query: { queryKey: readonly unknown[] }) =>
     !keyTargetsExcludedOrganization(query.queryKey, excludedOrganizations);
   reconcileOrganizationListExcluding(deps, orgPrefix, predicate);
-  invalidateKeys(queryClient, organizationPrefixMetadataKeys(trpc), predicate);
+  invalidateKeys(queryClient, orgKeys, predicate);
 }
 
 /**
@@ -256,21 +268,15 @@ function keyTargetsListFindings(queryKey: readonly unknown[]): boolean {
   return path.some(segment => segment === 'listFindings');
 }
 
-function isScopeRefreshBlocked(state: SecurityRefreshState, scope: string, now: number): boolean {
-  if (state.scopes.has(scope)) {
-    return true;
-  }
-  return (
-    now - state.allRefreshedAt < FULL_INVALIDATION_COALESCE_MS &&
-    !state.allExcludedScopes.has(scope)
-  );
+function isScopeRefreshBlocked(state: SecurityRefreshState, scope: string): boolean {
+  return state.scopes.has(scope);
 }
 
 function fallbackScopeRefresh(queryClient: QueryClient, scope: string): boolean {
   const state = getRefreshState(queryClient);
   const now = Date.now();
   pruneRefreshState(state, now);
-  if (isScopeRefreshBlocked(state, scope, now)) {
+  if (isScopeRefreshBlocked(state, scope)) {
     return false;
   }
   state.scopes.set(scope, now);
@@ -302,7 +308,7 @@ export function refreshSecurityScope(deps: SecurityRefreshDeps, scope: string): 
   const state = getRefreshState(deps.queryClient);
   const now = Date.now();
   pruneRefreshState(state, now);
-  if (isScopeRefreshBlocked(state, scope, now)) {
+  if (isScopeRefreshBlocked(state, scope)) {
     return false;
   }
   state.scopes.set(scope, now);
@@ -312,8 +318,10 @@ export function refreshSecurityScope(deps: SecurityRefreshDeps, scope: string): 
 }
 
 /**
- * Refreshes every security scope through the shared coalescing window while
- * skipping scopes another foreground trigger already refreshed in the window.
+ * Refreshes the volatile security families for every scope through the shared
+ * coalescing window while skipping scopes another foreground trigger already
+ * refreshed in the window. Low-churn and aggregate families stay owned by
+ * their mutations, pull-to-refresh, and single-scope route focus refreshes.
  */
 export function refreshAllSecurityScopes(deps: SecurityRefreshDeps): boolean {
   const state = getRefreshState(deps.queryClient);
@@ -323,21 +331,13 @@ export function refreshAllSecurityScopes(deps: SecurityRefreshDeps): boolean {
     return false;
   }
 
-  let personal = false;
-  const organizations = new Set<string>();
-  const excludedScopes = new Set(state.scopes.keys());
-  for (const scope of excludedScopes) {
-    if (isPersonalSecurityScope(scope)) {
-      personal = true;
-    } else {
-      organizations.add(scope);
-    }
-  }
+  const refreshedScopes = [...state.scopes.keys()];
+  const personal = refreshedScopes.some(scope => isPersonalSecurityScope(scope));
+  const organizations = new Set(refreshedScopes.filter(scope => !isPersonalSecurityScope(scope)));
 
   state.allRefreshedAt = now;
-  state.allExcludedScopes = excludedScopes;
   state.deps = deps;
-  invalidateAllSecurityScopesInternal(deps, { personal, organizations });
+  invalidateAllSecurityScopesInternal(deps, { personal, organizations, volatileOnly: true });
   return true;
 }
 

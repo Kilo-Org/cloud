@@ -1,6 +1,7 @@
 import { type Part } from '@kilocode/cloud-agent-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { answerParts } from './answer-parts';
 import {
   change,
   changeAnswer,
@@ -9,7 +10,9 @@ import {
   notifyChatsChanged,
   snapshotOf,
   watch,
+  watchAnswer,
   watchChats,
+  watchSettled,
 } from './state';
 
 const tick = () =>
@@ -50,31 +53,35 @@ function installFrames() {
     entries.push({ callback: frame, cancelled: false, ran: false });
     return id;
   });
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+  const cancel = vi.fn((id: number) => {
     const entry = entries[id - 1];
     if (entry !== undefined) {
       entry.cancelled = true;
     }
   });
+  vi.stubGlobal('cancelAnimationFrame', cancel);
+  const flush = () => {
+    const due = entries.filter(entry => !entry.cancelled && !entry.ran);
+    for (const entry of due) {
+      entry.ran = true;
+    }
+    for (const entry of due) {
+      entry.callback(0);
+    }
+  };
   return {
     pending: () => entries.filter(entry => !entry.cancelled && !entry.ran).length,
     mark: () => entries.length - 1,
-    flush: () => {
-      const due = entries.filter(entry => !entry.cancelled && !entry.ran);
-      for (const entry of due) {
-        entry.ran = true;
-      }
-      for (const entry of due) {
-        entry.callback(0);
-      }
-    },
+    flush,
+    runFrame: flush,
+    cancel,
     invoke: (index: number) => {
       entries[index]?.callback(0);
     },
   };
 }
 
-const answerParts = (sessionId: string, text: string): readonly Part[] => [
+const streamParts = (sessionId: string, text: string): readonly Part[] => [
   {
     id: `${sessionId}:answering:0`,
     sessionID: sessionId,
@@ -256,6 +263,132 @@ describe('chat list invalidations', () => {
   });
 });
 
+function delta(sessionId: string, parts: readonly Part[], text: string): readonly Part[] {
+  return answerParts({
+    sessionId,
+    parts,
+    event: { kind: 'delta', text },
+    now: 0,
+  });
+}
+
+describe('coalesced answer subscriptions', () => {
+  it('keeps synchronous watchers current for every delta while coalescing live notifications', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-coalesce');
+    change(sessionId, { status: 'working', answering: [] });
+    const sync = vi.fn<() => void>();
+    const settled = vi.fn<() => void>();
+    const answer = vi.fn<() => void>();
+    cleanups.push(watch(sessionId, sync));
+    cleanups.push(watchSettled(sessionId, settled));
+    cleanups.push(watchAnswer(sessionId, answer));
+
+    let parts: readonly Part[] = [];
+    for (const text of ['a', 'ab', 'abc']) {
+      parts = delta(sessionId, parts, text);
+      change(sessionId, { answering: parts });
+    }
+
+    expect(sync).toHaveBeenCalledTimes(3);
+    expect(settled).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
+    expect(frames.pending()).toBe(1);
+    expect(snapshotOf(sessionId).answering).toEqual(parts);
+
+    frames.runFrame();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  it('notifies structural and terminal changes immediately and cancels a pending frame', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-structural');
+    change(sessionId, { status: 'working', answering: [] });
+    const sync = vi.fn<() => void>();
+    const settled = vi.fn<() => void>();
+    const answer = vi.fn<() => void>();
+    cleanups.push(watch(sessionId, sync));
+    cleanups.push(watchSettled(sessionId, settled));
+    cleanups.push(watchAnswer(sessionId, answer));
+
+    const text = delta(sessionId, [], 'a');
+    change(sessionId, { answering: text });
+    expect(frames.pending()).toBe(1);
+
+    const withTool = answerParts({
+      sessionId,
+      parts: text,
+      event: { kind: 'toolCall', call: { id: 'c1', name: 'time', arguments: '{}' } },
+      now: 1,
+    });
+    change(sessionId, { answering: withTool });
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(frames.cancel).toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+
+    change(sessionId, { status: 'idle', answering: [] });
+    expect(settled).toHaveBeenCalledTimes(2);
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(snapshotOf(sessionId).answering).toEqual([]);
+    frames.runFrame();
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('schedules no answer frame for a chat watched only by settled subscribers', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-settled-only');
+    change(sessionId, { status: 'working', answering: [] });
+    const settled = vi.fn<() => void>();
+    cleanups.push(watchSettled(sessionId, settled));
+
+    change(sessionId, { answering: delta(sessionId, [], 'a') });
+
+    expect(settled).not.toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+  });
+
+  it('cancels a pending frame when the last live subscriber unmounts', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-unmount');
+    change(sessionId, { status: 'working', answering: [] });
+    const answer = vi.fn<() => void>();
+    const cleanup = watchAnswer(sessionId, answer);
+    cleanups.push(cleanup);
+
+    const parts = delta(sessionId, [], 'a');
+    change(sessionId, { answering: parts });
+    expect(frames.pending()).toBe(1);
+
+    cleanup();
+    expect(frames.cancel).toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+    frames.runFrame();
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it('supersedes a pending frame when a session moves', () => {
+    const frames = installFrames();
+    const from = trackSession('answer-move-from');
+    const to = trackSession('answer-move-to');
+    change(from, { status: 'working', answering: [] });
+    const answer = vi.fn<() => void>();
+    cleanups.push(watchAnswer(from, answer));
+
+    change(from, { answering: delta(from, [], 'a') });
+    expect(frames.pending()).toBe(1);
+
+    moveState(from, to);
+    expect(frames.cancel).toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+    expect(answer).toHaveBeenCalledTimes(1);
+    frames.runFrame();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(snapshotOf(from).sessionId).toBe(to);
+  });
+});
+
 describe('streamed answer coalescing', () => {
   it('publishes the latest answer once per frame and keeps sessions independent', () => {
     const frames = installFrames();
@@ -271,13 +404,13 @@ describe('streamed answer coalescing', () => {
     firstWatcher.mockClear();
     secondWatcher.mockClear();
 
-    changeAnswer(first, answerParts(first, 'one'));
-    changeAnswer(first, answerParts(first, 'one two'));
-    changeAnswer(first, answerParts(first, 'one two three'));
+    changeAnswer(first, streamParts(first, 'one'));
+    changeAnswer(first, streamParts(first, 'one two'));
+    changeAnswer(first, streamParts(first, 'one two three'));
     expect(firstWatcher).not.toHaveBeenCalled();
     expect(frames.pending()).toBe(1);
 
-    changeAnswer(second, answerParts(second, 'other'));
+    changeAnswer(second, streamParts(second, 'other'));
     expect(frames.pending()).toBe(2);
     expect(secondWatcher).not.toHaveBeenCalled();
 
@@ -299,7 +432,7 @@ describe('streamed answer coalescing', () => {
     reader.mockClear();
     otherWatcher.mockClear();
 
-    changeAnswer(sessionId, answerParts(sessionId, 'arrived'));
+    changeAnswer(sessionId, streamParts(sessionId, 'arrived'));
     const read = snapshotOf(sessionId);
     expect(read.answering[0]).toMatchObject({ type: 'text', text: 'arrived' });
     expect(snapshotOf(sessionId)).toBe(read);
@@ -319,7 +452,7 @@ describe('streamed answer coalescing', () => {
     change(sessionId, { status: 'working' });
     watcher.mockClear();
 
-    changeAnswer(sessionId, answerParts(sessionId, 'partial'));
+    changeAnswer(sessionId, streamParts(sessionId, 'partial'));
     const staleFrame = frames.mark();
     change(sessionId, { model: 'kilo/next' });
     expect(watcher).toHaveBeenCalledTimes(1);
@@ -331,7 +464,7 @@ describe('streamed answer coalescing', () => {
     frames.invoke(staleFrame);
     expect(watcher).toHaveBeenCalledTimes(1);
 
-    changeAnswer(sessionId, answerParts(sessionId, 'unfinished'));
+    changeAnswer(sessionId, streamParts(sessionId, 'unfinished'));
     change(sessionId, { status: 'idle', answering: [] });
     expect(watcher).toHaveBeenCalledTimes(2);
     expect(snapshotOf(sessionId)).toMatchObject({ status: 'idle', answering: [] });
@@ -348,7 +481,7 @@ describe('streamed answer coalescing', () => {
     change(from, { status: 'working' });
     fromWatcher.mockClear();
 
-    changeAnswer(from, answerParts(from, 'before move'));
+    changeAnswer(from, streamParts(from, 'before move'));
     const staleFrame = frames.mark();
     moveState(from, to);
     fromWatcher.mockClear();
@@ -369,13 +502,13 @@ describe('streamed answer coalescing', () => {
     change(sessionId, { status: 'working' });
     watcher.mockClear();
 
-    changeAnswer(sessionId, answerParts(sessionId, 'old'));
+    changeAnswer(sessionId, streamParts(sessionId, 'old'));
     const staleFrame = frames.mark();
     forgetState(sessionId);
     expect(frames.pending()).toBe(0);
 
     change(sessionId, { status: 'working' });
-    changeAnswer(sessionId, answerParts(sessionId, 'new'));
+    changeAnswer(sessionId, streamParts(sessionId, 'new'));
     watcher.mockClear();
     frames.invoke(staleFrame);
     expect(watcher).not.toHaveBeenCalled();
@@ -396,7 +529,7 @@ describe('streamed answer coalescing', () => {
     listWatcher.mockClear();
 
     change(sessionId, { status: 'working' });
-    changeAnswer(sessionId, answerParts(sessionId, 'working text'));
+    changeAnswer(sessionId, streamParts(sessionId, 'working text'));
     await tick();
     expect(listWatcher).toHaveBeenCalledTimes(1);
 
@@ -427,12 +560,12 @@ describe('streamed answer coalescing', () => {
     let stopSecond: () => void = () => undefined;
     const first = vi.fn<() => void>(() => {
       stopSecond();
-      changeAnswer(sessionId, answerParts(sessionId, 'again'));
+      changeAnswer(sessionId, streamParts(sessionId, 'again'));
     });
     cleanups.push(watch(sessionId, first));
     stopSecond = watch(sessionId, second);
 
-    changeAnswer(sessionId, answerParts(sessionId, 'first'));
+    changeAnswer(sessionId, streamParts(sessionId, 'first'));
     frames.flush();
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).not.toHaveBeenCalled();

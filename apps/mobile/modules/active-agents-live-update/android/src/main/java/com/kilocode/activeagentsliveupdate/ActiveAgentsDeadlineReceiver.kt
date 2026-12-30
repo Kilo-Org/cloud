@@ -40,8 +40,17 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     private const val REDRAW_TIMES = "widget-redraw-times"
     private const val NOTIFICATION = "notification-expiry"
     private const val GENERATION = "generation"
+    private const val ARMED = "armed"
     private const val DEADLINE = "deadline"
     internal const val NOTIFICATION_ID = 1001
+
+    /**
+     * Arguments of the alarms armed by this process. The persisted ARMED flag
+     * survives force-stop and reboot, but the OS cancels the alarms themselves,
+     * so reuse also requires this in-memory record, which starts empty with
+     * every process. Bounded by the fixed action names.
+     */
+    private val armedGenerations = mutableMapOf<String, String>()
 
     @Synchronized
     fun setWidgetSnapshot(
@@ -96,11 +105,13 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       )
       val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
       alarms.cancel(operation)
+      armedGenerations.remove(action)
       if (deadline <= System.currentTimeMillis()) {
         operation.cancel()
         return false
       }
       alarmWhileIdle(alarms, deadline, operation)
+      armedGenerations[action] = generation
       return true
     }
 
@@ -114,6 +125,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
       alarms.cancel(operation)
       operation.cancel()
+      armedGenerations.remove(action)
     }
 
     private fun replace(
@@ -123,19 +135,35 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       snapshot: String? = null,
       redrawTimes: List<Long>? = null
     ) {
-      val generation = UUID.randomUUID().toString()
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-      val editor = preferences.edit()
-        .putLong(action, deadline)
-        .putString("$action-$GENERATION", generation)
-      if (snapshot != null) editor.putString(SNAPSHOT, snapshot)
       val now = System.currentTimeMillis()
+      // Snapshot updates that keep the same live deadline reuse the armed alarm and
+      // its generation, avoiding UUID minting and alarm system-service IPC. A zero
+      // deadline has no alarm to arm, so its persisted generation can be reused
+      // without the process-local check; a live deadline must also still be armed
+      // by this process. Snapshot-less callers must take the full path so boot
+      // restore still re-arms a lost alarm.
+      val storedGeneration = preferences.getString("$action-$GENERATION", null)
+      val storedDeadline = preferences.getLong(action, 0)
+      val storedArmed = preferences.getBoolean("$action-$ARMED", false)
+      val reuseAlarm = snapshot != null && storedGeneration != null && storedArmed &&
+        storedDeadline == deadline &&
+        (deadline == 0L || (armedGenerations[action] == storedGeneration && deadline > now))
+
+      val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()
       val suppliedRedraws = redrawTimes?.sorted()?.distinct()
       // A boundary that elapsed between the JS computation and this coalesced
       // write still represents a visible transition: trigger one redraw for it
       // instead of dropping it until the next stored boundary.
       val elapsedRedraw = suppliedRedraws?.any { it <= now } == true
       val scheduledRedraws = suppliedRedraws?.filter { it > now }
+      val editor = preferences.edit()
+      if (!reuseAlarm) {
+        editor.putLong(action, deadline)
+          .putString("$action-$GENERATION", generation)
+          .putBoolean("$action-$ARMED", false)
+      }
+      if (snapshot != null) editor.putString(SNAPSHOT, snapshot)
       if (scheduledRedraws != null) {
         if (scheduledRedraws.isEmpty()) {
           editor.remove(WIDGET_REDRAW)
@@ -155,13 +183,22 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
         return
       }
-      if (!armAlarm(context, action, deadline, generation) && deadline > 0) {
-        // The deadline elapsed between persistence and arming: consume it now
-        // instead of leaving an orphaned past deadline with no alarm.
-        expire(context, Intent(context, ActiveAgentsDeadlineReceiver::class.java)
-          .setAction(action)
-          .putExtra(DEADLINE, deadline)
-          .putExtra(GENERATION, generation))
+      if (!reuseAlarm) {
+        val armed = armAlarm(context, action, deadline, generation)
+        if (!armed && deadline > 0) {
+          // The deadline elapsed between persistence and arming: consume it now
+          // instead of leaving an orphaned past deadline with no alarm.
+          expire(context, Intent(context, ActiveAgentsDeadlineReceiver::class.java)
+            .setAction(action)
+            .putExtra(DEADLINE, deadline)
+            .putExtra(GENERATION, generation))
+        } else if (!preferences.edit().putBoolean("$action-$ARMED", true).commit()) {
+          // Record that the alarm reached its final state only after the AlarmManager calls
+          // succeed. A process death or arming failure between the commit above and here
+          // leaves this false, so the next same-deadline update re-arms instead of trusting
+          // the prefs.
+          Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+        }
       }
       if (scheduledRedraws != null) {
         val redrawDeadline = preferences.getLong(WIDGET_REDRAW, 0)
@@ -180,6 +217,26 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
           triggerWidgetRedraw(context)
         }
       }
+    }
+
+    /**
+     * Re-arm deadlines after the app process starts. Force-stop cancels every
+     * alarm the app scheduled while the persisted [ARMED] flags still say the
+     * alarms exist, so clear those flags and restore both stored deadlines
+     * instead of trusting them.
+     */
+    @Synchronized
+    fun restoreDeadlinesAfterProcessStart(context: Context) {
+      val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      if (!preferences.edit()
+        .putBoolean("$WIDGET-$ARMED", false)
+        .putBoolean("$NOTIFICATION-$ARMED", false)
+        .commit()
+      ) {
+        Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+      }
+      restoreWidgetDeadline(context)
+      restoreNotificationDeadline(context)
     }
 
     @Synchronized
@@ -204,6 +261,19 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     }
 
     @Synchronized
+    private fun restoreNotificationDeadline(context: Context) {
+      val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      val deadline = preferences.getLong(NOTIFICATION, 0)
+      if (deadline <= 0) return
+      // Keep the original expiry; replace only the alarm generation.
+      replace(context, NOTIFICATION, deadline)
+      // Also handle an expiry that passed while down or during alarm restoration.
+      expire(context, Intent(NOTIFICATION)
+        .putExtra(DEADLINE, deadline)
+        .putExtra(GENERATION, preferences.getString("$NOTIFICATION-$GENERATION", null)))
+    }
+
+    @Synchronized
     private fun expire(context: Context, intent: Intent) {
       val action = intent.action ?: return
       if (action == WIDGET_REDRAW) {
@@ -223,12 +293,15 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // widget keeps changing copy after activity expiry, so its local redraw
       // list and alarm outlive the activity deadline.
       if (!preferences.edit()
-          .remove(action)
-          .remove("$action-$GENERATION")
-          .commit()) {
+        .remove(action)
+        .remove("$action-$GENERATION")
+        .remove("$action-$ARMED")
+        .commit()
+      ) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")
         return
       }
+      armedGenerations.remove(action)
       if (action == NOTIFICATION) {
         val notifications = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notifications.cancel(NOTIFICATION_ID)

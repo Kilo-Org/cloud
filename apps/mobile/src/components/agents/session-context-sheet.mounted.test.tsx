@@ -52,6 +52,7 @@ vi.mock('@/lib/trpc', () => {
       activeSessions: { listInstances: { queryOptions: () => ({}) } },
       cliSessionsV2: {
         get: { queryOptions: () => ({}), queryKey: () => ['get'] },
+        getShareIdentity: { queryOptions: () => ({}), queryKey: () => ['getShareIdentity'] },
         share: { mutationOptions: () => ({}) },
         unshare: { mutationOptions: () => ({}) },
       },

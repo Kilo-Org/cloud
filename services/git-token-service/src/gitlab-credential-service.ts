@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -9,6 +10,8 @@ import {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
+  hasGitLabForgeGrantKey,
+  readGitLabForgeGrantBinding,
   type GitLabCredentialBrokerRequest,
   type GitLabCredentialOwner,
   type GitLabOAuthCredentialRow,
@@ -24,6 +27,27 @@ export type GitLabCredentialActor = { userId: string; orgId?: string };
 
 export type GitLabCredentialSelector = GitLabCredentialBrokerRequest;
 
+export type GitLabForgeGrantState =
+  | { status: 'absent' }
+  | { status: 'tombstone' }
+  | { status: 'live'; binding: GitLabForgeGrantBinding }
+  | { status: 'invalid' };
+
+export function classifyGitLabForgeGrantState(metadata: unknown): GitLabForgeGrantState {
+  if (!hasGitLabForgeGrantKey(metadata)) return { status: 'absent' };
+  const binding = readGitLabForgeGrantBinding(metadata);
+  if (binding !== null) return { status: 'live', binding };
+  if (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>)[GITLAB_FORGE_GRANT_METADATA_KEY] === null
+  ) {
+    return { status: 'tombstone' };
+  }
+  return { status: 'invalid' };
+}
+
 export type GitLabCredentialParent = {
   integrationId: string;
   platform: string;
@@ -34,11 +58,7 @@ export type GitLabCredentialParent = {
   providerBaseUrl: string | null;
   providerSubjectId?: string | null;
   providerSubjectLogin?: string | null;
-  forgeGrant?: GitLabForgeGrantBinding | null;
-  /** Whether the integration metadata carries the grant key in any form: live, null or malformed. */
-  hasForgeGrantKey?: boolean;
-  /** The shape of the grant key value when the integration carries it. */
-  forgeGrantState?: 'absent' | 'tombstone' | 'live' | 'invalid';
+  forgeGrantState?: GitLabForgeGrantState;
   /** Whether the enabled config allows the requested project; set for project-exact reads. */
   projectSelected?: boolean;
 };
@@ -325,24 +345,14 @@ export class GitLabCredentialService {
     ) {
       return { status: 'reconnect_required' };
     }
-    const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
-    const forgeGrantState =
-      parent.forgeGrantState ??
-      (parent.hasForgeGrantKey === true
-        ? parent.forgeGrant
-          ? 'live'
-          : 'tombstone'
-        : parent.hasForgeGrantKey === false
-          ? 'absent'
-          : parent.forgeGrant
-            ? 'live'
-            : 'absent');
+    const forgeGrantState = parent.forgeGrantState;
+    const liveBinding = forgeGrantState?.status === 'live' ? forgeGrantState.binding : null;
+    const grant = workflowGrantId === undefined ? null : liveBinding;
     const enrollmentRead =
       workflowGrantId === undefined &&
       selector.credential === 'project-exact' &&
       options.enrollmentRead === true &&
-      parent.hasForgeGrantKey === true &&
-      (forgeGrantState === 'live' || forgeGrantState === 'tombstone') &&
+      (forgeGrantState?.status === 'live' || forgeGrantState?.status === 'tombstone') &&
       this.now() <= GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS;
     const unenrolledFallback =
       (options.unenrolledFallback === true || options.enrollmentRead === true) && !enrollmentRead;
@@ -359,22 +369,20 @@ export class GitLabCredentialService {
         // The claimed unenrolled fallback is only valid while the integration carries no grant key.
         // An enrollment, tombstone or malformed binding that landed between the Web read and this
         // dispatch refuses here instead of releasing a credential the binding no longer covers.
-        if (parent.hasForgeGrantKey !== false) return { status: 'reconnect_required' };
+        if (forgeGrantState?.status !== 'absent') return { status: 'reconnect_required' };
       } else {
         // Internal non-fallback callers preserve the legacy deselection check.
         if (parent.projectSelected === false) return { status: 'reconnect_required' };
         if (
-          forgeGrantState === 'tombstone' ||
-          forgeGrantState === 'invalid' ||
-          (forgeGrantState === 'absent' && parent.hasForgeGrantKey === true)
+          !forgeGrantState ||
+          (forgeGrantState.status !== 'absent' && forgeGrantState.status !== 'live')
         ) {
           return { status: 'reconnect_required' };
         }
         if (
-          forgeGrantState === 'live' &&
-          (!parent.forgeGrant ||
-            parent.forgeGrant.organization_id !== (actor.orgId ?? null) ||
-            parent.forgeGrant.provider_account_id !== parent.providerSubjectId)
+          forgeGrantState.status === 'live' &&
+          (forgeGrantState.binding.organization_id !== (actor.orgId ?? null) ||
+            forgeGrantState.binding.provider_account_id !== parent.providerSubjectId)
         ) {
           return { status: 'reconnect_required' };
         }
@@ -429,11 +437,10 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
       if (enrollmentRead) {
-        const binding = parent.forgeGrant ?? null;
         if (
-          binding !== null &&
-          (binding.organization_id !== (actor.orgId ?? null) ||
-            binding.provider_account_id !== parent.providerSubjectId)
+          liveBinding !== null &&
+          (liveBinding.organization_id !== (actor.orgId ?? null) ||
+            liveBinding.provider_account_id !== parent.providerSubjectId)
         ) {
           return { status: 'reconnect_required' };
         }
@@ -494,7 +501,7 @@ export class GitLabCredentialService {
                 ownerUserId: parent.ownedByUserId,
                 ownerOrgId: parent.ownedByOrganizationId,
                 providerAccountId: parent.providerSubjectId ?? null,
-                binding: parent.forgeGrant ?? null,
+                binding: liveBinding,
               },
             }
           : {}),
@@ -502,7 +509,7 @@ export class GitLabCredentialService {
           ? {
               projectExactForgeGrant: {
                 providerAccountId: parent.providerSubjectId ?? null,
-                binding: forgeGrantState === 'live' ? (parent.forgeGrant ?? null) : null,
+                binding: liveBinding,
               },
             }
           : {}),

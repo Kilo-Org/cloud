@@ -728,7 +728,7 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
     expect(body(DEADLINE, 'private fun expire(')).toMatch(
-      /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
+      /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\s*\)\s*\{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
   });
 
@@ -776,5 +776,100 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     expect(restore.indexOf('preferences.getLong(WIDGET_REDRAW, 0)')).toBeGreaterThan(
       restore.indexOf('if (deadline > 0)')
     );
+  });
+
+  it('reuses the alarm and generation for snapshot-only updates with the same deadline', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.indexOf('val reuseAlarm =');
+    expect(guard).toBeGreaterThan(-1);
+    expect(replace.slice(guard, replace.indexOf('val generation ='))).toMatch(
+      /snapshot != null && storedGeneration != null && storedArmed &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| \(armedGenerations\[action\] == storedGeneration && deadline > now\)\)/
+    );
+    expect(replace).toContain(
+      'val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()'
+    );
+    expect(replace).toMatch(/if \(!reuseAlarm\) \{\s+editor\.putLong\(action, deadline\)/);
+    expect(replace).toMatch(/if \(snapshot != null\) editor\.putString\(SNAPSHOT, snapshot\)/);
+    expect(replace).toMatch(/if \(!reuseAlarm\) \{\s+val armed = armAlarm\(/);
+    expect(replace).toContain('if (snapshot != null)');
+    expect(replace.indexOf('if (!reuseAlarm)')).toBeLessThan(
+      replace.indexOf('armAlarm(context, action, deadline, generation)')
+    );
+  });
+
+  it('only reuses the alarm after arming completed, so a failed or interrupted arm re-arms', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(replace).toContain('val storedArmed = preferences.getBoolean("$action-$ARMED", false)');
+    expect(replace).toContain('.putBoolean("$action-$ARMED", false)');
+    expect(arm).toContain('alarmWhileIdle(alarms, deadline, operation)');
+    expect(arm.indexOf('alarmWhileIdle(alarms, deadline, operation)')).toBeGreaterThan(
+      arm.indexOf('PendingIntent.getBroadcast(')
+    );
+    const armDone = replace.indexOf('val armed = armAlarm(context, action, deadline, generation)');
+    const markArmed = replace.indexOf('putBoolean("$action-$ARMED", true)');
+    expect(armDone).toBeGreaterThan(replace.indexOf('if (!editor.commit())'));
+    expect(markArmed).toBeGreaterThan(armDone);
+    expect(body(DEADLINE, 'private fun expire(')).toContain('.remove("$action-$ARMED")');
+  });
+
+  it('only reuses an alarm this process armed after the last OS reset', () => {
+    // Persisted ARMED survives force-stop while the OS cancels the alarm, so
+    // the reuse guard must also check the process-local armed generation.
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.slice(
+      replace.indexOf('val reuseAlarm ='),
+      replace.indexOf('val generation =')
+    );
+    expect(guard).toContain(
+      '(deadline == 0L || (armedGenerations[action] == storedGeneration && deadline > now))'
+    );
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(arm).toContain('armedGenerations[action] = generation');
+    expect(arm).toContain('armedGenerations.remove(action)');
+    expect(body(DEADLINE, 'private fun expire(')).toContain('armedGenerations.remove(action)');
+    expect(DEADLINE).toContain('private val armedGenerations = mutableMapOf<String, String>()');
+  });
+
+  it('reuses zero-deadline snapshot updates without an in-memory armed alarm', () => {
+    // A zero deadline never arms an alarm, so armedGenerations has no entry for
+    // it. Privacy and signed-out snapshot updates still reuse the persisted
+    // generation instead of minting a UUID and repeating the full alarm path.
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.slice(
+      replace.indexOf('val reuseAlarm ='),
+      replace.indexOf('val generation =')
+    );
+    expect(guard).toContain('deadline == 0L || (armedGenerations[action] == storedGeneration');
+    expect(guard).toContain('storedDeadline == deadline');
+    expect(guard).toContain('storedArmed');
+  });
+
+  it('restores the stored notification deadline after process start', () => {
+    const restore = body(DEADLINE, 'private fun restoreNotificationDeadline(');
+    expect(restore).toContain('preferences.getLong(NOTIFICATION, 0)');
+    expect(restore).toContain('replace(context, NOTIFICATION, deadline)');
+    expect(restore).toContain('expire(context, Intent(NOTIFICATION)');
+  });
+
+  it('heals alarms cancelled by force-stop when the app process starts', () => {
+    const restoreOnStart = body(DEADLINE, 'fun restoreDeadlinesAfterProcessStart(');
+    expect(restoreOnStart).toContain('.putBoolean("$WIDGET-$ARMED", false)');
+    expect(restoreOnStart).toContain('.putBoolean("$NOTIFICATION-$ARMED", false)');
+    expect(restoreOnStart).toContain('restoreWidgetDeadline(context)');
+    expect(restoreOnStart).toContain('restoreNotificationDeadline(context)');
+    expect(DEADLINE).toContain('private fun restoreNotificationDeadline(');
+    const create = body(MODULE, 'OnCreate {');
+    expect(create).toContain('restoreDeadlinesAfterProcessStart(context)');
+    expect(create).toContain('DurableWrites.durable');
+  });
+
+  it('bypasses the reuse guard for snapshot-less callers so boot restore re-arms', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    expect(replace).toContain('snapshot: String? = null');
+    expect(replace).toContain('snapshot != null && storedGeneration != null');
+    const restore = body(DEADLINE, 'private fun restoreWidgetDeadline(');
+    expect(restore).toContain('replace(context, WIDGET, deadline)');
+    expect(DEADLINE).toContain('replace(context, NOTIFICATION, deadline)');
   });
 });

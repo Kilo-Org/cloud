@@ -1293,6 +1293,39 @@ export async function loadCustomRouterBenchmarkSubject(params: {
   return benchmarkSubjectFromRow(await findRouterRow(db, params.owner, params.slug));
 }
 
+export type CustomRouterBenchmarkWorkerRef = {
+  routerId: string;
+  ownerType: OwnerType;
+  ownerId: string;
+};
+
+/**
+ * Resolves only the saved router's identity for operations that address the worker without
+ * needing the pool's context or version. Projecting just the id avoids detoasting the wide
+ * `entries` column and hashing the pool on every poll.
+ */
+export async function loadCustomRouterBenchmarkWorkerRef(params: {
+  owner: CustomRouterOwner;
+  slug: string;
+}): Promise<CustomRouterBenchmarkWorkerRef> {
+  const [row] = await db
+    .select({ id: auto_routing_custom_routers.id })
+    .from(auto_routing_custom_routers)
+    .where(
+      and(
+        customRouterOwnerCondition(params.owner),
+        eq(auto_routing_custom_routers.slug, params.slug)
+      )
+    )
+    .limit(1);
+  if (!row) throw routerNotFound();
+  return {
+    routerId: row.id,
+    ownerType: params.owner.type,
+    ownerId: params.owner.id,
+  };
+}
+
 /**
  * Checks whether the pool changed while a paid start was in flight and, if it did, pauses any
  * admitted request before refusing the start. Recovery runs after `startPaidBenchmark` succeeded

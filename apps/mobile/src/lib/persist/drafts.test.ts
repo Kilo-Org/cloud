@@ -1139,6 +1139,110 @@ describe('reply draft batch cache', () => {
   });
 });
 
+describe('loadDraft coalescing', () => {
+  it('keeps the single-key getItem path for a lone load', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('alone'));
+
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('alone');
+
+    expect(kvMock.getItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).toHaveBeenCalledWith('draft:u1', 'a');
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('coalesces concurrent same-scope loads into one getItems call with per-request validators', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('first'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify({ title: 'T' }));
+
+    const [a, b, missing] = await Promise.all([
+      loadDraft('u1', 'a', isStringDraft),
+      loadDraft('u1', 'b', isMergeDraft),
+      loadDraft('u1', 'missing', isStringDraft),
+    ]);
+
+    expect(a).toBe('first');
+    expect(b).toEqual({ title: 'T' });
+    expect(missing).toBeNull();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', ['a', 'b', 'missing']);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+  });
+
+  it('drains the queue so later turns return to the single-key path', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('a'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('b'));
+
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('a');
+    await expect(loadDraft('u1', 'b', isStringDraft)).resolves.toBe('b');
+
+    expect(kvMock.getItem).toHaveBeenCalledTimes(2);
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('reports one batched read failure and resolves every request to null', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('a'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('b'));
+    kvMock.getItems.mockRejectedValueOnce(new Error('kv down'));
+
+    const results = await Promise.all([
+      loadDraft('u1', 'a', isStringDraft),
+      loadDraft('u1', 'b', isStringDraft),
+    ]);
+
+    expect(results).toEqual([null, null]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
+    });
+  });
+
+  it('skips the store for blank userId and never mixes user scopes in one query', async () => {
+    seedStoredValue('draft:u1', 'a', JSON.stringify('u1-a'));
+    seedStoredValue('draft:u1', 'b', JSON.stringify('u1-b'));
+    seedStoredValue('draft:u2', 'a', JSON.stringify('u2-a'));
+
+    await expect(
+      Promise.all([loadDraft('', 'a', isStringDraft), loadDraft('', 'b', isStringDraft)])
+    ).resolves.toEqual([null, null]);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+
+    const [u1a, u1b, u2a] = await Promise.all([
+      loadDraft('u1', 'a', isStringDraft),
+      loadDraft('u1', 'b', isStringDraft),
+      loadDraft('u2', 'a', isStringDraft),
+    ]);
+
+    expect([u1a, u1b, u2a]).toEqual(['u1-a', 'u1-b', 'u2-a']);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', ['a', 'b']);
+    expect(kvMock.getItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).toHaveBeenCalledWith('draft:u2', 'a');
+  });
+
+  it('preserves per-entry corrupt, oversize, and shape-mismatch handling in a batch', async () => {
+    seedStoredValue('draft:u1', 'ok', JSON.stringify('value'));
+    seedStoredValue('draft:u1', 'corrupt', 'not-json{{{');
+    seedStoredValue('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedStoredValue('draft:u1', 'mismatch', '42');
+
+    const results = await Promise.all([
+      loadDraft('u1', 'ok', isStringDraft),
+      loadDraft('u1', 'corrupt', isStringDraft),
+      loadDraft('u1', 'oversize', isStringDraft),
+      loadDraft('u1', 'mismatch', isStringDraft),
+    ]);
+
+    expect(results).toEqual(['value', null, null, null]);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvStore.has(storageKey('draft:u1', 'corrupt'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'oversize'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'mismatch'))).toBe(true);
+  });
+});
+
 describe('storage-limit failures', () => {
   it.each([
     ['a SQLITE_FULL code', new Error('SQLITE_FULL: database or disk is full')],

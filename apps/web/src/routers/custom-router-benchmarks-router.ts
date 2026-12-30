@@ -45,8 +45,10 @@ import * as z from 'zod';
 import {
   CustomRouterApiError,
   loadCustomRouterBenchmarkSubject,
+  loadCustomRouterBenchmarkWorkerRef,
   withLockedCustomRouterBenchmarkSubject,
   type CustomRouterBenchmarkSubject,
+  type CustomRouterBenchmarkWorkerRef,
 } from '@/lib/auto-routing-custom-routers';
 
 const BenchmarkRouterScopeInput = z.object({
@@ -124,6 +126,13 @@ async function loadSubjectOrThrow(
   slug: string
 ): Promise<CustomRouterBenchmarkSubject> {
   return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(customRouterBenchmarkError);
+}
+
+async function loadWorkerRefOrThrow(
+  owner: CustomRouterOwner,
+  slug: string
+): Promise<CustomRouterBenchmarkWorkerRef> {
+  return loadCustomRouterBenchmarkWorkerRef({ owner, slug }).catch(customRouterBenchmarkError);
 }
 
 function workerRef(subject: CustomRouterBenchmarkSubject) {
@@ -291,10 +300,11 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
     .input(BenchmarkProgressInput)
     .output(PaidBenchmarkProgressSchema)
     .query(async ({ ctx, input }) => {
-      const subject = await readSubject(ctx, input);
+      const owner = await resolveOwner(ctx, input.organizationId, 'read');
+      const router = await loadWorkerRefOrThrow(owner, input.slug);
       const request: Extract<PaidBenchmarkWorkerRequest, { action: 'progress' }> = {
         action: 'progress',
-        ...workerRef(subject),
+        ...router,
         ...(input.requestId ? { requestId: input.requestId } : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
       };
@@ -309,10 +319,10 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
     .output(PaidBenchmarkProgressSchema)
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveOwner(ctx, input.organizationId, 'pause');
-      const subject = await loadSubjectOrThrow(owner, input.slug);
+      const router = await loadWorkerRefOrThrow(owner, input.slug);
       const result = await pausePaidBenchmark({
         action: 'pause',
-        ...workerRef(subject),
+        ...router,
         requestId: input.requestId,
       });
       if (!result.ok) throw paidBenchmarkError(result);

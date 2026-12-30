@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket-க்கான Code Reviewer முடக்கப்பட்டதால், இந்த மதிப்பாய்வு ரத்து செய்யப்பட்டது. அதை மீண்டும் இயக்கி, மதிப்பாய்வை மீண்டும் இயக்கவும்.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket புல் ரிக்வெஸ்ட் மாறியதால், இந்த மதிப்பாய்வு மாற்றப்பட்டது.",
       "cancelReasonCancelled": "இந்த மதிப்பாய்வு ரத்து செய்யப்பட்டது.",
-      "cancelReasonInterrupted": "இந்த மதிப்பாய்வு தடைபட்டது."
+      "cancelReasonInterrupted": "இந்த மதிப்பாய்வு தடைபட்டது.",
+      "gitlabCredentialRejected": "இந்த மதிப்பாய்வைத் தயாரிக்கும்போது GitLab இணைக்கப்பட்ட சான்றை நிராகரித்தது."
     },
     "reviewMemory": {
       "title": "மதிப்பாய்வு நினைவகம்",

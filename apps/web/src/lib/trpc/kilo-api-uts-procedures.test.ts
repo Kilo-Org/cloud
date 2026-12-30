@@ -402,6 +402,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.search',
     'cliSessionsV2.get',
     'cliSessionsV2.getPreviewStatus',
+    'cliSessionsV2.getShareIdentity',
     'cliSessionsV2.getWithRuntimeState',
     'cliSessionsV2.getSessionDiff',
     'cliSessionsV2.getSessionMessages',
@@ -941,6 +942,16 @@ describe('policy table against the router', () => {
       mcpExcluded: true,
     });
     expect(KILO_API_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
+  });
+
+  test('getShareIdentity is a narrow query withheld from the MCP catalog', () => {
+    expect(leaves.get('cliSessionsV2.getShareIdentity')).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['cliSessionsV2.getShareIdentity']).toBe(
       KILO_API_UTS_SCOPES.cloudAgentSessionsRead
     );
   });

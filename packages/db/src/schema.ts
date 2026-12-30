@@ -3936,6 +3936,7 @@ export const api_request_log_2 = pgTable(
   },
   table => [
     index('idx_api_request_log_2_created_at').on(table.created_at),
+    index('idx_api_request_log_2_created_at_id').on(table.created_at, table.id).concurrently(),
     index('idx_api_request_log_2_generation_id')
       .on(table.generation_id)
       .where(isNotNull(table.generation_id)),
@@ -15424,6 +15425,16 @@ export const bouncer_credit_event_outbox = pgTable(
     // oldest-first, without reading terminal or other-state rows.
     index('IDX_bouncer_credit_event_outbox_pending_claim')
       .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_bouncer_credit_event_outbox_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
     index('IDX_bouncer_credit_event_outbox_sending_reclaim')

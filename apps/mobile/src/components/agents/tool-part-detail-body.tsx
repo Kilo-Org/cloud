@@ -36,10 +36,12 @@ function renderToolBody(
     resultModel,
     readDisplay,
     todoModel,
+    resultHeader,
   }: {
     resultModel?: ResultRowsModel;
     readDisplay?: ReadFileDisplay | null;
     todoModel?: TodoListModel | null;
+    resultHeader?: ReactNode;
   }
 ): ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
@@ -57,16 +59,16 @@ function renderToolBody(
       return <BashToolCardBody part={part} />;
     }
     case 'glob': {
-      return <GlobToolCardBody part={part} resultModel={resultModel} />;
+      return <GlobToolCardBody part={part} resultModel={resultModel} header={resultHeader} />;
     }
     case 'grep': {
-      return <GrepToolCardBody part={part} resultModel={resultModel} />;
+      return <GrepToolCardBody part={part} resultModel={resultModel} header={resultHeader} />;
     }
     case 'websearch': {
       return <WebSearchToolCardBody part={part} />;
     }
     case 'list': {
-      return <ListToolCardBody part={part} resultModel={resultModel} />;
+      return <ListToolCardBody part={part} resultModel={resultModel} header={resultHeader} />;
     }
     case 'patch': {
       return <PatchToolCardBody part={part} />;
@@ -118,8 +120,13 @@ export function ToolPartDetailBody({
     () => (patchModel === undefined ? buildToolPatchModel(part) : patchModel),
     [part, patchModel]
   );
+  const resultRowsOwnViewport =
+    !resolvedPatchModel &&
+    resultModel !== undefined &&
+    resultModel.rows.length > 0 &&
+    (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list');
   const header = useMemo(() => {
-    if (!resolvedPatchModel) {
+    if (!resolvedPatchModel && !resultRowsOwnViewport) {
       return undefined;
     }
     const hasStatus = status === 'pending' || status === 'running';
@@ -147,7 +154,16 @@ export function ToolPartDetailBody({
         {hasFiles ? <ToolCardFileAttachments part={part} /> : null}
       </View>
     );
-  }, [resolvedPatchModel, previewNotice, status, part, imageFailed, onImageError, t]);
+  }, [
+    resolvedPatchModel,
+    resultRowsOwnViewport,
+    previewNotice,
+    status,
+    part,
+    imageFailed,
+    onImageError,
+    t,
+  ]);
   const previewError =
     resolvedPatchModel && part.state.status === 'error' ? part.state.error : undefined;
   const footer = useMemo(
@@ -168,6 +184,19 @@ export function ToolPartDetailBody({
         header={header}
         footer={footer}
       />
+    );
+  }
+
+  if (resultRowsOwnViewport) {
+    return (
+      <View className="flex-1">
+        {renderToolBody(part, {
+          resultModel,
+          readDisplay,
+          todoModel,
+          resultHeader: header,
+        })}
+      </View>
     );
   }
 

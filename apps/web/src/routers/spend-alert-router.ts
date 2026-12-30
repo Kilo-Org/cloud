@@ -133,6 +133,8 @@ const SpendAlertOutputSchema = z.object({
   // Absent for a caller who may see the scope but not manage its settings: that
   // is the non-retryable state the surface renders as absence.
   enabled: z.boolean().optional(),
+  /** Optional on the wire so older clients keep parsing the additive field. */
+  hasSettings: z.boolean().optional(),
   rules: z.array(SpendAlertRuleOutputSchema).optional(),
   spend: SpendAlertSpendSchema.optional(),
 });
@@ -225,9 +227,10 @@ async function resolveSpendAlertOrganizationAccess(
 
 function settingsPayload(
   settings: Awaited<ReturnType<typeof readSpendAlertSettings>>
-): Pick<SpendAlertOutput, 'enabled' | 'rules' | 'spend'> {
+): Pick<SpendAlertOutput, 'enabled' | 'hasSettings' | 'rules' | 'spend'> {
   return {
     enabled: settings.enabled,
+    hasSettings: settings.hasSettings,
     rules: settings.rules.map(toWireRule),
     spend: settings.spend,
   };

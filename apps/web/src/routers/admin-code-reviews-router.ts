@@ -26,6 +26,7 @@ import {
   CODE_REVIEW_TERMINAL_REASON_LABELS,
   OWNERSHIP_TYPES,
   RETRY_ACCOUNTING_MODES,
+  computeCodeReviewTerminalRates,
   isAllAttemptsMode,
   type CodeReviewErrorAnalysisData,
   type CodeReviewErrorCategory,
@@ -404,8 +405,13 @@ function mapOverviewStats(
   const waitStartedCount = Number(stats.wait_started_count) || 0;
   const withinFiveMinuteWaitCount = Number(stats.within_5m_wait_count) || 0;
 
-  const terminalCount =
-    completedCount + failedCount + interruptedCount + cancelledCount + billingErrorCount;
+  const rates = computeCodeReviewTerminalRates({
+    completed: completedCount,
+    failed: failedCount,
+    cancelled: cancelledCount,
+    interrupted: interruptedCount,
+    billingErrors: billingErrorCount,
+  });
 
   return {
     totalReviews: total,
@@ -416,10 +422,7 @@ function mapOverviewStats(
     interruptedCount,
     inProgressCount,
     billingErrorCount,
-    billingRate: terminalCount > 0 ? (billingErrorCount / terminalCount) * 100 : 0,
-    successRate: terminalCount > 0 ? (completedCount / terminalCount) * 100 : 0,
-    failureRate: terminalCount > 0 ? ((failedCount + interruptedCount) / terminalCount) * 100 : 0,
-    cancelledRate: terminalCount > 0 ? (cancelledCount / terminalCount) * 100 : 0,
+    ...rates,
     avgDurationSeconds: Number(stats.avg_duration_seconds) || 0,
     waitStartedCount,
     avgWaitSeconds: Number(stats.avg_wait_seconds) || 0,
@@ -907,45 +910,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           .where(and(...conditions))
       : await query.where(and(...conditions));
 
-    const stats = result[0];
-    const total = Number(stats.total_reviews) || 0;
-    const completedCount = Number(stats.completed_count) || 0;
-    const failedCount = Number(stats.failed_count) || 0;
-    const cancelledCount = Number(stats.cancelled_count) || 0;
-    const interruptedCount = Number(stats.interrupted_count) || 0;
-    const inProgressCount = Number(stats.in_progress_count) || 0;
-    const billingErrorCount = Number(stats.billing_error_count) || 0;
-    const waitStartedCount = Number(stats.wait_started_count) || 0;
-    const withinFiveMinuteWaitCount = Number(stats.within_5m_wait_count) || 0;
-
-    // Calculate rates over terminal states only (completed, failed, interrupted, cancelled, billing errors)
-    // In-progress states (pending, queued, running) are excluded as they haven't finished yet
-    // billingErrorCount is excluded from failedCount but included in terminal count
-    const terminalCount =
-      completedCount + failedCount + interruptedCount + cancelledCount + billingErrorCount;
-
-    return {
-      totalReviews: total,
-      retryAccountingMode: input.retryAccountingMode,
-      completedCount,
-      failedCount,
-      cancelledCount,
-      interruptedCount,
-      inProgressCount,
-      billingErrorCount,
-      billingRate: terminalCount > 0 ? (billingErrorCount / terminalCount) * 100 : 0,
-      successRate: terminalCount > 0 ? (completedCount / terminalCount) * 100 : 0,
-      failureRate: terminalCount > 0 ? ((failedCount + interruptedCount) / terminalCount) * 100 : 0,
-      cancelledRate: terminalCount > 0 ? (cancelledCount / terminalCount) * 100 : 0,
-      avgDurationSeconds: Number(stats.avg_duration_seconds) || 0,
-      waitStartedCount,
-      avgWaitSeconds: Number(stats.avg_wait_seconds) || 0,
-      p95WaitSeconds: Number(stats.p95_wait_seconds) || 0,
-      p99WaitSeconds: Number(stats.p99_wait_seconds) || 0,
-      maxWaitSeconds: Number(stats.max_wait_seconds) || 0,
-      waitWithinFiveMinuteRate:
-        waitStartedCount > 0 ? (withinFiveMinuteWaitCount / waitStartedCount) * 100 : 0,
-    };
+    return mapOverviewStats(input, result[0] ?? EMPTY_DASHBOARD_OVERVIEW);
   }),
 
   getDailyStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {

@@ -13,9 +13,14 @@ import {
   buildGitLabOAuthCredentialAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
-import { and, eq, exists, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { availableAccountCondition } from './account-availability.js';
+import {
+  gitLabActiveIntegrationConditions,
+  gitLabIntegrationOwnerCondition,
+  selectAuthorizedGitLabIntegrations,
+} from './gitlab-lookup-service.js';
 import {
   GitLabCredentialCrypto,
   type GitLabCredentialCryptoEnv,
@@ -26,6 +31,7 @@ import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherCo
 import { gitTokenKmsDekCacheScope, invalidateGitTokenKmsDekCacheScope } from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
+import { needsGitLabOAuthRefresh } from './lib/gitlab-oauth-expiry.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -70,7 +76,6 @@ const GitLabRefreshMetadataSchema = z
   })
   .passthrough();
 
-const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const MAX_REFRESH_RESPONSE_BYTES = 64_000;
 const GITLAB_OAUTH_REFRESH_TIMEOUT_MS = 10_000;
 
@@ -219,8 +224,7 @@ function shouldRefreshCredential(
   now: Date
 ): boolean {
   if (credential.credential_version !== input.credential.credential_version) return false;
-  const expiresAt = credential.access_token_expires_at;
-  return !expiresAt || new Date(expiresAt).getTime() - now.getTime() <= REFRESH_BUFFER_MS;
+  return needsGitLabOAuthRefresh(credential.access_token_expires_at, now.getTime());
 }
 
 const refreshRowColumns = {
@@ -247,24 +251,16 @@ function gitLabOAuthActorJoinCondition(input: Pick<RefreshInput, 'actor'>) {
   return and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition());
 }
 
-function liveGitLabOAuthParentSql(input: Pick<RefreshInput, 'owner' | 'parent'>) {
+function liveGitLabOAuthParentSql(input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>) {
+  const owner =
+    input.owner.type === 'org'
+      ? { userId: input.actor.userId, orgId: input.owner.id }
+      : { userId: input.owner.id };
   return [
     eq(platform_integrations.id, input.parent.integrationId),
-    eq(platform_integrations.platform, LIVE_GITLAB_OAUTH_PARENT.platform),
     eq(platform_integrations.integration_type, LIVE_GITLAB_OAUTH_PARENT.integrationType),
-    eq(platform_integrations.integration_status, LIVE_GITLAB_OAUTH_PARENT.integrationStatus),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.auth_invalid_at),
-    input.owner.type === 'org'
-      ? and(
-          eq(platform_integrations.owned_by_organization_id, input.owner.id),
-          isNull(platform_integrations.owned_by_user_id),
-          isNull(organizations.deleted_at)
-        )
-      : and(
-          eq(platform_integrations.owned_by_user_id, input.owner.id),
-          isNull(platform_integrations.owned_by_organization_id)
-        ),
+    ...gitLabActiveIntegrationConditions(),
+    gitLabIntegrationOwnerCondition(owner),
   ];
 }
 
@@ -273,33 +269,12 @@ function buildRefreshRowQuery(
   input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>,
   selection: typeof refreshRowColumns | (typeof refreshRowColumns & { hasLiveLease: SQL<boolean> })
 ) {
-  return db
-    .select(selection)
-    .from(platform_integrations)
+  return selectAuthorizedGitLabIntegrations(db, selection, { userId: input.actor.userId })
     .innerJoin(
       platform_oauth_credentials,
       eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
     )
-    .innerJoin(kilocode_users, gitLabOAuthActorJoinCondition(input))
-    .leftJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
-    .leftJoin(
-      organization_memberships,
-      and(
-        eq(
-          organization_memberships.organization_id,
-          platform_integrations.owned_by_organization_id
-        ),
-        eq(organization_memberships.kilo_user_id, input.actor.userId)
-      )
-    )
-    .where(
-      and(
-        ...liveGitLabOAuthParentSql(input),
-        ...(input.owner.type === 'org'
-          ? [isNotNull(organizations.id), isNotNull(organization_memberships.id)]
-          : [])
-      )
-    )
+    .where(and(...liveGitLabOAuthParentSql(input)))
     .limit(1);
 }
 

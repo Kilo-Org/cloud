@@ -10,6 +10,7 @@ import {
   spend_alert_settings,
 } from '@kilocode/db/schema';
 import {
+  canonicalOrganizationIdSchema,
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
   SPEND_ALERT_MIN_THRESHOLD_USD,
   SPEND_ALERT_RULE_KINDS,
@@ -85,6 +86,8 @@ export type SpendAlertSpend = {
 
 export type SpendAlertSettings = {
   scopeKey: string;
+  /** Whether the scope has a stored `spend_alert_settings` row, even with alerts off. */
+  hasSettings: boolean;
   enabled: boolean;
   rules: SpendAlertRuleView[];
   spend: SpendAlertSpend;
@@ -226,6 +229,7 @@ export async function readSpendAlertSettings(
 
     return {
       scopeKey,
+      hasSettings: settingsRow !== undefined,
       enabled,
       rules,
       spend,
@@ -358,17 +362,14 @@ export async function authorizedBillingContacts(
   return contacts.get(organizationId) ?? { userIds: [], emails: [] };
 }
 
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
  * inputs to the same casing for map keys and lookups, so an uppercase scope id
  * does not miss rows the database returned in lowercase.
  */
 export function canonicalOrganizationId(organizationId: string): string {
-  return ORGANIZATION_ID_PATTERN.test(organizationId)
-    ? organizationId.toLowerCase()
-    : organizationId;
+  const parsed = canonicalOrganizationIdSchema.safeParse(organizationId);
+  return parsed.success ? parsed.data : organizationId;
 }
 
 /**
@@ -385,17 +386,16 @@ export async function authorizedBillingContactsForOrganizations(
   organizationIds: string[]
 ): Promise<Map<string, SpendAlertRecipients>> {
   const contactsByOrganizationId = new Map<string, SpendAlertRecipients>();
-  const organizationIdSet = new Set<string>();
+  const validOrganizationIds = new Set<string>();
   for (const organizationId of organizationIds) {
-    const canonicalId = canonicalOrganizationId(organizationId);
-    organizationIdSet.add(canonicalId);
+    const parsed = canonicalOrganizationIdSchema.safeParse(organizationId);
+    const canonicalId = parsed.success ? parsed.data : organizationId;
+    if (parsed.success) validOrganizationIds.add(canonicalId);
     contactsByOrganizationId.set(canonicalId, { userIds: [], emails: [] });
   }
 
-  const validOrganizationIds = [...organizationIdSet].filter(organizationId =>
-    ORGANIZATION_ID_PATTERN.test(organizationId)
-  );
-  if (validOrganizationIds.length === 0) return contactsByOrganizationId;
+  if (validOrganizationIds.size === 0) return contactsByOrganizationId;
+  const validOrganizationIdList = [...validOrganizationIds];
 
   const recipientUserIds = database
     .select({
@@ -417,7 +417,7 @@ export async function authorizedBillingContactsForOrganizations(
         eq(organization_memberships.kilo_user_id, organizations.created_by_kilo_user_id)
       )
     )
-    .where(inArray(organizations.id, validOrganizationIds))
+    .where(inArray(organizations.id, validOrganizationIdList))
     .union(
       database
         .select({
@@ -427,7 +427,7 @@ export async function authorizedBillingContactsForOrganizations(
         .from(organization_memberships)
         .where(
           and(
-            inArray(organization_memberships.organization_id, validOrganizationIds),
+            inArray(organization_memberships.organization_id, validOrganizationIdList),
             inArray(organization_memberships.role, ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES)
           )
         )

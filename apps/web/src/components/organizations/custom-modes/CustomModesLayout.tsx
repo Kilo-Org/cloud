@@ -32,9 +32,12 @@ import { NewModeForm } from './NewModeForm';
 import { EditModeForm } from './EditModeForm';
 import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
-import { getOrganizationAutoRoute } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import {
+  getOrganizationAutoRoute,
+  isOrganizationAutoEligible,
+  isOrganizationAutoEnabled,
+} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
@@ -226,9 +229,10 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
   const isDefaultModelConfigEnabled = isDevelopment || isDefaultModelFeatureEnabled === true;
   const canMaintainRoutedMode = canManageOrganization(currentRole) || isKiloAdmin;
   const canSetDefaultModel =
-    organizationData?.plan === 'enterprise' && isDefaultModelConfigEnabled && canMaintainRoutedMode;
-  const isOrganizationAutoDefaultActive =
-    organizationData?.settings.default_model === ORG_AUTO_MODEL.id;
+    isOrganizationAutoEligible(organizationData) &&
+    isDefaultModelConfigEnabled &&
+    canMaintainRoutedMode;
+  const isOrganizationAutoDefaultActive = isOrganizationAutoEnabled(organizationData);
   const readonly = isReadOnly;
 
   // Separate built-in modes and custom modes

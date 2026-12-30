@@ -238,14 +238,14 @@ describe('row exit refresh caller', () => {
     }
   );
 
-  it('falls back to its exact query after a handled owner failure', async () => {
+  it('does not duplicate its exact query after a handled owner failure', async () => {
     attach();
     state.request.mockRejectedValue(new Error('offline'));
     await render();
     await exit();
     expect(client.getQueryData(QUERY_KEY)).toEqual(cached);
     expect(owner?.getPendingReasons()).toContain('manual');
-    expect(state.request.mock.calls).toHaveLength(2);
+    expect(state.request.mock.calls).toHaveLength(1);
   });
 
   it.each(['context', 'account', 'sign-out', 'reattach', 'unmount'] as const)(

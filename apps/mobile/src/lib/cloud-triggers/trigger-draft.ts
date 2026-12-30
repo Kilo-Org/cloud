@@ -14,6 +14,7 @@
  * through `i18n`.
  */
 
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   type inferRouterInputs,
   type inferRouterOutputs,
@@ -60,6 +61,7 @@ export type TriggerDraft = Readonly<{
   agent: string;
   model: string;
   variant: string;
+  sandboxAllocation: SandboxAllocation | null;
   prompt: string;
   environmentId: string | null;
   profileId: string | null;
@@ -126,6 +128,7 @@ export function createTriggerDraft(timezone: string): TriggerDraft {
     agent: 'code',
     model: '',
     variant: '',
+    sandboxAllocation: null,
     prompt: defaultPrompt('webhook'),
     environmentId: null,
     profileId: null,
@@ -166,6 +169,7 @@ export function triggerDraftFromDetail(detail: CloudTriggerDetail): TriggerDraft
     agent: detail.mode ?? 'code',
     model: detail.model ?? '',
     variant: detail.variant ?? '',
+    sandboxAllocation: detail.sandboxAllocation ?? null,
     prompt: detail.promptTemplate,
     environmentId: detail.environmentId ?? null,
     profileId: detail.profileId ?? null,
@@ -285,6 +289,7 @@ export function buildCreateInput(
     mode: draft.agent,
     model: draft.model,
     ...(draft.variant.length > 0 ? { variant: draft.variant } : {}),
+    ...(draft.sandboxAllocation === null ? {} : { sandboxAllocation: draft.sandboxAllocation }),
     promptTemplate: draft.prompt.trim(),
     environmentId: draft.environmentId,
     profileId: draft.profileId,
@@ -306,7 +311,12 @@ export function buildCreateInput(
  */
 export function buildUpdateInput(
   draft: TriggerDraft,
-  context: Readonly<{ triggerId: string; organizationId?: string; authConfigured: boolean }>
+  context: Readonly<{
+    triggerId: string;
+    organizationId?: string;
+    authConfigured: boolean;
+    initialSandboxAllocation?: SandboxAllocation | null;
+  }>
 ): CloudTriggerUpdateInput | null {
   const isScheduled = draft.activation === 'scheduled';
   const bodySchema = readBodySchema(draft.bodySchemaJson);
@@ -315,6 +325,7 @@ export function buildUpdateInput(
   }
   const authHeader = draft.authHeader.trim();
   const authSecret = draft.authSecret.trim();
+  const initialSandboxAllocation = context.initialSandboxAllocation ?? null;
   let webhookAuth: Pick<CloudTriggerUpdateInput, 'webhookAuth'> | undefined = undefined;
   if (!isScheduled) {
     webhookAuth = draft.authEnabled
@@ -332,6 +343,9 @@ export function buildUpdateInput(
     mode: draft.agent,
     model: draft.model,
     variant: draft.variant.length > 0 ? draft.variant : null,
+    ...(draft.sandboxAllocation === initialSandboxAllocation
+      ? {}
+      : { sandboxAllocation: draft.sandboxAllocation }),
     promptTemplate: draft.prompt.trim(),
     environmentId: draft.environmentId,
     profileId: draft.profileId,

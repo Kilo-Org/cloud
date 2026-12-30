@@ -235,7 +235,6 @@ export function UsersTable() {
             limit: queryStringState.limit,
           }
         }
-        pageSize={queryStringState.limit}
         onPageChange={handlePageChange}
         onPageSizeChange={handlePageSizeChange}
         isLoading={isLoading}

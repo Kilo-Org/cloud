@@ -218,16 +218,16 @@ describe('readSessionComputeCharges', () => {
         if (prop === 'transaction') {
           return (...args: unknown[]) => {
             stats.transactions++;
-            return (target.transaction as unknown as (...a: unknown[]) => unknown).apply(
+            return (target.transaction as unknown as (...a: unknown[]) => unknown).call(
               target,
-              args
+              ...args
             );
           };
         }
         if (prop === 'select') {
           return (...args: unknown[]) => {
             stats.selects++;
-            return (target.select as unknown as (...a: unknown[]) => unknown).apply(target, args);
+            return (target.select as unknown as (...a: unknown[]) => unknown).call(target, ...args);
           };
         }
         const value = Reflect.get(target, prop, target);

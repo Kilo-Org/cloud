@@ -48,7 +48,10 @@ function loose(options: unknown) {
     enabled: boolean;
     retry?: boolean;
     maxPages: number;
-    getNextPageParam: (page: { nextCursor: string | null }) => string | undefined;
+    getNextPageParam: (
+      page: { nextCursor: string | null },
+      allPages: readonly { nextCursor: string | null }[]
+    ) => string | undefined;
   };
 }
 
@@ -383,8 +386,22 @@ describe('per-provider pagination inputs', () => {
     expect(options.input).toEqual({ platform: 'gitlab' });
     expect(options.enabled).toBe(true);
     expect(options.maxPages).toBe(20);
-    expect(options.getNextPageParam({ nextCursor: 'gl-2' })).toBe('gl-2');
-    expect(options.getNextPageParam({ nextCursor: null })).toBeUndefined();
+    const belowCap = Array.from({ length: 19 }, () => ({ nextCursor: 'prev' }));
+    expect(options.getNextPageParam({ nextCursor: 'gl-2' }, belowCap)).toBe('gl-2');
+    expect(options.getNextPageParam({ nextCursor: null }, belowCap)).toBeUndefined();
+  });
+
+  it('stops both provider inboxes at the 20-page ceiling', () => {
+    const { trpc } = makeTrpc();
+    const atCap = Array.from({ length: 20 }, () => ({ nextCursor: 'prev' }));
+    const gitlab = loose(
+      buildGitLabInboxQueryOptions(trpc, { enabled: true, organizationId: null })
+    );
+    const bitbucket = loose(
+      buildBitbucketInboxQueryOptions(trpc, { enabled: true, organizationId: 'org-1' })
+    );
+    expect(gitlab.getNextPageParam({ nextCursor: 'gl-21' }, atCap)).toBeUndefined();
+    expect(bitbucket.getNextPageParam({ nextCursor: 'bb-21' }, atCap)).toBeUndefined();
   });
 
   it('sends the selected organization for an org GitLab inbox', () => {

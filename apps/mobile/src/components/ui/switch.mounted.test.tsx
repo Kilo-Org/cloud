@@ -6,12 +6,21 @@ import { TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { darkColors, lightColors } from '@/lib/hooks/use-theme-colors';
 import { Switch } from './switch';
 
-const native = vi.hoisted(() => ({ os: 'ios', scheme: 'light' as 'light' | 'dark' }));
+const native = vi.hoisted(() => ({
+  os: 'ios',
+  scheme: 'light' as 'light' | 'dark',
+  rtl: false,
+}));
 
 vi.mock('react-native', () => ({
   Platform: {
     get OS() {
       return native.os;
+    },
+  },
+  I18nManager: {
+    get isRTL() {
+      return native.rtl;
     },
   },
   useColorScheme: () => native.scheme,
@@ -102,6 +111,20 @@ describe('Switch', () => {
     native.os = 'ios';
     const props = nativeProps(renderSwitch({ disabled: false }).root);
     expect(props.accessibilityState?.disabled).toBe(false);
+  });
+
+  it('mirrors the switch in an RTL interface so its thumb still shows the state', () => {
+    native.os = 'android';
+    native.rtl = true;
+    try {
+      const android = nativeProps(renderSwitch({ value: false }).root);
+      expect((android.style as unknown[])[1]).toEqual({ transform: [{ scaleX: -1 }] });
+      native.os = 'ios';
+      const ios = nativeProps(renderSwitch({ value: false }).root);
+      expect(ios.style).toEqual({ transform: [{ scaleX: -1 }] });
+    } finally {
+      native.rtl = false;
+    }
   });
 
   it('paints the palette on the track and the grip', () => {

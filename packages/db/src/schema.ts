@@ -604,6 +604,15 @@ export const credit_transactions = pgTable(
       .on(table.kilo_user_id, table.credit_category)
       .where(sql`${table.credit_category} IS NOT NULL`)
       .concurrently(),
+    index('IDX_credit_transactions_user_paid_positive_created_id')
+      .on(table.kilo_user_id, table.created_at.desc(), table.id.desc())
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_category_stats_cover')
+      .on(table.credit_category, table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .concurrently(),
   ]
 );
 
@@ -868,6 +877,12 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_active_non_admin_email_domain_email')
+      .on(table.email_domain, table.google_user_email)
+      .concurrently()
+      .where(
+        sql`${table.blocked_at} IS NULL AND (${table.blocked_reason} IS NULL OR ${table.blocked_reason} = '') AND ${table.is_admin} = false`
+      ),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)
@@ -4475,6 +4490,9 @@ export const referral_code_usages = pgTable(
   },
   table => [
     index('IDX_referral_code_usages_redeeming_kilo_user_id').on(table.redeeming_kilo_user_id),
+    index('IDX_referral_code_usages_referring_created_id')
+      .on(table.referring_kilo_user_id, table.created_at, table.id)
+      .concurrently(),
     unique('UQ_referral_code_usages_redeeming_user_id_code').on(
       table.redeeming_kilo_user_id,
       table.referring_kilo_user_id
@@ -4622,6 +4640,12 @@ export const organizations = pgTable(
       .concurrently(),
     index('IDX_organizations_active_oss_sponsorship_name')
       .on(table.name)
+      .where(
+        sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_organizations_active_oss_sponsorship_created_at_id')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
       .where(
         sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
       )
@@ -5383,6 +5407,16 @@ export const organization_mcp_connect_events = pgTable(
     index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
       .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
       .concurrently(),
+    index('IDX_org_mcp_connect_events_org_identity_dec_client_user_created')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id,
+        table.created_at
+      )
+      .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',
       sql`${table.decision} IN ('allowed', 'denied')`
@@ -5666,6 +5700,10 @@ export const organization_service_accounts = pgTable(
     index('IDX_organization_service_accounts_org_active')
       .on(table.organization_id)
       .where(sql`${table.deleted_at} IS NULL`),
+    index('IDX_organization_service_accounts_org_active_name_user')
+      .on(table.organization_id, table.name, table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'active' AND ${table.deleted_at} IS NULL`),
     check(
       'CHK_organization_service_accounts_status',
       sql`${table.status} IN ('active', 'suspended')`
@@ -8392,6 +8430,12 @@ export const cloud_agent_code_review_attempts = pgTable(
     index('idx_cloud_agent_code_review_attempts_status').on(table.status),
     index('idx_cloud_agent_code_review_attempts_retry_reason').on(table.retry_reason),
     index('idx_cloud_agent_code_review_attempts_created_at').on(table.created_at).concurrently(),
+    index('idx_cloud_agent_code_review_attempts_analytics_completed')
+      .on(table.completed_at, table.code_review_id, table.attempt_number, table.id)
+      .where(
+        sql`${table.status} = 'completed' AND ${table.analytics_enabled_at_dispatch} IS TRUE AND ${table.completed_at} IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'cloud_agent_code_review_attempts_attempt_number_check',
       sql`${table.attempt_number} >= 1`
@@ -8597,6 +8641,19 @@ export const cliSessions = pgTable(
       .concurrently(),
     index('IDX_cli_sessions_user_created_session')
       .on(table.kilo_user_id, table.created_at, table.session_id)
+      .concurrently(),
+    // Supports unified session list and recent-repository queries ordered by
+    // `updated_at DESC` across personal (organization_id IS NULL) and
+    // organization scopes, including sub-session queries. Built concurrently —
+    // `cli_sessions` is large.
+    index('IDX_cli_sessions_user_org_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .concurrently(),
+    // Mirror of the index above for `orderBy: 'created_at'` unified session
+    // lists across personal and organization scopes. Built concurrently —
+    // `cli_sessions` is large.
+    index('IDX_cli_sessions_user_org_created')
+      .on(table.kilo_user_id, table.organization_id, table.created_at.desc().nullsFirst())
       .concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
@@ -8995,6 +9052,29 @@ export const cli_sessions_v2 = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports organization session lists ordered by `updated_at DESC`
+    // (`cliSessionsV2.list` with `organizationId` and `includeChildren: false`),
+    // which filter by owner and tenant over top-level sessions. The partial
+    // predicate keeps cross-tenant and child-session rows out of the B-tree.
+    // Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_top_level_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.parent_session_id} IS NULL`)
+      .concurrently(),
+    // Supports unified session list and recent-repository queries ordered by
+    // `updated_at DESC` across personal (organization_id IS NULL) and
+    // organization scopes, including sub-session queries that the partial
+    // top-level index above cannot serve. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .concurrently(),
+    // Mirror of the index above for `orderBy: 'created_at'` unified session
+    // lists across personal and organization scopes. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_created')
+      .on(table.kilo_user_id, table.organization_id, table.created_at.desc().nullsFirst())
+      .concurrently(),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
     // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
@@ -9014,6 +9094,14 @@ export const cli_sessions_v2 = pgTable(
         table.last_activity_at.desc(),
         table.session_id
       )
+      .concurrently(),
+    // Supports clearing stored briefing excerpts for a user's personal
+    // (`organization_id IS NULL`) and organization scopes without scanning
+    // every session and heap-filtering on `briefing_excerpt`. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_briefing_excerpt')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.briefing_excerpt} IS NOT NULL`)
       .concurrently(),
     // Mirror of the index above for `orderBy: 'created_at'`. Every list and
     // search query filters on kilo_user_id first, so a bare created_at index
@@ -11362,6 +11450,14 @@ export const security_audit_log = pgTable(
         sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
         table.id
       )
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_org_created_id')
+      .on(table.owned_by_organization_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_created_id')
+      .on(table.owned_by_user_id, table.created_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
   ]
@@ -15211,6 +15307,26 @@ export const external_side_effect_outbox = pgTable(
     index('IDX_external_side_effect_outbox_failed_purge')
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Per-minute erasure re-arm updates target one operation's failed rows;
+    // this partial index avoids scanning failed rows from every operation.
+    index('IDX_external_side_effect_outbox_failed_operation')
+      .on(table.operation)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Terminal invite-email cleanup and redaction sweeps scan oldest rows
+    // first; these partial indexes match their filters and sort order.
+    index('IDX_external_side_effect_outbox_invite_terminal_cleanup')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed')`
+      )
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_invite_terminal_redact')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed') AND (coalesce(${table.payload}->>'redacted', 'false') <> 'true' OR ${table.last_error} IS NOT NULL)`
+      )
       .concurrently(),
   ]
 );

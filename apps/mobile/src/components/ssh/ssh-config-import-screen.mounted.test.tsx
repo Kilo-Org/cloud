@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { type SshAuthMethod } from '@/lib/ssh/host-form';
@@ -95,10 +96,10 @@ vi.mock('@/lib/ssh/use-ssh', () => ({
 vi.mock('@/lib/utils', () => ({
   cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
 }));
-vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/ssh/import-preview', () => ({
-  SshConfigImportPreview: 'SshConfigImportPreview',
+  SshConfigImportPreview: (props: { header?: React.ReactNode }) =>
+    createElement('SshConfigImportPreview', props, props.header),
 }));
 vi.mock('@/components/ssh/ssh-storage-error', () => ({ SshStorageError: 'SshStorageError' }));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
@@ -179,7 +180,7 @@ type PreviewProps = {
   plan: {
     startSortOrder: number;
     hosts: { alias: string; jumpHostId: string | null; jumpTarget?: string }[];
-  };
+  } | null;
   onImport: () => void;
 };
 
@@ -197,7 +198,7 @@ it('refuses to preview before hosts load, then accepts a loaded empty host list'
   const pendingButton = previewButtons(renderer)[0];
   expect(pendingButton?.props.disabled).toBe(true);
   press(pendingButton);
-  expect(previews(renderer)).toHaveLength(0);
+  expect(previewProps(previews(renderer)[0])?.plan).toBeNull();
   expect(state.toastError).not.toHaveBeenCalled();
 
   act(() => {
@@ -208,8 +209,8 @@ it('refuses to preview before hosts load, then accepts a loaded empty host list'
   expect(loadedButton?.props.disabled).toBe(false);
   press(loadedButton);
   const preview = previewProps(previews(renderer)[0]);
-  expect(preview?.plan.startSortOrder).toBe(0);
-  expect(preview?.plan.hosts[0]).toMatchObject({ alias: 'app', jumpHostId: null });
+  expect(preview?.plan?.startSortOrder).toBe(0);
+  expect(preview?.plan?.hosts[0]).toMatchObject({ alias: 'app', jumpHostId: null });
 });
 
 it('plans against loaded hosts and invalidates a cached plan when the host list changes', () => {
@@ -226,8 +227,8 @@ it('plans against loaded hosts and invalidates a cached plan when the host list 
   press(previewButtons(renderer)[0]);
 
   const preview = previewProps(previews(renderer)[0]);
-  expect(preview?.plan.startSortOrder).toBe(10);
-  expect(preview?.plan.hosts[0]).toMatchObject({
+  expect(preview?.plan?.startSortOrder).toBe(10);
+  expect(preview?.plan?.hosts[0]).toMatchObject({
     alias: 'app',
     jumpTarget: 'bastion',
     jumpHostId: 'bastion-id',
@@ -238,7 +239,7 @@ it('plans against loaded hosts and invalidates a cached plan when the host list 
     state.hosts = { ...state.hosts, data: [host('other-id', 'other', { sortOrder: 20 })] };
     renderer.update(<SshConfigImportScreen />);
   });
-  expect(previews(renderer)).toHaveLength(0);
+  expect(previewProps(previews(renderer)[0])?.plan).toBeNull();
   if (staleImport !== undefined) {
     act(() => {
       staleImport();
@@ -248,8 +249,8 @@ it('plans against loaded hosts and invalidates a cached plan when the host list 
 
   press(previewButtons(renderer)[0]);
   const freshPreview = previewProps(previews(renderer)[0]);
-  expect(freshPreview?.plan.startSortOrder).toBe(21);
-  expect(freshPreview?.plan.hosts[0]).toMatchObject({
+  expect(freshPreview?.plan?.startSortOrder).toBe(21);
+  expect(freshPreview?.plan?.hosts[0]).toMatchObject({
     alias: 'app',
     jumpHostId: null,
   });

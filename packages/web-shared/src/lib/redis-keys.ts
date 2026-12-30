@@ -43,7 +43,7 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
-/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+/** `digest` is a hex SHA-256 over the session ID; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);
 
@@ -97,6 +97,9 @@ export const watchPrCiInboxRedisKey = (input: {
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+/** Bounded snapshot of upstream HTTP validators for stored metadata; see refresh-metadata-cache. */
+export const METADATA_CACHE_VALIDATORS_REDIS_KEY = redisKey('metadata-cache:validators:v1');
 
 /** Cooldown claim per monitored replication slot and risk state; see replication-health cron. */
 export const replicationHealthSlotAlertRedisKey = (slotName: string, riskState: string) =>

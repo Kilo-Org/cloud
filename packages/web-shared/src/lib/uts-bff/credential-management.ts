@@ -10,6 +10,7 @@ import {
   OidcTrustPolicyListSchema,
   OidcTrustPolicySummarySchema,
   PatListSchema,
+  StoredServiceAccountUserIdSchema,
   isSandboxV1Scope,
   readSandboxV1Allowlist,
   sandboxV1AllowlistAdmits,
@@ -445,6 +446,16 @@ export async function manageAccountCredential(
   if ('id' in operation && !UUID.safeParse(operation.id).success)
     return credentialError(404, 'not_found');
 
+  let botUserId: string | undefined;
+  if (target.kind === 'bot' && operation.action === 'list') {
+    const raw = new URL(request.url).searchParams.get('bot_user_id');
+    if (raw !== null) {
+      const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
+      if (!parsed.success) return credentialError(400, 'invalid_credential');
+      botUserId = parsed.data;
+    }
+  }
+
   const verified = await verifiedCardSession(
     request,
     operation.action === 'list' ? 'read' : 'write'
@@ -542,7 +553,11 @@ export async function manageAccountCredential(
   const endpoint =
     target.kind === 'pat' ? UTS_PATS_PATH : `${UTS_ORGS_PATH}/${target.orgId}/bot-keys`;
   const suffix =
-    'id' in operation ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}` : '';
+    'id' in operation
+      ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}`
+      : botUserId === undefined
+        ? ''
+        : `?bot_user_id=${encodeURIComponent(botUserId)}`;
   try {
     const response = await accountApiRequest(
       session.setup.issuer,
@@ -578,6 +593,15 @@ export async function manageOrgOidcPolicies(
   if (operation.action === 'revoke' && !UUID.safeParse(operation.id).success) {
     return credentialError(404, 'not_found');
   }
+  let botUserId: string | undefined;
+  if (operation.action === 'list') {
+    const raw = new URL(request.url).searchParams.get('bot_user_id');
+    if (raw !== null) {
+      const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
+      if (!parsed.success) return credentialError(400, 'invalid_credential');
+      botUserId = parsed.data;
+    }
+  }
   const verified = await verifiedCardSession(
     request,
     operation.action === 'list' ? 'read' : 'write'
@@ -605,7 +629,12 @@ export async function manageOrgOidcPolicies(
   );
   if (!minted.ok) return minted.response;
 
-  const suffix = operation.action === 'revoke' ? `/${operation.id}` : '';
+  const suffix =
+    operation.action === 'revoke'
+      ? `/${operation.id}`
+      : botUserId === undefined
+        ? ''
+        : `?bot_user_id=${encodeURIComponent(botUserId)}`;
   try {
     const response = await fetch(
       `${session.setup.issuer}${UTS_ORGS_PATH}/${orgId}/oidc-policies${suffix}`,

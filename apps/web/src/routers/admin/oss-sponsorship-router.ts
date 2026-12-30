@@ -24,6 +24,7 @@ import {
   hashOrganizationInviteToken,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   organizationActionTarget,
@@ -35,6 +36,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
+  OSS_SPONSORSHIP_SORT_FIELDS,
   isSafeOssGitHubUrl,
   isOssTier,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
@@ -46,10 +48,7 @@ import {
   type OssCsvEnrollmentTask,
 } from '@/lib/oss-sponsorship/batch-enrollment';
 import { escapeLikePattern } from '@/lib/sql-like';
-import {
-  OSS_SPONSORSHIP_SORT_FIELDS,
-  fetchOssSponsorshipListPage,
-} from '@/lib/oss-sponsorship/list-query';
+import { fetchOssSponsorshipListPage } from '@/lib/oss-sponsorship/list-query';
 
 const ossTierSchema = z.custom<OssTier>(isOssTier, { message: 'Invalid OSS tier' });
 
@@ -200,6 +199,9 @@ async function enrollOssRow(
       };
     }
     const { organization, inviteToken } = result;
+    if (existingUserId) {
+      invalidateProfileRedirectPathCache(existingUserId);
+    }
 
     const emailTask = async () => {
       try {

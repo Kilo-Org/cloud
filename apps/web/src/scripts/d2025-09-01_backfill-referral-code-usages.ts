@@ -15,6 +15,7 @@ import {
 } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
+import { isScriptApplyMode } from '@/scripts/lib/dry-run';
 
 type ReferredUserNotLoggedEvent = {
   eventTime: Date;
@@ -170,7 +171,7 @@ async function parseReferredUserNotLoggedEvents(): Promise<ReferredUserNotLogged
   return referredButUnlogged;
 }
 
-const applyMode = process.argv.includes('--apply');
+const applyMode = isScriptApplyMode();
 async function getReferrerUserFromDb(cand?: AttemptedReferralUsageEvent | null) {
   if (!cand) return null;
   const refCodeRecord = await db.query.referral_codes.findFirst({

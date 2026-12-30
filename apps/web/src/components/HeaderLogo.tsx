@@ -17,7 +17,6 @@ type HeaderLogoProps = {
 export default function HeaderLogo({ className, href }: HeaderLogoProps) {
   const pathname = usePathname();
   const [isHovered, setIsHovered] = useState(false);
-  const [hasHovered, setHasHovered] = useState(false);
 
   const shouldReduceMotion = useReducedMotion();
 
@@ -38,7 +37,7 @@ export default function HeaderLogo({ className, href }: HeaderLogoProps) {
         style={{ transformStyle: 'preserve-3d' }}
       >
         <AnimatePresence>
-          {hasHovered && (
+          {isHovered && (
             <motion.div
               key="animated"
               initial={{ opacity: 0 }}
@@ -73,10 +72,7 @@ export default function HeaderLogo({ className, href }: HeaderLogoProps) {
   return (
     <motion.div
       className="mt-px"
-      onHoverStart={() => {
-        setHasHovered(true);
-        setIsHovered(true);
-      }}
+      onHoverStart={() => setIsHovered(true)}
       onHoverEnd={() => setIsHovered(false)}
       whileHover={{
         transition: { duration: 0.2 },

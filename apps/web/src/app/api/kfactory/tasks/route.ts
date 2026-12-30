@@ -1,5 +1,6 @@
 import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
 import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
+import { kfactorySafeErrorFields } from '@/lib/kfactory/database';
 import {
   kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
@@ -25,8 +26,12 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const tasks = await listKFactoryTasksForOwner(admission.ownerId);
     return kfactoryJsonResponse({ tasks });
-  } catch {
-    console.warn('KFactory tasks read unavailable');
+  } catch (error) {
+    console.warn('KFactory tasks read unavailable', {
+      route: '/api/kfactory/tasks',
+      operation: 'read',
+      ...kfactorySafeErrorFields(error),
+    });
     return kfactoryErrorResponse(503, 'unavailable');
   }
 }
@@ -68,8 +73,12 @@ export async function POST(request: Request): Promise<Response> {
     return kfactoryJsonResponse(result.response, {
       status: result.status === 'applied' ? 201 : 200,
     });
-  } catch {
-    console.warn('KFactory task write unavailable');
+  } catch (error) {
+    console.warn('KFactory task write unavailable', {
+      route: '/api/kfactory/tasks',
+      operation: 'write',
+      ...kfactorySafeErrorFields(error),
+    });
     return kfactoryErrorResponse(503, 'unavailable');
   }
 }

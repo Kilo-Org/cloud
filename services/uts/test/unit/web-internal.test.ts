@@ -1,8 +1,8 @@
 import type { BrokerProofOptions, MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, UTS_GRANTS_LIVE_PATH } from '@kilocode/uts-contracts';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';
-import type { handleRequest as handleRequestFn, MintOptions } from '../../src/http';
+import type { MintOptions } from '../../src/http';
 import { runWithTraceContext } from '../../src/trace';
 import { postWeb, type WebPostCall } from '../../src/web-internal';
 
@@ -23,11 +23,7 @@ vi.mock('../../src/grants/live', () => ({
   },
 }));
 
-let handleRequest: typeof handleRequestFn;
-
-beforeAll(async () => {
-  ({ handleRequest } = await import('../../src/http'));
-});
+const { handleRequest } = await import('../../src/http');
 
 const config: UtsConfig = {
   environment: 'development',

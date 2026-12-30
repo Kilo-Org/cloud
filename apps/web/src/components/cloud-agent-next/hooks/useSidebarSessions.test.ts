@@ -2,6 +2,7 @@ import type { StoredSession } from '../types';
 import {
   deriveForegroundSessionStatus,
   getRunningSessionSortTime,
+  getSidebarSessionStatus,
   getSidebarWorktreeActivity,
   groupSidebarSessionsByDate,
   SIDEBAR_RUNNING_BUMP_INTERVAL_MS,
@@ -102,6 +103,30 @@ describe('workspace sidebar summaries', () => {
         status: 'idle',
       })
     ).toEqual({ status: null, statusUpdatedAt: null, isLive: false });
+  });
+
+  it('retains failed run status on workspace sessions without leaking it to other chats', () => {
+    const summary = workspaceSummaryFixture({
+      sessionStatus: null,
+      status: {
+        ...workspaceSummaryFixture().status,
+        kind: 'failed',
+        statusUpdatedAt: '2025-01-01T00:00:00.000Z',
+        latestRunFailureKind: 'failed',
+        latestRunTerminalAt: '2025-01-01T01:00:00.000Z',
+      },
+    });
+    const [group] = groupSidebarWorkspaces([], {}, [summary]);
+    expect(getSidebarSessionStatus(group.latestSession)).toBe('failed');
+    const matching = workspaceChatToStoredSession(summary, workspaceChatFixture());
+    expect(getSidebarSessionStatus(matching)).toBe('failed');
+    const other = workspaceChatToStoredSession(
+      summary,
+      workspaceChatFixture({ sessionId: 'ses_other' })
+    );
+    expect(other.latestRunFailureKind).toBeNull();
+    expect(other.latestRunTerminalAt).toBeNull();
+    expect(getSidebarSessionStatus(other)).toBeNull();
   });
 
   it('uses the latest open chat as the workspace navigation target without chat details', () => {

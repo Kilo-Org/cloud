@@ -961,6 +961,11 @@ export const CustomRouterPausedBenchmarkSchema = z.object({
 });
 export type CustomRouterPausedBenchmark = z.infer<typeof CustomRouterPausedBenchmarkSchema>;
 
+export const CustomRouterActiveBenchmarkSchema = z.object({
+  status: z.enum(['preparing', 'active']),
+});
+export type CustomRouterActiveBenchmark = z.infer<typeof CustomRouterActiveBenchmarkSchema>;
+
 export const CustomRouterSummarySchema = z.object({
   id: RouterIdSchema,
   scope: OwnerTypeSchema,
@@ -974,6 +979,8 @@ export const CustomRouterSummarySchema = z.object({
   entries: z.array(CustomRouterListEntrySchema),
   // Present only when the status service answered with a paused-benchmark summary.
   pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
+  // Present while the pool's latest paid benchmark request is preparing or active.
+  activeBenchmark: CustomRouterActiveBenchmarkSchema.nullable().optional(),
 });
 export type CustomRouterSummary = z.infer<typeof CustomRouterSummarySchema>;
 
@@ -1185,6 +1192,7 @@ export type CustomRouterStatusRequest = z.infer<typeof CustomRouterStatusRequest
 
 export const CustomRouterStatusResponseSchema = z.object({
   pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
+  activeBenchmark: CustomRouterActiveBenchmarkSchema.nullable().optional(),
   entries: z.array(
     z.object({
       key: EntryKeySchema,

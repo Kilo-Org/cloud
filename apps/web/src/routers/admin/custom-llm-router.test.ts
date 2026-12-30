@@ -1,14 +1,23 @@
-import { describe, expect, it, beforeEach } from '@jest/globals';
-import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import { describe, expect, it, beforeEach, afterEach } from '@jest/globals';
+import { db, readDb, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
   ai_gateway_metadata_cache,
   custom_llm2,
   modelsByProvider,
   type User,
 } from '@kilocode/db/schema';
-import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import {
+  invalidateProviderSlugsCache,
+  openRouterProvidersSource,
+  PROVIDER_SLUGS_CACHE_TTL_MS,
+} from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminCustomLlmRouter } from './custom-llm-router';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
@@ -18,7 +27,7 @@ import {
   TEST_BYOK_DATA_KEY,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type {
   CustomLlmCredentialsEnvelope,
   CustomLlmDefinition,
@@ -27,6 +36,12 @@ import type {
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ customLlm: adminCustomLlmRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCache>(
@@ -64,6 +79,7 @@ function decryptStoredCredentials(envelope: CustomLlmCredentialsEnvelope) {
 }
 
 beforeEach(async () => {
+  invalidateProviderSlugsCache();
   jest
     .mocked(getOpenRouterModelsMetadataFromDatabase)
     .mockResolvedValue({ 'openai/gpt-4o': {} as GatewayModelWithEndpoints });
@@ -75,6 +91,10 @@ beforeEach(async () => {
   nonAdmin = await insertTestUser({
     google_user_email: `custom-llm-user-${Math.random()}@example.com`,
   });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe('adminCustomLlmRouter', () => {
@@ -121,9 +141,141 @@ describe('adminCustomLlmRouter', () => {
         url: openRouterProvidersSource.url,
         data: { data: openRouterSlugs.map(provider) },
       });
+      invalidateProviderSlugsCache();
       await expect(listProviderSlugs()).resolves.toMatchObject({
         existing: ['deepinfra', ...openRouterSlugs],
       });
+    });
+
+    async function insertSnapshot(slug: string) {
+      await db.insert(modelsByProvider).values({
+        data: {
+          providers: [{ ...provider(slug), models: [] }],
+          total_providers: 1,
+          total_models: 0,
+          generated_at: '2026-12-24T00:00:00.000Z',
+        },
+      });
+    }
+
+    it('reuses cached slugs within the TTL without querying again', async () => {
+      await insertSnapshot('deepinfra');
+      const caller = await createSessionCallerForUser(admin.id);
+      const selectSpy = jest.spyOn(readDb, 'select');
+
+      await expect(caller.admin.customLlm.listProviderSlugs()).resolves.toEqual({
+        existing: ['deepinfra'],
+        byokOnly: expect.arrayContaining(['synthetic']),
+      });
+      await expect(caller.admin.customLlm.listProviderSlugs()).resolves.toEqual({
+        existing: ['deepinfra'],
+        byokOnly: expect.arrayContaining(['synthetic']),
+      });
+
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('coalesces concurrent cache misses into one load', async () => {
+      await insertSnapshot('deepinfra');
+      const caller = await createSessionCallerForUser(admin.id);
+      const selectSpy = jest.spyOn(readDb, 'select');
+
+      const [first, second] = await Promise.all([
+        caller.admin.customLlm.listProviderSlugs(),
+        caller.admin.customLlm.listProviderSlugs(),
+      ]);
+
+      expect(first).toEqual({
+        existing: ['deepinfra'],
+        byokOnly: expect.arrayContaining(['synthetic']),
+      });
+      expect(second).toEqual(first);
+      const third = await caller.admin.customLlm.listProviderSlugs();
+      expect(third).toEqual(first);
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not cache a missing snapshot', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const selectSpy = jest.spyOn(readDb, 'select');
+
+      await expect(caller.admin.customLlm.listProviderSlugs()).resolves.toBeNull();
+      await expect(caller.admin.customLlm.listProviderSlugs()).resolves.toBeNull();
+
+      expect(selectSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('refreshes after the cache TTL expires', async () => {
+      await insertSnapshot('deepinfra');
+      const caller = await createSessionCallerForUser(admin.id);
+      const selectSpy = jest.spyOn(readDb, 'select');
+      let nowMs = 1_000_000;
+      jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+      await caller.admin.customLlm.listProviderSlugs();
+      nowMs += PROVIDER_SLUGS_CACHE_TTL_MS - 1;
+      await caller.admin.customLlm.listProviderSlugs();
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+
+      nowMs += 1;
+      await caller.admin.customLlm.listProviderSlugs();
+      expect(selectSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not cache a rejected load and retries immediately', async () => {
+      await insertSnapshot('deepinfra');
+      const caller = await createSessionCallerForUser(admin.id);
+      const selectSpy = jest.spyOn(readDb, 'select');
+      selectSpy.mockImplementationOnce(() => {
+        throw new Error('read failed');
+      });
+
+      await expect(caller.admin.customLlm.listProviderSlugs()).rejects.toThrow('read failed');
+      await expect(caller.admin.customLlm.listProviderSlugs()).resolves.toEqual({
+        existing: ['deepinfra'],
+        byokOnly: expect.arrayContaining(['synthetic']),
+      });
+    });
+
+    it('does not let a load started before invalidation repopulate the cache', async () => {
+      await insertSnapshot('stale-provider');
+      const [snapshotRow] = await db
+        .select({ data: modelsByProvider.data })
+        .from(modelsByProvider)
+        .limit(1);
+      const caller = await createSessionCallerForUser(admin.id);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let loadStarted!: () => void;
+      const started = new Promise<void>(resolve => {
+        loadStarted = resolve;
+      });
+      const selectSpy = jest.spyOn(readDb, 'select');
+      selectSpy.mockImplementationOnce(() => {
+        loadStarted();
+        return {
+          from: () => ({
+            orderBy: () => ({
+              limit: () => gate.then(() => [snapshotRow]),
+            }),
+          }),
+        } as unknown as ReturnType<typeof readDb.select>;
+      });
+
+      const first = caller.admin.customLlm.listProviderSlugs();
+      await started;
+      invalidateProviderSlugsCache();
+      await db.delete(modelsByProvider).where(sql`true`);
+      await insertSnapshot('fresh-provider');
+      release();
+
+      await expect(first).resolves.toMatchObject({ existing: ['stale-provider'] });
+      await expect(caller.admin.customLlm.listProviderSlugs()).resolves.toMatchObject({
+        existing: ['fresh-provider'],
+      });
+      expect(selectSpy).toHaveBeenCalledTimes(4);
     });
   });
 

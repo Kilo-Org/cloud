@@ -34,6 +34,7 @@ const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve({ data: undefined }));
+const mockQueryOptions: Array<{ __query?: QueryRoute; enabled?: boolean }> = [];
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
 const organizationConfig = {
@@ -128,7 +129,8 @@ const mockTrpc = {
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __query?: QueryRoute }) => {
+  useQuery: (options: { __query?: QueryRoute; enabled?: boolean }) => {
+    mockQueryOptions.push(options);
     const state = routeQuery(options);
     return {
       data: state.data,
@@ -189,11 +191,13 @@ let mockModelOptions = [
   { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
 ];
 let mockIsLoadingModels = false;
+let mockIsCatalogLoaded = true;
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
   useOrganizationModels: () => ({
     modelOptions: mockModelOptions,
     isLoadingModels: mockIsLoadingModels,
+    isCatalogLoaded: mockIsCatalogLoaded,
   }),
 }));
 
@@ -380,10 +384,12 @@ describe('ReviewConfigForm', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockQueryOptions.length = 0;
     mockModelOptions = [
       { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
     ];
     mockIsLoadingModels = false;
+    mockIsCatalogLoaded = true;
     queryStates.config = { data: organizationConfig, isLoading: false, error: null };
     queryStates.repos = { data: repositories, isLoading: false, error: null };
     queryStates.compute = { data: computeOptions, isLoading: false, error: null };
@@ -395,6 +401,13 @@ describe('ReviewConfigForm', () => {
     cleanup?.();
     cleanup = undefined;
   });
+
+  function unmountForm() {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  }
 
   async function renderForm(
     props: Partial<React.ComponentProps<typeof ReviewConfigFormComponent>> = {}
@@ -1105,6 +1118,47 @@ describe('ReviewConfigForm', () => {
     }
   });
 
+  it('disables the repository-list query only when explicitly disconnected without local development', async () => {
+    await renderForm({ platform: 'github', integrationConnected: false });
+    const disconnectedRepoQueries = mockQueryOptions.filter(option => option.__query === 'repos');
+    expect(disconnectedRepoQueries.length).toBeGreaterThan(0);
+    expect(disconnectedRepoQueries.every(option => option.enabled === false)).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({ platform: 'github' });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({
+      platform: 'gitlab',
+      integrationConnected: false,
+      localCodeReviewDevelopmentEnabled: true,
+    });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
+  });
+
   it('reports disconnected coverage and overrides cached repository data for the status and picker', async () => {
     queryStates.config = {
       data: {
@@ -1675,8 +1729,8 @@ describe('ReviewConfigForm', () => {
     const normalized: NormalizedSavedReviewConfig = normalizeSavedConfig(source, {
       selectionModePicker: true,
       selectedRepositoryIds: [1],
-      savedModelVariants: [],
-      isLoadingModels: false,
+      modelOptions: [],
+      isCatalogLoaded: true,
     });
 
     expect(normalized.thinkingEffort).toBeNull();

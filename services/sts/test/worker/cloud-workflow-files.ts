@@ -40,6 +40,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'mobile-native-build.yml',
   'notify-main-failure.yml',
   'notify-production-deploy-failure.yml',
+  'pr-test-flake-gate.yml',
   'prod-operator-script.yml',
   'promote-vercel-deployment.yml',
   'publish-ci-pnpm-seed.yml',
@@ -55,5 +56,6 @@ export const CLOUD_WORKFLOW_FILES = [
   'trufflehog.yml',
   'uts-production-migrations.yml',
   'validate-env-vars.yml',
+  'warm-main-caches.yml',
   'worker-version-deploy.yml',
 ] as const;

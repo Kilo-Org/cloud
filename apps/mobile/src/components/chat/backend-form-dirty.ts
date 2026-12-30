@@ -1,8 +1,40 @@
-import { type RefObject, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useRef } from 'react';
 
-import { areStructuredValuesEqual } from '@/lib/structural-equality';
+import { type BackendFormFields, type BackendModelFields } from './backend-form-state';
 
-import { type BackendFormFields } from './backend-form-state';
+function areModelFieldsEqual(current: BackendModelFields, initial: BackendModelFields): boolean {
+  return (
+    current.key === initial.key &&
+    current.id === initial.id &&
+    current.name === initial.name &&
+    current.contextWindow === initial.contextWindow &&
+    current.maxOutputTokens === initial.maxOutputTokens &&
+    current.tools === initial.tools &&
+    current.images === initial.images &&
+    current.reasoning === initial.reasoning
+  );
+}
+
+function areModelListsEqual(
+  current: readonly BackendModelFields[],
+  initial: readonly BackendModelFields[]
+): boolean {
+  if (current.length !== initial.length) {
+    return false;
+  }
+  for (let index = 0; index < current.length; index += 1) {
+    const currentModel = current[index];
+    const initialModel = initial[index];
+    if (
+      currentModel === undefined ||
+      initialModel === undefined ||
+      !areModelFieldsEqual(currentModel, initialModel)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Report whether a backend form's fields differ from what it opened with.
@@ -16,21 +48,32 @@ export function useBackendFormDirty(
   fields: RefObject<BackendFormFields>,
   onDirtyChange: ((dirty: boolean) => void) | undefined
 ): () => void {
-  // Copy the list: a later model row add or edit must not rewrite the rows this
-  // compares against.
-  const opened = useRef({ ...fields.current, models: [...fields.current.models] });
+  // Lazily copy the opening fields once. Copy each model row too: later row
+  // edits mutate the live row in place and must not rewrite this snapshot.
+  const opened = useRef<BackendFormFields | null>(null);
+  opened.current ??= {
+    ...fields.current,
+    models: fields.current.models.map(model => ({ ...model })),
+  };
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  useEffect(() => {
+    onDirtyChangeRef.current = onDirtyChange;
+  }, [onDirtyChange]);
 
-  return () => {
+  return useCallback(() => {
     const current = fields.current;
     const initial = opened.current;
-    onDirtyChange?.(
+    if (initial === null) {
+      return;
+    }
+    onDirtyChangeRef.current?.(
       current.name !== initial.name ||
         current.baseUrl !== initial.baseUrl ||
         current.apiKey !== initial.apiKey ||
         current.headers !== initial.headers ||
         current.apiKind !== initial.apiKind ||
         current.completionTokenField !== initial.completionTokenField ||
-        !areStructuredValuesEqual(current.models, initial.models)
+        !areModelListsEqual(current.models, initial.models)
     );
-  };
+  }, [fields]);
 }

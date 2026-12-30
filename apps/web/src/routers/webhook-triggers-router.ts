@@ -35,6 +35,7 @@ import {
   canManageOrganization,
   ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
+import { decodeWebhookTriggerCursor } from '@kilocode/app-shared/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -48,7 +49,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -459,14 +460,19 @@ function triggerEditability(
   actorRole: OrganizationRole | undefined,
   executionUserId: string | null,
   userId: string
-): { canEdit: boolean; canEditReason: WebhookTriggerEditRestriction | null } {
+): {
+  canEdit: boolean;
+  canEditReason: WebhookTriggerEditRestriction | null;
+  canRun: boolean;
+} {
   const canEdit =
     actorRole !== undefined &&
     TRIGGER_WRITE_ROLES.includes(actorRole) &&
     (!executionUserId || executionUserId === userId);
   // A creator-run trigger names its creator only when that is someone else.
   const creatorRunLock = executionUserId !== null && executionUserId !== userId;
-  return { canEdit, canEditReason: canEdit ? null : creatorRunLock ? 'creator_run' : 'role' };
+  const canEditReason = canEdit ? null : creatorRunLock ? 'creator_run' : 'role';
+  return { canEdit, canEditReason, canRun: canEdit };
 }
 
 /**
@@ -880,6 +886,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     }),
 
   capabilities: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         organizationId: z.string().uuid().optional(),
@@ -910,6 +917,16 @@ export const webhookTriggersRouter = createTRPCRouter({
    * the web list, which does not, keeps its single database read. Without the
    * flag an organization row reports `canEdit: null` (unknown), never a guessed
    * `false`.
+   *
+   * Callers may page with `limit` and `cursor`, and choose `order` (`asc` by
+   * default, `desc` for newest-first lists). Rows are ordered by
+   * `(created_at, id)` and a cursor encodes the last row's immutable
+   * `(created_at, id)` keyset position with the timestamp kept as full-precision
+   * text. The cursor therefore does not depend on its anchor row still existing,
+   * and the row-value comparison runs entirely in PostgreSQL so same-timestamp
+   * ties advance by id. The owner scope stays on the outer query, so a cursor
+   * from another user's or organization's trigger cannot widen this list. An
+   * unpaginated call still returns every matching row, as before.
    */
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -919,6 +936,9 @@ export const webhookTriggersRouter = createTRPCRouter({
         targetType: webhookTriggerTargetSchema.optional(),
         activationMode: z.enum(['webhook', 'scheduled']).optional(),
         withEditability: z.boolean().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        cursor: z.string().max(256).optional(),
+        order: z.enum(['asc', 'desc']).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -945,7 +965,22 @@ export const webhookTriggersRouter = createTRPCRouter({
         filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
       const whereClause = and(...filters);
 
-      const triggers = await db
+      const cursor = input.cursor === undefined ? null : decodeWebhookTriggerCursor(input.cursor);
+      if (input.cursor !== undefined && cursor === null) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid cursor' });
+      }
+      const descending = input.order === 'desc';
+      const pageWhere =
+        cursor === null
+          ? whereClause
+          : and(
+              whereClause,
+              descending
+                ? sql`(${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+                : sql`(${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id}) > (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+            );
+
+      const pageQuery = db
         .select({
           id: cloud_agent_webhook_triggers.id,
           triggerId: cloud_agent_webhook_triggers.trigger_id,
@@ -960,8 +995,16 @@ export const webhookTriggersRouter = createTRPCRouter({
           updatedAt: cloud_agent_webhook_triggers.updated_at,
         })
         .from(cloud_agent_webhook_triggers)
-        .where(whereClause)
-        .orderBy(cloud_agent_webhook_triggers.created_at);
+        .where(pageWhere)
+        .orderBy(
+          descending
+            ? desc(cloud_agent_webhook_triggers.created_at)
+            : asc(cloud_agent_webhook_triggers.created_at),
+          descending ? desc(cloud_agent_webhook_triggers.id) : asc(cloud_agent_webhook_triggers.id)
+        );
+
+      const triggers =
+        input.limit === undefined ? await pageQuery : await pageQuery.limit(input.limit);
 
       const rows = triggers.map(trigger => ({
         ...trigger,
@@ -977,21 +1020,23 @@ export const webhookTriggersRouter = createTRPCRouter({
       type ProjectedTriggerListRow = (typeof rows)[number] & {
         canEdit: boolean | null;
         canEditReason: WebhookTriggerEditRestriction | null;
+        canRun: boolean | null;
       };
       const projectRow = (
         row: (typeof rows)[number],
         canEdit: boolean | null,
-        canEditReason: WebhookTriggerEditRestriction | null
-      ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason });
+        canEditReason: WebhookTriggerEditRestriction | null,
+        canRun: boolean | null
+      ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason, canRun });
 
       const organizationId = input.organizationId;
       const readsEditability = organizationId !== undefined && input.withEditability === true;
 
       if (organizationId === undefined) {
-        return rows.map(row => projectRow(row, true, null));
+        return rows.map(row => projectRow(row, true, null, true));
       }
       if (!readsEditability) {
-        return rows.map(row => projectRow(row, null, null));
+        return rows.map(row => projectRow(row, null, null, null));
       }
 
       // KiloClaw Chat triggers cannot carry a creator execution identity, so
@@ -1008,7 +1053,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId =
           row.targetType === 'kiloclaw_chat' ? null : (executionUserIds.get(row.triggerId) ?? null);
         const editability = triggerEditability(actorRole, executionUserId, userId);
-        return projectRow(row, editability.canEdit, editability.canEditReason);
+        return projectRow(row, editability.canEdit, editability.canEditReason, editability.canRun);
       });
     }),
 
@@ -1101,14 +1146,13 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       const executionUserId = workerResult.config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
-      const { canEdit, canEditReason } = input.organizationId
+      const { canEdit, canEditReason, canRun } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
-        : { canEdit: true, canEditReason: null };
-      const canRun = !input.organizationId
-        ? !executionUserId || executionUserId === userId
-        : actorRole !== undefined &&
-          TRIGGER_WRITE_ROLES.includes(actorRole) &&
-          (!executionUserId || executionUserId === userId);
+        : {
+            canEdit: true,
+            canEditReason: null,
+            canRun: !executionUserId || executionUserId === userId,
+          };
 
       const result: typeof workerResult.config & {
         inboundUrl: string;
@@ -1800,6 +1844,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           requestId: z.string().uuid(),
           organizationId: z.string().uuid().optional(),
           cursor: z.string().optional(),
+          errorsOnly: z.boolean().optional(),
         })
         .strict()
     )
@@ -1825,32 +1870,29 @@ export const webhookTriggersRouter = createTRPCRouter({
         assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
       }
       const scopeUserId = input.organizationId ? undefined : ctx.user.id;
-      if (executionUserId) {
+      const logOptions: {
+        executionUserId?: string;
+        cursor?: string;
+        errorsOnly?: boolean;
+      } = {};
+      if (executionUserId) logOptions.executionUserId = executionUserId;
+      if (input.cursor !== undefined) logOptions.cursor = input.cursor;
+      if (input.errorsOnly !== undefined) logOptions.errorsOnly = input.errorsOnly;
+      if (Object.keys(logOptions).length === 0) {
         return getWebhookRequestLogs(
           scopeUserId,
           input.organizationId,
           input.triggerId,
-          input.requestId,
-          {
-            executionUserId,
-            ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
-          }
+          input.requestId
         );
       }
-      return input.cursor !== undefined
-        ? getWebhookRequestLogs(
-            scopeUserId,
-            input.organizationId,
-            input.triggerId,
-            input.requestId,
-            { cursor: input.cursor }
-          )
-        : getWebhookRequestLogs(
-            scopeUserId,
-            input.organizationId,
-            input.triggerId,
-            input.requestId
-          );
+      return getWebhookRequestLogs(
+        scopeUserId,
+        input.organizationId,
+        input.triggerId,
+        input.requestId,
+        logOptions
+      );
     }),
 
   listRequests: baseProcedure

@@ -10,6 +10,7 @@
  *   (`issuer`, `jwks_uri`) is cached here.
  */
 
+import { isPrivateHostname } from '@kilocode/app-shared/utils';
 import {
   activeJwksFailure,
   canForceRefreshJwks,
@@ -43,8 +44,6 @@ const DISCOVERY_INFLIGHT_MAX_POLLS = Math.ceil(
 );
 const DISCOVERY_INFLIGHT_MAX_ENTRIES = 256;
 
-const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
-
 function validatePublicOidcHttpsUrl(raw: string, allowQuery: boolean): URL | null {
   let parsed: URL;
   try {
@@ -63,7 +62,7 @@ function validatePublicOidcHttpsUrl(raw: string, allowQuery: boolean): URL | nul
   // Reject IPv4 and IPv6 literals outright so callers cannot target private/metadata IPs.
   if (host.startsWith('[') || host.includes(':') || /^\d+(\.\d+){0,3}$/.test(host)) return null;
   if (!host.includes('.')) return null;
-  if (BLOCKED_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))) return null;
+  if (isPrivateHostname(host)) return null;
 
   return parsed;
 }

@@ -24,9 +24,13 @@ import {
   MODERATION_TRIAGE_STATUSES,
   UGC_AGE_POSTURE,
 } from '@kilocode/app-shared/moderation';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { moderationRouter } from './moderation-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({ moderation: moderationRouter });
 
 let user: User;
 
@@ -98,7 +102,7 @@ describe('moderation-router', () => {
   });
 
   it('reports content and returns a receipt with received triage', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     const result = await caller.moderation.reportContent({
       surface: 'ai_output',
@@ -124,7 +128,7 @@ describe('moderation-router', () => {
   });
 
   it('allows a duplicate report of the same target with a new receipt', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const input = {
       surface: 'pr_discussion_content' as const,
       targetKind: 'comment' as const,
@@ -147,7 +151,7 @@ describe('moderation-router', () => {
   });
 
   it('rejects a reportContent target kind reserved for reportUser', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(
       caller.moderation.reportContent({
@@ -161,7 +165,7 @@ describe('moderation-router', () => {
   });
 
   it('rejects a report whose context carries a body key', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(
       caller.moderation.reportContent({
@@ -176,7 +180,7 @@ describe('moderation-router', () => {
   });
 
   it('refuses metadata longer than the declared maximum', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const base = {
       surface: 'ai_output' as const,
       targetKind: 'message' as const,
@@ -210,7 +214,7 @@ describe('moderation-router', () => {
   });
 
   it('accepts metadata at the declared maximum', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const targetId = 't'.repeat(255);
     const modelId = 'm'.repeat(200);
     const sessionId = 's'.repeat(255);
@@ -266,7 +270,7 @@ describe('moderation-router', () => {
       refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.moderation.blockUser({ githubLogin: 'octocat' })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -285,7 +289,7 @@ describe('moderation-router', () => {
       refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(caller.moderation.blockUser({ githubLogin: 'OctoCat' })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -293,7 +297,7 @@ describe('moderation-router', () => {
   });
 
   it('deduplicates a block whose login differs only in casing', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await caller.moderation.blockUser({ githubLogin: 'Alice' });
     await caller.moderation.blockUser({ githubLogin: 'alice' });
@@ -303,7 +307,7 @@ describe('moderation-router', () => {
   });
 
   it('blocks and mutes other logins and lists hidden users', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await caller.moderation.blockUser({ githubLogin: 'alice' });
     await caller.moderation.muteUser({ githubLogin: 'bob' });
@@ -321,7 +325,7 @@ describe('moderation-router', () => {
   });
 
   it('rejects accepting a non-current terms version', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(
       caller.moderation.acceptTerms({ version: 'stale-version', agePosture: UGC_AGE_POSTURE })
@@ -329,7 +333,7 @@ describe('moderation-router', () => {
   });
 
   it('accepts the current terms and reports terms status', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     const before = await caller.moderation.getTermsStatus();
     expect(before).toEqual({
@@ -354,7 +358,7 @@ describe('moderation-router', () => {
   });
 
   it('submits an appeal only for an actioned or rejected report', async () => {
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const { receiptId } = await caller.moderation.reportContent({
       surface: 'ai_output',
       targetKind: 'message',
@@ -400,7 +404,7 @@ describe('moderation-router', () => {
 
   it('hides a receipt from a non-reporter', async () => {
     const otherUser = await insertTestUser();
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const { receiptId } = await caller.moderation.reportContent({
       surface: 'ai_output',
       targetKind: 'message',
@@ -409,7 +413,7 @@ describe('moderation-router', () => {
       context: { platform: 'mobile' },
     });
 
-    const otherCaller = await createCallerForUser(otherUser.id);
+    const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
     await expect(otherCaller.moderation.getReportReceipt({ receiptId })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
@@ -456,7 +460,7 @@ describe('moderation-router', () => {
     }
 
     it('lists the caller own receipts newest first', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const oldest = await insertReport({
         userId: user.id,
         createdAt: '2026-01-01T00:00:00.000Z',
@@ -519,7 +523,7 @@ describe('moderation-router', () => {
     });
 
     it('returns the older receipt from a cursor page without repeating the first page', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const oldest = await insertReport({
         userId: user.id,
         createdAt: '2026-01-01T00:00:00.000Z',
@@ -564,7 +568,7 @@ describe('moderation-router', () => {
     });
 
     it('pages receipts that share a timestamp without repeating or skipping one', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const sharedCreatedAt = '2026-03-01T00:00:00.000000Z';
       const firstInserted = await insertReport({
         userId: user.id,
@@ -617,8 +621,8 @@ describe('moderation-router', () => {
     it('never returns another user receipt', async () => {
       const otherUser = await insertTestUser();
       extraUserIds.push(otherUser.id);
-      const caller = await createCallerForUser(user.id);
-      const otherCaller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
+      const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
 
       const mine = await insertReport({
         userId: user.id,
@@ -641,7 +645,7 @@ describe('moderation-router', () => {
     });
 
     it('rejects a malformed cursor', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       await expect(
         caller.moderation.listReportReceipts({ cursor: 'not-a-cursor' })
@@ -659,7 +663,7 @@ describe('moderation-router', () => {
     });
 
     it('rejects a cursor whose timestamp Postgres would refuse to parse', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       const rowId = '8f14e45f-4a1a-4d3c-9b0e-2c6d5a7f1b93';
       // JavaScript parses all three: `0` and `12` as years, and `2026-02-30` by
       // rolling into March. Postgres rejects the impossible day.
@@ -676,7 +680,7 @@ describe('moderation-router', () => {
     });
 
     it('returns an empty page when the caller has no reports', async () => {
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
 
       await expect(caller.moderation.listReportReceipts({})).resolves.toEqual({
         items: [],

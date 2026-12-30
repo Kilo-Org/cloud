@@ -15,6 +15,11 @@ const state = vi.hoisted(() => ({
   list: vi.fn<() => Promise<unknown>>(),
   foregroundRefresh: vi.fn(),
 }));
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+
+vi.mock('@/lib/hooks/use-single-push-route', () => ({
+  useSinglePushRoute: () => navigation.push,
+}));
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -45,8 +50,13 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: { children?: ReactNode; footer?: ReactNode; onPress?: () => void }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress },
+      props.children ?? null,
+      props.footer ?? null
+    ),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -88,6 +98,7 @@ afterEach(() => {
   state.connectivity = 'online';
   state.list.mockReset();
   state.foregroundRefresh.mockReset();
+  navigation.push.mockReset();
 });
 
 describe('CodingPlansScreen mounted query wiring', () => {
@@ -126,6 +137,20 @@ describe('CodingPlansScreen mounted query wiring', () => {
     expect(rendered).toContain('MiniMax Token Plan Live');
     expect(rendered).toContain('MiniMax Token Plan Ended');
     expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
+  });
+
+  it('opens the subscription detail route when a row is pressed', async () => {
+    state.list.mockResolvedValueOnce([subscription({ id: 'sub-open' })]);
+    const view = await mountScreen();
+    await waitFor(() => view.renderer.root.findAllByType('RowFrame').length === 1);
+
+    const row = view.renderer.root.findByType('RowFrame');
+    expect(row.props.onPress).toBeTypeOf('function');
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/coding-plans/sub-open');
   });
 
   it('omits the Ended plans section when only live subscriptions exist', async () => {

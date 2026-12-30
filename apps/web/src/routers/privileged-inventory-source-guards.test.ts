@@ -123,6 +123,22 @@ describe('privileged inventory covers every staff role reference', () => {
     expect(problems).toEqual([]);
   });
 
+  test('blockBlacklistedDomains classifies its non-admin guard as target metadata', () => {
+    const relativeFile = 'apps/web/src/lib/abuse/block-blacklisted-domains.ts';
+    const scanned = roleReadsIn(relativeFile);
+    if (!scanned) throw new Error(`${relativeFile}: no staff role reference found`);
+    const site = internalElevationSites.find(
+      candidate => candidate.id === 'internal.abuse.blockBlacklistedDomains'
+    );
+    if (!site) throw new Error('missing blockBlacklistedDomains inventory entry');
+    expect(site.reads).toEqual(
+      scanned.reads.map(read => ({
+        snippet: referenceSnippet(scanned.file, read),
+        use: 'target_metadata',
+      }))
+    );
+  });
+
   test('every grant awaits its staff guard and every prefilter only refuses', () => {
     const problems: string[] = [];
 

@@ -1,7 +1,11 @@
 import {
-  isKiloPassSubscriptionEndedStatus,
-  KiloPassCadence,
+  classifyKiloPassReferralEligibility,
+  isKiloPassReferralCapReached,
+  type KiloPassReferralBeneficiaryRoleValue,
+  type KiloPassReferralEligibilityKind,
+  type KiloPassReferralRewardStatusKind,
   type KiloPassTierValue,
+  normalizeKiloPassReferralRewardStatus,
 } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -17,13 +21,6 @@ export type KiloPassReferralSubscriptionContext =
   KiloPassReferralRewardSummary['subscriptionContext'];
 
 export type KiloPassReferralReward = KiloPassReferralRewardSummary['rewards'][number];
-
-type KiloPassReferralEligibilityKind =
-  | 'no-pass'
-  | 'yearly'
-  | 'paused-or-canceling'
-  | 'inactive'
-  | 'active-monthly';
 
 type KiloPassReferralEligibilityPresentation = {
   kind: KiloPassReferralEligibilityKind;
@@ -44,6 +41,49 @@ const TIER_LABEL_KEYS = {
   tier_199: 'kiloPass.tierExpert',
 } as const satisfies Record<KiloPassTierValue, string>;
 
+const ELIGIBILITY_COPY_KEYS = {
+  'no-pass': {
+    title: 'kiloPass.referrals.eligibilityNoPassTitle',
+    description: 'kiloPass.referrals.eligibilityNoPassDescription',
+  },
+  yearly: {
+    title: 'kiloPass.referrals.eligibilityYearlyTitle',
+    description: 'kiloPass.referrals.eligibilityYearlyDescription',
+  },
+  'paused-or-canceling': {
+    title: 'kiloPass.referrals.eligibilityPausedTitle',
+    description: 'kiloPass.referrals.eligibilityPausedDescription',
+  },
+  inactive: {
+    title: 'kiloPass.referrals.eligibilityInactiveTitle',
+    description: 'kiloPass.referrals.eligibilityInactiveDescription',
+  },
+  'active-monthly': {
+    title: 'kiloPass.referrals.eligibilityActiveTitle',
+    description: 'kiloPass.referrals.eligibilityActiveDescription',
+  },
+} as const satisfies Record<
+  KiloPassReferralEligibilityKind,
+  { title: string; description: string }
+>;
+
+const REWARD_STATUS_PRESENTATIONS = {
+  applied: { label: 'kiloPass.referrals.statusApplied', tone: 'good' },
+  pending: { label: 'kiloPass.referrals.statusPending', tone: 'warn' },
+  expired: { label: 'kiloPass.referrals.statusExpired', tone: 'muted' },
+  canceled: { label: 'kiloPass.referrals.statusCanceled', tone: 'muted' },
+  reversed: { label: 'kiloPass.referrals.statusReversed', tone: 'danger' },
+  review_required: { label: 'kiloPass.referrals.statusReviewRequired', tone: 'warn' },
+} as const satisfies Record<
+  KiloPassReferralRewardStatusKind,
+  { label: string; tone: KiloPassReferralRewardStatusTone }
+>;
+
+const ROLE_LABEL_KEYS = {
+  referrer: 'kiloPass.referrals.roleReferrer',
+  referee: 'kiloPass.referrals.roleReferee',
+} as const satisfies Record<KiloPassReferralBeneficiaryRoleValue, string>;
+
 /**
  * Guidance for how a referral reward is consumed, without any purchase,
  * checkout, or web billing action: the mobile app sells no pass and links to no
@@ -52,42 +92,12 @@ const TIER_LABEL_KEYS = {
 export function getKiloPassReferralEligibilityPresentation(
   subscriptionContext: KiloPassReferralSubscriptionContext
 ): KiloPassReferralEligibilityPresentation {
-  if (!subscriptionContext || isKiloPassSubscriptionEndedStatus(subscriptionContext.status)) {
-    return {
-      kind: 'no-pass',
-      title: i18n.t('kiloPass.referrals.eligibilityNoPassTitle'),
-      description: i18n.t('kiloPass.referrals.eligibilityNoPassDescription'),
-    };
-  }
-
-  if (subscriptionContext.cadence === KiloPassCadence.Yearly) {
-    return {
-      kind: 'yearly',
-      title: i18n.t('kiloPass.referrals.eligibilityYearlyTitle'),
-      description: i18n.t('kiloPass.referrals.eligibilityYearlyDescription'),
-    };
-  }
-
-  if (subscriptionContext.cancelAtPeriodEnd || subscriptionContext.status === 'paused') {
-    return {
-      kind: 'paused-or-canceling',
-      title: i18n.t('kiloPass.referrals.eligibilityPausedTitle'),
-      description: i18n.t('kiloPass.referrals.eligibilityPausedDescription'),
-    };
-  }
-
-  if (subscriptionContext.status !== 'active') {
-    return {
-      kind: 'inactive',
-      title: i18n.t('kiloPass.referrals.eligibilityInactiveTitle'),
-      description: i18n.t('kiloPass.referrals.eligibilityInactiveDescription'),
-    };
-  }
-
+  const kind = classifyKiloPassReferralEligibility(subscriptionContext);
+  const copy = ELIGIBILITY_COPY_KEYS[kind];
   return {
-    kind: 'active-monthly',
-    title: i18n.t('kiloPass.referrals.eligibilityActiveTitle'),
-    description: i18n.t('kiloPass.referrals.eligibilityActiveDescription'),
+    kind,
+    title: i18n.t(copy.title),
+    description: i18n.t(copy.description),
   };
 }
 
@@ -95,52 +105,18 @@ export function getKiloPassReferralEligibilityPresentation(
 export function isReferrerCapReached(
   referrerCap: KiloPassReferralRewardSummary['referrerCap']
 ): boolean {
-  return referrerCap.reached || referrerCap.grantedRewards >= referrerCap.limit;
+  return isKiloPassReferralCapReached(referrerCap);
 }
 
 export function getKiloPassReferralRewardStatusPresentation(
   status: KiloPassReferralReward['status']
 ): KiloPassReferralRewardStatusPresentation {
-  switch (status) {
-    case 'applied': {
-      return { label: i18n.t('kiloPass.referrals.statusApplied'), tone: 'good' };
-    }
-    case 'pending':
-    case 'earned': {
-      return { label: i18n.t('kiloPass.referrals.statusPending'), tone: 'warn' };
-    }
-    case 'expired': {
-      return { label: i18n.t('kiloPass.referrals.statusExpired'), tone: 'muted' };
-    }
-    case 'canceled': {
-      return { label: i18n.t('kiloPass.referrals.statusCanceled'), tone: 'muted' };
-    }
-    case 'reversed': {
-      return { label: i18n.t('kiloPass.referrals.statusReversed'), tone: 'danger' };
-    }
-    case 'review_required': {
-      return { label: i18n.t('kiloPass.referrals.statusReviewRequired'), tone: 'warn' };
-    }
-    default: {
-      const exhaustive: never = status;
-      return exhaustive;
-    }
-  }
+  const presentation = REWARD_STATUS_PRESENTATIONS[normalizeKiloPassReferralRewardStatus(status)];
+  return { label: i18n.t(presentation.label), tone: presentation.tone };
 }
 
 export function getKiloPassReferralRoleLabel(role: KiloPassReferralReward['role']): string {
-  switch (role) {
-    case 'referrer': {
-      return i18n.t('kiloPass.referrals.roleReferrer');
-    }
-    case 'referee': {
-      return i18n.t('kiloPass.referrals.roleReferee');
-    }
-    default: {
-      const exhaustive: never = role;
-      return exhaustive;
-    }
-  }
+  return i18n.t(ROLE_LABEL_KEYS[role]);
 }
 
 export function getKiloPassReferralTierLabel(tier: string | null): string {

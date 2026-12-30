@@ -12,13 +12,9 @@ import {
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
 import { Search, Filter, ChevronDown, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/audit-log-actions';
 import type { AuditLogsFilters } from './useAuditLogsFilters';
-
-const TEXT_FILTER_DEBOUNCE_MS = 300;
-
-type TextFilterKey = 'fuzzySearch' | 'actorEmail';
 
 type AuditLogsFiltersProps = {
   filters?: AuditLogsFilters;
@@ -34,77 +30,6 @@ export function AuditLogsFilters({
   availableActions,
 }: AuditLogsFiltersProps) {
   const [filtersExpanded, setFiltersExpanded] = useState(false);
-  const [fuzzySearchInput, setFuzzySearchInput] = useState(filters?.fuzzySearch || '');
-  const [actorEmailInput, setActorEmailInput] = useState(filters?.actorEmail || '');
-  const timersRef = useRef<Partial<Record<TextFilterKey, ReturnType<typeof setTimeout>>>>({});
-  const pendingRef = useRef<Record<TextFilterKey, boolean>>({
-    fuzzySearch: false,
-    actorEmail: false,
-  });
-  const onFilterChangeRef = useRef(onFilterChange);
-  onFilterChangeRef.current = onFilterChange;
-
-  const clearPendingTimer = useCallback((key: TextFilterKey) => {
-    const timer = timersRef.current[key];
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      delete timersRef.current[key];
-    }
-  }, []);
-
-  const clearPendingTimers = useCallback(() => {
-    clearPendingTimer('fuzzySearch');
-    clearPendingTimer('actorEmail');
-    pendingRef.current.fuzzySearch = false;
-    pendingRef.current.actorEmail = false;
-  }, [clearPendingTimer]);
-
-  useEffect(
-    () => () => {
-      clearPendingTimers();
-    },
-    [clearPendingTimers]
-  );
-
-  useEffect(() => {
-    if (!pendingRef.current.fuzzySearch) {
-      setFuzzySearchInput(filters?.fuzzySearch || '');
-    }
-  }, [filters?.fuzzySearch]);
-
-  useEffect(() => {
-    if (!pendingRef.current.actorEmail) {
-      setActorEmailInput(filters?.actorEmail || '');
-    }
-  }, [filters?.actorEmail]);
-
-  const debounceTextFilter = useCallback(
-    (key: TextFilterKey, inputValue: string, committedValue: string | undefined) => {
-      const nextValue = inputValue || undefined;
-      const normalizedCommitted = committedValue || undefined;
-      clearPendingTimer(key);
-
-      if (nextValue === normalizedCommitted) {
-        pendingRef.current[key] = false;
-        return;
-      }
-
-      pendingRef.current[key] = true;
-      timersRef.current[key] = setTimeout(() => {
-        delete timersRef.current[key];
-        pendingRef.current[key] = false;
-        onFilterChangeRef.current?.(key, nextValue);
-      }, TEXT_FILTER_DEBOUNCE_MS);
-    },
-    [clearPendingTimer]
-  );
-
-  const handleClearFilters = useCallback(() => {
-    clearPendingTimers();
-    setFuzzySearchInput('');
-    setActorEmailInput('');
-    onClearFilters?.();
-  }, [clearPendingTimers, onClearFilters]);
 
   const hasActiveFilters = !!(
     (filters?.action && filters.action.length > 0) ||
@@ -130,11 +55,10 @@ export function AuditLogsFilters({
             <Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
             <Input
               placeholder="Search logs..."
-              value={fuzzySearchInput}
+              value={filters?.fuzzySearch ?? ''}
               onChange={e => {
                 const value = e.target.value;
-                setFuzzySearchInput(value);
-                debounceTextFilter('fuzzySearch', value, filters?.fuzzySearch);
+                onFilterChange?.('fuzzySearch', value || undefined);
               }}
               className="pl-10"
             />
@@ -156,7 +80,7 @@ export function AuditLogsFilters({
               {hasActiveFilters && <div className="bg-primary ml-1 h-2 w-2 rounded-full" />}
             </Button>
             {hasActiveFilters && (
-              <Button variant="outline" size="sm" onClick={handleClearFilters}>
+              <Button variant="outline" size="sm" onClick={onClearFilters}>
                 <X className="mr-2 h-4 w-4" />
                 Clear filters
               </Button>
@@ -235,11 +159,10 @@ export function AuditLogsFilters({
                   id="actor-email-filter"
                   type="email"
                   placeholder="user@example.com"
-                  value={actorEmailInput}
+                  value={filters?.actorEmail ?? ''}
                   onChange={e => {
                     const value = e.target.value;
-                    setActorEmailInput(value);
-                    debounceTextFilter('actorEmail', value, filters?.actorEmail);
+                    onFilterChange?.('actorEmail', value || undefined);
                   }}
                 />
               </div>

@@ -1480,8 +1480,10 @@ Rules the loader enforces:
   every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
   exception (which also pins `callerWorkflowRefs` to `deploy-production.yml@refs/heads/main`), and
   `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
-  may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
-  most one entry and never unions repositories or permissions across entries.
+  can list up to 4 `github-app-token` entries. Repositories must be disjoint except for the pinned
+  production `kwf-publisher` workload, whose separate `checks: write`-only grant shares
+  `Kilo-Org/cloud` with its default PR grant. Each request selects one entry and never combines
+  repositories or permissions across entries.
 - A `vercel-oidc` policy holds the grant in `environmentGrants.production` alone, with every
   permission at `read`: any pull request builds a preview deployment, so no preview
   target may hold an installation token, and its caller names no run (`maxPerRun` is refused and

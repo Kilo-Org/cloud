@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { NextRequest } from 'next/server';
 
 jest.mock('@/lib/device-auth/device-auth');

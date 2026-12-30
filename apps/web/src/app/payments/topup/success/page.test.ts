@@ -358,6 +358,36 @@ describe('TopUpSuccessPage server resolution', () => {
     );
   });
 
+  test('uses the first value for repeated session_id parameters', async () => {
+    const resolvedAuth = { user: { id: 'user-1' }, authFailedResponse: null };
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: resolvedAuth,
+      user: { id: 'user-1' },
+    });
+    mockServerLookup.mockResolvedValue({
+      status: 'found',
+      transaction: makeTransaction(),
+    });
+    const { default: TopUpSuccessPage } = await serverPagePromise;
+
+    await expect(
+      TopUpSuccessPage({
+        searchParams: Promise.resolve({
+          session_id: ['cs_first', 'cs_second'],
+        }),
+      })
+    ).rejects.toBeInstanceOf(RedirectSignal);
+
+    expect(mockServerLookup).toHaveBeenCalledTimes(1);
+    expect(mockServerLookup).toHaveBeenCalledWith('cs_first', {
+      resolvedAuth,
+      requestMethod: 'GET',
+    });
+    expect(mockRedirect).toHaveBeenCalledWith(
+      '/credits?topup-transaction-id=00000000-0000-0000-0000-000000000000'
+    );
+  });
+
   test('redirects pending status immediately for an unavailable lookup', async () => {
     mockServerLookup.mockResolvedValue({ status: 'unavailable' });
 

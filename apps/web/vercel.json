@@ -346,6 +346,11 @@
       "schedule": "55 3 * * *",
       "path": "/api/cron/cleanup-code-indexing-search",
       "requestMethod": "GET"
+    },
+    "cleanup-impact-attribution-touches": {
+      "schedule": "10 4 * * *",
+      "path": "/api/cron/cleanup-impact-attribution-touches",
+      "requestMethod": "GET"
     }
   },
   "build": {

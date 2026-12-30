@@ -43,6 +43,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the expired impact attribution touch cleanup daily', () => {
+    expect(vercelConfig.schedules['cleanup-impact-attribution-touches']).toEqual({
+      schedule: '10 4 * * *',
+      path: '/api/cron/cleanup-impact-attribution-touches',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules the abandoned KFactory upload cleanup hourly', () => {
     expect(vercelConfig.schedules['reap-abandoned-kfactory-uploads']).toEqual({
       schedule: '37 * * * *',

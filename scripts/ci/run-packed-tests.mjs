@@ -98,7 +98,7 @@ export function prepareMisses(row, keys, hits) {
   };
 }
 
-const EXTRA_CLOSURES = {
+export const EXTRA_CLOSURES = {
   'auto-routing': ['auto-routing-benchmark...'],
   'kilo-code-review-worker': ['cloudflare-sts...'],
   'cloudflare-git-token-service': ['cloudflare-sts...'],

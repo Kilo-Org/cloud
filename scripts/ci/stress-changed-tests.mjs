@@ -2,6 +2,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { wiringSuiteParts } from '../ci-wiring-suites.mjs';
+import { EXTRA_CLOSURES } from './run-packed-tests.mjs';
 import { isMainModule } from '../validate.mjs';
 
 export const DEFAULT_RUNS = 10;
@@ -108,13 +109,18 @@ export function selectStressFiles(changedFiles, { limit = DEFAULT_LIMIT } = {}) 
 
 export function installFiltersFor(selectedFiles) {
   if (selectedFiles.length === 0) return '';
+  // Root script tests run under the root manifest's install, which does not
+  // declare every workspace package they resolve (eas-cli, wrangler, jest,
+  // workspace sources). Fall back to a full workspace install for them.
+  if (selectedFiles.some(file => entryForFile(normalizeFilePath(file)) === SCRIPT_ENTRY)) return '';
   // pnpm only expands `...` transitively for package-name filters; a directory filter selects
   // just that project, leaving its workspace dependencies' own dependencies uninstalled.
   const filters = new Set(['{.}']);
   for (const raw of selectedFiles) {
     const entry = entryForFile(normalizeFilePath(raw));
-    if (entry === undefined || entry === SCRIPT_ENTRY) continue;
+    if (entry === undefined) continue;
     filters.add(`${entry.packageName}...`);
+    for (const extra of EXTRA_CLOSURES[entry.packageName] ?? []) filters.add(extra);
   }
   return [...filters].map(filter => `--filter ${filter}`).join(' ');
 }

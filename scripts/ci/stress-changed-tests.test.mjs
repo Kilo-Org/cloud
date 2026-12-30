@@ -136,9 +136,8 @@ test('selection caps changed files at the first five', () => {
   assert.deepEqual(selected, files.slice(0, 5));
 });
 
-test('install filters use workspace package names so pnpm installs dependencies transitively', () => {
+test('install filters include workspace dependency closures needed by selected workspace tests', () => {
   const selected = [
-    'scripts/ci/a.test.mjs',
     'services/sts/test/worker/a.test.ts',
     'services/sts/test/repo/b.test.ts',
     'services/internal-read-proxy/test/worker/c.test.ts',
@@ -152,6 +151,17 @@ test('install filters use workspace package names so pnpm installs dependencies 
     [
       '--filter {.}',
       '--filter cloudflare-sts...',
+      '--filter cloudflare-git-token-service...',
+      '--filter kilo-chat...',
+      '--filter cloudflare-session-ingest...',
+      '--filter cloud-agent-next...',
+      '--filter cloudflare-ai-attribution...',
+      '--filter auto-routing-benchmark...',
+      '--filter auto-routing...',
+      '--filter kilo-code-review-worker...',
+      '--filter cloudflare-scim-sync...',
+      '--filter cloudflare-session-sync...',
+      '--filter user-data-export...',
       '--filter cloudflare-internal-read-proxy...',
       '--filter @kilocode/app-shared...',
       '--filter @kilocode/worker-utils...',
@@ -160,6 +170,14 @@ test('install filters use workspace package names so pnpm installs dependencies 
     ].join(' ')
   );
   assert.equal(installFiltersFor([]), '');
+});
+
+test('script tests fall back to a full workspace install', () => {
+  assert.equal(installFiltersFor(['scripts/ci/a.test.mjs']), '');
+  assert.equal(
+    installFiltersFor(['scripts/eas-cli-config.test.mjs', 'services/sts/test/worker/a.test.ts']),
+    ''
+  );
 });
 
 test('zero pure unit test files skips cleanly without running a process', () => {
@@ -413,10 +431,7 @@ test('plan mode writes selection count and install filters without running tests
     output.stdout,
     /^scripts\/ci\/a\.test\.mjs\nservices\/sts\/test\/worker\/a\.test\.ts\npackages\/app-shared\/src\/b\.test\.ts\n$/
   );
-  assert.equal(
-    readFileSync(outputPath, 'utf8'),
-    'count=3\ninstall_filters=--filter {.} --filter cloudflare-sts... --filter @kilocode/app-shared...\n'
-  );
+  assert.equal(readFileSync(outputPath, 'utf8'), 'count=3\ninstall_filters=\n');
 
   const scriptsOnly = join(root, 'github-output-scripts');
   const scriptsCode = main(['--plan', '--base', 'a'.repeat(40), '--github-output', scriptsOnly], {
@@ -425,7 +440,7 @@ test('plan mode writes selection count and install filters without running tests
     gitChangedFiles: () => 'scripts/ci/a.test.mjs\n',
   });
   assert.equal(scriptsCode, 0);
-  assert.equal(readFileSync(scriptsOnly, 'utf8'), 'count=1\ninstall_filters=--filter {.}\n');
+  assert.equal(readFileSync(scriptsOnly, 'utf8'), 'count=1\ninstall_filters=\n');
 
   const none = join(root, 'github-output-none');
   const noneCode = main(['--plan', '--base', 'a'.repeat(40), '--github-output', none], {

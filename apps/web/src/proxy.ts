@@ -1,5 +1,9 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
+  FOREIGN_RSC_RESPONSE_HEADERS,
+  FOREIGN_RSC_SEC_FETCH_SITES,
+} from '../foreign-rsc-rewrite.mjs';
+import {
   getAdminEdgePathClassification,
   withAdminEdgePathGuard,
 } from './middleware/withAdminEdgePathGuard';
@@ -168,7 +172,7 @@ function isForeignOrMalformedRscRequest(request: NextRequest): boolean {
   }
   if (request.headers.get('rsc') !== '1') return false;
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? null;
-  if (secFetchSite === 'same-site' || secFetchSite === 'cross-site') return true;
+  if (secFetchSite !== null && FOREIGN_RSC_SEC_FETCH_SITES.includes(secFetchSite)) return true;
   return hasForeignReferer(request, secFetchSite);
 }
 
@@ -187,10 +191,7 @@ export function baseProxy(request: NextRequest) {
   if (isForeignOrMalformedRscRequest(request)) {
     return new NextResponse(null, {
       status: 204,
-      headers: {
-        'Cache-Control': 'no-store',
-        Vary: 'RSC, Sec-Fetch-Site, Referer',
-      },
+      headers: FOREIGN_RSC_RESPONSE_HEADERS,
     });
   }
   const requestHeaders = new Headers(request.headers);

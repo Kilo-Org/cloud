@@ -3183,7 +3183,7 @@ export function SessionDetailContent({
                 visible={sheetMountState.visible}
                 info={sheetMountState.info}
                 sessionId={sessionId}
-                cloudAgentSessionId={cloudAgentSessionId}
+                cloudAgentSessionId={sessionDataLoaded ? cloudAgentSessionId : undefined}
                 organizationId={organizationId}
                 anchorMessageId={anchor ?? resumeAnchor}
                 sessionTitle={rename.title}

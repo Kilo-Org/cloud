@@ -22,7 +22,7 @@ vi.mock('@/lib/auth/auth-context', () => ({
 vi.mock('@/lib/session-ingest-diff', () => ({
   personalSessionDiffQuery: (userId: string | undefined, sessionId: string) => ({
     queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId],
-    queryFn: () => requests.fetchDiff(sessionId),
+    queryFn: (context?: { signal?: AbortSignal }) => requests.fetchDiff(sessionId, context?.signal),
   }),
 }));
 
@@ -115,7 +115,7 @@ describe('the change view of a personal session', () => {
       throw new Error('probe did not render');
     }
 
-    expect(requests.fetchDiff).toHaveBeenCalledWith('ses-1');
+    expect(requests.fetchDiff.mock.calls[0]?.[0]).toBe('ses-1');
     expect(requests.webDiff).not.toHaveBeenCalled();
     expect(value.legacyFiles).toEqual([
       {
@@ -177,7 +177,7 @@ describe('the change view of a personal session', () => {
     const holder = await renderChanges({ initialReadOnly: true });
     // Metadata is still pending, yet the diff starts beside it.
     await waitFor(() => requests.fetchDiff.mock.calls.length === 1);
-    expect(requests.fetchDiff).toHaveBeenLastCalledWith('ses-1');
+    expect(requests.fetchDiff.mock.calls[0]?.[0]).toBe('ses-1');
     expect(holder.current?.readOnly).toBe(false);
 
     metadata.resolve({
@@ -188,6 +188,31 @@ describe('the change view of a personal session', () => {
     await waitFor(() => holder.current?.legacyFiles !== null);
     expect(holder.current?.readOnly).toBe(true);
     expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the direct speculative diff when settled metadata has a Cloud Agent', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    const captured: { signal: AbortSignal | undefined } = { signal: undefined };
+    requests.fetchDiff.mockImplementation((_sessionId?: string, nextSignal?: AbortSignal) => {
+      captured.signal = nextSignal;
+      return new Promise(() => undefined);
+    });
+
+    await renderChanges({ initialReadOnly: true });
+    await waitFor(() => requests.fetchDiff.mock.calls.length === 1);
+    expect(captured.signal?.aborted).toBe(false);
+
+    metadata.resolve({
+      cloud_agent_session_id: 'ca-1',
+      organization_id: null,
+      runtimeState: null,
+    });
+    await waitFor(() => captured.signal?.aborted === true);
   });
 
   it('does not start the diff while metadata is pending without the hint', async () => {

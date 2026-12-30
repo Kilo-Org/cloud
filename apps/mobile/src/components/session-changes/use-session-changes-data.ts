@@ -4,7 +4,7 @@
 // a render tree.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
@@ -92,15 +92,38 @@ export function useSessionChangesData(
   // A signed-in app holds `session-ingest:sessions.diff`, so the read-only change view reads
   // Session Ingest directly. A session with a Cloud Agent keeps its worktree capture, and a
   // build without a UTS identity keeps the Web procedure it has always called.
+  const directDiffOptions = useMemo(
+    () => personalSessionDiffQuery(utsUserId, sessionId),
+    [utsUserId, sessionId]
+  );
+  const webDiffOptions = useMemo(
+    () => trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    [trpc, sessionId]
+  );
   const directDiffQuery = useQuery({
-    ...personalSessionDiffQuery(utsUserId, sessionId),
+    ...directDiffOptions,
     enabled: diffEnabled && personalDiffAvailable,
   });
   const webDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    ...webDiffOptions,
     enabled: diffEnabled && !personalDiffAvailable,
   });
   const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
+  const legacyDiffQueryKey = personalDiffAvailable
+    ? directDiffOptions.queryKey
+    : webDiffOptions.queryKey;
+
+  // Turning `enabled` off stops future retries but does not abandon a request
+  // already in flight. When settled metadata contradicts the route's read-only
+  // hint, cancel the speculative diff so it stops, including its retry loop.
+  const wasDiffEnabled = useRef(diffEnabled);
+  useEffect(() => {
+    const previouslyEnabled = wasDiffEnabled.current;
+    wasDiffEnabled.current = diffEnabled;
+    if (previouslyEnabled && !diffEnabled) {
+      void queryClient.cancelQueries({ queryKey: legacyDiffQueryKey });
+    }
+  }, [diffEnabled, legacyDiffQueryKey, queryClient]);
 
   const refreshMutation = useMutation({
     mutationFn: () => {

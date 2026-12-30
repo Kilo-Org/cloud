@@ -2,6 +2,8 @@ import * as Clipboard from 'expo-clipboard';
 import * as Crypto from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 
+import { AGENT_ATTACHMENT_MAX_BYTES, AGENT_ATTACHMENT_MAX_FILES } from './constants';
+
 /**
  * `getImageAsync({ format: 'png' })` re-encodes a copied JPEG as PNG.
  * A large photo can grow past the 20 MB agent cap,
@@ -134,19 +136,237 @@ export async function readClipboardText(): Promise<string> {
 
 export type ClipboardImageFile = { uri: string; name: string; mimeType: string };
 
+const CLIPBOARD_DIRECTORY_NAME = 'clipboard-images';
+
 /**
- * Delete the `clipboard-images` cache directory (if present). Called on
- * sign-out and account switch so a prior account's pasted images never
- * leak to the next session. Best-effort and never throws.
+ * Clipboard cache caps. Both sit at or above the maximum live composer
+ * attachment set (5 files, 20 MB each): 4x the file cap and 5x the byte cap,
+ * so eviction only removes orphaned or overflow copies, never all live chips.
  */
-export function clearClipboardImages(): void {
+export const CLIPBOARD_IMAGE_MAX_FILES = AGENT_ATTACHMENT_MAX_FILES * 4;
+export const CLIPBOARD_IMAGE_MAX_BYTES = AGENT_ATTACHMENT_MAX_BYTES * 5;
+
+/** Bounded work before yielding to the event loop during a deletion sweep. */
+const DELETE_BATCH_SIZE = 16;
+
+type TrackedClipboardFile = { file: File; bytes: number };
+
+/**
+ * Files written by this process, in registration order (oldest first), keyed
+ * by URI. Used to prefer evicting untracked prior-process leftovers and to
+ * keep the most recent live composer attachments out of eviction.
+ */
+const trackedFiles = new Map<string, TrackedClipboardFile>();
+/** Total decoded bytes of the files currently in `trackedFiles`. */
+let trackedBytes = 0;
+/** Whether this process has swept prior-process leftovers once. */
+let boundsInitialized = false;
+/** Whether the directory still holds files written before this process. */
+let hasUntrackedFiles = false;
+
+/**
+ * Bumped by every account-boundary clear. An async write or sweep that began
+ * in an older generation must not register a file or keep deleting in the
+ * next account's session.
+ */
+let clipboardGeneration = 0;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+}
+
+type CacheEntry = { uri?: string; size?: number; delete?: () => void };
+
+/**
+ * File entries expose a numeric `size`; directories do not. Checking it also
+ * keeps the boundary clear from ever invoking a recursive directory delete.
+ */
+function isFileEntry(entry: Directory | File): entry is File {
+  return 'size' in entry;
+}
+
+function fileEntryBytes(entry: CacheEntry): number {
+  return entry.size ?? 0;
+}
+
+function bestEffortDelete(entry: CacheEntry): void {
   try {
-    const directory = new Directory(Paths.cache, 'clipboard-images');
-    if (directory.exists) {
-      directory.delete();
-    }
+    entry.delete?.();
   } catch {
     // Best-effort cache hygiene; ignore delete failures.
+  }
+}
+
+function listCacheEntries(directory: Directory): CacheEntry[] {
+  try {
+    return directory.list().filter(entry => isFileEntry(entry));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Delete every entry in the `clipboard-images` cache directory in bounded
+ * batches separated by event-loop yields, never calling the synchronous
+ * recursive directory delete. Called on sign-out and account switch so a
+ * prior account's pasted images never leak to the next session.
+ *
+ * The in-process registry and generation fence are updated synchronously
+ * before the first await, so an in-flight pre-boundary write cannot register
+ * a file after the boundary. Best-effort and never throws.
+ */
+export async function clearClipboardImages(): Promise<void> {
+  trackedFiles.clear();
+  trackedBytes = 0;
+  boundsInitialized = false;
+  hasUntrackedFiles = false;
+  clipboardGeneration += 1;
+  const generation = clipboardGeneration;
+  try {
+    const directory = new Directory(Paths.cache, CLIPBOARD_DIRECTORY_NAME);
+    if (!directory.exists) {
+      return;
+    }
+    const entries = listCacheEntries(directory);
+    let index = 0;
+    while (index < entries.length) {
+      if (generation !== clipboardGeneration) {
+        return;
+      }
+      const end = Math.min(index + DELETE_BATCH_SIZE, entries.length);
+      for (; index < end; index += 1) {
+        bestEffortDelete(entries[index] as CacheEntry);
+      }
+      if (index < entries.length) {
+        // oxlint-disable-next-line no-await-in-loop -- yield between bounded delete batches
+        await yieldToEventLoop();
+      }
+    }
+  } catch {
+    // Best-effort cache hygiene; ignore delete/list failures.
+  }
+}
+
+type EvictionCandidate = { entry: CacheEntry; uri: string; bytes: number; tracked: boolean };
+
+/**
+ * Bound the clipboard cache directory after a write: evict oldest untracked
+ * prior-process leftovers first, then oldest tracked entries, until both the
+ * entry-count and total-byte caps hold. Never evicts the just-written file or
+ * the most recent `AGENT_ATTACHMENT_MAX_FILES` in-process registrations.
+ * Chunked with event-loop yields and completely best-effort.
+ */
+async function enforceClipboardCacheBounds(
+  directory: Directory,
+  justWrittenUri: string,
+  generation: number
+): Promise<void> {
+  const entries = listCacheEntries(directory);
+  const protectedUris = new Set<string>([justWrittenUri]);
+  const trackedUris = [...trackedFiles.keys()];
+  for (const uri of trackedUris.slice(-AGENT_ATTACHMENT_MAX_FILES)) {
+    protectedUris.add(uri);
+  }
+
+  let remainingCount = entries.length;
+  let remainingBytes = 0;
+  const untracked: EvictionCandidate[] = [];
+  const tracked: EvictionCandidate[] = [];
+  const trackedByUri = new Map<string, EvictionCandidate>();
+
+  for (const entry of entries) {
+    const key = entry.uri ?? '';
+    const record = key ? trackedFiles.get(key) : undefined;
+    const bytes = record ? record.bytes : fileEntryBytes(entry);
+    remainingBytes += bytes;
+    const candidate: EvictionCandidate = { entry, uri: key, bytes, tracked: Boolean(record) };
+    if (record) {
+      trackedByUri.set(key, candidate);
+    } else {
+      untracked.push(candidate);
+    }
+  }
+
+  // Preserve tracked insertion order (oldest first), skipping tracked files
+  // that are no longer present in the directory listing.
+  for (const uri of trackedUris) {
+    const candidate = trackedByUri.get(uri);
+    if (candidate) {
+      tracked.push(candidate);
+    }
+  }
+
+  const shouldEvict = (): boolean =>
+    remainingCount > CLIPBOARD_IMAGE_MAX_FILES || remainingBytes > CLIPBOARD_IMAGE_MAX_BYTES;
+  let processed = 0;
+  let remainingUntracked = untracked.length;
+  for (const candidate of [...untracked, ...tracked]) {
+    if (!shouldEvict()) {
+      break;
+    }
+    if (generation !== clipboardGeneration) {
+      hasUntrackedFiles = remainingUntracked > 0;
+      return;
+    }
+    if (!candidate.uri || !protectedUris.has(candidate.uri)) {
+      bestEffortDelete(candidate.entry);
+      if (candidate.tracked && candidate.uri) {
+        trackedFiles.delete(candidate.uri);
+        trackedBytes = Math.max(0, trackedBytes - candidate.bytes);
+      } else {
+        remainingUntracked -= 1;
+      }
+      remainingCount -= 1;
+      remainingBytes -= candidate.bytes;
+      processed += 1;
+      if (processed % DELETE_BATCH_SIZE === 0) {
+        // oxlint-disable-next-line no-await-in-loop -- yield after each bounded eviction batch
+        await yieldToEventLoop();
+        if (generation !== clipboardGeneration) {
+          hasUntrackedFiles = remainingUntracked > 0;
+          return;
+        }
+      }
+    }
+  }
+  hasUntrackedFiles = remainingUntracked > 0;
+}
+
+/**
+ * Fast path once prior-process leftovers are gone: evict oldest tracked files
+ * directly from the registry without re-listing the directory.
+ */
+async function evictOldestTrackedFiles(justWrittenUri: string, generation: number): Promise<void> {
+  const protectedUris = new Set<string>([
+    justWrittenUri,
+    ...[...trackedFiles.keys()].slice(-AGENT_ATTACHMENT_MAX_FILES),
+  ]);
+  let processed = 0;
+  for (const [uri, record] of trackedFiles) {
+    if (
+      trackedFiles.size <= CLIPBOARD_IMAGE_MAX_FILES &&
+      trackedBytes <= CLIPBOARD_IMAGE_MAX_BYTES
+    ) {
+      return;
+    }
+    if (generation !== clipboardGeneration) {
+      return;
+    }
+    if (!protectedUris.has(uri)) {
+      bestEffortDelete(record.file);
+      trackedFiles.delete(uri);
+      trackedBytes = Math.max(0, trackedBytes - record.bytes);
+      processed += 1;
+      if (processed % DELETE_BATCH_SIZE === 0) {
+        // oxlint-disable-next-line no-await-in-loop -- yield after each bounded eviction batch
+        await yieldToEventLoop();
+        if (generation !== clipboardGeneration) {
+          return;
+        }
+      }
+    }
   }
 }
 
@@ -158,6 +378,7 @@ export function clearClipboardImages(): void {
  * 3. Rejects an oversized image before any directory or file is created.
  * 4. Writes the decoded base64 payload into `Paths.cache/clipboard-images/`
  *    through the modern `expo-file-system` API.
+ * 5. Bounds the cache directory by entry count and total bytes (best-effort).
  *
  * Returns `'too-large'` when `maxBytes` is set and the decoded payload
  * exceeds it. Returns `null` on every other failure: clipboard empty,
@@ -166,6 +387,7 @@ export function clearClipboardImages(): void {
 export async function readClipboardImageFile(
   maxBytes?: number
 ): Promise<ClipboardImageFile | 'too-large' | null> {
+  const generation = clipboardGeneration;
   try {
     const image = await Clipboard.getImageAsync({ format: 'png' });
     if (!image) {
@@ -178,16 +400,42 @@ export async function readClipboardImageFile(
     if (!parsed) {
       return null;
     }
-    const directory = new Directory(Paths.cache, 'clipboard-images');
+    if (generation !== clipboardGeneration) {
+      return null;
+    }
+    const directory = new Directory(Paths.cache, CLIPBOARD_DIRECTORY_NAME);
     directory.create({ idempotent: true, intermediates: true });
     const filename = `pasted-image-${Crypto.randomUUID()}.${parsed.extension}`;
     const file = new File(directory, filename);
     await file.write(parsed.base64, { encoding: 'base64' });
-    return {
+    const result: ClipboardImageFile = {
       uri: file.uri,
       name: `pasted-image.${parsed.extension}`,
       mimeType: parsed.mimeType,
     };
+    if (generation !== clipboardGeneration) {
+      bestEffortDelete(file);
+      return result;
+    }
+    const bytes = decodedBase64ByteLength(parsed.base64);
+    trackedFiles.set(file.uri, { file, bytes });
+    trackedBytes += bytes;
+    const needsInitialSweep = !boundsInitialized;
+    const overCap =
+      trackedFiles.size > CLIPBOARD_IMAGE_MAX_FILES || trackedBytes > CLIPBOARD_IMAGE_MAX_BYTES;
+    if (needsInitialSweep || overCap) {
+      try {
+        if (!needsInitialSweep && boundsInitialized && !hasUntrackedFiles) {
+          await evictOldestTrackedFiles(file.uri, generation);
+        } else {
+          await enforceClipboardCacheBounds(directory, file.uri, generation);
+          boundsInitialized = true;
+        }
+      } catch {
+        // Best-effort cache hygiene; never changes a successful paste result.
+      }
+    }
+    return result;
   } catch {
     return null;
   }

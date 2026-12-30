@@ -1,0 +1,63 @@
+'use strict';
+
+const fs = require('node:fs');
+
+// Explicit pragma for tests that reach Postgres indirectly through a production helper
+// without referencing test-utils or drizzle directly.
+const EXPLICIT_DB_PRAGMA_RE = /@jest-needs-db\b/;
+
+// Path-level DB indicators: integration tests, packages/db suites, kfactory DB suites,
+// and GitHub adapter DB-backed tests.
+const DB_PATH_RE =
+  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)packages\/db\/src\/|(?:^|\/)apps\/web\/src\/lib\/kfactory\/|(?:^|\/)apps\/web\/src\/lib\/integrations\/platforms\/github\/(?:adapter(?:\.[^./]+)*|fetch-pull-request-review-decision)\.test\.[cm]?[jt]sx?$)/;
+
+// Direct DB helper/module references in test source (strictly linear regex, no quote backtracking).
+const DB_HELPER_RE =
+  /(?:cleanupDbForTest|provisionTestPartitions|createTestUser|createTestOrg(?:anization)?|createTestApiKey|insertTestUser|tests\/test-utils|\/test-utils['"]|tests\/helpers\/(?:user|organization|ai-gateway)\.helper)/;
+
+const DRIZZLE_IMPORT_RE = /(?:from|import|require\()\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+const DRIZZLE_MOCK_RE = /jest\.mock\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+
+// Pure-content cache keyed by absolute path within one Jest process.
+const cache = new Map();
+
+/**
+ * Determine whether a Jest test file requires a cloned Postgres worker database.
+ * Defaults conservatively to `true` if the path cannot be read (fail-safe for unknown paths),
+ * while virtual paths without disk files (e.g. unit tests of timing-sequencer.cjs) classify
+ * by path pattern alone.
+ */
+function isDbTestFile(testPath) {
+  if (!testPath) return true;
+  const normalized = testPath.replace(/\\/g, '/');
+  if (cache.has(normalized)) return cache.get(normalized);
+
+  if (DB_PATH_RE.test(normalized)) {
+    cache.set(normalized, true);
+    return true;
+  }
+
+  let source;
+  try {
+    source = fs.readFileSync(testPath, 'utf8');
+  } catch {
+    // Non-existent synthetic path (e.g. timing-sequencer unit test fixtures): fall back to path.
+    const byPath = false;
+    cache.set(normalized, byPath);
+    return byPath;
+  }
+
+  const needsDb =
+    EXPLICIT_DB_PRAGMA_RE.test(source) ||
+    DB_HELPER_RE.test(source) ||
+    (DRIZZLE_IMPORT_RE.test(source) && !DRIZZLE_MOCK_RE.test(source));
+
+  cache.set(normalized, needsDb);
+  return needsDb;
+}
+
+module.exports = {
+  isDbTestFile,
+  DB_PATH_RE,
+  EXPLICIT_DB_PRAGMA_RE,
+};

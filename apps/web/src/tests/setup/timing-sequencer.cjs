@@ -2,6 +2,7 @@
 
 const { createRequire } = require('node:module');
 const path = require('node:path');
+const { isDbTestFile } = require('./db-test-detection.cjs');
 
 // Deterministic duration-weighted sharding for `jest --shard`. Heavy suites are mirrored by
 // path (.integration.test., routers/, app/api/); LPT bin-packing spreads them across shards
@@ -41,6 +42,27 @@ function compareByWeightThenPath(left, right) {
  * to the currently lightest shard. Ties break on lowest shard index and path, so every shard is
  * deterministic, disjoint, and together cover every test file exactly once.
  */
+function packLpt(tests, count) {
+  const ordered = [...tests].sort(compareByWeightThenPath);
+  const shards = Array.from({ length: count }, () => []);
+  const loads = new Array(count).fill(0);
+  for (const test of ordered) {
+    let target = 0;
+    for (let index = 1; index < count; index++) {
+      if (loads[index] < loads[target]) target = index;
+    }
+    loads[target] += testWeight(test.path);
+    shards[target].push(test);
+  }
+  return shards;
+}
+
+/**
+ * Partition tests across `shardCount` shards.
+ * When both DB-backed and pure suites are present across >= 6 shards, isolate DB-backed suites
+ * onto a proportional subset of DB shards (using LPT bin-packing) so pure shards skip Postgres
+ * template migration and worker DB cloning completely.
+ */
 function shardTests(tests, { shardIndex, shardCount }) {
   if (
     !Number.isInteger(shardCount) ||
@@ -53,18 +75,43 @@ function shardTests(tests, { shardIndex, shardCount }) {
       `timing-sequencer: invalid shard ${shardIndex}/${shardCount}; expected 1 <= index <= count`
     );
   }
-  const ordered = [...tests].sort(compareByWeightThenPath);
-  const shards = Array.from({ length: shardCount }, () => []);
-  const loads = new Array(shardCount).fill(0);
-  for (const test of ordered) {
-    let target = 0;
-    for (let index = 1; index < shardCount; index++) {
-      if (loads[index] < loads[target]) target = index;
+
+  if (shardCount >= 6) {
+    const dbTests = [];
+    const pureTests = [];
+    let dbWeight = 0;
+    let pureWeight = 0;
+    for (const test of tests) {
+      const weight = testWeight(test.path);
+      if (isDbTestFile(test.path)) {
+        dbTests.push(test);
+        dbWeight += weight;
+      } else {
+        pureTests.push(test);
+        pureWeight += weight;
+      }
     }
-    loads[target] += testWeight(test.path);
-    shards[target].push(test);
+    if (dbTests.length > 0 && pureTests.length > 0) {
+      // DB-backed suites carry template migration, worker DB clone, and Postgres query latency
+      // (~2x per weight unit vs pure suites), so weight DB shard allocation 2:1 to balance
+      // DB and pure shard wall-clock while keeping pure shards completely Postgres-free.
+      const DB_SHARD_COST_MULTIPLIER = 2;
+      const effectiveDbWeight = dbWeight * DB_SHARD_COST_MULTIPLIER;
+      const totalEffectiveWeight = effectiveDbWeight + pureWeight;
+      const proportional = Math.round((shardCount * effectiveDbWeight) / totalEffectiveWeight);
+      const dbShardCount = Math.max(
+        1,
+        Math.min(shardCount - 1, Math.min(dbTests.length, proportional))
+      );
+      const pureShardCount = shardCount - dbShardCount;
+      const dbShards = packLpt(dbTests, dbShardCount);
+      const pureShards = packLpt(pureTests, pureShardCount);
+      const allShards = [...dbShards, ...pureShards];
+      return allShards[shardIndex - 1];
+    }
   }
-  return shards[shardIndex - 1];
+
+  return packLpt(tests, shardCount)[shardIndex - 1];
 }
 
 function resolveJestTestSequencer() {

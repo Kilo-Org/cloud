@@ -14,7 +14,14 @@ import { existsSync, writeFileSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
-import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
+import { cloneWorkerDatabase, ensureTemplateDatabase, templateDbNameFor } from './template-db';
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- shared CJS helper also loaded by timing-sequencer.cjs
+const { isDbTestFile } = require('./db-test-detection.cjs') as {
+  isDbTestFile: (testPath: string | undefined) => boolean;
+};
+
+const currentTestPath = expect.getState().testPath;
+const needsDb = isDbTestFile(currentTestPath);
 
 const getSetupFlagDir = () =>
   process.env.KILO_JEST_SETUP_TMP_DIR || join(tmpdir(), `kilo-web-jest-${process.ppid}`);
@@ -43,35 +50,43 @@ if (expect.getState().testPath?.startsWith(resolve(__dirname, '../../../../ai-ga
   process.env.KILO_BROWSER_SESSIONS = 'disabled';
 }
 
-beforeAll(async () => {
-  const workerId = getEnvVariable('JEST_WORKER_ID');
-  if (!workerId) throw new Error('JEST_WORKER_ID environment variable is not set.');
-  if (isSetupCompleted(workerId)) return;
-  const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
-  const url = new URL(originalUrl);
-  const targetDbName = url.pathname.slice(1); // Remove leading slash
-  const templateName = templateDbNameFor(targetDbName);
-  const dbName = `${targetDbName}-${workerId}`;
+if (needsDb) {
+  beforeAll(async () => {
+    const workerId = getEnvVariable('JEST_WORKER_ID');
+    if (!workerId) throw new Error('JEST_WORKER_ID environment variable is not set.');
+    if (isSetupCompleted(workerId)) return;
+    const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
+    await ensureTemplateDatabase(originalUrl, getSetupFlagDir());
 
-  const client = new Client({
-    connectionString: originalUrl.replace('sslmode=require&', ''),
-  });
-  await client.connect();
-  try {
-    await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
-  } finally {
-    await client.end();
-  }
-  // The setup pool migrated this worker's database before any test ran; that work does not
-  // count as a test touching the database.
+    const url = new URL(originalUrl);
+    const targetDbName = url.pathname.slice(1); // Remove leading slash
+    const templateName = templateDbNameFor(targetDbName);
+    const dbName = `${targetDbName}-${workerId}`;
+
+    const client = new Client({
+      connectionString: originalUrl.replace('sslmode=require&', ''),
+    });
+    await client.connect();
+    try {
+      await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
+    } finally {
+      await client.end();
+    }
+    // The setup pool migrated this worker's database before any test ran; that work does not
+    // count as a test touching the database.
+    resetDbTouched();
+
+    // IMPORTANT: Update the environment variable for the current worker process.
+    // We set it to the base URL (without worker ID) so that drizzle.ts can add the worker ID suffix
+    process.env.POSTGRES_URL = originalUrl;
+
+    markSetupCompleted(workerId);
+  }, 60000);
+} else {
+  // Pure unit suites skip template migration and worker DB cloning entirely. Reset touch state
+  // before the file runs so afterAll can fail loud if an unannotated suite hits real Postgres.
   resetDbTouched();
-
-  // IMPORTANT: Update the environment variable for the current worker process.
-  // We set it to the base URL (without worker ID) so that drizzle.ts can add the worker ID suffix
-  process.env.POSTGRES_URL = originalUrl;
-
-  markSetupCompleted(workerId);
-}, 60000);
+}
 
 // Clear process-wide STS and WIF singleton caches between tests so files that rely on
 // `jest.resetModules()` for per-test isolation do not inherit clients from earlier tests
@@ -86,8 +101,21 @@ afterEach(() => {
 
 afterAll(async () => {
   const posthogPromise = shutdownPosthog();
-  // Pure unit tests never query Postgres, so their worker database is already clean. Skipping
-  // cleanup saves hundreds of table locks, recursive scans, and VACUUM passes per shard.
+  if (!needsDb) {
+    const touched = wasDbTouched();
+    resetDbTouched();
+    if (touched) {
+      await closeAllDrizzleConnections();
+      await posthogPromise;
+      throw new Error(
+        `Pure Jest suite "${currentTestPath ?? 'unknown'}" attempted a real Postgres query without DB setup. ` +
+          'Mock @kilocode/web-shared/lib/drizzle or add "// @jest-needs-db" at the top of the file.'
+      );
+    }
+    await posthogPromise;
+    return;
+  }
+  // DB-classified suites that never actually queried Postgres leave their worker database clean.
   if (wasDbTouched()) {
     try {
       await cleanupDbForTest();

@@ -1,10 +1,19 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import type { TemplateAdminClient } from './template-db';
 import {
   cloneWorkerDatabase,
+  ensureTemplateDatabase,
   isLoopbackPostgresUrl,
   templateDbNameFor,
   tuneEphemeralCiPostgres,
 } from './template-db';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- CJS helper shared with timing-sequencer.cjs
+const { isDbTestFile } = require('./db-test-detection.cjs') as {
+  isDbTestFile: (testPath: string | undefined) => boolean;
+};
 
 function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
   const query = jest.fn((sql: string) => {
@@ -153,5 +162,45 @@ describe('tuneEphemeralCiPostgres', () => {
       })
     ).toBe(false);
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe('ensureTemplateDatabase and isDbTestFile', () => {
+  it('returns immediately without connecting when the ready flag already exists', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kilo-template-flag-test-'));
+    try {
+      writeFileSync(join(dir, 'jest-template-db-ready.flag'), 'ready');
+      await expect(
+        ensureTemplateDatabase('postgresql://postgres:postgres@127.0.0.1:54399/unreachable', dir)
+      ).resolves.toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies pure vs DB-backed test files accurately', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kilo-db-detect-test-'));
+    try {
+      const pureFile = join(dir, 'pure.test.ts');
+      const mockedDrizzleFile = join(dir, 'mocked.test.ts');
+      const directDrizzleFile = join(dir, 'direct.test.ts');
+      const pragmaFile = join(dir, 'indirect.test.ts');
+
+      writeFileSync(pureFile, "import { sum } from './math';\nexpect(sum(1, 2)).toBe(3);\n");
+      writeFileSync(
+        mockedDrizzleFile,
+        "jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));\nimport { db } from '@kilocode/web-shared/lib/drizzle';\n"
+      );
+      writeFileSync(directDrizzleFile, "import { db } from '@kilocode/web-shared/lib/drizzle';\n");
+      writeFileSync(pragmaFile, '// @jest-needs-db\nexport const x = 1;\n');
+
+      expect(isDbTestFile(pureFile)).toBe(false);
+      expect(isDbTestFile(mockedDrizzleFile)).toBe(false);
+      expect(isDbTestFile(directDrizzleFile)).toBe(true);
+      expect(isDbTestFile(pragmaFile)).toBe(true);
+      expect(isDbTestFile('/repo/apps/web/src/routers/x.integration.test.ts')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

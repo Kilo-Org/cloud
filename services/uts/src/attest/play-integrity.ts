@@ -348,6 +348,10 @@ export type PlayExpectation = {
 /**
  * Checks a decoded verdict: bound to `requestHash` (a standard request), for the package, recent,
  * `PLAY_RECOGNIZED`, signed with an accepted certificate, and `MEETS_DEVICE_INTEGRITY`.
+ *
+ * `appRecognitionVerdict` is checked before `appIntegrity.packageName` because Google omits
+ * `appIntegrity.packageName` on `UNEVALUATED` verdicts; checking it earlier misclassified
+ * unrecognized/unevaluated installs as `package_mismatch`.
  */
 export function checkPlayVerdict(
   verdict: PlayVerdict,
@@ -358,10 +362,7 @@ export function checkPlayVerdict(
   if (verdict.requestDetails.requestHash !== expected.requestHash) {
     return refused('request_hash_mismatch');
   }
-  if (
-    verdict.requestDetails.requestPackageName !== expected.packageName ||
-    verdict.appIntegrity.packageName !== expected.packageName
-  ) {
+  if (verdict.requestDetails.requestPackageName !== expected.packageName) {
     return refused('package_mismatch');
   }
   if (!isPlayIntegrityVerdictFresh(verdict.requestDetails.timestampMillis, nowMs)) {
@@ -372,6 +373,9 @@ export function checkPlayVerdict(
     GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.playRecognized
   ) {
     return refused('app_not_recognized');
+  }
+  if (verdict.appIntegrity.packageName !== expected.packageName) {
+    return refused('package_mismatch');
   }
   if (
     !certificateDigestsMatch(

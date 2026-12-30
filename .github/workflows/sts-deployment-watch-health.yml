@@ -25,7 +25,7 @@ concurrency:
 jobs:
   health:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       # The check reads this commit's script only.
@@ -35,8 +35,15 @@ jobs:
         env:
           BLACKSMITH_VM_ID: ''
         with:
+          fetch-depth: 1
+          filter: blob:none
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/sts-deployment-watch.mjs
+            /services/sts/src/policy/cloudflare-catalog.json
+            /services/sts/src/policy/compiled.generated.json
 
       - name: Check the last successful watch run
         id: health

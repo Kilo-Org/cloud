@@ -29,11 +29,14 @@ import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
 import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as OperationKeyModule from '@/lib/operation-key';
 import { i18n } from '@/i18n';
-import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint, TERMS_REQUIRED_MESSAGE } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { buildProviderSubmitInput, formatPendingCommentBody } from './build-submit-review-input';
-import { PR_OPERATION_AMBIGUOUS_MESSAGE } from './merge/pr-operation-ledger';
+import {
+  PR_OPERATION_AMBIGUOUS_MESSAGE,
+  PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+} from './merge/pr-operation-ledger';
 import { useCreateReviewCommentMutation, useSubmitReviewMutation } from './use-pr-review-mutations';
 
 const hoistedKeys = vi.hoisted(() => ({
@@ -68,7 +71,7 @@ vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onError?: (error: unknown) => void;
-  onSuccess?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
+  onSuccess?: (data?: unknown, error?: unknown, vars?: unknown) => void;
 };
 
 let lastCapturedOptions: MutationOptions | null = null;
@@ -211,6 +214,20 @@ const REVIEW_INPUT = {
   comments: [{ path: 'README.md', line: 3, side: 'RIGHT' as const, body: 'nit' }],
 };
 
+function makeRejection(code: string, message?: string): Error {
+  const error = new Error(message ?? 'rejected');
+  Object.assign(error, { data: { code, ...(message ? { message } : {}) } });
+  return error;
+}
+
+const DETERMINISTIC_REJECTIONS: [string, Error][] = [
+  ['bad-request', makeRejection('BAD_REQUEST', 'Cannot approve your own pull request')],
+  ['forbidden', makeRejection('FORBIDDEN', 'Resource not accessible by integration')],
+  ['reconnect (unauthorized)', makeRejection('UNAUTHORIZED', 'Bad credentials')],
+  ['reconnect (precondition)', makeRejection('PRECONDITION_FAILED', 'reconnect')],
+  ['terms-required', makeRejection('PRECONDITION_FAILED', TERMS_REQUIRED_MESSAGE)],
+];
+
 function resetMocks() {
   lastCapturedOptions = null;
   scopeOverride = null;
@@ -335,11 +352,45 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
     });
   });
 
+  it('still refreshes on ambiguous and persistence-failed ledger markers', () => {
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+
+    resetMocks();
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
+
+  it.each(DETERMINISTIC_REJECTIONS)(
+    'skips both PR review cache refreshes on a deterministic %s rejection',
+    (_label, error) => {
+      useCreateReviewCommentMutation(REF);
+      lastCapturedOptions?.onError?.(error);
+      expect(toastErrorMock).toHaveBeenCalledWith(error.message);
+      expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    }
+  );
+
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useCreateReviewCommentMutation(REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
+    });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest'],
     });
@@ -479,10 +530,12 @@ describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
   it('onSuccess invalidates the provider caches (overview + discussions)', async () => {
     useCreateReviewCommentMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['providerReview', 'getPullRequest'],
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['providerReview', 'getPullRequest'],
+      });
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [
@@ -551,10 +604,12 @@ describe('useCreateReviewCommentMutation (s6 bitbucket arm)', () => {
   it('onSuccess reconciles the active bitbucket discussion cache only', async () => {
     useCreateReviewCommentMutation(BITBUCKET_REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['providerReview', 'getPullRequest'],
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['providerReview', 'getPullRequest'],
+      });
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [
@@ -666,13 +721,48 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
     }
   });
 
+  it('refreshes on retryable and persistence-failed failures', () => {
+    useSubmitReviewMutation(REF);
+    lastCapturedOptions?.onError?.(makeRejection('INTERNAL_SERVER_ERROR', 'boom'));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+
+    resetMocks();
+    useSubmitReviewMutation(REF);
+    lastCapturedOptions?.onError?.(new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE));
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+  });
+
+  it.each(DETERMINISTIC_REJECTIONS)(
+    'skips both PR review cache refreshes on a deterministic %s rejection',
+    (_label, error) => {
+      useSubmitReviewMutation(REF);
+      lastCapturedOptions?.onError?.(error);
+      expect(toastErrorMock).toHaveBeenCalledWith(error.message);
+      expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    }
+  );
+
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useSubmitReviewMutation(REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['githubPrReview', 'getPullRequest'],
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
@@ -846,7 +936,10 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
+    // The dismissal path settles on the write alone: onSuccess returns void
+    // and does not wait for the in-flight page-one refetch.
     const settled = lastCapturedOptions?.onSuccess?.();
+    expect(settled).toBeUndefined();
     await vi.waitFor(() => {
       expect(gate.release).toBeTypeOf('function');
     });
@@ -856,19 +949,24 @@ describe('review cache refresh work count (real QueryClient)', () => {
 
     gate.active = false;
     gate.release?.();
-    await settled;
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
 
     expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
-    });
     active.unsubscribe();
   });
 
   it('leaves unrelated mounted and cached PR discussion queries untouched', async () => {
-    const active = mountThreads(GITHUB_THREADS_KEY, () => undefined);
+    const activeCalls: number[] = [];
+    const active = mountThreads(GITHUB_THREADS_KEY, pageParam => {
+      activeCalls.push(pageParam);
+    });
     await active.observer.refetch();
+    activeCalls.length = 0;
 
     const unrelatedKey = [
       ['githubPrReview', 'listReviewThreads'],
@@ -892,7 +990,10 @@ describe('review cache refresh work count (real QueryClient)', () => {
     expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
 
     useCreateReviewCommentMutation(REF);
-    await lastCapturedOptions?.onSuccess?.();
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(activeCalls).toEqual([0]);
+    });
 
     expect(unrelatedCalls).toEqual([]);
     expect(unrelated.observer.getCurrentResult().data?.pages).toHaveLength(2);
@@ -900,6 +1001,26 @@ describe('review cache refresh work count (real QueryClient)', () => {
     expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
 
     unrelated.unsubscribe();
+    active.unsubscribe();
+  });
+
+  it('does zero review cache work when both mutations reject deterministically', async () => {
+    const calls: number[] = [];
+    const active = mountThreads(GITHUB_THREADS_KEY, pageParam => {
+      calls.push(pageParam);
+    });
+    await active.observer.refetch();
+    calls.length = 0;
+
+    useCreateReviewCommentMutation(REF);
+    lastCapturedOptions?.onError?.(makeRejection('BAD_REQUEST', 'bad'));
+    useSubmitReviewMutation(REF);
+    lastCapturedOptions?.onError?.(makeRejection('FORBIDDEN', 'nope'));
+    await Promise.resolve();
+
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(1);
     active.unsubscribe();
   });
 
@@ -916,11 +1037,13 @@ describe('review cache refresh work count (real QueryClient)', () => {
     numberOfFetches.length = 0;
 
     useSubmitReviewMutation(GITLAB_REF);
-    await lastCapturedOptions?.onSuccess?.();
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+    });
 
     expect(numberOfFetches).toEqual([]);
     expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
-    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
   });
 });
 

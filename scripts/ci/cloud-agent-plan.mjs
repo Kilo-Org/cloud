@@ -111,15 +111,21 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
 });
 export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
+// Wrapper-other parts are light enough to pack under a higher target
+// without approaching the 66s workers-47 critical path. At 50s the eight
+// measured wrapper-other shards pack into four rows (longest 50s) instead of
+// seven, saving three physical jobs per full Cloud Agent run.
+export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 50;
+
 // Planner pairing target in measured seconds. At the 75s row cap a paired
 // row (e.g. workers-2 32s + workers-44 43s) ran a 68-75s step plus ~20s of
-// setup, so one physical job took 86-89s. At 35s no two measured worker or
+// setup, so one physical job took 86-89s. At 22s no two measured worker or
 // unit shards pair (the lightest sums exceed it), so each part runs in its
 // own parallel job bounded by its own seconds; a single part over the
-// target still runs alone, and wrapper-other pairs <=35s keep packing.
-// Follow-up: turning CI_PACK_AGENT_LANES on (config/env/github.yaml, owned
-// outside this change) gives each row two concurrent lanes instead.
-export const CLOUD_AGENT_PACK_TARGET_SECONDS = 35;
+// target still runs alone, and wrapper-other uses its own higher target.
+// With CI_PACK_AGENT_LANES on, warm pull-request and merge-group rows give
+// worker shards two concurrent lanes instead.
+export const CLOUD_AGENT_PACK_TARGET_SECONDS = 22;
 
 export function cloudAgentPartSeconds(part) {
   return CLOUD_AGENT_PART_SECONDS[part] ?? CLOUD_AGENT_DEFAULT_PART_SECONDS;
@@ -258,6 +264,10 @@ export function packCloudAgentParts(parts, { lanes = false } = {}) {
     const members = CANONICAL_CLOUD_AGENT_PARTS.filter(
       part => selected.has(part) && packableFamily(part) === family
     );
+    const packTarget =
+      family === 'wrapper-other'
+        ? CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS
+        : CLOUD_AGENT_PACK_TARGET_SECONDS;
     if (lanes && family === 'workers') {
       for (const row of packWorkerLanes(members))
         pushRow(
@@ -278,7 +288,7 @@ export function packCloudAgentParts(parts, { lanes = false } = {}) {
       const seconds = cloudAgentPartSeconds(part);
       let fullest = null;
       for (const bin of bins) {
-        if (bin.total + seconds > CLOUD_AGENT_PACK_TARGET_SECONDS) continue;
+        if (bin.total + seconds > packTarget) continue;
         if (fullest === null || bin.total > fullest.total) fullest = bin;
       }
       if (fullest === null) {

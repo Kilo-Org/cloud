@@ -60,7 +60,21 @@ export function walk(node, visit) {
       children.push(value);
     }
   }
-  children.sort((left, right) => (left.start ?? 0) - (right.start ?? 0));
+  if (children.length > 1) {
+    let sorted = true;
+    let previous = children[0].start ?? 0;
+    for (let index = 1; index < children.length; index++) {
+      const start = children[index].start ?? 0;
+      if (start < previous) {
+        sorted = false;
+        break;
+      }
+      previous = start;
+    }
+    if (!sorted) {
+      children.sort((left, right) => (left.start ?? 0) - (right.start ?? 0));
+    }
+  }
   for (const child of children) {
     walk(child, visit);
   }

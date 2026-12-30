@@ -5,6 +5,8 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RECORD_FLUSH_MAX_MS,
+  RECORD_WRITE_TIMEOUT_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
@@ -35,6 +37,10 @@ const SUITES = [
       'scripts/check-permission-policy-v2-contract.test.mjs',
     ],
   ],
+  [
+    'check-web-dependency-cycles',
+    ['node', '--test', 'scripts/check-web-dependency-cycles.test.mjs'],
+  ],
   // `test:dev-local` as one entry serializes ~45 files behind the slowest
   // file's process tree (36.9s). One entry per file runs the exact same files
   // under this runner's concurrency; the root script is unchanged for direct
@@ -60,6 +66,7 @@ const SUITES = [
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+  ['stress-changed-tests', ['node', '--test', 'scripts/ci/stress-changed-tests.test.mjs']],
 ];
 
 const executionTreeFor = createExecutionTreeResolver();
@@ -116,6 +123,7 @@ export async function runTestScripts({
   stdout = process.stdout,
   stderr = process.stderr,
   suites = SUITES,
+  recordWriteTimeoutMs = RECORD_WRITE_TIMEOUT_MS,
 } = {}) {
   const shard = parseShard(argv);
   const selected = selectScriptPartition(suites, shard);
@@ -151,7 +159,10 @@ export async function runTestScripts({
     if (!recordsEnabled) return;
     try {
       if (recordEmitter === null) {
-        recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
+        recordEmitter = createExecutionRecordEmitter({
+          stream: process.stdout,
+          maxWriteMs: recordWriteTimeoutMs,
+        });
       }
       await recordEmitter.emit([
         buildScriptCommandRecord({
@@ -225,7 +236,7 @@ function isMainModule() {
 // is no natural-exit branch, so no output-stream wait outlives this point.
 export async function runTestScriptsCli(options = {}) {
   const status = await runTestScripts(options);
-  await flushOutput();
+  await flushOutput(undefined, options.recordFlushTimeoutMs ?? RECORD_FLUSH_MAX_MS);
   process.exit(status);
 }
 

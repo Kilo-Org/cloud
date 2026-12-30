@@ -19,8 +19,8 @@ jobs:
     # and CodeQL would run against the fork's own code with the fork's
     # security-events scope. Only the canonical repo needs this analysis.
     if: github.repository == 'Kilo-Org/cloud'
-    # Manual-only analysis runs off the blocking path on the smallest x64 runner (codeql-action v4.30.7 requires x64).
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # Manual-only analysis runs off the blocking path (codeql-action v4.30.7 requires x64).
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_X64_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

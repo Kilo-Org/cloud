@@ -80,6 +80,11 @@ const names = new Map<string, string>();
 // account (see `rememberScopeName`).
 let recordUserId: string | null = null;
 let hydration: Promise<void> | null = null;
+// The auth epoch whose hydration completed with a non-null active user and a
+// clean read. Once set, later mounts in the same epoch skip the SecureStore
+// lookup until an auth-epoch change, account-boundary clear, or restart reset
+// it. A failed, missing, or raced read never sets it.
+let verifiedAuthEpoch: number | null = null;
 // Bumped at an account boundary. A restart read captures it before its first
 // await and drops every result once it moved, so a read already past the
 // account lookup cannot commit the previous account's names or its id after
@@ -160,12 +165,16 @@ function queueWrite(operation: () => Promise<void>): void {
 }
 
 /**
- * Read the remembered names for the active account. Idempotent: a mount after
- * the first read only re-checks the active account, so an account switch in the
- * same process loads that account's own record and the same account is never
- * read twice.
+ * Read the remembered names for the active account. Idempotent: once a read
+ * verifies the active user for the current auth epoch, later mounts in that
+ * epoch return without touching SecureStore. An auth-epoch change, account
+ * boundary, or restart clears that marker so the active account is re-checked
+ * and an account switch in the same process loads that account's own record.
  */
 export function hydrateScopeNames(): Promise<void> {
+  if (hydration === null && verifiedAuthEpoch === currentAuthEpoch()) {
+    return Promise.resolve();
+  }
   hydration ??= readRestartOnce();
   return hydration;
 }
@@ -175,7 +184,8 @@ async function readRestartOnce(): Promise<void> {
     await restore();
   } finally {
     // The next mount re-checks the active account: `restore` short-circuits
-    // when it is the one already loaded.
+    // when it is the one already loaded, and `verifiedAuthEpoch` skips the
+    // read entirely once that check succeeded for the current auth epoch.
     hydration = null;
   }
 }
@@ -185,13 +195,18 @@ async function restore(): Promise<void> {
   if (store === null) {
     return;
   }
+  const epoch = currentAuthEpoch();
   const startedAt = generation;
   try {
     const userId = await store.getItemAsync(ACTIVE_USER_ID_KEY);
-    if (generation !== startedAt) {
+    if (generation !== startedAt || !isCurrentAuthEpoch(epoch)) {
       return;
     }
-    if (userId === null || userId === recordUserId) {
+    if (userId === null) {
+      return;
+    }
+    if (userId === recordUserId) {
+      verifiedAuthEpoch = epoch;
       return;
     }
     // Names remembered for another account must never paint under this one.
@@ -203,13 +218,15 @@ async function restore(): Promise<void> {
     const raw = await store.getItemAsync(REVIEWER_SCOPE_NAMES_KEY);
     // The clear that landed during this read owns the store now: its delete
     // covers the record this read would apply, and the empty map is the truth.
-    if (generation !== startedAt) {
+    // An auth-epoch change during either read likewise drops the result.
+    if (generation !== startedAt || !isCurrentAuthEpoch(epoch)) {
       return;
     }
     // Only a completed record read commits the account. A refused read leaves
     // it unset, so the next hydrate reaches the record again instead of
     // short-circuiting, and no remember can serialize a map that never saw it.
     recordUserId = userId;
+    verifiedAuthEpoch = epoch;
     if (raw === null) {
       return;
     }
@@ -316,6 +333,7 @@ export function clearScopeNames(): void {
   names.clear();
   recordUserId = null;
   hydration = null;
+  verifiedAuthEpoch = null;
   if (hadNames) {
     notify();
   }
@@ -354,6 +372,7 @@ export async function _flushScopeNameWritesForTests(): Promise<void> {
 /** Re-run the restart read from the current mirror (a simulated restart). */
 export async function _hydrateScopeNamesForTests(): Promise<void> {
   hydration = null;
+  verifiedAuthEpoch = null;
   await hydrateScopeNames();
 }
 
@@ -361,6 +380,7 @@ export function _resetScopeNamesForTests(): void {
   names.clear();
   recordUserId = null;
   hydration = null;
+  verifiedAuthEpoch = null;
   flushScheduled = false;
   // Bumped, not zeroed: a restart read still in flight from an earlier test
   // must not commit into this one.

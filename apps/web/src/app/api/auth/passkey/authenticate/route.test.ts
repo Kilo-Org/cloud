@@ -485,7 +485,7 @@ describe('Web passkey browser-session check', () => {
     });
     const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
     await checkReply(response, 401, 'VERIFICATION_FAILED');
-    expect(issuer.calls).toEqual([]);
+    expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();
     expect(mockVerifyAuthenticationOwner).toHaveBeenCalledWith(
       verifyBody.challengeId,
@@ -593,7 +593,7 @@ describe('Web passkey browser-session check', () => {
         ]);
       } else {
         await checkReply(response, 401, 'VERIFICATION_FAILED');
-        expect(issuer.calls).toEqual([]);
+        expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
       }
       expect(mockVerifyAuthentication).not.toHaveBeenCalled();
       expect(

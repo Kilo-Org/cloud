@@ -435,6 +435,55 @@ describe('SessionTraceViewer', () => {
     await renderAt(`?sessionId=${UUID_TWO}`);
     expect(dom.container.textContent).toContain('Other Trace');
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('does not show a stale resolution banner or query when revisiting an agent without resolve data', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    mockResolveDataByAgent = {};
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).not.toContain('Resolved Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: null, enabled: true });
+  });
+
+  it('clears the resolution banner when searching the resolved session directly', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch(UUID_ONE);
+    expect(mockReplace).toHaveBeenCalledWith(
+      `/admin/session-traces?sessionId=${encodeURIComponent(UUID_ONE)}`
+    );
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('keeps the resolved session when searching the same pending agent ID', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch('agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+    expect(dom.container.textContent).not.toContain('Invalid session ID');
   });
 
   it('ignores an in-flight cloud agent resolution when the user searches another session', async () => {
@@ -489,13 +538,21 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).toContain('Immediate Trace');
     expect(dom.container.textContent).toContain('Resolved from cloud agent session');
     expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
-    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
     expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
     expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: false });
 
     await flushDynamicImports();
     expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
     expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+  });
+
+  it('starts container telemetry while session metadata is still loading', async () => {
+    await renderAt(`?sessionId=${UUID_ONE}`);
+
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
   });
 
   it('does not leak a resolved session from a different cloud agent search', async () => {

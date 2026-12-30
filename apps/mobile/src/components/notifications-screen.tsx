@@ -37,7 +37,10 @@ import { RowFrame } from '@/components/ui/row-frame';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Section } from '@/components/ui/section';
-import { liveActivitiesAllowedBySystem } from '@/glanceable-ios/system-switch';
+import {
+  invalidateLiveActivitiesSystemSwitchCache,
+  liveActivitiesAllowedBySystem,
+} from '@/glanceable-ios/system-switch';
 import { createSubmitLock } from '@/lib/submit-lock';
 import { ScreenHeader } from '@/components/screen-header';
 import {
@@ -134,6 +137,16 @@ const MASTER_GATE_SUBTITLE_KEYS = {
   on: 'notifications.onDescription',
   off: 'notifications.offDescription',
 } as const;
+
+/**
+ * Read the system live-activities switch, bypassing any cached answer so a
+ * return from Settings observes the switch immediately instead of waiting for
+ * the cache TTL.
+ */
+function readSystemLiveActivitiesAllowed(): boolean {
+  invalidateLiveActivitiesSystemSwitchCache();
+  return liveActivitiesAllowedBySystem();
+}
 
 /**
  * The glanceable row's subtitle: what it promises while the OS allows it, and
@@ -426,7 +439,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // ActivityKit's own switch. Read on mount and again on every foreground,
   // because the only way to change it is to leave for Settings and come back.
   const [systemAllowsLiveActivities, setSystemAllowsLiveActivities] = useState(
-    liveActivitiesAllowedBySystem
+    readSystemLiveActivitiesAllowed
   );
   const isIos = Platform.OS === 'ios';
   // The OS switch that governs the glanceable surface: ActivityKit's own on
@@ -444,7 +457,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   useEffect(() => {
     if (!wasActiveRef.current && isActive) {
       void queryClient.invalidateQueries({ queryKey: NOTIFICATION_PERMISSION_QUERY_KEY });
-      setSystemAllowsLiveActivities(liveActivitiesAllowedBySystem());
+      setSystemAllowsLiveActivities(readSystemLiveActivitiesAllowed());
     }
     wasActiveRef.current = isActive;
   }, [isActive, queryClient]);

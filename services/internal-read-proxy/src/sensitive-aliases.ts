@@ -1,7 +1,14 @@
 import { isSensitiveFieldKey } from './upstream';
 
 /** One token of a query expression: a column or function name, or anything else. */
-export type ExpressionToken = { kind: 'name' | 'other'; text: string };
+export type ExpressionToken = {
+  kind: 'name' | 'other';
+  text: string;
+  literal?: boolean;
+  dynamic?: boolean;
+  /** An SQL array literal opener, not a subscript on a preceding expression. */
+  array?: boolean;
+};
 
 /**
  * A column a query derives: every name its value can appear under, and the expression it reads.
@@ -42,15 +49,10 @@ const CALL_KINDS: Record<string, 'counting' | 'numeric'> = {
   variance: 'numeric',
   varianceif: 'numeric',
 };
-/** LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials. */
-const USAGE_MEASURE_RE =
-  /^(?:usage[_.]?)?(?:(?:total_?)?(?:(?:input|output|prompt|completion|total|cached?|reasoning|(?:cache_?(?:read|write|hit|creation)|(?:un)?cached)(?:_?(?:input|output))?)|usage)_?tokens)$/i;
 const TOKENS_SUFFIX_RE = /tokens$/i;
 
 type CallKind = 'counting' | 'numeric' | null;
 
-/** `pack_all()` reads every column of the row, derived ones included. */
-const ANY_COLUMN = '*';
 /** Matching is quadratic in a name's segments, so a longer name counts as sensitive. */
 const MAX_NAME_LENGTH = 256;
 /** Boundary pairs are enumerated below, so names with more segments are treated as sensitive. */
@@ -104,21 +106,100 @@ function readableNames(name: string): string[] | null {
   return names;
 }
 
+/**
+ * A bracketed index that reads a fixed field literal or integer position, with the index of its
+ * closing bracket. Any other bracketed expression is a computed key.
+ */
+function bracketIndex(
+  expression: readonly ExpressionToken[],
+  open: number
+): { literal?: string; close: number } | null {
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < expression.length; i += 1) {
+    if (expression[i].text === '[') depth += 1;
+    else if (expression[i].text === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close === -1) return null;
+  const inner = expression.slice(open + 1, close);
+  if (inner.some(token => token.dynamic === true)) return null;
+  if (inner.length === 1 && inner[0].kind === 'name' && inner[0].literal === true) {
+    return { literal: inner[0].text, close };
+  }
+  if (inner.length === 1 && inner[0].kind === 'other' && /^\d+$/.test(inner[0].text)) {
+    return { close };
+  }
+  if (
+    inner.length === 2 &&
+    inner[0].kind === 'other' &&
+    (inner[0].text === '-' || inner[0].text === '+') &&
+    inner[1].kind === 'other' &&
+    /^\d+$/.test(inner[1].text)
+  ) {
+    return { close };
+  }
+  // SQL producers mark every token non-dynamic. Numeric and slice positions are safe; any other
+  // computed subscript is a Map key lookup that can select a sensitive field.
+  if (
+    inner.length > 0 &&
+    inner.every(token => token.dynamic === false) &&
+    isPositionExpression(inner)
+  ) {
+    return { close };
+  }
+  return null;
+}
+
+function isPositionExpression(inner: readonly ExpressionToken[]): boolean {
+  let hasNumber = false;
+  for (const token of inner) {
+    if (token.kind === 'name') {
+      if (token.literal === true || isSensitiveFieldKey(token.text)) return false;
+      continue;
+    }
+    if (/^\d/.test(token.text)) {
+      hasNumber = true;
+      continue;
+    }
+    if ('+-*/%:'.includes(token.text) && token.text.length === 1) continue;
+    return false;
+  }
+  return hasNumber;
+}
+
 /** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
 function readPath(
   expression: readonly ExpressionToken[],
   start: number
-): { parts: string[]; last: number } {
+): { parts: string[]; last: number; computed: boolean } {
   const parts = [expression[start].text];
   let last = start;
   while (true) {
-    const at = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
-    const next = expression[at + 1];
-    const isMember = expression[at]?.text === '.' && next?.kind === 'name';
-    const isIndex = expression[at]?.text === '[' && expression[at + 2]?.text === ']';
-    if (!isMember && !isIndex) return { parts, last };
-    if (next?.kind === 'name') parts.push(next.text);
-    last = at + 1;
+    // A literal field token inside brackets is followed by their closing bracket.
+    const cursor = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
+    const next = expression[cursor];
+    if (next?.text === '.') {
+      const field = expression[cursor + 1];
+      if (field?.kind !== 'name') return { parts, last, computed: false };
+      parts.push(field.text);
+      last = cursor + 1;
+      continue;
+    }
+    if (next?.text === '[') {
+      if (expression[cursor].array === true) return { parts, last, computed: false };
+      const index = bracketIndex(expression, cursor);
+      if (index === null) return { parts, last, computed: true };
+      if (index.literal !== undefined) parts.push(index.literal);
+      last = index.close;
+      continue;
+    }
+    return { parts, last, computed: false };
   }
 }
 
@@ -142,17 +223,49 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       } else if (text === ')') {
         closedCall = call;
         call = calls.pop() ?? null;
+      } else if (
+        text === '[' &&
+        expression[i].array !== true &&
+        call !== 'counting' &&
+        (previous?.kind === 'name' || previous?.text === ']' || previous?.text === ')') &&
+        bracketIndex(expression, i) === null
+      ) {
+        return null;
       }
       continue;
     }
     if (call === 'counting') continue;
-    const { parts, last } = readPath(expression, i);
+    if (text.toLowerCase() === 'column_ifexists' && expression[i + 1]?.text === '(') {
+      let comma = -1;
+      let depth = 0;
+      for (let j = i + 1; j < expression.length; j += 1) {
+        const token = expression[j];
+        if (token.text === '(' || token.text === '[') depth += 1;
+        else if (token.text === ')' || token.text === ']') {
+          depth -= 1;
+          if (depth === 0) {
+            if (comma === -1) comma = j;
+            break;
+          }
+        } else if (depth === 1 && token.text === ',') {
+          comma = j;
+          break;
+        }
+      }
+      if (comma === -1) return null;
+      const first = expression.slice(i + 2, comma);
+      if (first.length !== 1 || first[0].kind !== 'name' || first[0].literal !== true) {
+        return null;
+      }
+    }
+    const { parts, last, computed } = readPath(expression, i);
+    if (computed) return null;
     const next = expression[last + 1];
     // Resume right after the path; a call's `(` then still follows the name it calls.
     i = last;
     if (next?.kind === 'other' && next.text === '(') {
       const called = parts.pop();
-      if (called?.toLowerCase() === 'pack_all') reads.add(ANY_COLUMN);
+      if (called?.toLowerCase() === 'pack_all') return null;
       if (parts.length === 0) continue;
     }
     // APL lexes `a-b` as one word, so test each side of the hyphen too.
@@ -160,7 +273,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       part.includes('-') ? [part, ...part.split('-')] : [part]
     );
     for (const piece of pieces) {
-      if (!isSensitiveFieldKey(piece) || USAGE_MEASURE_RE.test(piece)) continue;
+      if (!isSensitiveFieldKey(piece)) continue;
       if (call === 'numeric' && TOKENS_SUFFIX_RE.test(piece)) continue;
       return null;
     }
@@ -192,7 +305,7 @@ export function sensitiveDerivedNames(columns: readonly DerivedColumn[]): Readon
   }
   for (const name of derived) {
     // Reading `a` also reads a derived `a.b`. No key in `readers` is longer than the bound.
-    const read = [ANY_COLUMN, name];
+    const read = [name];
     let dot = name.indexOf('.');
     while (dot !== -1 && dot <= MAX_NAME_LENGTH) {
       read.push(name.slice(0, dot));

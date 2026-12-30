@@ -20,6 +20,9 @@ import { load } from 'js-yaml';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
+// Fail-open: local runs and any missing or unknown value run every shell test.
+const skipShellTests = process.env.CATALOG_TOOLING === 'false';
+
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
 const detectJobName = 'catalog-detect';
 const prJobName = 'catalog-pr';
@@ -143,7 +146,7 @@ const prToolingPattern =
 // seed); the fast lane must never run the web-tRPC dump. Forks fall back to
 // the large Blacksmith runner.
 const prRunnerExpression =
-  "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}";
+  "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}";
 // The paths the change-detection step must recognise. The workflow-path
 // entries tolerate the grep escaping (`\.yml`, `\.test\.mjs`) so the required
 // check keeps running the dump whenever the catalog can actually change, and
@@ -612,7 +615,7 @@ function validate(workflow) {
   );
   assert.equal(
     detect['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}",
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}",
     `${detectJobName}: fast detection runs on KWF fast-lane runners for same-repo PRs/merge_group/main with Blacksmith fallback`
   );
   assert.equal(
@@ -787,6 +790,16 @@ function validate(workflow) {
       `${prJobName}: ${name} follows detection`
     );
   }
+  const wiringStep = findStep(
+    pr,
+    candidate => candidate.run === wiringCommand,
+    `${prJobName} Check catalog workflow wiring`
+  );
+  assert.equal(
+    wiringStep.env?.CATALOG_TOOLING,
+    '${{ steps.catalog_changes.outputs.tooling }}',
+    `${prJobName}: the wiring check receives the tooling output so shell-behavior tests self-skip`
+  );
   for (const step of prepare.steps.filter(candidate => !/\/checkout@/.test(candidate.uses ?? ''))) {
     assert.equal(
       step.if?.includes(prepareChangeGate),
@@ -1157,8 +1170,8 @@ function validate(workflow) {
   assert.equal(checkout.with.filter, 'blob:none', 'skip unrelated blobs, not history');
   assert.equal(
     indexJob['runs-on'],
-    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}",
-    `${stsIndexJobName} embeds the catalog on a larger runner`
+    prRunnerExpression,
+    `${stsIndexJobName} embeds the catalog on the warm pool with Blacksmith fallback`
   );
   assert.match(
     ids.run ?? '',
@@ -1786,6 +1799,20 @@ for (const [name, defect] of [
     },
   ],
   [
+    'the wiring check hardcodes CATALOG_TOOLING off',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === wiringCommand);
+      step.env = { CATALOG_TOOLING: 'false' };
+    },
+  ],
+  [
+    'the wiring check omits CATALOG_TOOLING',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === wiringCommand);
+      delete step.env.CATALOG_TOOLING;
+    },
+  ],
+  [
     'a tooling test is not gated on tooling changes',
     workflow => {
       const step = workflow.jobs[prJobName].steps.find(item => item.run === runtimeTestCommand);
@@ -1947,102 +1974,105 @@ function detectCatalog(change, damage = () => {}) {
   }
 }
 
-test('the first green unrelated push repairs a held catalog once, including a newer red before admission', async t => {
-  const jobs = readWorkflow().jobs;
-  const before = jobs['catalog-detect'].steps.find(step => step.id === 'index_gate');
-  const locked = jobs[stsIndexJobName].steps.find(step => step.id === 'index_gate');
-  const repo = mkdtempSync(join(tmpdir(), 'catalog-recovery-'));
-  const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_SYSTEM: '/dev/null',
-    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-    GITHUB_OUTPUT: join(repo, 'output'),
-  };
-  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
-  try {
-    git('init', '-q', '-b', 'main');
-    git('config', 'user.name', 'test');
-    git('config', 'user.email', 'test@example.com');
-    git('remote', 'add', 'origin', '.');
-    mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
-    const commit = (file, body) => {
-      writeFileSync(join(repo, file), body);
-      git('add', file);
-      git('commit', '-qm', body);
-      return git('rev-parse', 'HEAD');
+test(
+  'the first green unrelated push repairs a held catalog once, including a newer red before admission',
+  { skip: skipShellTests },
+  async t => {
+    const jobs = readWorkflow().jobs;
+    const before = jobs['catalog-detect'].steps.find(step => step.id === 'index_gate');
+    const locked = jobs[stsIndexJobName].steps.find(step => step.id === 'index_gate');
+    const repo = mkdtempSync(join(tmpdir(), 'catalog-recovery-'));
+    const env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+      GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+      GITHUB_OUTPUT: join(repo, 'output'),
     };
-    for (const dir of ['scripts', 'src']) mkdirSync(join(repo, 'services/kilo-mcp', dir));
-    const inputs = [
-      'services/kilo-mcp/catalog.json',
-      'services/kilo-mcp/scripts/embed-catalog.ts',
-      'services/kilo-mcp/src/embedding.ts',
-    ];
-    for (const input of inputs.slice(1)) commit(input, 'unchanged');
-    const base = commit('services/kilo-mcp/catalog.json', 'before');
-    const x = commit('services/kilo-mcp/catalog.json', 'after');
-    const y = commit('unrelated', 'red');
-    const z = commit('unrelated', 'fixed');
-    const check = (
-      step,
-      history,
-      { mode = 'enforce', currentRun = true, failures = 0, cwd = repo, failDeepen = false } = {}
-    ) => {
-      const head = git('rev-parse', 'HEAD');
-      if (currentRun === true) history = [[head], ...history];
-      const runs = history.map(([head_sha], id) => ({
-        id,
-        run_number: 1000 - id,
-        event: 'push',
-        head_branch: 'main',
-        head_sha,
-        head_repository: { full_name: env.GITHUB_REPOSITORY },
-      }));
-      const receipts = history.map(([head_sha, ...attempts], i) => ({
-        total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
-        jobs: attempts.map((result, attempt) => {
-          const outcome = ['running', 'abandoned'].includes(result)
-            ? null
-            : result === 'truncated'
-              ? 'skipped'
-              : result === 'cleanup-failure'
-                ? 'success'
-                : result;
-          const at = new Date(
-            result === 'late-shadow' ? 200000 : 100000 - i * 1000 + attempt * 100
-          ).toISOString();
-          return {
-            head_sha,
-            name: 'catalog Vectorize index (main)',
-            status: result === 'running' ? 'in_progress' : 'completed',
-            completed_at: result === 'running' ? null : at,
-            conclusion:
-              result === 'late-shadow'
-                ? 'success'
+    const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+    try {
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.name', 'test');
+      git('config', 'user.email', 'test@example.com');
+      git('remote', 'add', 'origin', '.');
+      mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
+      const commit = (file, body) => {
+        writeFileSync(join(repo, file), body);
+        git('add', file);
+        git('commit', '-qm', body);
+        return git('rev-parse', 'HEAD');
+      };
+      for (const dir of ['scripts', 'src']) mkdirSync(join(repo, 'services/kilo-mcp', dir));
+      const inputs = [
+        'services/kilo-mcp/catalog.json',
+        'services/kilo-mcp/scripts/embed-catalog.ts',
+        'services/kilo-mcp/src/embedding.ts',
+      ];
+      for (const input of inputs.slice(1)) commit(input, 'unchanged');
+      const base = commit('services/kilo-mcp/catalog.json', 'before');
+      const x = commit('services/kilo-mcp/catalog.json', 'after');
+      const y = commit('unrelated', 'red');
+      const z = commit('unrelated', 'fixed');
+      const check = (
+        step,
+        history,
+        { mode = 'enforce', currentRun = true, failures = 0, cwd = repo, failDeepen = false } = {}
+      ) => {
+        const head = git('rev-parse', 'HEAD');
+        if (currentRun === true) history = [[head], ...history];
+        const runs = history.map(([head_sha], id) => ({
+          id,
+          run_number: 1000 - id,
+          event: 'push',
+          head_branch: 'main',
+          head_sha,
+          head_repository: { full_name: env.GITHUB_REPOSITORY },
+        }));
+        const receipts = history.map(([head_sha, ...attempts], i) => ({
+          total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
+          jobs: attempts.map((result, attempt) => {
+            const outcome = ['running', 'abandoned'].includes(result)
+              ? null
+              : result === 'truncated'
+                ? 'skipped'
                 : result === 'cleanup-failure'
-                  ? 'failure'
-                  : result,
-            steps: [
-              {
-                name: 'Require deploy gate admission',
-                conclusion: result === 'late-shadow' ? 'skipped' : 'success',
-              },
-              {
-                name: 'Upsert Vectorize index and prune removed procedures',
-                conclusion: result === 'late-shadow' ? 'success' : outcome,
-                started_at: at,
-                completed_at: outcome === null ? null : at,
-              },
-            ],
-          };
-        }),
-      }));
-      writeFileSync(env.GITHUB_OUTPUT, '');
-      execFileSync(
-        'bash',
-        [
-          '-c',
-          `
+                  ? 'success'
+                  : result;
+            const at = new Date(
+              result === 'late-shadow' ? 200000 : 100000 - i * 1000 + attempt * 100
+            ).toISOString();
+            return {
+              head_sha,
+              name: 'catalog Vectorize index (main)',
+              status: result === 'running' ? 'in_progress' : 'completed',
+              completed_at: result === 'running' ? null : at,
+              conclusion:
+                result === 'late-shadow'
+                  ? 'success'
+                  : result === 'cleanup-failure'
+                    ? 'failure'
+                    : result,
+              steps: [
+                {
+                  name: 'Require deploy gate admission',
+                  conclusion: result === 'late-shadow' ? 'skipped' : 'success',
+                },
+                {
+                  name: 'Upsert Vectorize index and prune removed procedures',
+                  conclusion: result === 'late-shadow' ? 'success' : outcome,
+                  started_at: at,
+                  completed_at: outcome === null ? null : at,
+                },
+              ],
+            };
+          }),
+        }));
+        writeFileSync(env.GITHUB_OUTPUT, '');
+        execFileSync(
+          'bash',
+          [
+            '-c',
+            `
         sleep(){ :; }
         git(){
           if [[ "$FAIL_DEEPEN" == true && "$*" == *--depth=31* ]]; then return 1; fi
@@ -2069,255 +2099,260 @@ test('the first green unrelated push repairs a held catalog once, including a ne
         }
         ${step.run}
       `,
+          ],
+          {
+            cwd,
+            env: {
+              ...env,
+              FAIL_DEEPEN: String(failDeepen),
+              BASE_SHA: y,
+              GITHUB_JOB: step === before ? 'catalog-detect' : 'catalog-index-sts',
+              FAILURES: String(failures),
+              GITHUB_SHA: head,
+              INDEX_INPUTS: step.env.INDEX_INPUTS,
+              GITHUB_RUN_ID:
+                typeof currentRun === 'number' ? String(currentRun) : currentRun ? '0' : '9999',
+              CI_DEPLOY_GATE: mode,
+              RUNS: JSON.stringify({ workflow_runs: runs }),
+              RECEIPTS: JSON.stringify(receipts),
+            },
+            stdio: 'pipe',
+          }
+        );
+        return readFileSync(env.GITHUB_OUTPUT, 'utf8').trim();
+      };
+      for (const held of [
+        [[x, 'failure']],
+        [
+          [y, 'failure'],
+          [x, 'skipped'],
         ],
-        {
-          cwd,
-          env: {
-            ...env,
-            FAIL_DEEPEN: String(failDeepen),
-            BASE_SHA: y,
-            GITHUB_JOB: step === before ? 'catalog-detect' : 'catalog-index-sts',
-            FAILURES: String(failures),
-            GITHUB_SHA: head,
-            INDEX_INPUTS: step.env.INDEX_INPUTS,
-            GITHUB_RUN_ID:
-              typeof currentRun === 'number' ? String(currentRun) : currentRun ? '0' : '9999',
-            CI_DEPLOY_GATE: mode,
-            RUNS: JSON.stringify({ workflow_runs: runs }),
-            RECEIPTS: JSON.stringify(receipts),
-          },
-          stdio: 'pipe',
-        }
-      );
-      return readFileSync(env.GITHUB_OUTPUT, 'utf8').trim();
-    };
-    for (const held of [
-      [[x, 'failure']],
-      [
-        [y, 'failure'],
-        [x, 'skipped'],
-      ],
-    ]) {
-      const history = [...held, [base, 'success']];
-      assert.equal(check(before, history), 'needs_upsert=true');
-      assert.equal(check(locked, history), 'needs_upsert=true');
-      assert.equal(check(locked, [[z, 'success'], ...history]), 'needs_upsert=false');
-    }
-    assert.equal(check(before, []), 'needs_upsert=true');
-    assert.equal(check(locked, [], { mode: 'shadow' }), 'needs_upsert=false');
-    assert.equal(check(locked, [[base, 'success']], { currentRun: false }), 'needs_upsert=false');
-    // A longer admission wait cannot authorize a writer whose run aged out of the receipt window.
-    for (const position of [31, 140, 300]) {
-      const newer = Array.from({ length: position - 1 }, () => [y]);
-      const history = [...newer, [z]];
-      for (const step of [before, locked]) {
-        assert.equal(check(step, history, { currentRun: position - 1 }), 'needs_upsert=false');
+      ]) {
+        const history = [...held, [base, 'success']];
+        assert.equal(check(before, history), 'needs_upsert=true');
+        assert.equal(check(locked, history), 'needs_upsert=true');
+        assert.equal(check(locked, [[z, 'success'], ...history]), 'needs_upsert=false');
       }
-    }
-    assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
-    assert.equal(check(before, [], { failures: 2 }), 'needs_upsert=true');
-    for (const kind of ['runs', 'jobs']) {
-      const marker = join(repo, '.git', 'read-' + kind);
-      assert.equal(readFileSync(marker, 'utf8'), 'attempt\n'.repeat(3));
-      rmSync(marker);
-    }
-    assert.throws(() => check(before, [], { failures: 3 }), /Command failed/);
-    assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
-    const revert = commit('services/kilo-mcp/catalog.json', 'before');
-    // The entire intermediate writer can disappear while endpoint trees match.
-    for (const step of [before, locked]) {
-      assert.equal(check(step, [[base, 'success']]), 'needs_upsert=true');
+      assert.equal(check(before, []), 'needs_upsert=true');
+      assert.equal(check(locked, [], { mode: 'shadow' }), 'needs_upsert=false');
+      assert.equal(check(locked, [[base, 'success']], { currentRun: false }), 'needs_upsert=false');
+      // A longer admission wait cannot authorize a writer whose run aged out of the receipt window.
+      for (const position of [31, 140, 300]) {
+        const newer = Array.from({ length: position - 1 }, () => [y]);
+        const history = [...newer, [z]];
+        for (const step of [before, locked]) {
+          assert.equal(check(step, history, { currentRun: position - 1 }), 'needs_upsert=false');
+        }
+      }
+      assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
+      assert.equal(check(before, [], { failures: 2 }), 'needs_upsert=true');
+      for (const kind of ['runs', 'jobs']) {
+        const marker = join(repo, '.git', 'read-' + kind);
+        assert.equal(readFileSync(marker, 'utf8'), 'attempt\n'.repeat(3));
+        rmSync(marker);
+      }
+      assert.throws(() => check(before, [], { failures: 3 }), /Command failed/);
+      assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
+      const revert = commit('services/kilo-mcp/catalog.json', 'before');
+      // The entire intermediate writer can disappear while endpoint trees match.
+      for (const step of [before, locked]) {
+        assert.equal(check(step, [[base, 'success']]), 'needs_upsert=true');
+        assert.equal(
+          check(step, [
+            [revert, 'success'],
+            [base, 'success'],
+          ]),
+          'needs_upsert=false'
+        );
+      }
+      for (const writes of [
+        [x, 'cleanup-failure'],
+        [x, 'success', 'skipped'],
+        [x, 'failure'],
+        [x, 'cancelled'],
+        [x, 'running'],
+        [x, 'abandoned'],
+      ]) {
+        const history = [writes, [base, 'success']];
+        assert.equal(check(before, history), 'needs_upsert=true');
+        assert.equal(check(locked, history), 'needs_upsert=true');
+        assert.equal(
+          check(locked, [[revert, 'success'], ...history]),
+          writes[1] === 'running' ? 'needs_upsert=true' : 'needs_upsert=false'
+        );
+      }
       assert.equal(
-        check(step, [
-          [revert, 'success'],
+        check(locked, [
+          [x, 'truncated'],
           [base, 'success'],
         ]),
-        'needs_upsert=false'
+        'needs_upsert=true'
       );
-    }
-    for (const writes of [
-      [x, 'cleanup-failure'],
-      [x, 'success', 'skipped'],
-      [x, 'failure'],
-      [x, 'cancelled'],
-      [x, 'running'],
-      [x, 'abandoned'],
-    ]) {
-      const history = [writes, [base, 'success']];
-      assert.equal(check(before, history), 'needs_upsert=true');
-      assert.equal(check(locked, history), 'needs_upsert=true');
       assert.equal(
-        check(locked, [[revert, 'success'], ...history]),
-        writes[1] === 'running' ? 'needs_upsert=true' : 'needs_upsert=false'
+        check(locked, [
+          [x, 'skipped'],
+          [base, 'success'],
+        ]),
+        'needs_upsert=true'
       );
-    }
-    assert.equal(
-      check(locked, [
-        [x, 'truncated'],
-        [base, 'success'],
-      ]),
-      'needs_upsert=true'
-    );
-    assert.equal(
-      check(locked, [
-        [x, 'skipped'],
-        [base, 'success'],
-      ]),
-      'needs_upsert=true'
-    );
-    for (const input of inputs) {
-      const old = git('rev-parse', 'HEAD');
-      commit(input, 'changed');
-      git('switch', '--detach', '-q', old);
-      assert.equal(check(locked, []), 'needs_upsert=false', input);
-      assert.equal(check(locked, [[x, 'success']]), 'needs_upsert=false', input);
-      git('switch', '-q', 'main');
-    }
-    const writer = jobs[stsIndexJobName].steps.find(step => step.run?.includes(embedCommand));
-    const write = (sha, mode = 'enforce') =>
-      execFileSync(
-        'bash',
-        [
-          '-c',
-          `node(){ echo written >> "$GITHUB_OUTPUT"; }
+      for (const input of inputs) {
+        const old = git('rev-parse', 'HEAD');
+        commit(input, 'changed');
+        git('switch', '--detach', '-q', old);
+        assert.equal(check(locked, []), 'needs_upsert=false', input);
+        assert.equal(check(locked, [[x, 'success']]), 'needs_upsert=false', input);
+        git('switch', '-q', 'main');
+      }
+      const writer = jobs[stsIndexJobName].steps.find(step => step.run?.includes(embedCommand));
+      const write = (sha, mode = 'enforce') =>
+        execFileSync(
+          'bash',
+          [
+            '-c',
+            `node(){ echo written >> "$GITHUB_OUTPUT"; }
 ${writer.run}`,
-        ],
-        {
-          cwd: repo,
-          env: {
-            ...env,
-            GITHUB_SHA: sha,
-            CI_DEPLOY_GATE: mode,
-            INDEX_INPUTS: writer.env.INDEX_INPUTS,
-          },
-          stdio: 'pipe',
+          ],
+          {
+            cwd: repo,
+            env: {
+              ...env,
+              GITHUB_SHA: sha,
+              CI_DEPLOY_GATE: mode,
+              INDEX_INPUTS: writer.env.INDEX_INPUTS,
+            },
+            stdio: 'pipe',
+          }
+        );
+      const stable = git('rev-parse', 'HEAD');
+      const unrelated = commit('unrelated', 'main moved');
+      git('switch', '--detach', '-q', stable);
+      assert.equal(
+        check(before, [[unrelated, 'skipped'], [stable], [x, 'success']], { currentRun: 1 }),
+        'needs_upsert=true'
+      );
+      assert.equal(
+        check(locked, [[unrelated, 'skipped'], [stable], [x, 'success']], { currentRun: 1 }),
+        'needs_upsert=true'
+      );
+      write(stable);
+      assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+      for (const result of ['running', 'failure', 'success']) {
+        assert.equal(
+          check(locked, [[unrelated, result], [stable], [x, 'success']], { currentRun: 1 }),
+          'needs_upsert=false'
+        );
+      }
+      git('switch', '-q', 'main');
+      // A shadow rerun can finish after a newer A before the cutover drain.
+      // C must rebuild, not trust B even though their three inputs match.
+      const b = commit(inputs[2], 'B');
+      const a = commit(inputs[2], 'A');
+      const c = commit(inputs[2], 'B');
+      git('switch', '--detach', '-q', b);
+      const between = Array.from({ length: 27 }, () => [a, 'skipped']);
+      const window = [[c], ...between, [a, 'success'], [b]];
+      assert.equal(check(locked, window, { currentRun: 29 }), 'needs_upsert=false');
+      git('switch', '-q', 'main');
+      assert.equal(check(locked, window, { currentRun: 0 }), 'needs_upsert=true');
+      const mixed = [[c], ...between, [a, 'success'], [b, 'late-shadow']];
+      assert.equal(check(before, mixed, { currentRun: 0 }), 'needs_upsert=true');
+      assert.equal(check(locked, mixed, { currentRun: 0 }), 'needs_upsert=true');
+      write(c);
+      assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+      const d = commit(inputs[2], 'A');
+      assert.equal(
+        check(locked, [[d], [c, 'success'], ...between, [a, 'success']], { currentRun: 0 }),
+        'needs_upsert=true'
+      );
+      // The main ref moves between the locked decision and the actual write.
+      commit(inputs[2], 'B');
+      git('switch', '--detach', '-q', d);
+      assert.throws(() => write(d), /Command failed/);
+      assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+      git('switch', '-q', 'main');
+      for (const input of inputs) {
+        const previous = readFileSync(join(repo, input), 'utf8');
+        writeFileSync(join(repo, input), 'local drift');
+        assert.throws(() => write(git('rev-parse', 'HEAD')), /Command failed/);
+        assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+        writeFileSync(join(repo, input), previous);
+      }
+      await t.test(
+        'shallow catalog continuity skips through distance 30 and rebuilds on gaps',
+        () => {
+          git('config', 'uploadpack.allowFilter', 'true');
+          const earlier = git('rev-parse', 'HEAD^');
+          const receipt = git('rev-parse', 'HEAD');
+          for (let i = 0; i < 30; i++) git('commit', '--allow-empty', '-qm', 'unrelated');
+          const shallow = name => {
+            const dir = join(repo, '.git', name);
+            git(
+              'clone',
+              '-q',
+              '--no-checkout',
+              '--filter=blob:none',
+              '--depth=2',
+              pathToFileURL(repo).href,
+              dir
+            );
+            return dir;
+          };
+          const history = [[receipt, 'success']];
+          const at30 = shallow('at30');
+          assert.equal(check(before, history, { cwd: at30 }), 'needs_upsert=false');
+          const objects = git(
+            '-C',
+            at30,
+            'cat-file',
+            '--batch-all-objects',
+            '--batch-check=%(objectname)'
+          ).split('\n');
+          assert.ok(objects.includes(receipt));
+          assert.ok(!objects.includes(earlier), 'receipt fetch must not download its ancestors');
+          assert.equal(
+            check(before, history, { cwd: shallow('failed'), failDeepen: true }),
+            'needs_upsert=true'
+          );
+          git('commit', '--allow-empty', '-qm', 'past the window');
+          assert.equal(check(before, history, { cwd: shallow('at31') }), 'needs_upsert=true');
+          assert.equal(check(locked, history), 'needs_upsert=true');
         }
       );
-    const stable = git('rev-parse', 'HEAD');
-    const unrelated = commit('unrelated', 'main moved');
-    git('switch', '--detach', '-q', stable);
-    assert.equal(
-      check(before, [[unrelated, 'skipped'], [stable], [x, 'success']], { currentRun: 1 }),
-      'needs_upsert=true'
-    );
-    assert.equal(
-      check(locked, [[unrelated, 'skipped'], [stable], [x, 'success']], { currentRun: 1 }),
-      'needs_upsert=true'
-    );
-    write(stable);
-    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
-    for (const result of ['running', 'failure', 'success']) {
-      assert.equal(
-        check(locked, [[unrelated, result], [stable], [x, 'success']], { currentRun: 1 }),
-        'needs_upsert=false'
-      );
-    }
-    git('switch', '-q', 'main');
-    // A shadow rerun can finish after a newer A before the cutover drain.
-    // C must rebuild, not trust B even though their three inputs match.
-    const b = commit(inputs[2], 'B');
-    const a = commit(inputs[2], 'A');
-    const c = commit(inputs[2], 'B');
-    git('switch', '--detach', '-q', b);
-    const between = Array.from({ length: 27 }, () => [a, 'skipped']);
-    const window = [[c], ...between, [a, 'success'], [b]];
-    assert.equal(check(locked, window, { currentRun: 29 }), 'needs_upsert=false');
-    git('switch', '-q', 'main');
-    assert.equal(check(locked, window, { currentRun: 0 }), 'needs_upsert=true');
-    const mixed = [[c], ...between, [a, 'success'], [b, 'late-shadow']];
-    assert.equal(check(before, mixed, { currentRun: 0 }), 'needs_upsert=true');
-    assert.equal(check(locked, mixed, { currentRun: 0 }), 'needs_upsert=true');
-    write(c);
-    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
-    const d = commit(inputs[2], 'A');
-    assert.equal(
-      check(locked, [[d], [c, 'success'], ...between, [a, 'success']], { currentRun: 0 }),
-      'needs_upsert=true'
-    );
-    // The main ref moves between the locked decision and the actual write.
-    commit(inputs[2], 'B');
-    git('switch', '--detach', '-q', d);
-    assert.throws(() => write(d), /Command failed/);
-    assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
-    git('switch', '-q', 'main');
-    for (const input of inputs) {
-      const previous = readFileSync(join(repo, input), 'utf8');
-      writeFileSync(join(repo, input), 'local drift');
+      await t.test('a delayed final fetch expires before the catalog writer starts', () => {
+        writeFileSync(env.GITHUB_OUTPUT, '');
+        git('config', 'remote.origin.uploadpack', 'sleep 7; git-upload-pack');
+        try {
+          assert.throws(() => write(git('rev-parse', 'HEAD')), { status: 137 });
+          assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
+        } finally {
+          git('config', '--unset', 'remote.origin.uploadpack');
+        }
+      });
+      git('remote', 'remove', 'origin');
       assert.throws(() => write(git('rev-parse', 'HEAD')), /Command failed/);
       assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
-      writeFileSync(join(repo, input), previous);
+      write(d, 'shadow');
+      assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+      assert.throws(() => check(locked, []), /Command failed/);
+      assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
-    await t.test(
-      'shallow catalog continuity skips through distance 30 and rebuilds on gaps',
-      () => {
-        git('config', 'uploadpack.allowFilter', 'true');
-        const earlier = git('rev-parse', 'HEAD^');
-        const receipt = git('rev-parse', 'HEAD');
-        for (let i = 0; i < 30; i++) git('commit', '--allow-empty', '-qm', 'unrelated');
-        const shallow = name => {
-          const dir = join(repo, '.git', name);
-          git(
-            'clone',
-            '-q',
-            '--no-checkout',
-            '--filter=blob:none',
-            '--depth=2',
-            pathToFileURL(repo).href,
-            dir
-          );
-          return dir;
-        };
-        const history = [[receipt, 'success']];
-        const at30 = shallow('at30');
-        assert.equal(check(before, history, { cwd: at30 }), 'needs_upsert=false');
-        const objects = git(
-          '-C',
-          at30,
-          'cat-file',
-          '--batch-all-objects',
-          '--batch-check=%(objectname)'
-        ).split('\n');
-        assert.ok(objects.includes(receipt));
-        assert.ok(!objects.includes(earlier), 'receipt fetch must not download its ancestors');
-        assert.equal(
-          check(before, history, { cwd: shallow('failed'), failDeepen: true }),
-          'needs_upsert=true'
-        );
-        git('commit', '--allow-empty', '-qm', 'past the window');
-        assert.equal(check(before, history, { cwd: shallow('at31') }), 'needs_upsert=true');
-        assert.equal(check(locked, history), 'needs_upsert=true');
-      }
-    );
-    await t.test('a delayed final fetch expires before the catalog writer starts', () => {
-      writeFileSync(env.GITHUB_OUTPUT, '');
-      git('config', 'remote.origin.uploadpack', 'sleep 7; git-upload-pack');
-      try {
-        assert.throws(() => write(git('rev-parse', 'HEAD')), { status: 137 });
-        assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
-      } finally {
-        git('config', '--unset', 'remote.origin.uploadpack');
-      }
-    });
-    git('remote', 'remove', 'origin');
-    assert.throws(() => write(git('rev-parse', 'HEAD')), /Command failed/);
-    assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
-    write(d, 'shadow');
-    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
-    assert.throws(() => check(locked, []), /Command failed/);
-    assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
   }
-});
+);
 
-test('change detection skips the catalog work for an unrelated change', () => {
-  assert.equal(
-    detectCatalog(({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n')),
-    'false'
-  );
-});
+test(
+  'change detection skips the catalog work for an unrelated change',
+  { skip: skipShellTests },
+  () => {
+    assert.equal(
+      detectCatalog(({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n')),
+      'false'
+    );
+  }
+);
 
-test('change detection counts a file moved out of a catalog path', () => {
+test('change detection counts a file moved out of a catalog path', { skip: skipShellTests }, () => {
   assert.equal(
     detectCatalog(({ repo }) =>
       renameSync(join(repo, 'services/kilo-mcp/moved.txt'), join(repo, 'docs/moved.txt'))
@@ -2326,18 +2361,22 @@ test('change detection counts a file moved out of a catalog path', () => {
   );
 });
 
-test('change detection finds a catalog path in a change too large for one pipe buffer', () => {
-  assert.equal(
-    detectCatalog(({ repo }) => {
-      const dir = join(repo, 'apps/web/src/routers', 'd'.repeat(100));
-      mkdirSync(dir, { recursive: true });
-      for (let index = 0; index < 4000; index += 1) {
-        writeFileSync(join(dir, `file-${index}.ts`), '');
-      }
-    }),
-    'true'
-  );
-});
+test(
+  'change detection finds a catalog path in a change too large for one pipe buffer',
+  { skip: skipShellTests },
+  () => {
+    assert.equal(
+      detectCatalog(({ repo }) => {
+        const dir = join(repo, 'apps/web/src/routers', 'd'.repeat(100));
+        mkdirSync(dir, { recursive: true });
+        for (let index = 0; index < 4000; index += 1) {
+          writeFileSync(join(dir, `file-${index}.ts`), '');
+        }
+      }),
+      'true'
+    );
+  }
+);
 
 /**
  * Runs the PR job's own detection step in a throwaway repository whose HEAD is
@@ -2442,76 +2481,112 @@ for (const [name, change, expected] of [
     },
     { catalog: 'true', tooling: 'true' },
   ],
+  [
+    'kilo-mcp-catalog workflow itself',
+    ({ repo }) => {
+      mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+      writeFileSync(join(repo, '.github/workflows/kilo-mcp-catalog.yml'), '');
+    },
+    { catalog: 'true', tooling: 'true' },
+  ],
+  [
+    'kilo-mcp-catalog wiring test itself',
+    ({ repo }) => {
+      mkdirSync(join(repo, 'scripts'), { recursive: true });
+      writeFileSync(join(repo, 'scripts/kilo-mcp-catalog.test.mjs'), '');
+    },
+    { catalog: 'true', tooling: 'true' },
+  ],
 ]) {
-  test(`PR change detection classifies ${name}`, () => {
+  // Keep every `tooling: 'true'` classification case ungated so a regression
+  // that emits `tooling=false` for workflow/test/generator edits can never
+  // suppress its own verification.
+  const skip = expected.tooling === 'true' ? false : skipShellTests;
+  test(`PR change detection classifies ${name}`, { skip }, () => {
     assert.deepEqual(detectPrCatalog(change), expected);
   });
 }
 
-test('PR change detection diffs the event base for a non-merge multi-commit PR', () => {
-  const result = detectPrCatalog(({ repo, git }) => {
-    mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
-    writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
-    git('add', '-A');
-    git('commit', '-q', '-m', 'router');
-    writeFileSync(join(repo, 'docs/note.md'), 'two\n');
-    git('add', '-A');
-    git('commit', '-q', '-m', 'unrelated');
-  });
-  assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
-});
-
-test('PR change detection trusts HEAD^1 only when HEAD^2 is the PR head', () => {
-  const result = detectPrCatalog(
-    ({ repo, git, base }) => {
-      git('checkout', '-q', '-b', 'feature');
+test(
+  'PR change detection diffs the event base for a non-merge multi-commit PR',
+  { skip: skipShellTests },
+  () => {
+    const result = detectPrCatalog(({ repo, git }) => {
       mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
       writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
       git('add', '-A');
       git('commit', '-q', '-m', 'router');
-      git('checkout', '-q', '--detach', base);
-      git('merge', '-q', '--no-ff', '-m', 'merge', 'feature');
-    },
-    { prHeadRef: 'feature' }
-  );
-  assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
-});
+      writeFileSync(join(repo, 'docs/note.md'), 'two\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'unrelated');
+    });
+    assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
+  }
+);
 
-test('PR change detection falls back to BASE_SHA when HEAD^2 is not the PR head', () => {
-  const result = detectPrCatalog(
-    ({ repo, git, base }) => {
-      git('checkout', '-q', '-b', 'pr-head');
-      mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
-      writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
-      git('add', '-A');
-      git('commit', '-q', '-m', 'router');
-      git('checkout', '-q', '-b', 'mainline');
-      writeFileSync(join(repo, 'docs/note.md'), 'mainline\n');
-      git('add', '-A');
-      git('commit', '-q', '-m', 'mainline');
-      git('checkout', '-q', '-b', 'side', base);
-      writeFileSync(join(repo, 'docs/side.md'), 'side\n');
-      git('add', '-A');
-      git('commit', '-q', '-m', 'side');
-      git('checkout', '-q', 'mainline');
-      git('merge', '-q', '--no-ff', '-m', 'merge', 'side');
-    },
-    { prHeadRef: 'pr-head' }
-  );
-  assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
-});
-
-test('change detection runs the catalog work when the changed paths cannot be listed', () => {
-  assert.equal(
-    detectCatalog(
-      ({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n'),
-      // Losing the base tree makes the diff fail, as an unreachable object does
-      // in a partial clone.
+test(
+  'PR change detection trusts HEAD^1 only when HEAD^2 is the PR head',
+  { skip: skipShellTests },
+  () => {
+    const result = detectPrCatalog(
       ({ repo, git, base }) => {
-        const tree = git('rev-parse', `${base}^{tree}`);
-        rmSync(join(repo, '.git/objects', tree.slice(0, 2), tree.slice(2)));
-      }
-    ),
-    'true'
-  );
-});
+        git('checkout', '-q', '-b', 'feature');
+        mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
+        writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'router');
+        git('checkout', '-q', '--detach', base);
+        git('merge', '-q', '--no-ff', '-m', 'merge', 'feature');
+      },
+      { prHeadRef: 'feature' }
+    );
+    assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
+  }
+);
+
+test(
+  'PR change detection falls back to BASE_SHA when HEAD^2 is not the PR head',
+  { skip: skipShellTests },
+  () => {
+    const result = detectPrCatalog(
+      ({ repo, git, base }) => {
+        git('checkout', '-q', '-b', 'pr-head');
+        mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
+        writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'router');
+        git('checkout', '-q', '-b', 'mainline');
+        writeFileSync(join(repo, 'docs/note.md'), 'mainline\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'mainline');
+        git('checkout', '-q', '-b', 'side', base);
+        writeFileSync(join(repo, 'docs/side.md'), 'side\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'side');
+        git('checkout', '-q', 'mainline');
+        git('merge', '-q', '--no-ff', '-m', 'merge', 'side');
+      },
+      { prHeadRef: 'pr-head' }
+    );
+    assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
+  }
+);
+
+test(
+  'change detection runs the catalog work when the changed paths cannot be listed',
+  { skip: skipShellTests },
+  () => {
+    assert.equal(
+      detectCatalog(
+        ({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n'),
+        // Losing the base tree makes the diff fail, as an unreachable object does
+        // in a partial clone.
+        ({ repo, git, base }) => {
+          const tree = git('rev-parse', `${base}^{tree}`);
+          rmSync(join(repo, '.git/objects', tree.slice(0, 2), tree.slice(2)));
+        }
+      ),
+      'true'
+    );
+  }
+);

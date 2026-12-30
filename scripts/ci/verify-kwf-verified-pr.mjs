@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { FAIL_CLOSED_FILTERS, isSensitivePath } from './sensitive-paths.mjs';
+
 const CANONICAL_REPO = 'Kilo-Org/cloud';
 const PUBLISHER_LOGIN = 'kilo-kwf-publisher[bot]';
 const SIGNER_LOGIN = 'iscekic';
@@ -9,6 +11,7 @@ const TRAILER_RE =
 const TRAILER_LINE_RE = /^[A-Za-z0-9-]+: \S/;
 const SCOPE_RE = /^[A-Za-z0-9@._:/#-]+$/;
 const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_PR_FILES = 300;
 
 function requestHeaders(token) {
   return {
@@ -184,6 +187,72 @@ export async function verifyKwfVerifiedPr(
   }
   if (trailer.baseSha !== prBaseSha) {
     return { verified: false, scopes: [], reason: 'base-mismatch' };
+  }
+
+  // Compare endpoints cap the files list at 300 entries; fail closed at the cap
+  // or on any malformed entry instead of trusting a partial file list.
+  let compare;
+  try {
+    compare = await fetchJson(
+      `${base}/repos/${CANONICAL_REPO}/compare/${prBaseSha}...${prHeadSha}`,
+      token,
+      fetchImpl
+    );
+  } catch {
+    return { verified: false, scopes: [], reason: 'api-error' };
+  }
+  if (!compare) return { verified: false, scopes: [], reason: 'api-error' };
+  if (
+    (compare.status !== 'ahead' && compare.status !== 'diverged') ||
+    typeof compare.ahead_by !== 'number' ||
+    compare.ahead_by <= 0
+  ) {
+    return { verified: false, scopes: [], reason: 'invalid-pr-compare-status' };
+  }
+  if (!Array.isArray(compare.files)) {
+    return { verified: false, scopes: [], reason: 'api-error' };
+  }
+  if (compare.files.length >= MAX_PR_FILES) {
+    return { verified: false, scopes: [], reason: 'too-many-files' };
+  }
+  const changedFiles = [];
+  for (const entry of compare.files) {
+    if (typeof entry?.filename !== 'string' || entry.filename.length === 0) {
+      return { verified: false, scopes: [], reason: 'api-error' };
+    }
+    changedFiles.push(entry.filename);
+    if (entry.previous_filename !== undefined && entry.previous_filename !== null) {
+      if (typeof entry.previous_filename !== 'string' || entry.previous_filename.length === 0) {
+        return { verified: false, scopes: [], reason: 'api-error' };
+      }
+      changedFiles.push(entry.previous_filename);
+    }
+  }
+  // Check every changed file before loading match-path-filters (which pulls
+  // repository scripts); sensitive paths exit fail-closed first.
+  if (changedFiles.some(isSensitivePath)) {
+    return { verified: false, scopes: [], reason: 'sensitive-path' };
+  }
+
+  let loadFilters;
+  let matchesFilterPattern;
+  try {
+    ({ loadFilters, matchesFilterPattern } = await import('./match-path-filters.mjs'));
+  } catch {
+    return { verified: false, scopes: [], reason: 'api-error' };
+  }
+  const filters = loadFilters();
+  for (const filterName of FAIL_CLOSED_FILTERS) {
+    if (!Array.isArray(filters?.[filterName]) || filters[filterName].length === 0) {
+      return { verified: false, scopes: [], reason: 'missing-filter-definition' };
+    }
+  }
+  for (const file of changedFiles) {
+    for (const filterName of FAIL_CLOSED_FILTERS) {
+      if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
+        return { verified: false, scopes: [], reason: `filter-gated-path:${filterName}` };
+      }
+    }
   }
 
   // patchSha is parsed for format validation and informational logging only.

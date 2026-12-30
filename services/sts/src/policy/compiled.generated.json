@@ -4160,6 +4160,17 @@
           "statuses": "read"
         },
         "maxPerHour": 240
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "checks": "write"
+        },
+        "maxPerHour": 240
       }
     ]
   },

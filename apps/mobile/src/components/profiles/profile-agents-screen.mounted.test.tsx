@@ -37,7 +37,10 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
   useAgentProfileAgents: () => h.query,
-  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
+  useAgentProfileMetadataList: () => ({
+    profiles: [{ id: 'profile-1', name: 'Team profile' }],
+    isLoading: false,
+  }),
   useAgentProfileSectionMutations: () => h.mutations,
 }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({

@@ -80,6 +80,7 @@ function renderResult(props: Parameters<typeof Probe>[0]) {
   return JSON.parse(json) as {
     modelOptions: ModelOption[];
     isLoadingModels: boolean;
+    isCatalogLoaded: boolean;
     defaultModel?: string;
   };
 }
@@ -114,6 +115,7 @@ describe('useOrganizationModels', () => {
       'anthropic/claude-sonnet-4',
       'openai/gpt-5',
     ]);
+    expect(result.isCatalogLoaded).toBe(true);
     expect(result.defaultModel).toBe('00000000-0000-4000-8000-000000000001-default');
   });
 
@@ -127,6 +129,7 @@ describe('useOrganizationModels', () => {
       audience: 'shared_services',
     });
     expect(result.isLoadingModels).toBe(false);
+    expect(result.isCatalogLoaded).toBe(false);
     expect(result.defaultModel).toBe('personal-default');
   });
 
@@ -141,13 +144,17 @@ describe('useOrganizationModels', () => {
     mockSelectorLoading = false;
 
     expect(renderResult({ enabled: true }).isLoadingModels).toBe(true);
+    expect(renderResult({ enabled: true }).isCatalogLoaded).toBe(false);
     expect(renderResult({ enabled: false }).isLoadingModels).toBe(false);
+    expect(renderResult({ enabled: false }).isCatalogLoaded).toBe(false);
   });
 
   it('does not report loading after the catalog request fails', () => {
     mockSelectorData = undefined;
     mockSelectorError = new Error('Failed to load catalog');
 
-    expect(renderResult({ enabled: true }).isLoadingModels).toBe(false);
+    const failed = renderResult({ enabled: true });
+    expect(failed.isLoadingModels).toBe(false);
+    expect(failed.isCatalogLoaded).toBe(false);
   });
 });

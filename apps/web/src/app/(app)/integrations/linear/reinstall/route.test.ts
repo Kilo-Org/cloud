@@ -138,7 +138,7 @@ describe('GET /integrations/linear/reinstall', () => {
     expect(`${url.pathname}${url.search}`).toBe(
       `/organizations/${ORGANIZATION_ID}/integrations/linear?error=oauth_init_failed`
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORGANIZATION_ID);
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
   });
 });

@@ -4474,6 +4474,104 @@
       "when": 1798557614439,
       "tag": "0638_org_mcp_connect_events_user_aggregate_index",
       "breakpoints": true
+    },
+    {
+      "idx": 639,
+      "version": "7",
+      "when": 1798573467266,
+      "tag": "0639_organization_service_accounts_picker_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 640,
+      "version": "7",
+      "when": 1798574467266,
+      "tag": "0640_credit_transactions_user_paid_positive_created_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 641,
+      "version": "7",
+      "when": 1798575467266,
+      "tag": "0641_cloud_agent_code_review_attempts_analytics_completed_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 642,
+      "version": "7",
+      "when": 1798600053406,
+      "tag": "0642_cli_sessions_v2_user_org_updated_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 643,
+      "version": "7",
+      "when": 1798601053406,
+      "tag": "0643_external_side_effect_outbox_failed_operation_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 644,
+      "version": "7",
+      "when": 1798680000000,
+      "tag": "0644_credit_transactions_category_stats_cover_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 645,
+      "version": "7",
+      "when": 1798680001000,
+      "tag": "0645_cli_sessions_user_org_timestamp_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 646,
+      "version": "7",
+      "when": 1798681000000,
+      "tag": "0646_referral_code_usages_referring_created_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 647,
+      "version": "7",
+      "when": 1798681001000,
+      "tag": "0647_cli_sessions_v2_user_org_briefing_excerpt_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 648,
+      "version": "7",
+      "when": 1798682000000,
+      "tag": "0648_security_audit_log_created_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 649,
+      "version": "7",
+      "when": 1798682001000,
+      "tag": "0649_external_side_effect_outbox_invite_terminal_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 650,
+      "version": "7",
+      "when": 1798683000000,
+      "tag": "0650_organizations_active_oss_sponsorship_created_at_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 651,
+      "version": "7",
+      "when": 1798684000000,
+      "tag": "0651_magic_link_tokens_email_purpose_expires_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 652,
+      "version": "7",
+      "when": 1798685000000,
+      "tag": "0652_impact_referral_rewards_kilo_pass_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -71,28 +71,40 @@ class KiloLauncherSurfacesModule : Module() {
           ),
       )
 
-    val editor =
-      LauncherSurfacesStore.prefs(context)
-        .edit()
-        .putAction(
-          LauncherSurfacesStore.KEY_NEW_AGENT_URL,
-          LauncherSurfacesStore.KEY_NEW_AGENT_LABEL,
-          surfaces.newAgent,
-        )
-        .putAction(
-          LauncherSurfacesStore.KEY_NEEDS_INPUT_URL,
-          LauncherSurfacesStore.KEY_NEEDS_INPUT_LABEL,
-          surfaces.needsInput,
-        )
-        .putAction(
-          LauncherSurfacesStore.KEY_OPEN_LAST_SESSION_URL,
-          LauncherSurfacesStore.KEY_OPEN_LAST_SESSION_LABEL,
-          surfaces.openLastSession,
-        )
-    check(editor.commit()) { "Cannot cache the launcher surfaces payload" }
+    // The tile renders only New agent and Needs input, so a shortcut-only change
+    // does not need a synchronous disk commit or a tile refresh. Compare both
+    // tile inputs (not tileAction) so a masked New agent change is still cached
+    // for when Needs input later disappears.
+    val cached = LauncherSurfacesStore.read(context)
+    val tileChanged =
+      cached == null ||
+        cached.newAgent != surfaces.newAgent ||
+        cached.needsInput != surfaces.needsInput
+
+    if (tileChanged) {
+      val editor =
+        LauncherSurfacesStore.prefs(context)
+          .edit()
+          .putAction(
+            LauncherSurfacesStore.KEY_NEW_AGENT_URL,
+            LauncherSurfacesStore.KEY_NEW_AGENT_LABEL,
+            surfaces.newAgent,
+          )
+          .putAction(
+            LauncherSurfacesStore.KEY_NEEDS_INPUT_URL,
+            LauncherSurfacesStore.KEY_NEEDS_INPUT_LABEL,
+            surfaces.needsInput,
+          )
+          .putAction(
+            LauncherSurfacesStore.KEY_OPEN_LAST_SESSION_URL,
+            LauncherSurfacesStore.KEY_OPEN_LAST_SESSION_LABEL,
+            surfaces.openLastSession,
+          )
+      check(editor.commit()) { "Cannot cache the launcher surfaces payload" }
+      requestTileRefresh()
+    }
 
     pinDynamicShortcuts(surfaces)
-    requestTileRefresh()
   }
 
   /** Called by JS after sign-out: keep only the New agent action. */

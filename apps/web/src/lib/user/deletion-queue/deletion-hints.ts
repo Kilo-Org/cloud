@@ -394,6 +394,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Usage prompt cleanup progress is invalid',
     action: 'Inspect the task progress and repair it before retrying the cleanup.',
   },
+  kfactory_erasure_failed: {
+    title: 'KFactory database erasure failed',
+    action:
+      'Confirm KFactory database migrations and factory_app grants are applied and the database is reachable, then Retry.',
+  },
 };
 
 export function deletionAttentionHint(

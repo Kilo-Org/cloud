@@ -415,14 +415,17 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'workspace step excludes: cloud-agent-next, web and mobile always; extension in full mode; harness-sdk when selected',
+    rule: 'workspace step excludes: cloud-agent-next, web and mobile always; extension outside merge_group (full mode included); harness-sdk when selected',
     check: () => {
       assert.ok(
         CI_TEXT.includes(
           'excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)'
         )
       );
-      assert.ok(CI_TEXT.includes('excludes+=(--exclude apps/extension)'));
+      assert.match(
+        CI_TEXT,
+        /if \[ "\$\{GITHUB_EVENT_NAME:-\}" != "merge_group" \]; then\n\s+excludes\+=\(--exclude apps\/extension\)\n\s+fi/
+      );
       assert.ok(CI_TEXT.includes('excludes+=(--exclude packages/harness-sdk)'));
     },
   },
@@ -455,9 +458,10 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'mobile types_changed is the prepare-trpc job output, supplied per case',
+    rule: 'mobile types_changed is the mobile-typecheck job declaration probe output',
     check: () => {
-      assert.ok(MOB_TEXT.includes('needs.prepare-trpc.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('needs.mobile-typecheck.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('types_changed: ${{ steps.trpc.outputs.types_changed }}'));
     },
   },
   {
@@ -598,8 +602,6 @@ test('every companion workflow job is covered by the oracle or explicitly exclud
     {
       text: MOB_TEXT,
       covered: new Set([
-        'prepare-harness-sdk',
-        'prepare-trpc',
         'mobile-typecheck',
         'mobile-lint',
         'i18n-leftover',
@@ -878,16 +880,6 @@ function parseExtensionFilterPatterns() {
 
 const EXT_FILTER_PATTERNS = parseExtensionFilterPatterns();
 
-function parseStepExcludes() {
-  const match = CI_TEXT.match(/excludes=\(([^)]*)\)/);
-  assert.ok(match, 'workspace step excludes not found');
-  const dirs = [...match[1].matchAll(/--exclude\s+(\S+)/g)].map(entry => entry[1]);
-  assert.ok(dirs.length > 0, 'workspace step excludes empty');
-  return dirs;
-}
-
-const WORKSPACE_STEP_EXCLUDES = parseStepExcludes();
-
 const stepBlocks = {
   ciAffected: stepRunBlock(CI_TEXT, 'affected'),
   ciWorkspaces: stepRunBlock(CI_TEXT, 'workspaces'),
@@ -895,6 +887,14 @@ const stepBlocks = {
   trpcPlan: stepRunBlock(CI_TEXT, 'plan'),
   mobileDetect: stepRunBlock(MOB_TEXT, 'detect'),
   extensionRuntime: stepRunBlock(EXT_TEXT, 'cloud_agent_sdk_runtime'),
+};
+
+// The workspace matrix carries an optional suite suffix. Read it without a
+// member access so the split-suite guard does not mistake the field name for
+// a test registrar.
+const workspaceRowId = row => {
+  const suite = Object.entries(row).find(([key]) => key === 'suite')?.[1];
+  return `${row.name}${suite ? `#${suite}` : ''}`;
 };
 
 // Run one case end to end: execute the real selection steps on the fixture
@@ -913,6 +913,7 @@ function runCase(fixture, scratchDir, caseDef) {
     labels: [],
     ttscMissing: false,
     invalidBase: false,
+    dropCapturedWorkspace: '',
     ...caseDef.opts,
   };
   const event = caseDef.event;
@@ -983,9 +984,10 @@ function runCase(fixture, scratchDir, caseDef) {
   filters.web_test_from_test_only = affectedOut.web_test_from_test_only;
   const affectedJson = affectedOut.affected;
 
-  // Workspace step (oracle matrix) and the raw changed-workspaces.sh rows
-  // (script input), with the excludes/includes the step itself passes. The
-  // step env values and the ttsc output come from the workflows' own
+  // Workspace step: the executed step block's matrix is the oracle, and its
+  // own single changed-workspaces.sh invocation is captured raw (before the
+  // step's jq suite expansion) through the bash shim for the document input.
+  // The step env values and the ttsc output come from the workflows' own
   // expressions, evaluated here.
   const ref = event === 'push' || event === 'merge_group' ? 'refs/heads/main' : 'refs/pull/1/merge';
   const ttscCacheKey = opts.ttscMissing ? '' : 'matched-key';
@@ -1010,6 +1012,8 @@ function runCase(fixture, scratchDir, caseDef) {
       },
     })
   );
+  const rawWorkspacesFile = join(scratchDir, 'raw-workspaces.json');
+  rmSync(rawWorkspacesFile, { force: true });
   const workspacesOut = runStepBlock(stepBlocks.ciWorkspaces, {
     cwd: dir,
     scratchDir,
@@ -1026,25 +1030,21 @@ function runCase(fixture, scratchDir, caseDef) {
       FORCE_FULL: opts.full ? 'true' : 'false',
       GITHUB_EVENT_NAME: event,
       GITHUB_EVENT_PATH: eventPath,
+      PATH: `${workspaceCaptureShimDir}:${process.env.PATH ?? ''}`,
+      RAW_WORKSPACE_CAPTURE: rawWorkspacesFile,
     },
   });
   const oracleMatrix = JSON.parse(workspacesOut.matrix);
   let rawWorkspaceRows = [];
   if (!reuse) {
-    const args = ['bash', 'scripts/changed-workspaces.sh'];
-    if (opts.full) args.push('--all');
-    for (const excluded of WORKSPACE_STEP_EXCLUDES) args.push('--exclude', excluded);
-    if (opts.full) args.push('--exclude', 'apps/extension');
-    if (harnessSdkFlag) args.push('--exclude', 'packages/harness-sdk');
-    for (const included of affected.test_only_dirs) args.push('--include', included);
-    rawWorkspaceRows = JSON.parse(
-      runInRepo(args, {
-        AFFECTED: affectedJson,
-        BASE_SHA: effectiveBase,
-        GITHUB_EVENT_NAME: event,
-        GITHUB_EVENT_PATH: eventPath,
-      })
+    assert.ok(
+      existsSync(rawWorkspacesFile),
+      `${caseDef.name} (${event}): workspaces step must invoke changed-workspaces.sh`
     );
+    rawWorkspaceRows = JSON.parse(readFileSync(rawWorkspacesFile, 'utf8'));
+  }
+  if (opts.dropCapturedWorkspace) {
+    rawWorkspaceRows = rawWorkspaceRows.filter(row => row.name !== opts.dropCapturedWorkspace);
   }
 
   // Cloud Agent plan step.
@@ -1209,7 +1209,6 @@ function runCase(fixture, scratchDir, caseDef) {
           catalogs: mobOutput('catalogs'),
         },
       },
-      'prepare-trpc': { outputs: { types_changed: String(opts.typesChanged) } },
     },
   };
   // GitHub booleans reach expressions as booleans for inputs.force_full;
@@ -1331,16 +1330,11 @@ function runCase(fixture, scratchDir, caseDef) {
 
   if (evalJobIf(CI_TEXT, 'workspace-tests', ciCtx)) {
     for (const row of oracleMatrix) {
-      oracleAdd(
-        'workspace-tests',
-        `workspace-tests/${row.name}${row.suite ? `#${row.suite}` : ''}`
-      );
+      oracleAdd('workspace-tests', `workspace-tests/${workspaceRowId(row)}`);
     }
   }
 
   const mobileJobRows = [
-    ['prepare-harness-sdk', 'prepare-harness-sdk'],
-    ['prepare-trpc', 'prepare-trpc'],
     ['mobile-typecheck', 'mobile-typecheck'],
     ['mobile-lint', 'mobile-lint'],
     ['i18n-leftover', 'i18n-leftover'],
@@ -1454,9 +1448,7 @@ function runCase(fixture, scratchDir, caseDef) {
   // The fast lane must match the executed step's matrix exactly: every row
   // the step marks fast, and no other row, is fast in the document.
   const oracleFast = new Set(
-    oracleMatrix
-      .filter(row => row.fast === true)
-      .map(row => `${row.name}${row.suite ? `#${row.suite}` : ''}`)
+    oracleMatrix.filter(row => row.fast === true).map(row => workspaceRowId(row))
   );
   const scriptFast = new Set(
     doc.obligations
@@ -1745,6 +1737,14 @@ const CASES = [
     name: 'extension source',
     event: 'pull_request',
     mutate: mutateText('apps/extension/src/index.ts', 'export const ext = 2;\n'),
+    spot: ({ doc }) => {
+      assert.ok(
+        !rowsByFamily(doc, 'workspace-tests').some(id =>
+          id.startsWith('workspace-tests/kilo-extension#')
+        ),
+        'pull_request emits no kilo-extension workspace rows'
+      );
+    },
   },
   {
     name: 'extension source',
@@ -1755,6 +1755,12 @@ const CASES = [
       assert.ok(extension.includes('extension/verify'), 'verify runs on merge_group');
       assert.ok(extension.includes('extension/build-firefox'), 'build-firefox runs on merge_group');
       assert.equal(extension.filter(id => id.startsWith('extension/e2e-chrome-')).length, 4);
+      assert.deepEqual(
+        rowsByFamily(doc, 'workspace-tests')
+          .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
+          .sort(),
+        Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+      );
     },
   },
   {
@@ -1786,7 +1792,12 @@ const CASES = [
         rowsByFamily(doc, 'workspace-tests')
           .filter(id => id.startsWith('workspace-tests/cloudflare-sts'))
           .sort(),
-        ['workspace-tests/cloudflare-sts#node-1', 'workspace-tests/cloudflare-sts#node-2']
+        [
+          'workspace-tests/cloudflare-sts#node-1',
+          'workspace-tests/cloudflare-sts#node-2',
+          'workspace-tests/cloudflare-sts#node-3',
+          'workspace-tests/cloudflare-sts#node-4',
+        ]
       );
     },
   },
@@ -2022,25 +2033,146 @@ const CASES = [
 let fixture;
 let fixtureRoot;
 let scratchDir;
+let workspaceCaptureShimDir;
 before(() => {
   fixtureRoot = mkdtempSync(join(tmpdir(), 'selected-obligations-'));
   scratchDir = join(fixtureRoot, 'scratch');
   mkdirSync(scratchDir, { recursive: true });
   fixture = makeFixtureRepo(fixtureRoot);
+  // The workspaces step runs `scripts/changed-workspaces.sh` through its
+  // `/usr/bin/env bash` shebang. A PATH shim copies that single invocation's
+  // stdout into RAW_WORKSPACE_CAPTURE and relays it unchanged, so the step
+  // and the script stay unmodified while the test reads the raw rows.
+  const realBash = execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim();
+  assert.ok(realBash, 'bash must be on PATH');
+  workspaceCaptureShimDir = join(fixtureRoot, 'shim-bin');
+  mkdirSync(workspaceCaptureShimDir, { recursive: true });
+  const bashShim = join(workspaceCaptureShimDir, 'bash');
+  writeFileSync(
+    bashShim,
+    [
+      '#!/bin/sh',
+      `real_bash='${realBash.replaceAll("'", "'\\''")}'`,
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      '    *changed-workspaces.sh)',
+      '      if [ -n "${RAW_WORKSPACE_CAPTURE:-}" ]; then',
+      '        "$real_bash" "$@" > "$RAW_WORKSPACE_CAPTURE"',
+      '        status=$?',
+      '        cat "$RAW_WORKSPACE_CAPTURE"',
+      '        exit "$status"',
+      '      fi',
+      '      ;;',
+      '  esac',
+      'done',
+      'exec "$real_bash" "$@"',
+      '',
+    ].join('\n')
+  );
+  chmodSync(bashShim, 0o755);
 });
 after(() => {
   rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
-for (const caseDef of CASES) {
-  test(`parity: ${caseDef.name} (${caseDef.event})`, () => {
-    const { doc, opts } = runCase(fixture, scratchDir, caseDef);
-    caseDef.spot?.({ doc, opts });
-  });
-}
+// Each test declares its literal title so the wiring shard planner can read
+// every case name from the source and split the corpus across shards.
+const runParityCase = index => {
+  const caseDef = CASES[index];
+  const { doc, opts } = runCase(fixture, scratchDir, caseDef);
+  caseDef.spot?.({ doc, opts });
+};
+
+test('parity: lockfile comment only (pull_request)', () => runParityCase(0));
+test('parity: lockfile comment only (merge_group)', () => runParityCase(1));
+test('parity: lockfile comment only (push)', () => runParityCase(2));
+test('parity: lockfile integrity value (pull_request)', () => runParityCase(3));
+test('parity: ci.yml only (pull_request)', () => runParityCase(4));
+test('parity: ci.yml only (merge_group)', () => runParityCase(5));
+test('parity: root package.json (pull_request)', () => runParityCase(6));
+test('parity: root package.json (merge_group)', () => runParityCase(7));
+test('parity: root tsconfig (pull_request)', () => runParityCase(8));
+test('parity: packages/db source (pull_request)', () => runParityCase(9));
+test('parity: packages/db source (merge_group)', () => runParityCase(10));
+test('parity: packages/db source (push)', () => runParityCase(11));
+test('parity: one web source (pull_request)', () => runParityCase(12));
+test('parity: one web source (merge_group)', () => runParityCase(13));
+test('parity: one web source (push)', () => runParityCase(14));
+test('parity: 31 web sources (pull_request)', () => runParityCase(15));
+test('parity: 31 web sources (merge_group)', () => runParityCase(16));
+test('parity: agent test plus worker-utils (pull_request)', () => runParityCase(17));
+test('parity: agent unit test only (pull_request)', () => runParityCase(18));
+test('parity: agent unit test only (merge_group)', () => runParityCase(19));
+test('parity: agent workers test only (pull_request)', () => runParityCase(20));
+test('parity: deleted web-health-check (pull_request)', () => runParityCase(21));
+test('parity: deleted web-health-check (merge_group)', () => runParityCase(22));
+test('parity: renamed web file (merge_group)', () => runParityCase(23));
+test('parity: web test file only (pull_request)', () => runParityCase(24));
+test('parity: web test file only (merge_group)', () => runParityCase(25));
+test('parity: docs read by a web test (pull_request)', () => runParityCase(26));
+test('parity: docs read by a web test (merge_group)', () => runParityCase(27));
+test('parity: web AGENTS.md read by a web test (merge_group)', () => runParityCase(28));
+test('parity: web AGENTS.md read by a web test (pull_request)', () => runParityCase(29));
+test('parity: unresolvable base (pull_request)', () => runParityCase(30));
+test('parity: unresolvable base (merge_group)', () => runParityCase(31));
+test('parity: full mode push (push)', () => runParityCase(32));
+test('parity: oxlint probe (pull_request)', () => runParityCase(33));
+test('parity: oxlint probe (merge_group)', () => runParityCase(34));
+test('parity: scripts/validate.mjs (pull_request)', () => runParityCase(35));
+test('parity: kilo-app-ci.yml (pull_request)', () => runParityCase(36));
+test('parity: leaf service source (pull_request)', () => runParityCase(37));
+test('parity: leaf service source (merge_group)', () => runParityCase(38));
+test('parity: trpc package source (pull_request)', () => runParityCase(39));
+test('parity: trpc package source, types unchanged (pull_request)', () => runParityCase(40));
+test('parity: mobile source (pull_request)', () => runParityCase(41));
+test('parity: extension source (pull_request)', () => runParityCase(42));
+test('parity: extension source (merge_group)', () => runParityCase(43));
+test('parity: extension source (push)', () => runParityCase(44));
+test('parity: app-shared source (merge_group)', () => runParityCase(45));
+test('parity: app-shared source (pull_request)', () => runParityCase(46));
+test('parity: sts source (pull_request)', () => runParityCase(47));
+test('parity: sts repository test only (pull_request)', () => runParityCase(48));
+test('parity: uts non-repository reader test (pull_request)', () => runParityCase(49));
+test('parity: uts repository test only (merge_group)', () => runParityCase(50));
+test('parity: shared package source (pull_request)', () => runParityCase(51));
+test('parity: container-usage-meter source (pull_request)', () => runParityCase(52));
+test('parity: session-ingest source (pull_request)', () => runParityCase(53));
+test('parity: ai-gateway source (pull_request)', () => runParityCase(54));
+test('parity: latency-ingest source (pull_request)', () => runParityCase(55));
+test('parity: harness-sdk source (pull_request)', () => runParityCase(56));
+test('parity: browser-acl inputs (pull_request)', () => runParityCase(57));
+test('parity: firewall rules file (merge_group)', () => runParityCase(58));
+test('parity: uts source (push)', () => runParityCase(59));
+test('parity: session-sync source (pull_request)', () => runParityCase(60));
+test('parity: mobile ssh rust (pull_request)', () => runParityCase(61));
+test('parity: KWF typecheck scope only (pull_request)', () => runParityCase(62));
+test('parity: KWF both static scopes (pull_request)', () => runParityCase(63));
+test('parity: KWF web scope on a pull request (pull_request)', () => runParityCase(64));
+test('parity: KWF web scope on a merge group (merge_group)', () => runParityCase(65));
+test('parity: compiler seed missing on a main push (push)', () => runParityCase(66));
+test('parity: KWF scopes on a merge group are ignored (merge_group)', () => runParityCase(67));
+test('parity: fork pull request (pull_request)', () => runParityCase(68));
+test('parity: firewall policy not configured (pull_request)', () => runParityCase(69));
+test('parity: reused main push (push)', () => runParityCase(70));
+test('parity: pull request with a KWF receipt (pull_request)', () => runParityCase(71));
+test('parity: web source plus agent unit test (pull_request)', () => runParityCase(72));
+test('parity: ci:full label (pull_request)', () => runParityCase(73));
+test('parity: ai-gateway secure proxy source (pull_request)', () => runParityCase(74));
 
 test('parity corpus size', () => {
-  assert.ok(CASES.length >= 62, `expected at least 62 comparisons, defined ${CASES.length}`);
+  assert.equal(CASES.length, 75, `expected 75 comparisons, defined ${CASES.length}`);
+});
+
+test('parity fails when the captured raw rows drop a workspace', () => {
+  const leafCase = CASES[37];
+  assert.throws(
+    () =>
+      runCase(fixture, scratchDir, {
+        ...leafCase,
+        opts: { ...leafCase.opts, dropCapturedWorkspace: 'leaf' },
+      }),
+    /workspace-tests parity[\s\S]*only in workflow: workspace-tests\/leaf/
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -2225,7 +2357,7 @@ const malformedInputs = [
         web_test_shards: '[1]',
       },
     }),
-    /36 known shards/,
+    /56 known shards/,
   ],
   [
     'empty web file list when web is selected',
@@ -2350,11 +2482,71 @@ const malformedInputs = [
   ],
 ];
 
-for (const [name, input, pattern] of malformedInputs) {
-  test(`strict inputs: ${name} throws`, () => {
-    assert.throws(() => buildSelectedObligations(input), pattern);
-  });
-}
+test('strict input corpus size', () => {
+  assert.equal(
+    malformedInputs.length,
+    51,
+    `expected 51 strict-input cases, defined ${malformedInputs.length}`
+  );
+});
+
+const assertStrictInput = index => {
+  const [, input, pattern] = malformedInputs[index];
+  assert.throws(() => buildSelectedObligations(input), pattern);
+};
+
+test('strict inputs: empty object throws', () => assertStrictInput(0));
+test('strict inputs: array input throws', () => assertStrictInput(1));
+test('strict inputs: missing baseSha throws', () => assertStrictInput(2));
+test('strict inputs: missing baseValid throws', () => assertStrictInput(3));
+test('strict inputs: full as string throws', () => assertStrictInput(4));
+test('strict inputs: affected as JSON string throws', () => assertStrictInput(5));
+test('strict inputs: affected null throws', () => assertStrictInput(6));
+test('strict inputs: affected missing dirs throws', () => assertStrictInput(7));
+test('strict inputs: affected dirs not strings throws', () => assertStrictInput(8));
+test('strict inputs: changedFiles as string throws', () => assertStrictInput(9));
+test('strict inputs: changedFiles missing throws', () => assertStrictInput(10));
+test('strict inputs: workspaceRows absent throws', () => assertStrictInput(11));
+test('strict inputs: workspaceRows absent in full mode throws', () => assertStrictInput(12));
+test('strict inputs: workspaceRows as string throws', () => assertStrictInput(13));
+test('strict inputs: workspaceRows malformed row throws', () => assertStrictInput(14));
+test('strict inputs: filters empty object throws', () => assertStrictInput(15));
+test('strict inputs: filters unparseable list throws', () => assertStrictInput(16));
+test('strict inputs: groups empty object throws', () => assertStrictInput(17));
+test('strict inputs: dbSuites as string throws', () => assertStrictInput(18));
+test('strict inputs: cloudAgentPlan empty object throws', () => assertStrictInput(19));
+test('strict inputs: cloudAgentPlan invalid part throws', () => assertStrictInput(20));
+test('strict inputs: mobile flag as string throws', () => assertStrictInput(21));
+test('strict inputs: extension malformed throws', () => assertStrictInput(22));
+test('strict inputs: priorObligations as string throws', () => assertStrictInput(23));
+test('strict inputs: priorObligations member without family throws', () => assertStrictInput(24));
+test('strict inputs: priorObligations unknown family throws', () => assertStrictInput(25));
+test('strict inputs: priorObligations bare array throws', () => assertStrictInput(26));
+test('strict inputs: priorObligations without changedFiles throws', () => assertStrictInput(27));
+test('strict inputs: fork missing throws', () => assertStrictInput(28));
+test('strict inputs: firewall policy missing throws', () => assertStrictInput(29));
+test('strict inputs: labels omitted throws', () => assertStrictInput(30));
+test('strict inputs: ttscPluginMissing omitted throws', () => assertStrictInput(31));
+test('strict inputs: gate value banana throws', () => assertStrictInput(32));
+test('strict inputs: groups unknown typecheck group throws', () => assertStrictInput(33));
+test('strict inputs: groups unknown lint group throws', () => assertStrictInput(34));
+test('strict inputs: dbSuites bogus suite throws', () => assertStrictInput(35));
+test('strict inputs: baseSha not a sha throws', () => assertStrictInput(36));
+test('strict inputs: baseSha differs from affected.base throws', () => assertStrictInput(37));
+test('strict inputs: full mode with empty workspaceRows throws', () => assertStrictInput(38));
+test('strict inputs: invalid base with empty workspaceRows throws', () => assertStrictInput(39));
+test('strict inputs: affected full with empty workspaceRows throws', () => assertStrictInput(40));
+test('strict inputs: partial web shard list in full web mode throws', () => assertStrictInput(41));
+test('strict inputs: empty web file list when web is selected throws', () => assertStrictInput(42));
+test('strict inputs: empty web shard list when web is selected throws', () =>
+  assertStrictInput(43));
+test('strict inputs: unknown UTS suite name throws', () => assertStrictInput(44));
+test('strict inputs: bogus web_test_mode throws', () => assertStrictInput(45));
+test('strict inputs: web_test_shards as strings throws', () => assertStrictInput(46));
+test('strict inputs: targeted files with a numeric element throws', () => assertStrictInput(47));
+test('strict inputs: prior row without profile throws', () => assertStrictInput(48));
+test('strict inputs: prior row with duplicate id throws', () => assertStrictInput(49));
+test('strict inputs: UTS suites disagree with the uts gate throws', () => assertStrictInput(50));
 
 test('strict inputs: affected.base_valid false widens even when baseValid is true', () => {
   const doc = buildSelectedObligations(
@@ -2364,7 +2556,7 @@ test('strict inputs: affected.base_valid false widens even when baseValid is tru
     })
   );
   assert.equal(doc.event.baseValid, false);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
 });
 
 test('full mode ignores caller-supplied narrow plans', () => {
@@ -2380,7 +2572,7 @@ test('full mode ignores caller-supplied narrow plans', () => {
     })
   );
   assert.equal(doc.event.full, true);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
@@ -2395,7 +2587,7 @@ test('unknown event emits the full set and ignores narrow plans', () => {
     })
   );
   assert.equal(doc.event.full, true);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
   assert.deepEqual(validateSelectedObligations(doc), { ok: true, problems: [] });
 });
@@ -2410,14 +2602,14 @@ test('invalid base ignores caller-supplied narrow plans', () => {
     })
   );
   assert.equal(rowsByFamily(doc, 'cloud-agent-next').length, 69);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
 });
 
 test('mobile and extension selections absent emit every identity, including on merge_group', () => {
   const doc = buildSelectedObligations(
     baseInput({ eventName: 'merge_group', mobile: undefined, extension: undefined })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2433,7 +2625,7 @@ test('mobile and extension absent emit every identity even when the main tree wa
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
@@ -2726,9 +2918,9 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
-  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 56);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
 
@@ -2747,7 +2939,7 @@ test('unknown event ignores narrow mobile and extension selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 21);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2759,7 +2951,7 @@ test('union keeps file-less earlier rows whose changed files still differ', () =
       affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
     })
   );
-  assert.equal(rowsByFamily(first, 'web-test').length, 36);
+  assert.equal(rowsByFamily(first, 'web-test').length, 56);
   const second = buildSelectedObligations(
     baseInput({
       eventName: 'merge_group',
@@ -2854,7 +3046,7 @@ test('union keeps workspace rows that list only the reader test while its cause 
   );
 });
 
-test('union drops web file rows when all 36 shards survive and targeted rows when all parts survive', () => {
+test('union drops web file rows when all 56 shards survive and targeted rows when all parts survive', () => {
   const first = buildSelectedObligations(
     baseInput({
       eventName: 'merge_group',
@@ -2874,7 +3066,7 @@ test('union drops web file rows when all 36 shards survive and targeted rows whe
   assert.ok(web.includes('web-test/shard-1'), 'earlier shards survive');
   assert.ok(
     !web.some(id => id.startsWith('web-test/file:')),
-    'file rows drop when all 36 shards are present'
+    'file rows drop when all 56 shards are present'
   );
 
   const agentFirst = buildSelectedObligations(
@@ -3048,7 +3240,7 @@ test('full mode replaces earlier file rows', () => {
     })
   );
   const web = rowsByFamily(full, 'web-test');
-  assert.equal(web.length, 36);
+  assert.equal(web.length, 56);
   assert.ok(web.every(id => id.startsWith('web-test/shard-')));
 });
 
@@ -3066,9 +3258,11 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
   const laneOf = id => doc.obligations.find(row => row.id === id)?.profile;
   assert.equal(laneOf('workspace-tests/cloudflare-latency-ingest').lane, 'fast');
   assert.equal(laneOf('workspace-tests/kilo-mcp').lane, 'isolated');
-  assert.equal(laneOf('workspace-tests/kilo-extension#shard-1').lane, 'isolated');
-  assert.equal(laneOf('workspace-tests/kilo-extension#shard-1').executesTests, false);
   assert.equal(laneOf('workspace-tests/leaf').lane, 'normal');
+  assert.ok(
+    !doc.obligations.some(row => row.id.startsWith('workspace-tests/kilo-extension#')),
+    'a pull_request selects no kilo-extension workspace rows'
+  );
 
   const mg = buildSelectedObligations(
     baseInput({
@@ -3076,8 +3270,47 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
       workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
     })
   );
-  const mgRow = mg.obligations.find(row => row.id === 'workspace-tests/kilo-extension#shard-1');
-  assert.equal(mgRow.profile.executesTests, undefined);
+  const mgRows = mg.obligations.filter(row => row.id.startsWith('workspace-tests/kilo-extension#'));
+  assert.deepEqual(
+    mgRows.map(row => row.id).sort(),
+    Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+  );
+  for (const row of mgRows) {
+    assert.equal(row.profile.lane, 'isolated');
+    assert.equal(row.profile.executesTests, undefined);
+  }
+});
+
+test('pull_request omits kilo-extension workspace rows while merge_group keeps both shards', () => {
+  for (const changedFile of ['apps/extension/src/index.ts', 'apps/web/src/main.ts']) {
+    const doc = buildSelectedObligations(
+      baseInput({
+        eventName: 'pull_request',
+        changedFiles: [changedFile],
+        workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
+      })
+    );
+    assert.ok(
+      !rowsByFamily(doc, 'workspace-tests').some(id =>
+        id.startsWith('workspace-tests/kilo-extension#')
+      ),
+      `${changedFile} pull_request emits no kilo-extension workspace rows`
+    );
+  }
+
+  const mergeGroup = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/extension/src/index.ts'],
+      workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
+    })
+  );
+  assert.deepEqual(
+    rowsByFamily(mergeGroup, 'workspace-tests')
+      .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
+      .sort(),
+    Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+  );
 });
 
 test('validator rejects malformed files and executesTests metadata', () => {

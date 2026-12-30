@@ -1,5 +1,9 @@
 import type { PlatformIntegration } from '@kilocode/db/schema';
-import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  INTEGRATION_STATUS,
+  MISSING_GITHUB_INTEGRATION_MESSAGES,
+  PLATFORM,
+} from '@/lib/integrations/core/constants';
 import {
   GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
   getGitHubIntegrationUnavailableReason,
@@ -29,6 +33,11 @@ export type PlatformIntegrationSetupStatus = {
   } | null;
   /** Why a stored GitHub connection cannot serve workflows, when it is unavailable. */
   errorMessage?: string;
+  /**
+   * Whether this GitHub connection can serve workflows. Present on GitHub
+   * setup-status entries only; other platforms omit it.
+   */
+  workflowAvailable?: boolean;
 };
 
 export type PlatformIntegrationSetupStatusSource = Pick<
@@ -76,11 +85,6 @@ function buildInstallationSummary(
 
   return null;
 }
-
-const MISSING_GITHUB_INTEGRATION_MESSAGES: Record<SetupStatusOwnerType, string> = {
-  user: 'No GitHub integration found for this user',
-  org: 'No GitHub integration found for this organization',
-};
 
 function missingGitHubIntegrationMessage(ownerType: SetupStatusOwnerType | undefined): string {
   return ownerType === 'org'
@@ -162,6 +166,7 @@ function toGitHubSetupStatus(
     platform: PLATFORM.GITHUB,
     installed,
     installation: buildInstallationSummary(integration),
+    workflowAvailable: installed && errorMessage === undefined,
     ...(errorMessage === undefined ? {} : { errorMessage }),
   };
 }
@@ -198,8 +203,9 @@ function shouldPreferStatus(
   candidate: PlatformIntegrationSetupStatus
 ): boolean {
   if (candidate.installed !== current.installed) return candidate.installed;
-  const currentWorkflowAvailable = current.errorMessage === undefined;
-  const candidateWorkflowAvailable = candidate.errorMessage === undefined;
+  const currentWorkflowAvailable = current.workflowAvailable ?? current.errorMessage === undefined;
+  const candidateWorkflowAvailable =
+    candidate.workflowAvailable ?? candidate.errorMessage === undefined;
   if (currentWorkflowAvailable !== candidateWorkflowAvailable) {
     return candidateWorkflowAvailable;
   }

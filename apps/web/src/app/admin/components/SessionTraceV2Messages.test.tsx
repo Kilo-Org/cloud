@@ -253,6 +253,38 @@ describe('SessionTraceV2Messages', () => {
     expect(mockMessageRenderCount).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
   });
 
+  it('only reads message info for the mounted window when indexing rows', async () => {
+    const messages = makeMessages(1000);
+    const readsById = new Map<string, number>();
+    for (const message of messages) {
+      const id = message.info.id;
+      Object.defineProperty(message.info, 'id', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          readsById.set(id, (readsById.get(id) ?? 0) + 1);
+          return id;
+        },
+      });
+    }
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages, getModelLabel }));
+    });
+
+    const offsets = buildV1TraceRowOffsets(messages.length, () => undefined);
+    const layout = computeV1TraceMessageWindowFromOffsets(offsets, 0, V1_TRACE_VIEWPORT_HEIGHT);
+    let nonWindowReads = 0;
+    for (let index = 0; index < messages.length; index += 1) {
+      if (index >= layout.start && index < layout.end) continue;
+      nonWindowReads += readsById.get(`message-${index}`) ?? 0;
+    }
+    expect(layout.end - layout.start).toBeGreaterThan(0);
+    expect(layout.end - layout.start).toBeLessThan(messages.length);
+    expect(nonWindowReads).toBe(0);
+    expect(Array.from(readsById.values()).length).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
+  });
+
   it('updates the mounted window on scroll and wraps each row in an error boundary', async () => {
     const messages = makeMessages(1000);
 
@@ -529,6 +561,50 @@ describe('SessionTraceV2Messages', () => {
     expect(parseFloat(bottomSpacer.style.height)).toBe(expectedLayout.bottomOffset);
   });
 
+  it('re-registers retained rows under shifted index keys when messages changes', async () => {
+    const messages = makeMessages(20);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages, getModelLabel }));
+    });
+
+    const prepended = makeMessages(1, 'prepended')[0]!;
+    const nextMessages = [prepended, ...messages];
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages: nextMessages, getModelLabel }));
+    });
+
+    await act(async () => {
+      triggerRowResize(dom.container, 'message-5', 500);
+    });
+
+    const expectedOffsets = buildV1TraceRowOffsets(nextMessages.length, index =>
+      index === 6 ? 500 : undefined
+    );
+    const viewport = dom.container.querySelector(
+      '[data-testid="v2-trace-messages-viewport"]'
+    ) as HTMLElement;
+    await act(async () => {
+      viewport.scrollTop = expectedOffsets[11] ?? 0;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    // Scrolling to the row-11 window places its overscan boundary at index 7,
+    // so the top spacer includes the measured height registered for shifted
+    // index 6 rather than falling back to the default stride.
+    const expectedLayout = computeV1TraceMessageWindowFromOffsets(
+      expectedOffsets,
+      viewport.scrollTop,
+      V1_TRACE_VIEWPORT_HEIGHT
+    );
+    expect(expectedLayout.start).toBe(7);
+    const topSpacer = dom.container.querySelector(
+      '[data-testid="v2-trace-top-spacer"]'
+    ) as HTMLElement;
+    expect(parseFloat(topSpacer.style.height)).toBe(expectedLayout.topOffset);
+    expect(parseFloat(topSpacer.style.height)).toBe(6 * V1_TRACE_ROW_STRIDE + 500);
+  });
+
   it('keeps row padding stable and only removes it for the final transcript message', async () => {
     const messages = makeMessages(1000);
 
@@ -599,5 +675,55 @@ describe('SessionTraceV2Messages', () => {
     expect(retained).toBeGreaterThan(0);
     expect(newlyMounted).toBeGreaterThan(0);
     expect(mockMessageRenderCount).toBe(newlyMounted);
+  });
+
+  it('registers rows mounted in shifted windows under their transcript index keys', async () => {
+    const messages = makeMessages(1000);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages, getModelLabel }));
+    });
+
+    const viewport = dom.container.querySelector(
+      '[data-testid="v2-trace-messages-viewport"]'
+    ) as HTMLElement;
+
+    await act(async () => {
+      viewport.scrollTop = 500 * V1_TRACE_ROW_STRIDE;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+    await act(async () => {
+      triggerRowResize(dom.container, 'message-500', 2000);
+    });
+
+    const offsetsAfterFirstResize = buildV1TraceRowOffsets(1000, index =>
+      index === 500 ? 2000 : undefined
+    );
+    await act(async () => {
+      viewport.scrollTop = offsetsAfterFirstResize[600] ?? 600 * V1_TRACE_ROW_STRIDE;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+    await act(async () => {
+      triggerRowResize(dom.container, 'message-600', 3000);
+    });
+
+    const expectedOffsets = buildV1TraceRowOffsets(1000, index => {
+      if (index === 500) return 2000;
+      if (index === 600) return 3000;
+      return undefined;
+    });
+    const expectedLayout = computeV1TraceMessageWindowFromOffsets(
+      expectedOffsets,
+      viewport.scrollTop,
+      V1_TRACE_VIEWPORT_HEIGHT
+    );
+    const topSpacer = dom.container.querySelector(
+      '[data-testid="v2-trace-top-spacer"]'
+    ) as HTMLElement;
+    const bottomSpacer = dom.container.querySelector(
+      '[data-testid="v2-trace-bottom-spacer"]'
+    ) as HTMLElement;
+    expect(parseFloat(topSpacer.style.height)).toBe(expectedLayout.topOffset);
+    expect(parseFloat(bottomSpacer.style.height)).toBe(expectedLayout.bottomOffset);
   });
 });

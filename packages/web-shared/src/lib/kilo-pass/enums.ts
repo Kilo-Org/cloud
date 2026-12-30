@@ -1,4 +1,4 @@
-import { KiloPassCadence, KiloPassTier } from '@kilocode/db/schema-types';
+import { KiloPassCadence, KiloPassIssuanceItemKind, KiloPassTier } from '@kilocode/db/schema-types';
 
 export {
   KiloPassTier,
@@ -12,6 +12,12 @@ export {
   KiloPassAuditLogResult,
   KiloPassScheduledChangeStatus,
 } from '@kilocode/db/schema-types';
+
+export const KILO_PASS_BONUS_LIKE_ITEM_KINDS = [
+  KiloPassIssuanceItemKind.Bonus,
+  KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
+  KiloPassIssuanceItemKind.ReferralBonus,
+];
 
 /** String-literal form of the canonical tier enum for request and metadata contracts. */
 export type KiloPassTierValue = `${KiloPassTier}`;

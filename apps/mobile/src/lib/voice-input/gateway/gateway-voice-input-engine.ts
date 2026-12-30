@@ -467,37 +467,61 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     }
   };
 
+  /**
+   * Read one credential value, folding a synchronous throw or rejection into
+   * a settled result so parallel reads can be classified in the original
+   * model-then-auth order.
+   */
+  const settleCredentialRead = <T>(
+    read: () => Promise<T>
+  ): Promise<{ ok: true; value: T } | { ok: false }> => {
+    try {
+      return read().then(
+        value => ({ ok: true as const, value }),
+        () => ({ ok: false as const })
+      );
+    } catch {
+      return Promise.resolve({ ok: false as const });
+    }
+  };
+
   /** Resolve session-scoped credentials once, shared by all uploads. */
   const loadCredentials = async (current: GatewaySession): Promise<CredentialsResolution> => {
-    let model: { id: string; name: string } | null = null;
-    try {
-      model = await deps.readModelId();
-    } catch {
+    // The three reads are independent; launch them together so resolution
+    // takes the slowest read instead of the sum of all three.
+    const [modelRead, authRead, organizationRead] = await Promise.all([
+      settleCredentialRead(() => deps.readModelId()),
+      settleCredentialRead(() => deps.readAuthToken()),
+      settleCredentialRead(() => deps.readOrganizationId()),
+    ]);
+    if (!modelRead.ok) {
       return stale(current) ? { status: 'aborted' } : { status: 'error', code: 'client' };
     }
     if (stale(current)) {
       return { status: 'aborted' };
     }
-    if (model === null) {
+    if (modelRead.value === null) {
       return { status: 'error', code: 'gateway-no-model' };
     }
-    let authToken: string | null = null;
-    let organizationId: string | null = null;
-    try {
-      authToken = await deps.readAuthToken();
-      organizationId = await deps.readOrganizationId();
-    } catch {
+    if (!authRead.ok || !organizationRead.ok) {
       return stale(current) ? { status: 'aborted' } : { status: 'error', code: 'client' };
     }
     if (stale(current)) {
       return { status: 'aborted' };
     }
-    if (authToken === null || authToken === '') {
+    if (authRead.value === null || authRead.value === '') {
       // Without a token the gateway will answer 401; tell the user to sign in
       // instead of burning an upload round-trip.
       return { status: 'error', code: 'gateway-auth' };
     }
-    return { status: 'ok', credentials: { authToken, model, organizationId } };
+    return {
+      status: 'ok',
+      credentials: {
+        authToken: authRead.value,
+        model: modelRead.value,
+        organizationId: organizationRead.value,
+      },
+    };
   };
 
   const resolveCredentials = (current: GatewaySession): Promise<CredentialsResolution> => {
@@ -970,6 +994,11 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       return;
     }
     current.recordingStarted = true;
+    // Warm the session's single credential resolution now that capture is live
+    // so the model/token/organization reads overlap dictation instead of
+    // landing on the post-stop upload path. Errors stay in the shared promise
+    // and surface only through the ordered upload path.
+    void resolveCredentials(current);
     if (current.stopped) {
       // `stop()` arrived while we were still preparing: emit transcribing
       // after start, then run the upload path so the session terminalizes.

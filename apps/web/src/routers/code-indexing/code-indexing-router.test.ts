@@ -17,15 +17,26 @@ import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
-import { rootRouter } from '@/routers/root-router';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { codeIndexingRouter } from './code-indexing-router';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
+
+const testRouter = createTRPCRouter({ codeIndexing: codeIndexingRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 /** The one account the configured list enables; see the config mock below. */
 const ALLOWLISTED_USER_ID = '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01';
@@ -58,7 +69,7 @@ const milvusDeletes = () =>
   jest.requireMock<{ __milvusDeletes: MilvusDelete[] }>('@/lib/code-indexing/milvus')
     .__milvusDeletes;
 
-const createRootCaller = createCallerFactory(rootRouter);
+const createRootCaller = createCallerFactory(testRouter);
 
 /** Test-only caller bound to a real user row and a legacy signed organization claim. */
 async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {
@@ -1091,6 +1102,271 @@ describe('codeIndexing getOrganizationStats aggregation', () => {
       file_count: 1,
       percentage_of_org: 0,
       size_kb: 0,
+    });
+  });
+});
+
+describe('codeIndexing getProjectFiles aggregation', () => {
+  let owner: User;
+  let organization: Organization;
+  let otherOrganization: Organization;
+
+  beforeAll(async () => {
+    const suffix = randomUUID().slice(0, 8);
+    owner = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-files-owner-${suffix}@example.com`,
+    });
+    organization = await createTestOrganization(`Code Index Files ${suffix}`, owner.id, 0);
+    otherOrganization = await createTestOrganization(
+      `Code Index Files Other ${suffix}`,
+      owner.id,
+      0
+    );
+
+    await db.insert(code_indexing_manifest).values([
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/shared.ts',
+        chunk_count: 2,
+        total_lines: 10,
+        total_ai_lines: 5,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'dev',
+        file_hash: randomUUID(),
+        file_path: 'src/shared.ts',
+        chunk_count: 6,
+        total_lines: 14,
+        total_ai_lines: 7,
+        created_at: RECENT,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/a.ts',
+        chunk_count: 4,
+        total_lines: 100,
+        total_ai_lines: 80,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'dev',
+        file_hash: randomUUID(),
+        file_path: 'src/b.ts',
+        chunk_count: 3,
+        total_lines: 50,
+        total_ai_lines: 25,
+        created_at: RECENT,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/c.ts',
+        chunk_count: 1,
+        total_lines: 20,
+        total_ai_lines: 10,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/lib',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/x.ts',
+        chunk_count: 100,
+        total_lines: 200,
+        total_ai_lines: 200,
+        created_at: RECENT,
+      },
+      {
+        organization_id: otherOrganization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/other.ts',
+        chunk_count: 100,
+        total_lines: 500,
+        total_ai_lines: 500,
+        created_at: RECENT,
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(code_indexing_manifest)
+      .where(
+        inArray(code_indexing_manifest.organization_id, [organization.id, otherOrganization.id])
+      );
+  });
+
+  test('computes totals and the first page from a single manifest scan', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    let result: Awaited<ReturnType<typeof caller.codeIndexing.getProjectFiles>>;
+    try {
+      result = await caller.codeIndexing.getProjectFiles({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        page: 1,
+        pageSize: 2,
+      });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const queryText = new PgDialect().sqlToQuery(
+        executeSpy.mock.calls[0]![0] as Parameters<PgDialect['sqlToQuery']>[0]
+      ).sql;
+      expect(queryText.match(/code_indexing_manifest/g) ?? []).toHaveLength(1);
+      expect(queryText).toContain('MATERIALIZED');
+      expect(queryText).toContain('DISTINCT ON (file_path)');
+    } finally {
+      executeSpy.mockRestore();
+    }
+
+    expect(result).toMatchObject({
+      total: 4,
+      page: 1,
+      pageSize: 2,
+      totalPages: 2,
+      totalLines: 184,
+      totalAILines: 122,
+    });
+    expect(result.percentageOfAILines).toBeCloseTo((122 / 184) * 100);
+    expect(result.files).toEqual([
+      {
+        file_path: 'src/shared.ts',
+        chunk_count: 8,
+        size_kb: 12,
+        branches: ['dev', 'main'],
+        total_lines: 14,
+        total_ai_lines: 7,
+        percentage_of_ai_lines: 50,
+      },
+      {
+        file_path: 'src/a.ts',
+        chunk_count: 4,
+        size_kb: 6,
+        branches: ['main'],
+        total_lines: 100,
+        total_ai_lines: 80,
+        percentage_of_ai_lines: 80,
+      },
+    ]);
+  });
+
+  test('keeps pagination, totals, and filters consistent', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+
+    const secondPage = await caller.codeIndexing.getProjectFiles({
+      organizationId: organization.id,
+      projectId: 'acme/app',
+      page: 2,
+      pageSize: 2,
+    });
+    expect(secondPage.total).toBe(4);
+    expect(secondPage.totalPages).toBe(2);
+    expect(secondPage.files.map(file => file.file_path)).toEqual(['src/b.ts', 'src/c.ts']);
+    expect(secondPage.files[0]).toMatchObject({
+      chunk_count: 3,
+      size_kb: 4.5,
+      branches: ['dev'],
+      total_lines: 50,
+      total_ai_lines: 25,
+      percentage_of_ai_lines: 50,
+    });
+
+    const outOfRange = await caller.codeIndexing.getProjectFiles({
+      organizationId: organization.id,
+      projectId: 'acme/app',
+      page: 3,
+      pageSize: 2,
+    });
+    expect(outOfRange).toMatchObject({
+      files: [],
+      total: 4,
+      page: 3,
+      pageSize: 2,
+      totalPages: 2,
+      totalLines: 184,
+      totalAILines: 122,
+    });
+    expect(outOfRange.percentageOfAILines).toBeCloseTo((122 / 184) * 100);
+
+    const devBranch = await caller.codeIndexing.getProjectFiles({
+      organizationId: organization.id,
+      projectId: 'acme/app',
+      gitBranch: 'dev',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(devBranch).toMatchObject({
+      total: 2,
+      totalLines: 64,
+      totalAILines: 32,
+    });
+    expect(devBranch.files.map(file => file.file_path)).toEqual(['src/shared.ts', 'src/b.ts']);
+    expect(devBranch.files[0]).toMatchObject({
+      chunk_count: 6,
+      branches: ['dev'],
+      total_lines: 14,
+      total_ai_lines: 7,
+    });
+
+    const searched = await caller.codeIndexing.getProjectFiles({
+      organizationId: organization.id,
+      projectId: 'acme/app',
+      fileSearch: 'shared',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(searched).toMatchObject({
+      total: 1,
+      totalPages: 1,
+      totalLines: 14,
+      totalAILines: 7,
+    });
+    expect(searched.files).toHaveLength(1);
+    expect(searched.files[0]).toMatchObject({
+      file_path: 'src/shared.ts',
+      chunk_count: 8,
+      branches: ['dev', 'main'],
+    });
+  });
+
+  test('returns zero totals and an empty file list for a project without rows', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    const result = await caller.codeIndexing.getProjectFiles({
+      organizationId: organization.id,
+      projectId: 'acme/missing',
+    });
+    expect(result).toEqual({
+      files: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 0,
+      totalLines: 0,
+      totalAILines: 0,
+      percentageOfAILines: 0,
     });
   });
 });

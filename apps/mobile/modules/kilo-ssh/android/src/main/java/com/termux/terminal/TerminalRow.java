@@ -48,16 +48,24 @@ public final class TerminalRow {
 
     /** NOTE: The sourceX2 is exclusive. */
     public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
+        if (!mHasNonOneWidthOrSurrogateChars && !line.mHasNonOneWidthOrSurrogateChars) {
+            int length = sourceX2 - sourceX1;
+            System.arraycopy(line.mText, sourceX1, mText, destinationX, length);
+            System.arraycopy(line.mStyle, sourceX1, mStyle, destinationX, length);
+            return;
+        }
         mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;
         if (mHasNonOneWidthOrSurrogateChars) ensureMetadata();
         final int x1 = line.findStartOfColumn(sourceX1);
         final int x2 = line.findStartOfColumn(sourceX2);
         boolean startingFromSecondHalfOfWideChar = (sourceX1 > 0 && line.wideDisplayCharacterStartingAt(sourceX1 - 1));
-        final char[] sourceChars = (this == line) ? Arrays.copyOf(line.mText, line.mText.length) : line.mText;
+        final boolean sameRow = (this == line);
+        final char[] sourceChars = sameRow ? Arrays.copyOfRange(line.mText, x1, x2) : line.mText;
+        final int sourceBase = sameRow ? x1 : 0;
         int latestNonCombiningWidth = 0;
         for (int i = x1; i < x2; i++) {
-            char sourceChar = sourceChars[i];
-            int codePoint = Character.isHighSurrogate(sourceChar) ? Character.toCodePoint(sourceChar, sourceChars[++i]) : sourceChar;
+            char sourceChar = sourceChars[i - sourceBase];
+            int codePoint = Character.isHighSurrogate(sourceChar) ? Character.toCodePoint(sourceChar, sourceChars[++i - sourceBase]) : sourceChar;
             if (startingFromSecondHalfOfWideChar) {
                 // Just treat copying second half of wide char as copying whitespace.
                 codePoint = ' ';
@@ -77,12 +85,27 @@ public final class TerminalRow {
         return mSpaceUsed;
     }
 
+    /** True when this row contains wide, combining, or surrogate characters and uses cached metadata. */
+    public boolean hasNonOneWidthOrSurrogateChars() {
+        return mHasNonOneWidthOrSurrogateChars;
+    }
+
     /** Note that the column may end of second half of wide character. */
     public int findStartOfColumn(int column) {
         if (column == mColumns) return getSpaceUsed();
         if (!mHasNonOneWidthOrSurrogateChars) return column;
         ensureMetadata();
         return mColumnStart[column];
+    }
+
+    /**
+     * Width in terminal columns of the cell starting at the given column. Returns 1 in O(1) for rows on the
+     * width-1 fast path, otherwise resolves the lazily cached metadata.
+     */
+    public int getCellWidth(int column) {
+        if (!mHasNonOneWidthOrSurrogateChars) return 1;
+        ensureMetadata();
+        return mCellWidth[column];
     }
 
     private boolean wideDisplayCharacterStartingAt(int column) {

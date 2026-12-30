@@ -17,6 +17,7 @@ import type { OrganizationSettings } from '@kilocode/web-shared/lib/organization
 import { Loader2, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useUpdateMinimumBalanceAlert } from '@/app/api/organizations/hooks';
+import { MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS } from '@kilocode/app-shared/organizations';
 import {
   isSpendingAlertsEnabled,
   isValidEmail,
@@ -89,6 +90,13 @@ export function SpendingAlertsModal({
 
     if (emails.includes(trimmedEmail)) {
       setEmailError('This email is already in the list');
+      return;
+    }
+
+    if (emails.length >= MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS) {
+      setEmailError(
+        `You can add up to ${MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS} notification emails`
+      );
       return;
     }
 

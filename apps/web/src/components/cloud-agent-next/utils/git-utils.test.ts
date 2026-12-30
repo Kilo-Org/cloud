@@ -211,6 +211,27 @@ describe('extractRepoFromGitUrl', () => {
     );
   });
 
+  test('decodes percent-encoded repository names once', () => {
+    expect(extractRepoFromGitUrl('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+      'org/山田-API'
+    );
+    expect(extractRepoFromGitUrl('git@github.com:org/50%2525-off.git')).toBe('org/50%25-off');
+  });
+
+  test('strips trailing slashes and .git from SCP remotes', () => {
+    expect(extractRepoFromGitUrl('git@github.com:owner/repo.git/')).toBe('owner/repo');
+    expect(extractRepoFromGitUrl('git@github.com:owner/repo.git?ref=main')).toBe('owner/repo');
+  });
+
+  test('preserves nested self-hosted GitLab paths', () => {
+    expect(extractRepoFromGitUrl('https://gitlab.mycompany.com/group/subgroup/project.git')).toBe(
+      'group/subgroup/project'
+    );
+    expect(
+      extractRepoFromGitUrl('https://gitlab.mycompany.com/group/subgroup/project/-/issues/5')
+    ).toBe('group/subgroup/project');
+  });
+
   test('null returns undefined', () => {
     expect(extractRepoFromGitUrl(null)).toBeUndefined();
   });
@@ -303,5 +324,42 @@ describe('mixed-case git URLs', () => {
     expect(detectGitPlatform('https://GitHub.com/Org/Repo.GIT')).toBe('github');
     expect(detectGitPlatform('https://GitLab.com/Group/Project.GIT')).toBe('gitlab');
     expect(detectGitPlatform('https://BitBucket.org/Workspace/Repo.GIT')).toBe('bitbucket');
+  });
+});
+
+describe('canonical git URL edge cases', () => {
+  test('buildRepoBrowseUrl preserves raw percent-encoded path segments', () => {
+    expect(buildRepoBrowseUrl('https://github.com/org/my%20repo.git')).toBe(
+      'https://github.com/org/my%20repo'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/org/a%23b%3Fc.git')).toBe(
+      'https://github.com/org/a%23b%3Fc'
+    );
+    expect(buildRepoBrowseUrl('https://gitlab.com/group/sub/project/-/tree/main')).toBe(
+      'https://gitlab.com/group/sub/project'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/owner/repo/issues/42')).toBe(
+      'https://github.com/owner/repo'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/owner/.git')).toBeUndefined();
+  });
+
+  test('extractRepoFromGitUrl rejects malformed inputs and dangling suffixes', () => {
+    expect(extractRepoFromGitUrl('https://github.com/owner/repo with space')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/re%2fpo.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/../repo.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://gitlab.com/group/project/.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/org/%ZZ-repo.git')).toBe('org/%ZZ-repo');
+    expect(extractRepoFromGitUrl('https://gitlab.self-hosted.test/group/sub/project.git')).toBe(
+      'group/sub/project'
+    );
+  });
+
+  test('detectGitPlatform recognizes www.github.com and gitlab.com subdomains', () => {
+    expect(detectGitPlatform('https://www.github.com/org/repo')).toBe('github');
+    expect(detectGitPlatform('https://sub.gitlab.com/group/project')).toBe('gitlab');
+    expect(detectGitPlatform('https://gitlab.self-hosted.test/group/project')).toBeUndefined();
+    expect(detectGitPlatform('https://github.com/owner/repo with space')).toBeUndefined();
   });
 });

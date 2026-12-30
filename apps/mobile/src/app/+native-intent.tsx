@@ -372,6 +372,20 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`):
+    // the fixture renders each fixed detail state, including the cancel confirmation sheet.
+    const codingPlanDetailFixture =
+      /(?:^|\/)dev\/coding-plan-detail-fixture(?:\/(happy|confirm|canceling|loading|error|empty))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlanDetailFixture) {
+      const state = codingPlanDetailFixture[1];
+      const query = codingPlanDetailFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plan-detail-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plan-detail-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =
@@ -380,6 +394,16 @@ export function redirectSystemPath({
       );
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
+    }
+    // Dev-only provider list filter states
+    // (`kiloapp:///dev/provider-filters-fixture/<state>`): each link opens the
+    // Providers tab fixture or one provider-filter-sheet data state.
+    const providerFiltersFixture =
+      /(?:^|\/)dev\/provider-filters-fixture\/(happy|empty|sheet-happy|sheet-loading|sheet-error)\/?$/.exec(
+        path
+      );
+    if (providerFiltersFixture) {
+      return `/(auth)/provider-filters-fixture?state=${providerFiltersFixture[1]}`;
     }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
@@ -400,12 +424,32 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Code Reviewer compute allocation states
+    // (`kiloapp:///dev/code-reviewer-compute-fixture/<state>`).
+    const codeReviewerComputeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeFixture) {
+      return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerComputeFixture[1]}`;
+    }
     // Dev-only Code Reviewer excluded base branches states
     // (`kiloapp:///dev/code-reviewer-excluded-branches-fixture/<state>`).
     const codeReviewerExcludedBranchesFixture =
       /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/.exec(path);
     if (codeReviewerExcludedBranchesFixture) {
       return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
+    }
+    // Dev-only Code Reviewer compute notice states.
+    const codeReviewerComputeNoticeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-notice-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeNoticeFixture) {
+      return `/(auth)/code-reviewer-compute-notice-fixture?state=${codeReviewerComputeNoticeFixture[1]}`;
+    }
+    // Dev-only Code Reviewer GitLab partial-enable skipped-repository states
+    // (`kiloapp:///dev/code-reviewer-gitlab-skipped-fixture/<state>`).
+    const codeReviewerGitLabSkippedFixture =
+      /(?:^|\/)dev\/code-reviewer-gitlab-skipped-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerGitLabSkippedFixture) {
+      return `/(auth)/code-reviewer-gitlab-skipped-fixture?state=${codeReviewerGitLabSkippedFixture[1]}`;
     }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
@@ -466,6 +510,15 @@ export function redirectSystemPath({
       );
     if (triggerSkipIfRunningFixture) {
       return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunningFixture[1]}`;
+    }
+    // Dev-only trigger sandbox selector states
+    // (`kiloapp:///dev/trigger-sandbox-fixture/<state>`).
+    const triggerSandboxFixture =
+      /(?:^|\/)dev\/trigger-sandbox-fixture\/(automatic|selected|sheet|unavailable|error)\/?$/.exec(
+        path
+      );
+    if (triggerSandboxFixture) {
+      return `/(auth)/trigger-sandbox-fixture?state=${triggerSandboxFixture[1]}`;
     }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,

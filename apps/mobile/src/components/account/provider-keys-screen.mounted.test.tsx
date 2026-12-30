@@ -10,7 +10,7 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { ProviderKeysScreen } from './provider-keys-screen';
-import type * as ReactQuery from '@tanstack/react-query';
+import * as ReactQuery from '@tanstack/react-query';
 
 type Key = {
   id: string;
@@ -38,7 +38,7 @@ type MutationContext = {
 };
 type QueryCacheEvent = {
   type: 'updated' | 'removed';
-  query: { queryKey: readonly unknown[] };
+  query: { queryKey: readonly unknown[]; queryHash: string };
   action?: { type: string };
 };
 type MutationOptions = {
@@ -62,21 +62,24 @@ type MutationOptions = {
 
 const state = vi.hoisted(() => {
   const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
-  const createClient = () => ({
-    invalidateQueries: vi.fn(),
-    cancelQueries: vi.fn(),
-    setQueryData: vi.fn(),
-    getQueryData: vi.fn(),
-    getQueryState: vi.fn(),
-    getQueryCache: () => ({
+  const createClient = () => {
+    const queryCache = {
       subscribe: (listener: (event: QueryCacheEvent) => void) => {
         queryCacheListeners.add(listener);
         return () => {
           queryCacheListeners.delete(listener);
         };
       },
-    }),
-  });
+    };
+    return {
+      invalidateQueries: vi.fn(),
+      cancelQueries: vi.fn(),
+      setQueryData: vi.fn(),
+      getQueryData: vi.fn(),
+      getQueryState: vi.fn(),
+      getQueryCache: () => queryCache,
+    };
+  };
   return {
     keys: [] as Key[],
     queryData: undefined as Key[] | undefined,
@@ -394,10 +397,12 @@ function startDelayedListRead(snapshot: Key[]) {
 
 /** Emits a query-cache action for the list query to the reconciliation listeners. */
 function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  const queryKey: readonly unknown[] = [];
+  const queryHash = ReactQuery.hashKey(queryKey);
   for (const listener of state.queryCacheListeners) {
     listener({
       type: 'updated',
-      query: { queryKey: [] },
+      query: { queryKey, queryHash },
       action: { type: actionType },
     });
   }

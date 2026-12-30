@@ -20,6 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import { getUsersWithAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { unblockedAccountSql } from '@kilocode/db';
 import {
   kilocode_users,
   user_admin_notes,
@@ -37,7 +38,7 @@ import {
   eq,
   and,
   isNull,
-  isNotNull,
+  not,
   gt,
   exists,
   notExists,
@@ -174,9 +175,9 @@ export async function GET(
     }
 
     if (blockedStatus === 'blocked') {
-      conditions.push(isNotNull(kilocode_users.blocked_reason));
+      conditions.push(not(unblockedAccountSql()));
     } else if (blockedStatus === 'not_blocked') {
-      conditions.push(isNull(kilocode_users.blocked_reason));
+      conditions.push(unblockedAccountSql());
     }
 
     if (orgMembership === 'in_org') {

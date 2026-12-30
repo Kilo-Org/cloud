@@ -29,6 +29,7 @@ import {
  * the wire, so the proxy's generic CSP must not be layered over it (not even in enforce mode).
  */
 const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
+  '/api/auth/pending-link/complete': true,
   [KILO_WEB_START_PATH]: true,
   [KILO_WEB_CALLBACK_PATH]: true,
   [KILO_WEB_RESET_BROWSER_PATH]: true,

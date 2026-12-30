@@ -1,3 +1,4 @@
+import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 
 export const OWNERSHIP_TYPES = ['all', 'personal', 'organization'] as const;
@@ -34,9 +35,23 @@ export function getRetryAccountingUnitLabel(
  * (see apps/web/src/lib/code-reviews/terminal-reason-from-failure.ts). Reading
  * that column is exact, so it is consulted before any message matching.
  *
- * Reasons deliberately absent (user_cancelled, superseded) are not failures and
- * never reach the error category expression.
+ * Reasons deliberately absent are listed in
+ * UNLABELLED_CODE_REVIEW_TERMINAL_REASONS so the partition of the canonical
+ * enum is explicit and stays exhaustive at compile time.
  */
+export const UNLABELLED_CODE_REVIEW_TERMINAL_REASONS = [
+  'user_cancelled',
+  'pull_request_closed',
+  'superseded',
+  'interrupted',
+  'sandbox_error',
+  'review_summary_not_published',
+  'unknown',
+] as const satisfies readonly CodeReviewTerminalReason[];
+
+export type UnlabelledCodeReviewTerminalReason =
+  (typeof UNLABELLED_CODE_REVIEW_TERMINAL_REASONS)[number];
+
 export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   github_installation_required: 'Action Required',
   [GITHUB_IP_ALLOW_LIST_ERROR]: 'Action Required',
@@ -88,7 +103,11 @@ export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   setup_command_failed: 'Setup Command Failure',
   timeout: 'Timeout',
   upstream_error: 'Upstream Server Error',
-} as const satisfies Record<string, string>;
+} as const satisfies Record<
+  | Exclude<CodeReviewTerminalReason, UnlabelledCodeReviewTerminalReason>
+  | 'repeated_repository_clone_timeout',
+  string
+>;
 
 export type TerminalReasonLabel =
   (typeof CODE_REVIEW_TERMINAL_REASON_LABELS)[keyof typeof CODE_REVIEW_TERMINAL_REASON_LABELS];

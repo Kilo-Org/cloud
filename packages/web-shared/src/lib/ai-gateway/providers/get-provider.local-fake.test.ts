@@ -791,6 +791,7 @@ describe('getProvider gateway BYOK routing', () => {
       userByok: null,
       isFree: false,
       bypassAccessCheck: false,
+      kiloCreditsFallback: true,
     });
   });
 

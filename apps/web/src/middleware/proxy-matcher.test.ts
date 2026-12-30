@@ -2,7 +2,7 @@ import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { NextRequest, type NextFetchEvent } from 'next/server';
 import { config, proxy } from '@/proxy';
 import { EDITOR_SOURCE_COOKIE_NAME } from '@/lib/editorSource.client';
-import { PROXY_MATCHER, proxyMatcherMatches } from './proxy-matcher';
+import { proxyMatcherMatches } from './proxy-matcher';
 type EnvKey = 'VERCEL' | 'ADMIN_ALLOWED_NETWORKS';
 const ENV_KEYS: EnvKey[] = ['VERCEL', 'ADMIN_ALLOWED_NETWORKS'];
 const env = process.env as Record<string, string | undefined>;
@@ -324,21 +324,20 @@ describe('proxy matcher', () => {
     }
   });
 
-  test('the exported matcher keeps an API batch whatever its extension', () => {
+  test('the proxy matcher keeps an API batch whatever its extension', () => {
     const apiBatch = new NextRequest('http://localhost/api/trpc/foo,admin.users.list.png');
     expect(apiBatch.nextUrl.pathname).toBe('/api/trpc/foo,admin.users.list.png');
     expect(proxyMatcherMatches(apiBatch.nextUrl.pathname)).toBe(true);
-    expect(PROXY_MATCHER[0]).not.toBe('/api/:path*');
+    expect(config.matcher[0]).not.toBe('/api/:path*');
   });
 
-  test('the proxy config runs the shared matcher', () => {
-    expect(config.matcher).toEqual([...PROXY_MATCHER]);
+  test('the proxy config keeps the expected matcher entries', () => {
     expect(config.matcher).not.toContain('/api/:path*');
     expect(config.matcher).toContain('/admin/:path*');
   });
 
   test('AI Gateway, M2M, S2S, and hot non-browser exclusions appear in both matcher entries', () => {
-    const [apiEntry, , catchAllEntry] = PROXY_MATCHER;
+    const [apiEntry, , catchAllEntry] = config.matcher;
     for (const fragment of [
       'avatars(?:/[^%]*)?$',
       'gateway(?:/[^%]*)?$',
@@ -379,7 +378,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('discord/webhook/?$');
     expect(apiEntry).not.toContain('site\\.webmanifest');
     expect(catchAllEntry).toContain('site\\.webmanifest$');
-    expect(PROXY_MATCHER[3]).toEqual({
+    expect(config.matcher[3]).toEqual({
       source:
         '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage|Dashboard)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts))/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
@@ -438,6 +437,9 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
   }
 
   test.each([
+    '/api/auth/pending-link/complete',
+    '/api/auth/pending-link/complete/',
+    '/api/%61uth/pending-link/complete',
     '/api/auth/uts/start',
     '/api/auth/uts/start/',
     '/api/auth/uts/reset-browser',

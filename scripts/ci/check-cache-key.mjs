@@ -589,7 +589,7 @@ export function createCheckCacheKeyScan(cwd = process.cwd()) {
         for (const reference of scanned) {
           const [reader] = reference;
           for (const dir of uncached) {
-            if (reader === dir || reader.startsWith(`${dir}/`)) {
+            if (dir === '.' || reader === dir || reader.startsWith(`${dir}/`)) {
               referencesByDir.get(dir).push(reference);
             }
           }

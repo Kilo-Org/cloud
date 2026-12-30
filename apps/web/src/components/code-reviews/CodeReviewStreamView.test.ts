@@ -669,22 +669,17 @@ describe('CodeReviewStreamView', () => {
     await advanceTime(10_000);
     expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
 
-    await settle(() => socket().config.onEvent(streamEvent('complete')));
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
-    await advanceTime(10_000);
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
-
     await settle(() =>
       socket().config.onStateChange?.({ status: 'reconnecting', lastEventId: 0, attempt: 1 })
     );
     await advanceTime(2000);
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
 
     await settle(() =>
       socket().config.onStateChange?.({ status: 'connected', executionId: 'exec-current' })
     );
     await advanceTime(6000);
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
 
     await settle(() =>
       socket().config.onError?.({
@@ -694,7 +689,34 @@ describe('CodeReviewStreamView', () => {
       })
     );
     await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps polling after a stream completion event until the authoritative status is terminal', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+    await advanceTime(6000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+
+    await settle(() => socket().config.onEvent(streamEvent('complete')));
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+    await advanceTime(2000);
     expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    expect(status()).toBe('Running');
+
+    mockGetStreamInfo.mockResolvedValue(
+      streamInfo({ organizationId: undefined, status: 'completed' })
+    );
+    mockGetMessages.mockResolvedValue(transcript('Persisted personal assessment.'));
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(5);
+    expect(status()).toBe('Complete');
+    expect(mockOnComplete).toHaveBeenCalledTimes(1);
+    await advanceTime(10_000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(5);
   });
 
   it('backs off personal stream status polling on failed payloads and query errors', async () => {

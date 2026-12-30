@@ -566,6 +566,7 @@ export function CodeReviewStreamView({
   } | null>(null);
   const streamInfoFailureCountRef = useRef(0);
   const latestStreamInfoFailureCountRef = useRef(0);
+  const awaitingTerminalStatusRef = useRef(false);
   const retainedTranscriptRef = useRef<{
     reviewId: string;
     attemptId?: string;
@@ -644,6 +645,7 @@ export function CodeReviewStreamView({
     retainedTranscriptRef.current = null;
     streamInfoFailureCountRef.current = 0;
     latestStreamInfoFailureCountRef.current = 0;
+    awaitingTerminalStatusRef.current = false;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
     return () => {
@@ -698,7 +700,12 @@ export function CodeReviewStreamView({
       }
       if (!data?.success) return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
       if (!getCodeReviewDisplayBehavior(data).shouldPollStatus) return false;
-      if (isSelectedLatestAttempt && connectionState.status === 'connected' && !wsError) {
+      if (
+        isSelectedLatestAttempt &&
+        connectionState.status === 'connected' &&
+        !wsError &&
+        !awaitingTerminalStatusRef.current
+      ) {
         return false;
       }
       return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
@@ -764,6 +771,12 @@ export function CodeReviewStreamView({
   useEffect(() => {
     latestStreamInfoFailureCountRef.current = 0;
   }, [reviewId, latestAttempt?.id]);
+
+  useEffect(() => {
+    if (streamInfo?.success && isTerminalReviewStatus(streamInfo.status)) {
+      awaitingTerminalStatusRef.current = false;
+    }
+  }, [streamInfo]);
 
   const initialStreamInfo = streamInfo?.success ? streamInfo : undefined;
   const initialDisplayBehavior = initialStreamInfo
@@ -983,6 +996,7 @@ export function CodeReviewStreamView({
         }
       }
       if (event.streamEventType === 'complete' || event.streamEventType === 'interrupted') {
+        awaitingTerminalStatusRef.current = true;
         void refetchStreamInfo();
       }
     },

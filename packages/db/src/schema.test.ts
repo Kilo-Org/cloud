@@ -5745,6 +5745,23 @@ describe('sandbox operation ledger schema', () => {
   });
 });
 
+describe('auto routing session hourly partitions', () => {
+  it('partitions by hour with monthly session leaves', async () => {
+    const result = await schemaTestDb.db.execute<{ key: string; leaf: string }>(sql`
+      SELECT pg_get_partkeydef(i.inhparent) AS key, child.relname AS leaf
+      FROM pg_inherits i
+      JOIN pg_class child ON child.oid = i.inhrelid
+      WHERE i.inhparent = 'public.auto_routing_session_hourly'::regclass
+    `);
+    // The migration replay in usage-partitions.test.ts verifies exact UTC bounds at apply time.
+    expect(result.rows.length).toBeGreaterThanOrEqual(3);
+    for (const row of result.rows) {
+      expect(row.key).toBe('RANGE (hour)');
+      expect(row.leaf).toMatch(/^auto_routing_session_hourly_\d{4}_\d{2}$/);
+    }
+  });
+});
+
 describe('manual request label partitions', () => {
   const { manual_request_labels: labels, manual_request_label_attempts: attempts } = schema;
   const { first_step, tool_follow_up } = schema.MANUAL_REQUEST_LABEL_STEP_KIND_CODES;

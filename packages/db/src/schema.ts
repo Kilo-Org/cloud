@@ -3663,6 +3663,75 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   build_version: integer().notNull().default(1),
 });
 
+// Routing types stored in `auto_routing_session_hourly.routing_type`, as `usageSelectionSql`
+// buckets them. Classifier usage gets no session count and is not stored.
+export const AutoRoutingSessionRoutingType = {
+  Auto: 1,
+  Manual: 2,
+  Unknown: 3,
+} as const;
+
+// Requests per UTC hour, organization, user, session and routing type, so Auto routing analytics
+// estimates sessions by counting distinct (`user_numeric_id`, `session_key`) over a window.
+// `session_key` is a 64-bit hash of user and session id. Collisions can undercount sessions.
+// These estimates are for adoption reporting, not billing or reconciliation.
+// Requests without a session id go to one row with a NULL `session_key`, which counts toward
+// requests only. Readers cannot filter sessions by model, provider, feature, mode or project.
+// Covers personal and organization usage, about 13,500 rows an hour. Rows are kept like
+// `usage_hourly`'s, except that account erasure deletes the user's rows.
+//
+// Monthly range partitions on `hour`, named `auto_routing_session_hourly_YYYY_MM`, are created by
+// the migration and kept ahead by the `usage-partition-maintenance` cron.
+//
+// Read "Usage rollups" in `packages/db/AGENTS.md` before changing this table.
+export const auto_routing_session_hourly = pgTable(
+  'auto_routing_session_hourly',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    // NULL as in `usage_hourly`: usage without an account.
+    user_numeric_id: integer(),
+    // NULL is personal usage.
+    organization_numeric_id: integer(),
+    session_key: bigint({ mode: 'bigint' }),
+    routing_type: smallint().notNull(),
+    request_count: integer().notNull(),
+  },
+  table => [
+    index('IDX_auto_routing_session_hourly_hour').using('brin', table.hour),
+    index('IDX_auto_routing_session_hourly_user_hour').on(table.user_numeric_id, table.hour),
+    index('IDX_auto_routing_session_hourly_org_hour')
+      .on(table.organization_numeric_id, table.hour)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+    // NULL organization (personal usage) and NULL session key (no session id) are one key each.
+    unique('UQ_auto_routing_session_hourly')
+      .on(
+        table.hour,
+        table.organization_numeric_id,
+        table.user_numeric_id,
+        table.session_key,
+        table.routing_type
+      )
+      .nullsNotDistinct(),
+    check(
+      'auto_routing_session_hourly_routing_type_check',
+      sql`${table.routing_type} IN (${sql.raw(Object.values(AutoRoutingSessionRoutingType).join(', '))})`
+    ),
+  ]
+);
+
+// One row per UTC hour built into `auto_routing_session_hourly`, including hours with no usage.
+export const auto_routing_session_hourly_hours = pgTable('auto_routing_session_hourly_hours', {
+  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  // The general generation this build's request counts were compared with. NULL means the hour
+  // was not checked.
+  general_usage_built_at: timestamp({ withTimezone: true, mode: 'string' }),
+  general_usage_matches: boolean().notNull().default(false),
+  // The writer's build version. Each reader reads only hours at or above the version it needs.
+  build_version: integer().notNull().default(1),
+});
+
 // Persisted codes: append values; never renumber or reuse a retired code.
 export const MANUAL_REQUEST_LABEL_STEP_KIND_CODES = { first_step: 1, tool_follow_up: 2 } as const;
 export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, failed: 3 } as const;

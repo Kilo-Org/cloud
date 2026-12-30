@@ -4,6 +4,7 @@ beforeEach(() => {
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/usage-partitions', () => ({
+  provisionAutoRoutingSessionHourlyPartitions: jest.fn(),
   provisionComputeUsageChargePartitions: jest.fn(),
   provisionEnkryptUsagePartitions: jest.fn(),
   provisionExaUsageLogPartitions: jest.fn(),
@@ -16,6 +17,7 @@ jest.mock('@/lib/usage-partitions', () => ({
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  provisionAutoRoutingSessionHourlyPartitions,
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
@@ -59,6 +61,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: ['usage_daily_2026_11'],
       errors: [],
     });
+    jest.mocked(provisionAutoRoutingSessionHourlyPartitions).mockResolvedValue({
+      created: ['auto_routing_session_hourly_2026_11'],
+      errors: [],
+    });
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -79,6 +85,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionManualRequestLabelPartitions).not.toHaveBeenCalled();
     expect(provisionUsageHourlyPartitions).not.toHaveBeenCalled();
     expect(provisionUsageDailyPartitions).not.toHaveBeenCalled();
+    expect(provisionAutoRoutingSessionHourlyPartitions).not.toHaveBeenCalled();
   });
 
   test('provisions all usage ledgers and includes their partitions in the response', async () => {
@@ -95,6 +102,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionManualRequestLabelPartitions).toHaveBeenCalledWith(db);
     expect(provisionUsageHourlyPartitions).toHaveBeenCalledWith(db);
     expect(provisionUsageDailyPartitions).toHaveBeenCalledWith(db);
+    expect(provisionAutoRoutingSessionHourlyPartitions).toHaveBeenCalledWith(db);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       success: true,
@@ -106,6 +114,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'manual_request_labels_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
+        'auto_routing_session_hourly_2026_11',
       ],
       errors: [],
     });
@@ -119,6 +128,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     const microdollarError = new Error('microdollar usage partition failed');
     const usageHourlyError = new Error('hourly usage partition failed');
     const usageDailyError = new Error('daily usage partition failed');
+    const sessionHourlyError = new Error('session partition failed');
     jest.mocked(provisionExaUsageLogPartitions).mockResolvedValue({
       created: ['exa_usage_log_2026_11'],
       errors: [{ name: 'exa_usage_log_2026_12', error: exaError }],
@@ -152,6 +162,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: ['usage_daily_2026_11'],
       errors: [{ name: 'usage_daily_2026_12', error: usageDailyError }],
     });
+    jest.mocked(provisionAutoRoutingSessionHourlyPartitions).mockResolvedValue({
+      created: ['auto_routing_session_hourly_2026_11'],
+      errors: [{ name: 'auto_routing_session_hourly_2026_12', error: sessionHourlyError }],
+    });
 
     const response = await GET(
       new Request('http://localhost/api/cron/usage-partition-maintenance', {
@@ -170,6 +184,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'manual_request_labels_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
+        'auto_routing_session_hourly_2026_11',
       ],
       errors: [
         'Failed to create partition exa_usage_log_2026_12: Exa partition failed',
@@ -179,9 +194,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'Failed to create partition manual_request_label_attempts_2026_11: attempt partition failed',
         'Failed to create partition usage_hourly_2026_12: hourly usage partition failed',
         'Failed to create partition usage_daily_2026_12: daily usage partition failed',
+        'Failed to create partition auto_routing_session_hourly_2026_12: session partition failed',
       ],
     });
-    expect(captureException).toHaveBeenCalledTimes(7);
+    expect(captureException).toHaveBeenCalledTimes(8);
     expect(captureException).toHaveBeenCalledWith(enkryptError, {
       tags: { source: 'usage-partition-maintenance', partition: 'enkrypt_usage_v2_2026_12' },
     });

@@ -70,11 +70,15 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   const [filter, setFilter] = useState<PaidBenchmarkCaseStatus | 'all'>('all');
   const [pagination, setPagination] = useState<CasePageState | null>(null);
   const [quoteRequested, setQuoteRequested] = useState(false);
-  const hasAliasEntry = router.entries.some(
-    entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
+  const needsCatalogAliasTargets = router.entries.some(
+    entry =>
+      entry.entry.kind === 'gateway' &&
+      entry.entry.model.startsWith('~') &&
+      entry.aliasTarget === undefined
   );
-  // The catalog's live alias targets only matter for a pool that has an alias.
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
+  // The catalog's live alias targets only matter for an alias entry whose status omitted the
+  // resolved target (an older Worker response).
+  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
   const aliasTargets = useMemo(
     () => aliasTargetsFromModels(modelsQuery.data?.data),
     [modelsQuery.data]

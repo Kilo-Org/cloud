@@ -1045,6 +1045,10 @@ function statusResponseFromMeasurements(
       ? { legacyServingTarget: provenance.target, legacyServingAmbiguous: provenance.ambiguous }
       : {};
   };
+  const aliasTargetFor = (item: ResolvedCustomRouterEntry) =>
+    item.measuredBy === 'platform' && item.entry.model.startsWith(ALIAS_MODEL_PREFIX)
+      ? { aliasTarget: item.currentTarget ?? null }
+      : {};
 
   return {
     ...(context.routerId === undefined
@@ -1089,6 +1093,7 @@ function statusResponseFromMeasurements(
         return {
           key,
           ...provenanceFor(item),
+          ...aliasTargetFor(item),
           variants: [
             {
               variant: null,
@@ -1118,6 +1123,7 @@ function statusResponseFromMeasurements(
       return {
         key,
         ...provenanceFor(item),
+        ...aliasTargetFor(item),
         variants: item.pairs.map(pair => {
           const status = measurementStatus(
             platformRows.get(benchmarkPairKey(pair)) ?? [],

@@ -174,7 +174,12 @@ export function entryRowFacts(
   aliasTargets?: ReadonlyMap<string, string>
 ): EntryRowFacts {
   const { variants } = entry;
-  const aliasTarget = aliasTargets?.get(entry.entry.model) ?? null;
+  // A status-resolved target (including an explicit null) wins over the catalog map, which is
+  // only consulted for older Worker responses that omit the field.
+  const aliasTarget =
+    entry.aliasTarget !== undefined
+      ? entry.aliasTarget
+      : (aliasTargets?.get(entry.entry.model) ?? null);
   const fallback = variants.find(variant => variant.servingFallback === true);
   return {
     label: entryLabel(entry.entry),
@@ -374,13 +379,15 @@ export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
     // A preparing request has not enrolled its pairs yet, so the entries still
     // look idle while the request advances its staging slices.
     if (router.activeBenchmark != null) return true;
+    // A paused pool stays stable until the owner resumes or the view regains focus; paused
+    // requests can leave pending rows behind that would otherwise keep the poll alive.
+    if (router.pausedBenchmark != null) continue;
     const entries = router.entries;
     for (let e = 0; e < entries.length; e++) {
       const variants = entries[e].variants;
-      // A failed status fetch fills entries with empty variant lists and omits
-      // activeBenchmark, which renders as "Status unavailable". Keep polling so
-      // a transient failure recovers instead of leaving the card stuck.
-      if (variants.length === 0) return true;
+      // Empty variant lists (a failed status fetch or a legacy response) render as "Status
+      // unavailable" and recover through focus refetching rather than an endless poll.
+      if (variants.length === 0) continue;
       let active = false;
       for (let v = 0; v < variants.length; v++) {
         const status = variants[v].status;

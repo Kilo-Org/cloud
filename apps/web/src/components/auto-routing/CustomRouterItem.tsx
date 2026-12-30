@@ -46,12 +46,16 @@ export function CustomRouterItem({
     ? { reason: router.pausedBenchmark.reason, models: router.pausedBenchmark.pausedModels }
     : null;
 
-  // The catalog's live alias target is what distinguishes "still serving the
-  // benchmarked target" from "must re-benchmark"; concrete pools never load it.
-  const hasAliasEntry = router.entries.some(
-    entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
+  // The status response carries the resolved alias target, which distinguishes "still serving the
+  // benchmarked target" from "must re-benchmark". Load the full catalog only for an alias entry
+  // whose status omitted the field (an older Worker); concrete pools never load it.
+  const needsCatalogAliasTargets = router.entries.some(
+    entry =>
+      entry.entry.kind === 'gateway' &&
+      entry.entry.model.startsWith('~') &&
+      entry.aliasTarget === undefined
   );
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
+  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
   const aliasTargets = useMemo(
     () => aliasTargetsFromModels(modelsQuery.data?.data),
     [modelsQuery.data]

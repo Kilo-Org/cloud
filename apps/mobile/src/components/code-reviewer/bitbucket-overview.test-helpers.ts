@@ -49,11 +49,16 @@ const state = vi.hoisted(() => ({
     allocation?: string | null;
     enabled?: boolean;
   }[],
-  computeNotice: {
-    isLoading: false,
-    state: null as unknown,
-    onRetry: vi.fn(),
-  },
+  computeNotice: { isLoading: false, state: null as unknown, onRetry: vi.fn() },
+  save: { isPending: false, mutate: vi.fn() },
+  computeSectionCalls: [] as {
+    scope?: string;
+    repositoryType?: string;
+    savedAllocation?: string | null;
+    canEdit?: boolean;
+    isSaving?: boolean;
+    onSelect?: (allocation: string | null) => void;
+  }[],
 }));
 
 export const config = state.config;
@@ -66,6 +71,8 @@ export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
 export const computeNoticeCalls = state.computeNoticeCalls;
 export const computeNotice = state.computeNotice;
+export const save = state.save;
+export const computeSectionCalls = state.computeSectionCalls;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -151,6 +158,15 @@ vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
         integrationStatus.status === 'reconnect_required'),
   };
 });
+vi.mock('@/components/code-reviewer/compute-allocation-section', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    ComputeAllocationSection: (props: Record<string, unknown>) => {
+      state.computeSectionCalls.push(props as (typeof state.computeSectionCalls)[number]);
+      return h('ComputeAllocationSection', props);
+    },
+  };
+});
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: () => null }));
 vi.mock('@/components/ui/skeleton', () => ({
   Skeleton: () => {
@@ -188,7 +204,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     },
     refetch: vi.fn(),
   }),
-  useSaveReviewConfig: () => ({ isPending: false, mutate: vi.fn() }),
+  useSaveReviewConfig: () => state.save,
 }));
 vi.mock('@/lib/hooks/use-bitbucket', () => ({
   useBitbucketIntegrationStatus: () => ({
@@ -239,7 +255,7 @@ export function makeConfig(over: Record<string, unknown> = {}) {
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-export async function renderScreen() {
+export async function renderScreen(overrides: { canEdit?: boolean } = {}) {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   // The screen takes live query results; the harness supplies only the fields
   // its body reads, cast once at this boundary.
@@ -247,7 +263,7 @@ export async function renderScreen() {
     scope: 'org_1',
     config,
     toggle: { isPending: false, mutate: vi.fn() },
-    canEdit: true,
+    canEdit: overrides.canEdit ?? true,
     permissionLoading: false,
   } as unknown as Parameters<typeof BitbucketOverview>[0];
   await act(async () => {
@@ -300,4 +316,7 @@ export function resetHarness() {
   queryError.retries = [];
   skeletonRenders.count = 0;
   motion.reducedMotion = false;
+  state.save.isPending = false;
+  state.save.mutate.mockReset();
+  state.computeSectionCalls.length = 0;
 }

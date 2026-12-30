@@ -78,6 +78,7 @@ export const organizationEffectivePoliciesRouter = createTRPCRouter({
         organizationId: input.organizationId,
         kiloUserId: ctx.user.id,
         executionOs: input.executionOs,
+        membershipAccess: 'effective',
       });
     }),
 });

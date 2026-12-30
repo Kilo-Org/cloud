@@ -1,6 +1,35 @@
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
 }));
+let mockDynamicOptions: Record<string, unknown> | null = null;
+let mockDynamicLoaderCalls = 0;
+let mockDynamicPromises: Promise<unknown>[] = [];
+
+jest.mock('next/dynamic', () => ({
+  __esModule: true,
+  default: (
+    loader: () => Promise<{ default: React.ComponentType }>,
+    options: Record<string, unknown>
+  ) => {
+    mockDynamicOptions = options;
+    return function DynamicComponent(props: Record<string, unknown>) {
+      const ReactActual = jest.requireActual('react') as typeof React;
+      const [Component, setComponent] = ReactActual.useState<React.ComponentType | null>(null);
+      ReactActual.useEffect(() => {
+        let active = true;
+        mockDynamicLoaderCalls++;
+        const promise = loader().then(mod => {
+          if (active) setComponent(() => mod.default);
+        });
+        mockDynamicPromises.push(promise);
+        return () => {
+          active = false;
+        };
+      }, []);
+      return Component ? ReactActual.createElement(Component, props as React.Attributes) : null;
+    };
+  },
+}));
 
 jest.mock('next/link', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -128,16 +157,28 @@ function installDom() {
   return document.getElementById('root') as HTMLElement;
 }
 
-function mount() {
+async function mount() {
   const container = installDom();
   const root = createRoot(container);
-  act(() => {
+  await act(async () => {
     root.render(React.createElement(AdminOmnibox));
   });
-  act(() => {
+  await act(async () => {
+    await Promise.all(mockDynamicPromises);
+  });
+  await act(async () => {
     mockOpenShortcut?.();
   });
   mounted = { container, root };
+}
+
+async function rerender() {
+  await act(async () => {
+    mounted!.root.render(React.createElement(AdminOmnibox));
+  });
+  await act(async () => {
+    await Promise.all(mockDynamicPromises);
+  });
 }
 
 function renderedLinks() {
@@ -156,6 +197,8 @@ beforeEach(() => {
   mockOpenShortcut = null;
   mockViewerState = { status: 'authenticated', isAdmin: true };
   mockUserCalls = 0;
+  mockDynamicLoaderCalls = 0;
+  mockDynamicPromises = [];
 });
 
 afterEach(async () => {
@@ -166,8 +209,16 @@ afterEach(async () => {
 });
 
 describe('AdminOmnibox admin links', () => {
-  it('renders the canonical admin links on a non-organization route', () => {
-    mount();
+  it('lazy-loads the omnibox content for authenticated admins with ssr disabled', async () => {
+    await mount();
+
+    expect(mockDynamicOptions).toEqual({ ssr: false });
+    expect(mockDynamicLoaderCalls).toBe(1);
+    expect(mounted!.container.querySelector('[data-dialog]')).not.toBeNull();
+  });
+
+  it('renders the canonical admin links on a non-organization route', async () => {
+    await mount();
 
     expect(renderedLinks()).toEqual([
       { label: 'Admin Panel', href: '/admin/users' },
@@ -182,9 +233,9 @@ describe('AdminOmnibox admin links', () => {
     expect(renderedLinks()).toEqual(expected);
   });
 
-  it('renders the organization admin link from the registry on organization pages', () => {
+  it('renders the organization admin link from the registry on organization pages', async () => {
     mockPathname = '/organizations/00000000-0000-4000-8000-000000000001';
-    mount();
+    await mount();
 
     expect(renderedLinks()).toEqual([
       { label: 'Admin Panel', href: '/admin/users' },
@@ -196,18 +247,37 @@ describe('AdminOmnibox admin links', () => {
     ]);
   });
 
-  it('does not render an organization admin link on /admin/organizations/trials', () => {
+  it('does not render organization UI on /admin/organizations/trials', async () => {
     mockPathname = '/admin/organizations/trials';
-    mount();
+    await mount();
 
     expect(renderedLinks()).toEqual([
       { label: 'Admin Panel', href: '/admin/users' },
       { label: 'Deletion queue', href: '/admin/deletion-queue' },
     ]);
+    expect(mounted!.container.textContent).not.toContain('Role:');
   });
 
-  it('closes the dialog when an admin link is selected', () => {
-    mount();
+  it('renders role testing status only for UUID organization routes', async () => {
+    mockPathname = '/organizations/00000000-0000-4000-8000-000000000001';
+    await mount();
+
+    expect(mounted!.container.textContent).toContain('Role:');
+  });
+
+  it('does not render organization UI for a non-UUID organization segment', async () => {
+    mockPathname = '/organizations/not-a-uuid';
+    await mount();
+
+    expect(renderedLinks()).toEqual([
+      { label: 'Admin Panel', href: '/admin/users' },
+      { label: 'Deletion queue', href: '/admin/deletion-queue' },
+    ]);
+    expect(mounted!.container.textContent).not.toContain('Role:');
+  });
+
+  it('closes the dialog when an admin link is selected', async () => {
+    await mount();
     const link = mounted!.container.querySelector('a') as HTMLAnchorElement;
 
     act(() => link.click());
@@ -217,19 +287,43 @@ describe('AdminOmnibox admin links', () => {
 });
 
 describe('AdminOmnibox authorization', () => {
-  it('stays unmounted and skips useUser when the viewer reports a non-admin user', () => {
+  it('skips lazy loading and useUser for a non-admin viewer', async () => {
     mockViewerState = { status: 'authenticated', isAdmin: false };
-    mount();
+    await mount();
 
     expect(mounted!.container.innerHTML).toBe('');
     expect(mockUserCalls).toBe(0);
+    expect(mockDynamicLoaderCalls).toBe(0);
   });
 
-  it('stays unmounted and skips useUser when the viewer is unauthenticated', () => {
+  it('skips lazy loading and useUser for an unauthenticated viewer', async () => {
     mockViewerState = { status: 'unauthenticated', isAdmin: true };
-    mount();
+    await mount();
 
     expect(mounted!.container.innerHTML).toBe('');
     expect(mockUserCalls).toBe(0);
+    expect(mockDynamicLoaderCalls).toBe(0);
+  });
+
+  it('skips lazy loading and useUser while the viewer is loading', async () => {
+    mockViewerState = { status: 'loading', isAdmin: true };
+    await mount();
+
+    expect(mounted!.container.innerHTML).toBe('');
+    expect(mockUserCalls).toBe(0);
+    expect(mockDynamicLoaderCalls).toBe(0);
+  });
+
+  it('unmounts the omnibox and resets open state when admin access is revoked', async () => {
+    await mount();
+    expect(mounted!.container.querySelector('[data-dialog]')).not.toBeNull();
+
+    mockViewerState = { status: 'authenticated', isAdmin: false };
+    await rerender();
+    expect(mounted!.container.innerHTML).toBe('');
+
+    mockViewerState = { status: 'authenticated', isAdmin: true };
+    await rerender();
+    expect(mounted!.container.querySelector('[data-dialog]')).toBeNull();
   });
 });

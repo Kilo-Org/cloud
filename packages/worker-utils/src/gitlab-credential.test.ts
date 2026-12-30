@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  GitLabAuthTypeSchema,
   GitLabCredentialBrokerRequestSchema,
   GitLabCredentialBrokerResultSchema,
   GitLabOAuthCredentialRowSchema,
@@ -16,6 +17,14 @@ import {
 } from './gitlab-credential';
 
 describe('GitLab credential contract', () => {
+  it('validates the canonical GitLab authentication type', () => {
+    expect(GitLabAuthTypeSchema.options).toEqual(['oauth', 'pat']);
+    expect(GitLabAuthTypeSchema.safeParse('oauth').success).toBe(true);
+    expect(GitLabAuthTypeSchema.safeParse('pat').success).toBe(true);
+    for (const invalid of ['bearer', 'OAUTH', '', null, undefined]) {
+      expect(GitLabAuthTypeSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
   it('exposes distinct envelope schemes for every credential kind', () => {
     expect(GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).toBe('gitlab-oauth-credential-rsa-aes-256-gcm');
     expect(GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME).toBe(

@@ -1,4 +1,11 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { salesDemoRouter } from './sales-demo-router';
+import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
@@ -21,6 +28,12 @@ import {
   salesDemoMemberName,
 } from '@/lib/organizations/sales-demo';
 import type { User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ salesDemo: salesDemoRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 describe('sales demo router', () => {
   let admin: User;
@@ -140,10 +153,14 @@ describe('sales demo router', () => {
 
   it('creates an enterprise sales demo org with $25.03 remaining and 26 members', async () => {
     const caller = await createSessionCallerForUser(admin.id);
+    clearProfileRedirectPathCache();
+    expect(await getProfileRedirectPath(target)).toBe('/profile');
+
     const result = await caller.admin.salesDemo.create({ email: target.google_user_email });
 
     firstOrgId = result.organizationId;
     firstOrgName = result.organizationName;
+    expect(await getProfileRedirectPath(target)).toBe(`/organizations/${firstOrgId}`);
 
     const [org] = await db
       .select()

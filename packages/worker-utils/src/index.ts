@@ -27,6 +27,14 @@ export { zodJsonValidator } from './zod-json-validator.js';
 export { generateMlDsa87Key } from './ml-dsa-87.js';
 export type { GeneratedMlDsa87Key } from './ml-dsa-87.js';
 
+export {
+  EGRESS_TLS_STRICT_CURVES,
+  EGRESS_TLS_COMPAT_CURVES,
+  EGRESS_TLS_STRICT_CIPHERS,
+  EGRESS_TLS_13_COMPAT_CIPHERS,
+  EGRESS_TLS_12_COMPAT_CIPHERS,
+} from './egress-tls.js';
+
 export { formatError } from './format-error.js';
 
 export { extractBearerToken, extractStrictBearerToken } from './extract-bearer-token.js';
@@ -147,6 +155,7 @@ export {
 } from './bitbucket-review-summary.js';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  GitLabAuthTypeSchema,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_VERSION,
@@ -176,6 +185,7 @@ export type {
 } from './slack-credential.js';
 export type {
   GitLabAccessTokenCredentialAadInput,
+  GitLabAuthType,
   GitLabCredentialOwner,
   GitLabOAuthCredentialAadInput,
   GitLabOAuthCredentialRow,

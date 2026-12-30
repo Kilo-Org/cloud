@@ -101,6 +101,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.updateMcp': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.updateSkill': KILO_API_UTS_SCOPES.agentProfilesWrite,
   // kilo-api:billing.read
+  'codingPlans.getSubscriptionDetail': KILO_API_UTS_SCOPES.billingRead,
   'codingPlans.listSubscriptions': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.charges': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.codeReviewRate': KILO_API_UTS_SCOPES.billingRead,
@@ -109,6 +110,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'credits.getMobileStoreProducts': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getBillingHistory': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getCreditHistory': KILO_API_UTS_SCOPES.billingRead,
+  'kiloPass.getReferralRewardSummary': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getScheduledChange': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getState': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getBreakdown': KILO_API_UTS_SCOPES.billingRead,
@@ -122,8 +124,10 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.getCreditGrantHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseReceipt': KILO_API_UTS_SCOPES.billingRead,
+  'user.getCreditSummary': KILO_API_UTS_SCOPES.billingRead,
   'user.invoicesPage': KILO_API_UTS_SCOPES.billingRead,
   // kilo-api:billing.write
+  'codingPlans.cancel': KILO_API_UTS_SCOPES.billingWrite,
   'credits.completeAppStorePurchase': KILO_API_UTS_SCOPES.billingWrite,
   'credits.completePlayPurchase': KILO_API_UTS_SCOPES.billingWrite,
   'kiloPass.cancelScheduledChange': KILO_API_UTS_SCOPES.billingWrite,
@@ -356,6 +360,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.settings.updateAllowLists': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateGatewaySettings': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateMinimumBalanceAlert': KILO_API_UTS_SCOPES.organizationsWrite,
+  'organizations.settings.updateNewModelsPolicy': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.update': KILO_API_UTS_SCOPES.organizationsWrite,
   // kilo-api:profile.read
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
@@ -479,6 +484,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'todos.lists.move': KILO_API_UTS_SCOPES.todosWrite,
   'todos.lists.update': KILO_API_UTS_SCOPES.todosWrite,
   // kilo-api:webhooks.read
+  'webhookTriggers.capabilities': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.get': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.list': KILO_API_UTS_SCOPES.webhooksRead,
   'webhookTriggers.listRequests': KILO_API_UTS_SCOPES.webhooksRead,

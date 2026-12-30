@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_SUITE_SECONDS,
+  MAX_CONCURRENT_INVOCATIONS,
   SUITE_CONCURRENCY,
   WIRING_SHARD_COUNT,
   parseShardSpec,
@@ -28,7 +29,7 @@ import { splitSuiteProblems } from './ci/split-suite-guard.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
-for (const count of [1, 2, 3, 4, 5, 6]) {
+for (const count of [1, 2, 3, 4, 5, 6, 7, 8, WIRING_SHARD_COUNT]) {
   test(`every suite and extra lands in exactly one of ${count} shards`, () => {
     const shards = wiringShards(count);
     const expected = wiringSuites.flatMap(file => {
@@ -145,7 +146,7 @@ const selects = flag => {
     : name => pattern.test(name);
 };
 
-for (const [file, { parts: configured, testSeconds }] of Object.entries(wiringSuiteParts)) {
+for (const [file, { parts: configured, testSeconds = {} }] of Object.entries(wiringSuiteParts)) {
   test(`parts of ${file} select every top-level test exactly once`, () => {
     const source = readSuite(file);
     const names = topLevelTestNames(source);
@@ -330,12 +331,19 @@ test('weighted name groups put the heavy tests in different parts', () => {
 test('whole suites run in one invocation per shard', () => {
   for (const shard of wiringShards(WIRING_SHARD_COUNT)) {
     const invocations = shardInvocations(shard);
-    const [flag, concurrency, ...suites] = invocations[0].args;
-    assert.deepEqual([flag, concurrency], ['--test', `--test-concurrency=${SUITE_CONCURRENCY}`]);
-    assert.deepEqual(
-      suites,
-      shard.filter(item => item.kind === 'suite').map(item => item.file)
+    const suiteInvocation = invocations.find(invocation =>
+      invocation.args[1]?.startsWith('--test-concurrency=')
     );
+    const expectedSuites = shard.filter(item => item.kind === 'suite').map(item => item.file);
+    if (expectedSuites.length === 0) {
+      assert.equal(suiteInvocation, undefined);
+      assert.equal(invocations.length, shard.length, 'only parts and commands run');
+      continue;
+    }
+    assert.ok(suiteInvocation, 'whole suites run in one invocation');
+    const [flag, concurrency, ...suites] = suiteInvocation.args;
+    assert.deepEqual([flag, concurrency], ['--test', `--test-concurrency=${SUITE_CONCURRENCY}`]);
+    assert.deepEqual(suites, expectedSuites);
     assert.equal(
       invocations.length,
       1 + shard.filter(item => item.kind !== 'suite').length,
@@ -344,7 +352,7 @@ test('whole suites run in one invocation per shard', () => {
   }
 });
 
-test('at most two invocations run at once', async () => {
+test('at most MAX_CONCURRENT_INVOCATIONS invocations run at once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wiring-cap-'));
   try {
     const log = join(dir, 'events.log');
@@ -355,7 +363,7 @@ test('at most two invocations run at once', async () => {
         'appendFileSync(process.argv[2], `S ${Date.now()}\\n`);\n' +
         'setTimeout(() => appendFileSync(process.argv[2], `E ${Date.now()}\\n`), 250);\n'
     );
-    const items = Array.from({ length: 4 }, (_value, index) => ({
+    const items = Array.from({ length: MAX_CONCURRENT_INVOCATIONS + 2 }, (_value, index) => ({
       kind: 'command',
       id: `probe-${index}`,
       command: `${process.execPath} ${fixture} ${log}`,
@@ -377,7 +385,7 @@ test('at most two invocations run at once', async () => {
       running += event.kind === 'S' ? 1 : -1;
       peak = Math.max(peak, running);
     }
-    assert.equal(peak, 2);
+    assert.equal(peak, MAX_CONCURRENT_INVOCATIONS);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -385,10 +393,18 @@ test('at most two invocations run at once', async () => {
 
 test('the leg names follow the shard count', () => {
   assert.deepEqual(wiringLegNames(), [
-    'ci-wiring (1/4)',
-    'ci-wiring (2/4)',
-    'ci-wiring (3/4)',
-    'ci-wiring (4/4)',
+    'ci-wiring (1/12)',
+    'ci-wiring (2/12)',
+    'ci-wiring (3/12)',
+    'ci-wiring (4/12)',
+    'ci-wiring (5/12)',
+    'ci-wiring (6/12)',
+    'ci-wiring (7/12)',
+    'ci-wiring (8/12)',
+    'ci-wiring (9/12)',
+    'ci-wiring (10/12)',
+    'ci-wiring (11/12)',
+    'ci-wiring (12/12)',
   ]);
   assert.deepEqual(wiringLegNames(2), ['ci-wiring (1/2)', 'ci-wiring (2/2)']);
 });

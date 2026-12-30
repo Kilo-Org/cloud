@@ -1,3 +1,4 @@
+import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   formatCodingPlanBillingAmount,
   formatCodingPlanBillingDate,
@@ -5,9 +6,11 @@ import {
   formatDateLabel,
   formatLocalDateTimeLabel,
   formatKiloclawPrice,
+  formatKiloPassPrice,
   formatPaymentSummary,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
+  getKiloPassPriceParts,
   getKiloclawDisplayStatus,
   getKiloclawStatusNote,
   isCodingPlanTerminal,
@@ -69,6 +72,7 @@ describe('Coding Plan subscription helpers', () => {
       })
     ).toBe('past_due');
     expect(getCodingPlanBillingDate({ ...activeSubscription, cancelAtPeriodEnd: true })).toEqual({
+      kind: 'access-ends',
       label: 'Access ends',
       date: activeSubscription.currentPeriodEnd,
     });
@@ -81,14 +85,18 @@ describe('Coding Plan subscription helpers', () => {
         status: 'past_due',
         paymentGraceExpiresAt: '2026-05-27T08:00:00.000Z',
       })
-    ).toEqual({ label: 'Grace expires', date: '2026-05-27T08:00:00.000Z' });
+    ).toEqual({
+      kind: 'grace',
+      label: 'Grace expires',
+      date: '2026-05-27T08:00:00.000Z',
+    });
     expect(
       getCodingPlanBillingDate({
         ...activeSubscription,
         status: 'canceled',
         canceledAt: '2026-05-27T08:00:00.000Z',
       })
-    ).toEqual({ label: 'Ended at', date: '2026-05-27T08:00:00.000Z' });
+    ).toEqual({ kind: 'ended', label: 'Ended at', date: '2026-05-27T08:00:00.000Z' });
     expect(isCodingPlanTerminal('canceled')).toBe(true);
     expect(isCodingPlanTerminal('active')).toBe(false);
   });
@@ -103,6 +111,25 @@ describe('Coding Plan subscription helpers', () => {
     );
     expect(formatCodingPlanBillingDate({ status: 'active', date: deadline })).toBe(
       formatDateLabel(deadline)
+    );
+  });
+});
+
+describe('Kilo Pass subscription helpers', () => {
+  it('formats monthly and yearly cadence prices with two-decimal USD amounts', () => {
+    const monthly = getKiloPassPriceParts(KiloPassTier.Tier19, KiloPassCadence.Monthly);
+    const yearly = getKiloPassPriceParts(KiloPassTier.Tier19, KiloPassCadence.Yearly);
+
+    expect(monthly.amount).toMatch(/^\$\d+\.\d{2}$/);
+    expect(yearly.amount).toMatch(/^\$\d+\.\d{2}$/);
+    expect(Number(yearly.amount.slice(1))).toBeCloseTo(Number(monthly.amount.slice(1)) * 12);
+    expect(monthly.cadenceLabel).toBe('/month');
+    expect(yearly.cadenceLabel).toBe('/year');
+    expect(formatKiloPassPrice(KiloPassTier.Tier49, KiloPassCadence.Monthly)).toMatch(
+      /^\$\d+\.\d{2}\/month$/
+    );
+    expect(formatKiloPassPrice(KiloPassTier.Tier49, KiloPassCadence.Yearly)).toMatch(
+      /^\$\d+\.\d{2}\/year$/
     );
   });
 });

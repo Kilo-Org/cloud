@@ -152,11 +152,19 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenRequestError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createCallerForUser,
-  createSessionCallerForUser,
-  createUtsBearerCallerForUser,
-} from '@/routers/test-utils';
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  createUtsBearerCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+  type UtsBearerCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { codeReviewRouter } from './code-reviews/code-reviews-router';
+import { personalReviewAgentRouter } from './code-reviews-router';
+import { organizationReviewAgentRouter } from './organizations/organization-code-reviews-router';
+import { gitlabRouter } from './gitlab-router';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
@@ -183,6 +191,20 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, or } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  codeReviews: codeReviewRouter,
+  personalReviewAgent: personalReviewAgentRouter,
+  organizations: createTRPCRouter({ reviewAgent: organizationReviewAgentRouter }),
+  gitlab: gitlabRouter,
+});
+
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
+const createUtsBearerCallerForUser = (userId: string, opts?: UtsBearerCallerForRouterOptions) =>
+  createUtsBearerCallerForRouter(testRouter, userId, opts);
 
 const REPO = `test-org/code-reviews-cancel-${Date.now()}`;
 const BITBUCKET_WORKSPACE_UUID = '11111111-1111-4111-8111-111111111111';
@@ -749,6 +771,13 @@ describe('codeReviewRouter.get role-gated ids', () => {
       expect(memberResult.attempts[0]?.session_id).toBeNull();
       expect(memberResult.attempts[0]?.cli_session_id).toBeNull();
       expect(memberResult.attempts[0]?.execution_id).toBeNull();
+      expect(memberResult.streamInfo).toEqual({
+        success: true,
+        cloudAgentSessionId: 'agent-attempt-get-ids',
+        organizationId: organization.id,
+        status: 'completed',
+        agentVersion: 'v1',
+      });
 
       const ownerCaller = await createCallerForUser(ownerUser.id);
       const ownerResult = await ownerCaller.codeReviews.get({ reviewId: review.id });
@@ -764,6 +793,7 @@ describe('codeReviewRouter.get role-gated ids', () => {
       expect(ownerResult.attempts[0]?.session_id).toBe('agent-attempt-get-ids');
       expect(ownerResult.attempts[0]?.cli_session_id).toBe('ses-attempt-get-ids');
       expect(ownerResult.attempts[0]?.execution_id).toBe('exec-attempt-get-ids');
+      expect(ownerResult.streamInfo).toEqual(memberResult.streamInfo);
     } finally {
       await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, review.id));
     }
@@ -5675,6 +5705,33 @@ describe('personalReviewAgent.getGitLabStatus P1-D-32 (omits webhook secret)', (
     }
   );
 
+  it.each([
+    { suspended_at: new Date().toISOString() },
+    { auth_invalid_at: new Date().toISOString() },
+  ])(
+    'asks for re-authorization without calling the credential broker for an active row with %o',
+    async unhealthyFields => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: testUser.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_installation_id: `inst-${crypto.randomUUID()}`,
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          webhook_secret: 'old-secret-do-not-leak',
+        },
+        ...unhealthyFields,
+      });
+
+      const caller = await createCallerForUser(testUser.id);
+      const status = await caller.personalReviewAgent.getGitLabStatus();
+
+      expect(status).toEqual({ connected: false, reconnectRequired: true, integration: null });
+      expect(mockIsGitLabCredentialConnected).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps the first-time connect state when the user has no integration', async () => {
     const caller = await createCallerForUser(testUser.id);
     const status = await caller.personalReviewAgent.getGitLabStatus();
@@ -5711,6 +5768,25 @@ describe('personalReviewAgent.getGitLabStatus P1-D-32 (omits webhook secret)', (
     expect(status.integration).toHaveProperty('accountLogin');
     expect(status.integration).toHaveProperty('repositorySelection');
     expect(status.integration).toHaveProperty('installedAt');
+    expect(mockIsGitLabCredentialConnected).toHaveBeenCalledWith(
+      expect.objectContaining({ id: expect.any(String) }),
+      { userId: testUser.id }
+    );
+  });
+
+  it('falls back to the default instance URL when the stored value is not a string', async () => {
+    await seedPersonalGitLabIntegration(testUser.id, {
+      gitlab_instance_url: 1234,
+    });
+
+    const caller = await createCallerForUser(testUser.id);
+    const status = await caller.personalReviewAgent.getGitLabStatus();
+
+    expect(status.connected).toBe(true);
+    expect(status.integration).toEqual(
+      expect.objectContaining({ instanceUrl: 'https://gitlab.com' })
+    );
+    expect(status.integration).not.toHaveProperty('webhookSecret');
   });
 });
 

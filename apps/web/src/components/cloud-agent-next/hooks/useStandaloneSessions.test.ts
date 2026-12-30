@@ -22,6 +22,7 @@ import {
   resumeExpiredPrLinkVerifications,
   shouldRetryPrLinkVerification,
   useStandaloneSessions,
+  type PrLinkVerificationState,
 } from './useStandaloneSessions';
 
 const mockListSessions = jest.fn();
@@ -87,30 +88,65 @@ function installDom() {
 
 describe('standalone polling', () => {
   const now = Date.parse('2026-11-10T12:00:00Z');
+  const stale = new Date(now - 3 * 60 * 60_000).toISOString();
   const idle = {
     status: 'idle',
     updated_at: new Date(now).toISOString(),
     latest_run_status: 'completed',
   };
-  it('reconciles idle standalone titles every 30 seconds but does not poll an empty list', () => {
-    expect(getStandaloneSessionRefetchInterval([idle])).toBe(30_000);
-    expect(getStandaloneSessionRefetchInterval([])).toBe(false);
+  it('does not poll idle, stale, or empty standalone sessions', () => {
+    expect(getStandaloneSessionRefetchInterval([idle], now)).toBe(false);
+    expect(getStandaloneSessionRefetchInterval([{ ...idle, updated_at: stale }], now)).toBe(false);
+    expect(getStandaloneSessionRefetchInterval([], now)).toBe(false);
   });
-  it.each(['busy', 'retry'])('reconciles stale %s rows at the same interval', status => {
-    expect(getStandaloneSessionRefetchInterval([{ ...idle, status }])).toBe(30_000);
+  it.each(['busy', 'retry'])('polls abruptly active %s rows at 30 seconds', status => {
+    expect(
+      getStandaloneSessionRefetchInterval(
+        [{ ...idle, status, status_updated_at: new Date(now).toISOString() }],
+        now
+      )
+    ).toBe(30_000);
+  });
+  it.each(['busy', 'retry'])('does not poll stale %s rows', status => {
+    expect(
+      getStandaloneSessionRefetchInterval(
+        [{ ...idle, status, status_updated_at: stale, updated_at: stale }],
+        now
+      )
+    ).toBe(false);
   });
   it.each(['queued', 'accepted'])(
-    'polls a %s run without treating a cloud-agent ID as activity',
+    'polls a fresh %s run without treating a cloud-agent ID as activity',
     latest_run_status => {
-      expect(getStandaloneSessionRefetchInterval([{ ...idle, latest_run_status }])).toBe(30_000);
+      expect(getStandaloneSessionRefetchInterval([{ ...idle, latest_run_status }], now)).toBe(
+        30_000
+      );
+      expect(
+        getStandaloneSessionRefetchInterval(
+          [{ ...idle, updated_at: stale, latest_run_status }],
+          now
+        )
+      ).toBe(false);
     }
   );
-  it('polls pending PR information quickly', () => {
+  it('polls pending PR information quickly even when sessions are idle', () => {
     expect(
-      getStandaloneSessionRefetchInterval([
-        { ...idle, associatedPr: { reviewDecisionPending: true } },
-      ])
+      getStandaloneSessionRefetchInterval(
+        [{ ...idle, associatedPr: { reviewDecisionPending: true } }],
+        now
+      )
     ).toBe(5_000);
+  });
+  it('polls when any session in the list is active', () => {
+    expect(
+      getStandaloneSessionRefetchInterval(
+        [
+          { ...idle, updated_at: stale },
+          { ...idle, status: 'busy', status_updated_at: new Date(now).toISOString() },
+        ],
+        now
+      )
+    ).toBe(30_000);
   });
   it.each(['busy', 'retry'])(
     'uses status_updated_at before updated_at for %s staleness',
@@ -167,18 +203,18 @@ describe('standalone polling', () => {
 
 describe('PR verification', () => {
   it('bounds remembered verification attempts and keeps the newest evidence', () => {
-    const attempts = new Map<string, string>();
+    const state: PrLinkVerificationState = new Map();
     for (let index = 0; index <= PR_LINK_ATTEMPT_HISTORY_LIMIT; index++)
-      recordPrLinkVerificationAttempt(attempts, `ses_${index}`, 'old');
-    expect(attempts.size).toBe(PR_LINK_ATTEMPT_HISTORY_LIMIT);
-    expect(attempts.has('ses_0')).toBe(false);
-    recordPrLinkVerificationAttempt(attempts, 'ses_1', 'new');
-    expect(attempts.get('ses_1')).toBe('new');
+      recordPrLinkVerificationAttempt(state, `ses_${index}`, 'old');
+    expect(state.size).toBe(PR_LINK_ATTEMPT_HISTORY_LIMIT);
+    expect(state.has('ses_0')).toBe(false);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'new');
+    expect(state.get('ses_1')?.verificationKey).toBe('new');
     expect(
-      nextPrLinkVerification([{ session_id: 'ses_1', prLinkVerificationKey: 'new' }], attempts)
+      nextPrLinkVerification([{ session_id: 'ses_1', prLinkVerificationKey: 'new' }], state)
     ).toBeUndefined();
     expect(
-      nextPrLinkVerification([{ session_id: 'ses_1', prLinkVerificationKey: 'changed' }], attempts)
+      nextPrLinkVerification([{ session_id: 'ses_1', prLinkVerificationKey: 'changed' }], state)
         ?.session_id
     ).toBe('ses_1');
   });
@@ -201,71 +237,45 @@ describe('PR verification', () => {
     expect(isThrottledPrLinkError(new Error('Throttled'))).toBe(false);
   });
   it('retries a retryable batch failure once, then defers it until rows change', () => {
-    const attempted = new Map([['ses_1', 'key_1']]);
-    const retried = new Map<string, string>();
-    const deferred = new Map<string, string>();
+    const state: PrLinkVerificationState = new Map();
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_1');
     const sessions = [{ session_id: 'ses_1', prLinkVerificationKey: 'key_1' }];
 
-    expect(releasePrLinkVerificationForRetry(attempted, retried, deferred, 'ses_1')).toBe(true);
-    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(true);
+    expect(nextPrLinkVerificationBatch(sessions, state)).toEqual([
       { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
     ]);
 
-    recordPrLinkVerificationAttempt(attempted, 'ses_1', 'key_1');
-    expect(releasePrLinkVerificationForRetry(attempted, retried, deferred, 'ses_1')).toBe(false);
-    expect(attempted.get('ses_1')).toBe('key_1');
-    expect(deferred.get('ses_1')).toBe('key_1');
-    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([]);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_1');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(false);
+    expect(state.get('ses_1')?.attempted).toBe(true);
+    expect(state.get('ses_1')?.deferred).toBe(true);
+    expect(nextPrLinkVerificationBatch(sessions, state)).toEqual([]);
 
-    resumeDeferredPrLinkVerifications(attempted, retried, deferred);
-    expect(attempted.has('ses_1')).toBe(false);
-    expect(retried.has('ses_1')).toBe(false);
-    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
+    resumeDeferredPrLinkVerifications(state);
+    expect(state.has('ses_1')).toBe(false);
+    expect(nextPrLinkVerificationBatch(sessions, state)).toEqual([
       { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
     ]);
   });
   it('defers a throttled verification until its cooldown elapses', () => {
-    const attempted = new Map([['ses_1', 'key_1']]);
-    const retried = new Map([['ses_1', 'key_1']]);
-    const deferred = new Map<string, string>();
-    const cooldowns = new Map<string, number>();
+    const state: PrLinkVerificationState = new Map();
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_1');
     const sessions = [{ session_id: 'ses_1', prLinkVerificationKey: 'key_1' }];
     const now = 1_000;
 
-    expect(deferPrLinkVerificationForCooldown(attempted, deferred, cooldowns, 'ses_1', now)).toBe(
-      true
-    );
-    expect(deferred.get('ses_1')).toBe('key_1');
-    expect(cooldowns.get('ses_1')).toBe(now + PR_LINK_RETRY_COOLDOWN_MS);
-    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([]);
+    expect(deferPrLinkVerificationForCooldown(state, 'ses_1', now)).toBe(true);
+    expect(state.get('ses_1')?.deferred).toBe(true);
+    expect(state.get('ses_1')?.readyAt).toBe(now + PR_LINK_RETRY_COOLDOWN_MS);
+    expect(nextPrLinkVerificationBatch(sessions, state)).toEqual([]);
 
-    resumeDeferredPrLinkVerifications(
-      attempted,
-      retried,
-      deferred,
-      cooldowns,
-      now + PR_LINK_RETRY_COOLDOWN_MS - 1
-    );
-    resumeExpiredPrLinkVerifications(
-      attempted,
-      retried,
-      deferred,
-      cooldowns,
-      now + PR_LINK_RETRY_COOLDOWN_MS - 1
-    );
-    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([]);
+    resumeDeferredPrLinkVerifications(state, now + PR_LINK_RETRY_COOLDOWN_MS - 1);
+    resumeExpiredPrLinkVerifications(state, now + PR_LINK_RETRY_COOLDOWN_MS - 1);
+    expect(nextPrLinkVerificationBatch(sessions, state)).toEqual([]);
 
-    resumeExpiredPrLinkVerifications(
-      attempted,
-      retried,
-      deferred,
-      cooldowns,
-      now + PR_LINK_RETRY_COOLDOWN_MS
-    );
-    expect(deferred.size).toBe(0);
-    expect(cooldowns.size).toBe(0);
-    expect(retried.size).toBe(0);
-    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
+    resumeExpiredPrLinkVerifications(state, now + PR_LINK_RETRY_COOLDOWN_MS);
+    expect(state.size).toBe(0);
+    expect(nextPrLinkVerificationBatch(sessions, state)).toEqual([
       { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
     ]);
   });
@@ -274,12 +284,11 @@ describe('PR verification', () => {
       session_id: `ses_${index}`,
       prLinkVerificationKey: `key_${index}`,
     }));
-    const attempted = new Map([
-      ['ses_0', 'key_0'],
-      ['ses_2', 'key_2'],
-    ]);
+    const state: PrLinkVerificationState = new Map();
+    recordPrLinkVerificationAttempt(state, 'ses_0', 'key_0');
+    recordPrLinkVerificationAttempt(state, 'ses_2', 'key_2');
 
-    const batch = nextPrLinkVerificationBatch(sessions, attempted);
+    const batch = nextPrLinkVerificationBatch(sessions, state);
 
     expect(PR_LINK_VERIFICATION_BATCH_LIMIT).toBe(20);
     expect(batch).toHaveLength(20);
@@ -289,10 +298,51 @@ describe('PR verification', () => {
         .filter(session => session.session_id !== 'ses_2')
         .map(session => session.session_id)
     );
-    expect(nextPrLinkVerificationBatch(sessions, attempted, 1)).toEqual([
+    expect(nextPrLinkVerificationBatch(sessions, state, 1)).toEqual([
       { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
     ]);
-    expect(nextPrLinkVerificationBatch(sessions, attempted, 0)).toEqual([]);
+    expect(nextPrLinkVerificationBatch(sessions, state, 0)).toEqual([]);
+  });
+  it('resets stale retry, deferral, and cooldown state when the key changes', () => {
+    const state: PrLinkVerificationState = new Map();
+    const sessions = (key: string) => [{ session_id: 'ses_1', prLinkVerificationKey: key }];
+
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_old');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(true);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_old');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(false);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_new');
+    expect(nextPrLinkVerificationBatch(sessions('key_new'), state)).toEqual([]);
+    resumeDeferredPrLinkVerifications(state);
+    expect(nextPrLinkVerificationBatch(sessions('key_new'), state)).toEqual([]);
+
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_a');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(true);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_b');
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_a');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(true);
+
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_c');
+    expect(deferPrLinkVerificationForCooldown(state, 'ses_1', 1_000)).toBe(true);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_d');
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_c');
+    resumeExpiredPrLinkVerifications(state, 1_000 + PR_LINK_RETRY_COOLDOWN_MS);
+    expect(nextPrLinkVerificationBatch(sessions('key_c'), state)).toEqual([]);
+  });
+  it('evicts retry, deferral, and cooldown state with the bounded session record', () => {
+    const state: PrLinkVerificationState = new Map();
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_1');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(true);
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_1');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(false);
+
+    for (let index = 0; index < PR_LINK_ATTEMPT_HISTORY_LIMIT; index++)
+      recordPrLinkVerificationAttempt(state, `ses_other_${index}`, 'old');
+    expect(state.size).toBe(PR_LINK_ATTEMPT_HISTORY_LIMIT);
+    expect(state.has('ses_1')).toBe(false);
+
+    recordPrLinkVerificationAttempt(state, 'ses_1', 'key_1');
+    expect(releasePrLinkVerificationForRetry(state, 'ses_1')).toBe(true);
   });
 });
 

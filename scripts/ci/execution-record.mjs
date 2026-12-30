@@ -666,13 +666,17 @@ export function executionRecordsEnabled(env = process.env) {
   return env?.[EXECUTION_RECORDS_ENV]?.trim() === '1';
 }
 
-export function flushOutput(streams = [process.stdout, process.stderr]) {
+export function flushOutput(
+  streams = [process.stdout, process.stderr],
+  timeoutMs = RECORD_FLUSH_MAX_MS
+) {
   const list = (Array.isArray(streams) ? streams : [streams]).filter(
     stream => stream && typeof stream.write === 'function'
   );
   if (list.length === 0) return Promise.resolve();
   const isDrained = stream => (stream.writableLength ?? 0) === 0 || stream.destroyed === true;
   if (list.every(isDrained)) return Promise.resolve();
+  const flushTimeoutMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : RECORD_FLUSH_MAX_MS;
   return new Promise(resolve => {
     let finished = false;
     let timer = null;
@@ -722,7 +726,7 @@ export function flushOutput(streams = [process.stdout, process.stderr]) {
         settle();
       }
     });
-    timer = setTimeout(finish, RECORD_FLUSH_MAX_MS);
+    timer = setTimeout(finish, flushTimeoutMs);
   });
 }
 

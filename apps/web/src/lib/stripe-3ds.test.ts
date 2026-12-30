@@ -1,3 +1,4 @@
+// @jest-needs-db
 import Stripe from 'stripe';
 import { randomUUID } from 'crypto';
 

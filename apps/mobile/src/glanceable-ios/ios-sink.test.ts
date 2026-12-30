@@ -2550,15 +2550,19 @@ describe('toWidgetProps', () => {
 
 describe('iosSink stray sweep', () => {
   /** A card this process never started, as native discovery reports it. */
-  function nativeStray(): { end: ReturnType<typeof vi.fn>; updated: unknown[] } {
+  function nativeStray(getPushToken: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(null)): {
+    end: ReturnType<typeof vi.fn>;
+    getPushToken: ReturnType<typeof vi.fn>;
+    updated: unknown[];
+  } {
     const end = vi.fn();
     const updated: unknown[] = [];
     mockState.instances.push({
-      getPushToken: vi.fn().mockResolvedValue(null),
+      getPushToken,
       update: (next: unknown) => updated.push(next),
       end,
     });
-    return { end, updated };
+    return { end, getPushToken, updated };
   }
 
   /** A persisted snapshot stamped now, so its claim has not expired. */
@@ -2586,6 +2590,20 @@ describe('iosSink stray sweep', () => {
     });
     // The single survivor is adopted, never replaced by a second start.
     expect(mockState.started).toHaveLength(0);
+  });
+
+  it('ends strays without waiting on a push-token lookup', async () => {
+    const neverSettling = vi.fn(() => new Promise<string | null>(() => undefined));
+    const cards = [nativeStray(neverSettling), nativeStray(neverSettling)];
+    _setLastGlanceableSnapshotForTests(freshSnapshot());
+
+    sweepStrayActivities();
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(1);
+    });
+    const ended = cards.find(card => card.end.mock.calls.length > 0);
+    expect(ended?.getPushToken).not.toHaveBeenCalled();
   });
 
   it('keeps one card for an empty unexpired snapshot, for a push-to-start it has not adopted', async () => {

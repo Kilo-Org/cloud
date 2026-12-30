@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import {
   buildModelListLayout,
   computeVirtualWindowRange,
+  createModelOptionGroupingIndex,
   createModelSearchIndex,
   filterModelSearchIndex,
   groupIndexedModelOptions,
@@ -83,7 +84,7 @@ export type ModelComboboxProps = {
   favorites?: boolean;
 };
 
-export function ModelCombobox({
+export const ModelCombobox = memo(function ModelCombobox({
   label = 'Model',
   helperText,
   models,
@@ -129,7 +130,10 @@ export function ModelCombobox({
     [onValueChange]
   );
 
-  const selectedModel = [pinnedModel, ...models].find(model => model?.id === value);
+  const selectedModel = useMemo(() => {
+    if (pinnedModel && pinnedModel.id === value) return pinnedModel;
+    return models.find(model => model?.id === value);
+  }, [models, pinnedModel, value]);
   const isCompact = variant === 'compact';
   const showLabel = !isCompact && label;
   const selectedCollectsData =
@@ -251,24 +255,26 @@ export function ModelCombobox({
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-0" align="start">
-          <ModelComboboxContent
-            models={models}
-            value={value}
-            pinnedModel={pinnedModel}
-            preferredModels={preferredModels}
-            favorites={favorites === true}
-            favoriteModels={favoriteModels}
-            favoritesError={favoritesError}
-            onRetryFavorites={refetchFavorites}
-            addFavorite={addFavorite}
-            removeFavorite={removeFavorite}
-            onSelect={handleSelectModel}
-            searchPlaceholder={searchPlaceholder}
-            noResultsText={noResultsText}
-            isLoading={isLoading}
-            emptyStateText={emptyStateText}
-            loadingText={loadingText}
-          />
+          {open && !disabled && (
+            <ModelComboboxContent
+              models={models}
+              value={value}
+              pinnedModel={pinnedModel}
+              preferredModels={preferredModels}
+              favorites={favorites === true}
+              favoriteModels={favoriteModels}
+              favoritesError={favoritesError}
+              onRetryFavorites={refetchFavorites}
+              addFavorite={addFavorite}
+              removeFavorite={removeFavorite}
+              onSelect={handleSelectModel}
+              searchPlaceholder={searchPlaceholder}
+              noResultsText={noResultsText}
+              isLoading={isLoading}
+              emptyStateText={emptyStateText}
+              loadingText={loadingText}
+            />
+          )}
         </PopoverContent>
       </Popover>
     );
@@ -314,30 +320,32 @@ export function ModelCombobox({
           align="start"
           style={{ width: triggerRef.current?.offsetWidth }}
         >
-          <ModelComboboxContent
-            models={models}
-            value={value}
-            pinnedModel={pinnedModel}
-            preferredModels={preferredModels}
-            favorites={favorites === true}
-            favoriteModels={favoriteModels}
-            favoritesError={favoritesError}
-            onRetryFavorites={refetchFavorites}
-            addFavorite={addFavorite}
-            removeFavorite={removeFavorite}
-            onSelect={handleSelectModel}
-            searchPlaceholder={searchPlaceholder}
-            noResultsText={noResultsText}
-            isLoading={isLoading}
-            emptyStateText={emptyStateText}
-            loadingText={loadingText}
-          />
+          {open && !disabled && (
+            <ModelComboboxContent
+              models={models}
+              value={value}
+              pinnedModel={pinnedModel}
+              preferredModels={preferredModels}
+              favorites={favorites === true}
+              favoriteModels={favoriteModels}
+              favoritesError={favoritesError}
+              onRetryFavorites={refetchFavorites}
+              addFavorite={addFavorite}
+              removeFavorite={removeFavorite}
+              onSelect={handleSelectModel}
+              searchPlaceholder={searchPlaceholder}
+              noResultsText={noResultsText}
+              isLoading={isLoading}
+              emptyStateText={emptyStateText}
+              loadingText={loadingText}
+            />
+          )}
         </PopoverContent>
       </Popover>
       {!isCompact && helperText && <p className="text-muted-foreground text-xs">{helperText}</p>}
     </div>
   );
-}
+});
 
 function FavoritesReadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
@@ -415,6 +423,10 @@ function ModelComboboxContent({
   removeFavoriteRef.current = removeFavorite;
 
   const searchIndex = useMemo(() => createModelSearchIndex(models), [models]);
+  const groupingIndex = useMemo(
+    () => createModelOptionGroupingIndex(searchIndex, preferredModels),
+    [searchIndex, preferredModels]
+  );
   const pinnedIndex = useMemo(
     () => (pinnedModel ? createModelSearchIndex([pinnedModel]) : EMPTY_SEARCH_INDEX),
     [pinnedModel]
@@ -426,9 +438,9 @@ function ModelComboboxContent({
   const showPinned =
     pinnedModel !== undefined && filterModelSearchIndex(pinnedIndex, search).length > 0;
   const modelLayout = useMemo(() => {
-    const groups = groupIndexedModelOptions(filteredIndex, preferredModels, favoriteIds);
+    const groups = groupIndexedModelOptions(filteredIndex, groupingIndex, favoriteIds);
     return buildModelListLayout(groups);
-  }, [filteredIndex, preferredModels, favoriteIds]);
+  }, [filteredIndex, groupingIndex, favoriteIds]);
   const pinnedOffset = pinnedModel && showPinned ? PINNED_OPTION_HEIGHT : 0;
   const visibleRange = computeVirtualWindowRange(
     modelLayout.entries,

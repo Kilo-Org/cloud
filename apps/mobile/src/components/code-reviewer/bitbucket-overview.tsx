@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { BitbucketSetupRecovery } from '@/components/code-reviewer/bitbucket-setup-recovery';
+import { ComputeAllocationSection } from '@/components/code-reviewer/compute-allocation-section';
 import {
   CodeReviewComputeNoticeCard,
   useCodeReviewComputeNotice,
@@ -406,8 +407,19 @@ export function BitbucketOverview({
                 ))}
               </RowGroup>
 
+              <ComputeAllocationSection
+                scope={scope}
+                repositoryType="bitbucket"
+                savedAllocation={data.sandboxAllocation}
+                canEdit={canEdit}
+                isSaving={save.isPending}
+                onSelect={allocation => {
+                  save.mutate({ sandboxAllocation: allocation });
+                }}
+              />
+
               {!canEdit && (
-                <Text className="text-center text-xs text-muted-foreground">
+                <Text className="text-xs text-muted-foreground">
                   {t('securityAgent.sla.permissionNote')}
                 </Text>
               )}

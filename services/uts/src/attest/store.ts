@@ -41,6 +41,7 @@ export type ClaimResult =
   | {
       outcome:
         | 'attested'
+        | 'browser_verified'
         | 'proof_required'
         | 'unknown_key'
         | 'busy'

@@ -30,7 +30,12 @@ import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminRouter } from './admin-router';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
@@ -47,6 +52,10 @@ import {
   readOpenAiChatGptConnectorCache,
   writeOpenAiChatGptConnectorCache,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+
+const testRouter = createTRPCRouter({ admin: adminRouter });
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   endUtsBrowserSessionsOf: jest.fn(async () => true),

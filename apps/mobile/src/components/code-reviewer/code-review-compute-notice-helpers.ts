@@ -342,7 +342,7 @@ export function resolveCodeReviewComputeNoticeState({
     return {
       kind: 'fallback',
       ...(kind.kind === 'fallback' && kind.reason !== undefined ? { reason: kind.reason } : {}),
-      ...(rate === undefined
+      ...(rate === undefined || (policy === undefined && !rate.enabled)
         ? {}
         : {
             rate: {
@@ -352,7 +352,7 @@ export function resolveCodeReviewComputeNoticeState({
           }),
     };
   }
-  if (kind.kind === 'byoc' && !rateError && rate?.placement === 'byoc') {
+  if (kind.kind === 'byoc' && !rateError && rate !== undefined) {
     return { kind: 'byoc', label: kind.label };
   }
   if (rateError) {

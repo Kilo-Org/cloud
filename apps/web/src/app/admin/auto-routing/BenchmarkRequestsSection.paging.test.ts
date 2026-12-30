@@ -48,6 +48,8 @@ const dom = installDom();
 
 jest.mock('sonner', () => ({ toast: { success: () => {}, info: () => {}, error: () => {} } }));
 
+jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
+
 // The component's only network boundary. Mocking it here keeps the tests about paging
 // behaviour instead of global fetch plumbing, and the mock answers in a microtask.
 const mockAdminFetch = jest.fn<(url: string, init?: RequestInit) => Promise<Response>>();
@@ -197,8 +199,7 @@ async function renderInteractive(
  * so this reads the visible order without depending on copy.
  */
 function renderedRowIds(): string[] {
-  // Desktop table only: the narrow layout renders the same requests again as cards, so an
-  // unscoped query would count each row twice.
+  // The viewport is mocked as desktop, so only the table layout is mounted.
   return [...dom.container.querySelectorAll('tbody button')]
     .map(button => button.getAttribute('aria-label') ?? '')
     .map(label => /^Pause request (.+)$/.exec(label)?.[1])
@@ -496,6 +497,82 @@ describe('case paging retry', () => {
       expect(requestedCursors).toEqual(['cases-2', 'cases-2']);
       expect(dom.container.textContent ?? '').toContain('case-one');
       expect(dom.container.textContent ?? '').toContain('case-two');
+    } finally {
+      if (root) act(() => root?.unmount());
+    }
+  });
+});
+
+describe('case status badge variants', () => {
+  it('matches the canonical variant for every case status', async () => {
+    const REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+    const [{ badgeVariants }, { CASE_STATUS_BADGE_VARIANT, CASE_STATUS_ORDER }, { cn }] =
+      await Promise.all([
+        import('@/components/ui/badge-variants'),
+        import('@/components/auto-routing/benchmark-display'),
+        import('@/lib/utils'),
+      ]);
+    const cases = CASE_STATUS_ORDER.map(status => ({
+      id: `case-${status}`,
+      model: 'm',
+      variant: null,
+      caseId: `case-${status}`,
+      repetition: 0,
+      status,
+      coveredByKilo: false,
+      billedModelRequests: 0,
+      chargedMicrodollars: 0,
+      reason: null,
+    }));
+    let root: RenderRoot | undefined;
+    mockAdminFetch.mockImplementation(async () =>
+      jsonResponse({
+        status: 'active',
+        request: request({ id: REQUEST_ID }),
+        cases,
+        nextCursor: null,
+      })
+    );
+    try {
+      const modules = await loadModules();
+      const client = new modules.QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      client.setQueryData(
+        ['auto-routing', 'benchmark-request-progress', REQUEST_ID],
+        {
+          pages: [
+            {
+              status: 'active',
+              request: request({ id: REQUEST_ID }),
+              cases,
+              nextCursor: null,
+            },
+          ],
+          pageParams: [null],
+        },
+        { updatedAt: Date.now() }
+      );
+      root = modules.createRoot(dom.container);
+      await act(async () => {
+        root?.render(
+          createElement(
+            modules.QueryClientProvider,
+            { client },
+            createElement(modules.RequestDetail, { request: request({ id: REQUEST_ID }) })
+          )
+        );
+        await Promise.resolve();
+      });
+      for (const status of CASE_STATUS_ORDER) {
+        const badge = [...dom.container.querySelectorAll('tbody tr [data-slot="badge"]')].find(
+          node => node.textContent === status
+        );
+        expect(badge).toBeDefined();
+        expect(badge?.className).toBe(
+          cn(badgeVariants({ variant: CASE_STATUS_BADGE_VARIANT[status] }), 'capitalize')
+        );
+      }
     } finally {
       if (root) act(() => root?.unmount());
     }

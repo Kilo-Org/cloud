@@ -21,7 +21,12 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import CheckKiloPassButton from './CheckKiloPassButton';
-import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KILO_PASS_BONUS_LIKE_ITEM_KINDS,
+  KiloPassIssuanceItemKind,
+  KiloPassPaymentProvider,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/app-shared/commerce';
 
 function formatUsd(value: number | string | null | undefined): string {
   const num = typeof value === 'string' ? parseFloat(value) : value;
@@ -118,12 +123,15 @@ export function UserAdminKiloPass({ userId }: { userId: string }) {
 
   const { subscription, issuances, currentPeriodUsageUsd, thresholds } = data;
 
-  const canCancel = subscription.status !== 'canceled';
+  const canCancel =
+    !isKiloPassSubscriptionEndedStatus(subscription.status) &&
+    subscription.paymentProvider === KiloPassPaymentProvider.Stripe &&
+    Boolean(subscription.stripeSubscriptionId);
 
   const statusColor =
     subscription.status === 'active'
       ? 'bg-green-900/20 text-green-400'
-      : subscription.status === 'canceled'
+      : isKiloPassSubscriptionEndedStatus(subscription.status)
         ? 'bg-red-900/20 text-red-400'
         : 'bg-yellow-900/20 text-yellow-400';
 
@@ -141,8 +149,7 @@ export function UserAdminKiloPass({ userId }: { userId: string }) {
   const latestBonus = issuances.find(
     r =>
       r.issueMonth === latestBase?.issueMonth &&
-      (r.itemKind === KiloPassIssuanceItemKind.Bonus ||
-        r.itemKind === KiloPassIssuanceItemKind.PromoFirstMonth50Pct)
+      KILO_PASS_BONUS_LIKE_ITEM_KINDS.includes(r.itemKind)
   );
   const baseUsd = latestBase ? parseFloat(String(latestBase.itemAmountUsd)) : null;
   const bonusUsd = latestBonus ? parseFloat(String(latestBonus.itemAmountUsd)) : null;

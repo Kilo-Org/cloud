@@ -40,9 +40,23 @@ type PendingPrRefresh = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-function rememberPrLinkEntry<V>(entries: Map<string, V>, sessionId: string, value: V) {
+export type PrLinkVerificationRecord = {
+  verificationKey: string;
+  attempted: boolean;
+  retried: boolean;
+  deferred: boolean;
+  readyAt?: number;
+};
+
+export type PrLinkVerificationState = Map<string, PrLinkVerificationRecord>;
+
+function rememberPrLinkEntry(
+  entries: PrLinkVerificationState,
+  sessionId: string,
+  record: PrLinkVerificationRecord
+) {
   entries.delete(sessionId);
-  entries.set(sessionId, value);
+  entries.set(sessionId, record);
   if (entries.size > PR_LINK_ATTEMPT_HISTORY_LIMIT) {
     const oldest = entries.keys().next().value;
     if (oldest !== undefined) entries.delete(oldest);
@@ -50,11 +64,21 @@ function rememberPrLinkEntry<V>(entries: Map<string, V>, sessionId: string, valu
 }
 
 export function recordPrLinkVerificationAttempt(
-  attempted: Map<string, string>,
+  state: PrLinkVerificationState,
   sessionId: string,
   verificationKey: string
 ) {
-  rememberPrLinkEntry(attempted, sessionId, verificationKey);
+  const existing = state.get(sessionId);
+  if (existing?.verificationKey === verificationKey) {
+    rememberPrLinkEntry(state, sessionId, { ...existing, attempted: true });
+    return;
+  }
+  rememberPrLinkEntry(state, sessionId, {
+    verificationKey,
+    attempted: true,
+    retried: false,
+    deferred: false,
+  });
 }
 
 export function isRetryablePrLinkError(error: unknown): boolean {
@@ -93,111 +117,77 @@ export function shouldRetryPrLinkVerification(failureCount: number, error: unkno
  * persistent outage cannot spin in a tight retry loop.
  */
 export function releasePrLinkVerificationForRetry(
-  attempted: Map<string, string>,
-  retried: Map<string, string>,
-  deferred: Map<string, string>,
+  state: PrLinkVerificationState,
   sessionId: string
 ): boolean {
-  const verificationKey = attempted.get(sessionId);
-  if (verificationKey === undefined) return false;
-  if (retried.get(sessionId) === verificationKey) {
-    rememberPrLinkEntry(deferred, sessionId, verificationKey);
+  const record = state.get(sessionId);
+  if (!record?.attempted) return false;
+  if (record.retried) {
+    record.deferred = true;
     return false;
   }
-  rememberPrLinkEntry(retried, sessionId, verificationKey);
-  attempted.delete(sessionId);
+  record.retried = true;
+  record.attempted = false;
   return true;
 }
 
 export function deferPrLinkVerificationForCooldown(
-  attempted: Map<string, string>,
-  deferred: Map<string, string>,
-  cooldowns: Map<string, number>,
+  state: PrLinkVerificationState,
   sessionId: string,
   now = Date.now(),
   cooldownMs = PR_LINK_RETRY_COOLDOWN_MS
 ): boolean {
-  const verificationKey = attempted.get(sessionId);
-  if (verificationKey === undefined) return false;
-  rememberPrLinkEntry(deferred, sessionId, verificationKey);
-  rememberPrLinkEntry(cooldowns, sessionId, now + cooldownMs);
+  const record = state.get(sessionId);
+  if (!record?.attempted) return false;
+  record.deferred = true;
+  record.readyAt = now + cooldownMs;
   return true;
 }
 
-function releaseDeferredPrLinkVerification(
-  attempted: Map<string, string>,
-  retried: Map<string, string>,
-  deferred: Map<string, string>,
-  cooldowns: Map<string, number>,
-  sessionId: string,
-  verificationKey: string
-) {
-  if (attempted.get(sessionId) === verificationKey) {
-    attempted.delete(sessionId);
-    if (retried.get(sessionId) === verificationKey) retried.delete(sessionId);
-  }
-  deferred.delete(sessionId);
-  cooldowns.delete(sessionId);
-}
-
 export function resumeDeferredPrLinkVerifications(
-  attempted: Map<string, string>,
-  retried: Map<string, string>,
-  deferred: Map<string, string>,
-  cooldowns: Map<string, number> = new Map(),
+  state: PrLinkVerificationState,
   now = Date.now()
 ) {
-  for (const [sessionId, verificationKey] of deferred) {
-    const readyAt = cooldowns.get(sessionId);
-    if (readyAt !== undefined && readyAt > now) continue;
-    releaseDeferredPrLinkVerification(
-      attempted,
-      retried,
-      deferred,
-      cooldowns,
-      sessionId,
-      verificationKey
-    );
+  for (const [sessionId, record] of state) {
+    if (!record.deferred) continue;
+    if (record.readyAt !== undefined && record.readyAt > now) continue;
+    state.delete(sessionId);
   }
 }
 
-export function resumeExpiredPrLinkVerifications(
-  attempted: Map<string, string>,
-  retried: Map<string, string>,
-  deferred: Map<string, string>,
-  cooldowns: Map<string, number>,
-  now = Date.now()
-) {
-  for (const [sessionId, verificationKey] of deferred) {
-    const readyAt = cooldowns.get(sessionId);
-    if (readyAt === undefined || readyAt > now) continue;
-    releaseDeferredPrLinkVerification(
-      attempted,
-      retried,
-      deferred,
-      cooldowns,
-      sessionId,
-      verificationKey
-    );
+export function resumeExpiredPrLinkVerifications(state: PrLinkVerificationState, now = Date.now()) {
+  for (const [sessionId, record] of state) {
+    if (!record.deferred) continue;
+    if (record.readyAt === undefined || record.readyAt > now) continue;
+    state.delete(sessionId);
   }
 }
 
 export const PR_LINK_VERIFICATION_BATCH_LIMIT = 20;
 
+function isPrLinkVerificationAttempted(
+  state: ReadonlyMap<string, PrLinkVerificationRecord>,
+  sessionId: string,
+  verificationKey: string
+) {
+  const record = state.get(sessionId);
+  return record?.attempted === true && record.verificationKey === verificationKey;
+}
+
 export function nextPrLinkVerification(
   sessions: readonly { session_id: string; prLinkVerificationKey?: string }[],
-  attempted: ReadonlyMap<string, string>
+  state: ReadonlyMap<string, PrLinkVerificationRecord>
 ) {
   return sessions.find(
     session =>
       session.prLinkVerificationKey !== undefined &&
-      attempted.get(session.session_id) !== session.prLinkVerificationKey
+      !isPrLinkVerificationAttempted(state, session.session_id, session.prLinkVerificationKey)
   );
 }
 
 export function nextPrLinkVerificationBatch(
   sessions: readonly { session_id: string; prLinkVerificationKey?: string }[],
-  attempted: ReadonlyMap<string, string>,
+  state: ReadonlyMap<string, PrLinkVerificationRecord>,
   limit = PR_LINK_VERIFICATION_BATCH_LIMIT
 ) {
   const batch: { session_id: string; prLinkVerificationKey: string }[] = [];
@@ -206,7 +196,7 @@ export function nextPrLinkVerificationBatch(
     if (batch.length >= limit) break;
     if (
       session.prLinkVerificationKey !== undefined &&
-      attempted.get(session.session_id) !== session.prLinkVerificationKey
+      !isPrLinkVerificationAttempted(state, session.session_id, session.prLinkVerificationKey)
     ) {
       batch.push({
         session_id: session.session_id,
@@ -252,9 +242,10 @@ export function getSessionActivityRefetchInterval(
 }
 
 export function getStandaloneSessionRefetchInterval(
-  sessions: Parameters<typeof getSessionActivityRefetchInterval>[0]
+  sessions: Parameters<typeof getSessionActivityRefetchInterval>[0],
+  now = Date.now()
 ): number | false {
-  return sessions.length === 0 ? false : getSessionActivityRefetchInterval(sessions) || 30_000;
+  return getSessionActivityRefetchInterval(sessions, now);
 }
 
 export function useStandaloneSessions({
@@ -292,10 +283,7 @@ export function useStandaloneSessions({
         : undefined,
     refetchInterval: query => getSessionActivityRefetchInterval(query.state.data?.results ?? []),
   });
-  const attempted = useRef(new Map<string, string>());
-  const retried = useRef(new Map<string, string>());
-  const deferred = useRef(new Map<string, string>());
-  const cooldowns = useRef(new Map<string, number>());
+  const verificationState = useRef<PrLinkVerificationState>(new Map());
   const [resumeTick, setResumeTick] = useState(0);
   const [verificationTick, setVerificationTick] = useState(0);
   const verificationInFlight = useRef(false);
@@ -366,19 +354,9 @@ export function useStandaloneSessions({
       for (const item of result.results) {
         if (!item.error) continue;
         if (isRetryablePrLinkError(item.error)) {
-          releasePrLinkVerificationForRetry(
-            attempted.current,
-            retried.current,
-            deferred.current,
-            item.sessionId
-          );
+          releasePrLinkVerificationForRetry(verificationState.current, item.sessionId);
         } else if (isThrottledPrLinkError(item.error)) {
-          deferPrLinkVerificationForCooldown(
-            attempted.current,
-            deferred.current,
-            cooldowns.current,
-            item.sessionId
-          );
+          deferPrLinkVerificationForCooldown(verificationState.current, item.sessionId);
         }
       }
     },
@@ -388,19 +366,9 @@ export function useStandaloneSessions({
       if (!retryable && !throttled) return;
       for (const sessionId of variables.sessionIds) {
         if (retryable) {
-          releasePrLinkVerificationForRetry(
-            attempted.current,
-            retried.current,
-            deferred.current,
-            sessionId
-          );
+          releasePrLinkVerificationForRetry(verificationState.current, sessionId);
         } else {
-          deferPrLinkVerificationForCooldown(
-            attempted.current,
-            deferred.current,
-            cooldowns.current,
-            sessionId
-          );
+          deferPrLinkVerificationForCooldown(verificationState.current, sessionId);
         }
       }
     },
@@ -417,27 +385,15 @@ export function useStandaloneSessions({
     const now = Date.now();
     if (dataUpdatedAt !== lastDataUpdatedAt.current) {
       lastDataUpdatedAt.current = dataUpdatedAt;
-      resumeDeferredPrLinkVerifications(
-        attempted.current,
-        retried.current,
-        deferred.current,
-        cooldowns.current,
-        now
-      );
+      resumeDeferredPrLinkVerifications(verificationState.current, now);
     }
-    resumeExpiredPrLinkVerifications(
-      attempted.current,
-      retried.current,
-      deferred.current,
-      cooldowns.current,
-      now
-    );
+    resumeExpiredPrLinkVerifications(verificationState.current, now);
     if (isPending || verificationInFlight.current) return;
-    const batch = nextPrLinkVerificationBatch(rows, attempted.current);
+    const batch = nextPrLinkVerificationBatch(rows, verificationState.current);
     if (batch.length === 0) return;
     for (const candidate of batch) {
       recordPrLinkVerificationAttempt(
-        attempted.current,
+        verificationState.current,
         candidate.session_id,
         candidate.prLinkVerificationKey
       );
@@ -450,8 +406,9 @@ export function useStandaloneSessions({
     if (!rows) return;
     const now = Date.now();
     let nextResumeAt: number | undefined;
-    for (const sessionId of deferred.current.keys()) {
-      const readyAt = cooldowns.current.get(sessionId);
+    for (const record of verificationState.current.values()) {
+      if (!record.deferred) continue;
+      const readyAt = record.readyAt;
       if (readyAt === undefined) continue;
       if (nextResumeAt === undefined || readyAt < nextResumeAt) nextResumeAt = readyAt;
     }

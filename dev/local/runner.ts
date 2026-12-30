@@ -96,6 +96,13 @@ export function buildStartCommand(serviceName: string, serviceNames?: readonly s
   return parts.join(' && ');
 }
 
+export function buildRelaunchCommand(cmd: string, env?: Record<string, string>): string {
+  const envArgs = Object.entries(env ?? {})
+    .map(([key, value]) => `${key}=${shellQuote(value)}`)
+    .join(' ');
+  return envArgs ? `env ${envArgs} sh -c ${shellQuote(cmd)}` : cmd;
+}
+
 export function startServiceInTmux(
   sessionName: string,
   serviceName: string,
@@ -458,13 +465,10 @@ export function restartServiceInTmux(
       }
       if (++idlePolls < IDLE_POLLS_BEFORE_RELAUNCH) return;
       try {
-        const envArgs = Object.entries(env ?? {})
-          .map(([key, value]) => `${key}=${shellQuote(value)}`)
-          .join(' ');
         sendKeys(
           sessionName,
           currentPane.windowIndex,
-          envArgs ? `env ${envArgs} ${cmd}` : cmd,
+          buildRelaunchCommand(cmd, env),
           currentPane.paneIndex
         );
         try {

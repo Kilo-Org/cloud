@@ -69,12 +69,12 @@ export function CodeReviewComputeNoticeCard({
       return reason.message;
     }
     if (reason.kind === 'selection-disabled') {
-      return t('codeReviewer.computeNotice.fallbackSelectionDisabled');
+      return t('codeReviewer.compute.reason.disabled');
     }
     if (reason.kind === 'kilo-hosted') {
-      return t('codeReviewer.computeNotice.fallbackKiloHosted');
+      return t('codeReviewer.compute.reason.kiloHosted');
     }
-    return t('codeReviewer.computeNotice.fallbackUnsupportedProvider');
+    return t('codeReviewer.compute.reason.unsupportedProvider');
   };
 
   const fallbackRateText = (

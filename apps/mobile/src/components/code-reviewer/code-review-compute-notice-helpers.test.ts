@@ -306,6 +306,40 @@ describe('resolveCodeReviewComputeNoticeState', () => {
     });
   });
 
+  it('describes offered BYOC compute when the rate omits its placement', () => {
+    expect(
+      resolveState({
+        allocation: 'aws-ec2-8g',
+        kind: { kind: 'byoc', label: 'AWS EC2 · 2 vCPU · 8 GiB' },
+        rate: { enabled: true, hourlyUsd: 0.5, policy: 'charged', admitted: true },
+      })
+    ).toEqual({ kind: 'byoc', label: 'AWS EC2 · 2 vCPU · 8 GiB' });
+    expect(
+      resolveState({
+        allocation: 'aws-ec2-8g',
+        kind: { kind: 'byoc', label: 'AWS EC2 · 2 vCPU · 8 GiB' },
+        rate: { enabled: false, hourlyUsd: null, policy: 'exempt', admitted: true },
+      })
+    ).toEqual({ kind: 'byoc', label: 'AWS EC2 · 2 vCPU · 8 GiB' });
+  });
+
+  it('omits the rate on fallbacks when compute billing is disabled without a policy', () => {
+    expect(
+      resolveState({
+        allocation: 'aws-ec2-4g',
+        kind: { kind: 'fallback' },
+        rate: { enabled: false, hourlyUsd: null },
+      })
+    ).toEqual({ kind: 'fallback' });
+    expect(
+      resolveState({
+        allocation: 'aws-ec2-4g',
+        kind: { kind: 'fallback' },
+        rate: { enabled: false, hourlyUsd: 1.25 },
+      })
+    ).toEqual({ kind: 'fallback' });
+  });
+
   it('describes fallbacks with their reason and default rate', () => {
     expect(
       resolveState({

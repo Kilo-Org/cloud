@@ -100,6 +100,34 @@ const TRIGGER_MODE_OPTIONS = [
 
 type CloudAgentTarget = Exclude<WebhookTriggerTarget, 'kiloclaw_chat'>;
 
+function getInitialDataKey(initialData: TriggerFormProps['initialData']): string | null {
+  if (!initialData) return null;
+  return JSON.stringify({
+    triggerId: initialData.triggerId,
+    targetType: initialData.targetType,
+    cloudAgentSessionId: initialData.cloudAgentSessionId,
+    executionUserId: initialData.executionUserId,
+    activationMode: initialData.activationMode,
+    cronExpression: initialData.cronExpression,
+    cronTimezone: initialData.cronTimezone,
+    githubRepo: initialData.githubRepo,
+    mode: initialData.mode,
+    model: initialData.model,
+    variant: initialData.variant,
+    sandboxAllocation: initialData.sandboxAllocation,
+    promptTemplate: initialData.promptTemplate,
+    profileId: initialData.profileId,
+    environmentId: initialData.environmentId,
+    bodySchema: initialData.bodySchema,
+    autoCommit: initialData.autoCommit,
+    condenseOnComplete: initialData.condenseOnComplete,
+    skipIfRunning: initialData.skipIfRunning,
+    isActive: initialData.isActive,
+    webhookAuthHeader: initialData.webhookAuthHeader,
+    webhookAuthConfigured: initialData.webhookAuthConfigured,
+  });
+}
+
 export type TriggerFormData = {
   triggerId: string;
   targetType?: CloudAgentTarget;
@@ -306,15 +334,31 @@ export function TriggerForm({
       ? 'The saved sandbox is no longer offered. It is kept unless you choose another sandbox or Automatic.'
       : 'Selected sandbox is not available. Choose another sandbox or Automatic.';
   }
-  const modelVariants = models.find(option => option.id === model)?.variants ?? [];
+  const modelVariants = useMemo(
+    () => models.find(option => option.id === model)?.variants ?? [],
+    [model, models]
+  );
   const [showRepoDefaults, setShowRepoDefaults] = useState(false);
 
-  const handleModelChange = (nextModel: string) => {
-    if (nextModel === model) return;
-    setModel(nextModel);
-    const nextVariants = models.find(option => option.id === nextModel)?.variants ?? [];
-    setVariant(current => (current && nextVariants.includes(current) ? current : undefined));
-  };
+  const handleModelChange = useCallback(
+    (nextModel: string) => {
+      if (nextModel === model) return;
+      setModel(nextModel);
+      const nextVariants = models.find(option => option.id === nextModel)?.variants ?? [];
+      setVariant(current => (current && nextVariants.includes(current) ? current : undefined));
+    },
+    [model, models]
+  );
+  const handleRepositoryChange = useCallback(
+    (repository: string) => {
+      setGithubRepo(repository);
+      if (repository !== githubRepo) setEnvironmentId(null);
+      onRepositoryChange?.(repository);
+    },
+    [githubRepo, onRepositoryChange]
+  );
+  const handleVariantClear = useCallback(() => setVariant(undefined), []);
+  const handleRepoDefaultsClick = useCallback(() => setShowRepoDefaults(true), []);
   const WEBHOOK_DEFAULT_PROMPT = 'Describe this webhook request payload:\n\n{{body}}';
   const SCHEDULED_DEFAULT_PROMPT = 'Run the scheduled task. Triggered at {{scheduledTime}}.';
   const [promptTemplate, setPromptTemplate] = useState(
@@ -322,9 +366,6 @@ export function TriggerForm({
       (activationMode === 'scheduled' ? SCHEDULED_DEFAULT_PROMPT : WEBHOOK_DEFAULT_PROMPT)
   );
   const [profileId, setProfileId] = useState<string | null>(initialData?.profileId ?? null);
-  const [bodySchema, setBodySchema] = useState<WebhookBodySchema | null>(
-    initialData?.bodySchema ?? null
-  );
   const [bodySchemaValid, setBodySchemaValid] = useState(true);
   const [autoCommit, setAutoCommit] = useState(initialData?.autoCommit ?? false);
   const [condenseOnComplete, setCondenseOnComplete] = useState(
@@ -340,10 +381,16 @@ export function TriggerForm({
   const [isDeleting, setIsDeleting] = useState(false);
   const submissionInFlightRef = useRef(false);
   const bodyValidationRef = useRef<BodyValidationFieldHandle>(null);
+  const [formResetKey, setFormResetKey] = useState(0);
   const [isSaveAndInvoking, setIsSaveAndInvoking] = useState(false);
+  const initialDataKey = useMemo(() => getInitialDataKey(initialData), [initialData]);
+  const previousInitialDataKeyRef = useRef<string | null | undefined>(undefined);
 
-  // Reset form when initialData changes (for edit mode)
+  // Reset form when initialData values change (for edit mode)
   useEffect(() => {
+    if (previousInitialDataKeyRef.current === initialDataKey) return;
+    previousInitialDataKeyRef.current = initialDataKey;
+    setFormResetKey(current => current + 1);
     if (initialData) {
       setRunAsCreator(!!initialData.executionUserId);
       setActivationMode(initialData.activationMode ?? 'webhook');
@@ -361,7 +408,6 @@ export function TriggerForm({
       setSandboxAllocation(initialData.sandboxAllocation ?? 'automatic');
       setPromptTemplate(initialData.promptTemplate);
       setProfileId(initialData.profileId ?? null);
-      setBodySchema(initialData.bodySchema ?? null);
       setBodySchemaValid(true);
       setAutoCommit(initialData.autoCommit ?? false);
       setCondenseOnComplete(initialData.condenseOnComplete ?? false);
@@ -378,7 +424,7 @@ export function TriggerForm({
       setSandboxAllocation('automatic');
     }
     setWebhookAuthSecret('');
-  }, [initialData]);
+  }, [initialData, initialDataKey]);
 
   // Update default prompt when activation mode toggles (create mode only)
   useEffect(() => {
@@ -536,7 +582,6 @@ export function TriggerForm({
     agentModeError,
     promptTemplate,
     profileId,
-    bodySchema,
     bodySchemaValid,
     webhookAuthHeaderError,
     webhookAuthSecretError,
@@ -612,9 +657,7 @@ export function TriggerForm({
         model,
         ...(submittedVariant !== undefined ? { variant: submittedVariant } : {}),
         promptTemplate: promptTemplate.trim(),
-        ...(!isScheduled
-          ? { bodySchema: bodyValidation ? bodyValidation.schema : bodySchema }
-          : {}),
+        ...(!isScheduled ? { bodySchema: bodyValidation?.schema ?? null } : {}),
         autoCommit,
         condenseOnComplete,
         skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
@@ -631,7 +674,6 @@ export function TriggerForm({
       profileId,
       environmentId,
       environmentIsUnchanged,
-      bodySchema,
       bodySchemaValid,
       triggerId,
       runAsCreator,
@@ -692,6 +734,13 @@ export function TriggerForm({
       void runSubmission(onSubmit, false, bodyValidation);
     },
     [isScheduled, onSubmit, runSubmission]
+  );
+
+  const handleBodySchemaChange = useCallback(
+    (_schema: WebhookBodySchema | null, valid: boolean) => {
+      setBodySchemaValid(valid);
+    },
+    []
   );
 
   const handleSaveAndInvoke = useCallback(() => {
@@ -859,11 +908,7 @@ export function TriggerForm({
                     <RepositoryCombobox
                       repositories={repositories}
                       value={githubRepo}
-                      onValueChange={repository => {
-                        setGithubRepo(repository);
-                        if (repository !== githubRepo) setEnvironmentId(null);
-                        onRepositoryChange?.(repository);
-                      }}
+                      onValueChange={handleRepositoryChange}
                       isLoading={isLoadingRepositories}
                       error={repositoriesError}
                       placeholder="Select a repository"
@@ -1014,7 +1059,7 @@ export function TriggerForm({
                       variants={modelVariants}
                       value={variant}
                       onValueChange={setVariant}
-                      onClear={() => setVariant(undefined)}
+                      onClear={handleVariantClear}
                       disabled={isLoading || isLoadingModels}
                       triggerAriaLabel="Reasoning Effort"
                       className="w-full"
@@ -1187,7 +1232,7 @@ export function TriggerForm({
                     onProfileSelect={setProfileId}
                     disabled={isLoading}
                     orgProfilesOnly={!!organizationId}
-                    onRepoDefaultsClick={() => setShowRepoDefaults(true)}
+                    onRepoDefaultsClick={handleRepoDefaultsClick}
                   />
                 )}
                 <RepoProfileBindingsDialog
@@ -1207,11 +1252,9 @@ export function TriggerForm({
               <BodyValidationField
                 ref={bodyValidationRef}
                 initialSchema={initialData?.bodySchema}
+                resetKey={formResetKey}
                 disabled={isLoading}
-                onChange={(schema, valid) => {
-                  setBodySchema(schema);
-                  setBodySchemaValid(valid);
-                }}
+                onChange={handleBodySchemaChange}
               />
             </div>
 

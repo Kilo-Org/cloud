@@ -11,14 +11,14 @@
     "./session-live-summary": "./src/session-live-summary.ts"
   },
   "scripts": {
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/session-ingest-contracts/src"
   },
   "dependencies": {
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:"
   }
 }

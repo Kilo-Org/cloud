@@ -12,6 +12,7 @@ import { i18n } from '@/i18n';
 import {
   computeNotice,
   computeNoticeCalls,
+  computeSectionCalls,
   config,
   makeConfig,
   motion,
@@ -21,6 +22,7 @@ import {
   readiness,
   renderScreen,
   resetHarness,
+  save,
   skeletonRenders,
   status,
   unmountMountedRenderers,
@@ -32,6 +34,33 @@ beforeEach(resetHarness);
 afterEach(() => {
   unmountMountedRenderers();
   vi.useRealTimers();
+});
+
+describe('BitbucketOverview compute allocation', () => {
+  it('wires the organization Bitbucket Compute section and saves the selected allocation', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen();
+
+    const section = computeSectionCalls.at(-1);
+    expect(section).toMatchObject({
+      scope: 'org_1',
+      repositoryType: 'bitbucket',
+      savedAllocation: 'aws-ec2-8g',
+      canEdit: true,
+      isSaving: false,
+    });
+    section?.onSelect?.('aws-ec2-4g');
+    expect(save.mutate).toHaveBeenCalledWith({ sandboxAllocation: 'aws-ec2-4g' });
+  });
+
+  it('passes read-only editing state to the Compute section', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen({ canEdit: false });
+
+    expect(computeSectionCalls.at(-1)?.canEdit).toBe(false);
+  });
 });
 
 describe('BitbucketOverview config body', () => {

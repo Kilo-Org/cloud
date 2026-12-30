@@ -4,6 +4,7 @@ import { useColorScheme, View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { type LucideProps } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
+import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatList } from '@/lib/format';
@@ -123,6 +124,39 @@ export function PreferenceRow({
         {note}
       </Text>
     );
+  // A row without a leading tile keeps its text column aligned while busy: the
+  // spinner sits beside the switch instead of conjuring a tile that shifts the
+  // title. A row with an icon still swaps the spinner into the icon's tile.
+  const switchTrailing = {
+    kind: 'switch' as const,
+    value,
+    onValueChange: flip,
+    disabled,
+    thumbColor: switchColors?.thumbColor,
+    trackColor: switchColors?.trackColor,
+    accessibilityLabel: spokenLabel,
+    accessibilityHint: subtitle,
+    accessibilityState: { disabled, busy, checked: value },
+  };
+  const trailing =
+    icon === undefined
+      ? {
+          kind: 'node' as const,
+          node: (
+            <View className="flex-row items-center gap-2">
+              {/* The slot is always present so entering and leaving `busy`
+                  never narrows or widens the title column. The spinner is
+                  decorative: the switch already announces its busy state. */}
+              <View className="h-5 w-5 items-center justify-center">
+                {busy ? (
+                  <ActivityIndicator accessible={false} size="small" color={colors.foreground} />
+                ) : null}
+              </View>
+              {renderRowTrailing(switchTrailing)}
+            </View>
+          ),
+        }
+      : switchTrailing;
   // The label column keeps 7 dp from the switch, not 10.5. The longest row
   // title ("Keep screen on while on session page") lands within a few pixels
   // of the column width at 360 dp: Android then measures the title against
@@ -179,24 +213,14 @@ export function PreferenceRow({
       pressTarget="content"
       icon={icon}
       iconContent={
-        busy ? (
+        busy && icon !== undefined ? (
           // The busy spinner takes the icon's place inside the tile, never the
           // tile's place: a row that loses its 30 dp column while it saves
           // moves its own title sideways.
           <ActivityIndicator size="small" color={colors.mutedForeground} />
         ) : undefined
       }
-      trailing={{
-        kind: 'switch',
-        value,
-        onValueChange: flip,
-        disabled,
-        thumbColor: switchColors?.thumbColor,
-        trackColor: switchColors?.trackColor,
-        accessibilityLabel: spokenLabel,
-        accessibilityHint: subtitle,
-        accessibilityState: { disabled, busy, checked: value },
-      }}
+      trailing={trailing}
       onPress={pressRow}
       disabled={disabled}
     >

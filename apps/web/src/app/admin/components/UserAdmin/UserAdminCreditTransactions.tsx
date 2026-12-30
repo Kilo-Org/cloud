@@ -31,23 +31,36 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
 
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null;
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: adminUserCreditTransactionsQueryKey(id, currentCursor),
-    queryFn: async (): Promise<AdminCreditTransactionsPage> => {
-      const params = new URLSearchParams({ kilo_user_id: id });
-      if (currentCursor) params.set('cursor', currentCursor);
-      const response = await adminFetch(
-        `/admin/api/users/credit-transactions?${params.toString()}`
-      );
-      if (!response.ok) {
-        throw new Error('Failed to fetch credit transactions');
-      }
-      return response.json() as Promise<AdminCreditTransactionsPage>;
-    },
+  const fetchPage = async (cursor: string | null): Promise<AdminCreditTransactionsPage> => {
+    const params = new URLSearchParams({ kilo_user_id: id });
+    if (cursor) {
+      params.set('cursor', cursor);
+      params.set('include_summary', 'false');
+    }
+    const response = await adminFetch(`/admin/api/users/credit-transactions?${params.toString()}`);
+    if (!response.ok) {
+      throw new Error('Failed to fetch credit transactions');
+    }
+    return response.json() as Promise<AdminCreditTransactionsPage>;
+  };
+
+  const firstPageQuery = useQuery({
+    queryKey: adminUserCreditTransactionsQueryKey(id, null),
+    queryFn: () => fetchPage(null),
   });
 
+  const cursorPageQuery = useQuery({
+    queryKey: adminUserCreditTransactionsQueryKey(id, currentCursor),
+    queryFn: () => fetchPage(currentCursor),
+    enabled: currentCursor !== null,
+  });
+
+  const { data, isLoading, error } = currentCursor === null ? firstPageQuery : cursorPageQuery;
   const creditTransactions: AdminCreditTransaction[] = data?.credit_transactions || [];
-  const summary = data?.summary;
+  const summary =
+    currentCursor === null
+      ? (firstPageQuery.data?.summary ?? null)
+      : (data?.summary ?? (firstPageQuery.isError ? null : (firstPageQuery.data?.summary ?? null)));
   const hasMore = data?.has_more ?? false;
   const nextCursor = data?.next_cursor ?? null;
 
@@ -60,6 +73,12 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
   };
 
   const goToPreviousPage = () => {
+    if (cursorStack.length <= 1) return;
+    const nextStack = cursorStack.slice(0, -1);
+    const nextCursor = nextStack[nextStack.length - 1] ?? null;
+    if (nextCursor === null && firstPageQuery.isStale) {
+      void firstPageQuery.refetch();
+    }
     setPageState(current => {
       const stack = current.userId === id ? current.stack : [null];
       if (stack.length <= 1) return { userId: id, stack };
@@ -94,10 +113,12 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
           <p className="text-sm text-red-600">Failed to load credit transactions</p>
         ) : creditTransactions.length > 0 ? (
           <div className="space-y-2">
-            <p className="text-muted-foreground text-sm">
-              Total transactions: {summary?.total_count ?? 0} (
-              {formatAmount(summary?.total_microdollars ?? 0)})
-            </p>
+            {summary && (
+              <p className="text-muted-foreground text-sm">
+                Total transactions: {summary.total_count} (
+                {formatAmount(summary.total_microdollars)})
+              </p>
+            )}
             <div className="bg-muted/50 rounded-md border">
               <div className="space-y-0">
                 {creditTransactions.map(transaction => (

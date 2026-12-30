@@ -43,6 +43,7 @@ import {
   getTokenForIntegrationParamsSchema as GetTokenForIntegrationParamsSchema,
   type GetTokenForIntegrationParams,
   type GetTokenForIntegrationResult,
+  type GitHubAppType,
   type GetTokenForRepoParams,
   type GetTokenForRepoResult,
   type GetTokenForRepositoryIdParams,
@@ -151,7 +152,6 @@ import {
   GitHubTokenGenerationError,
   GitHubTokenService,
   narrowSessionRepositoryPermissions,
-  type GitHubAppType,
 } from './github-token-service.js';
 import { GitLabLookupService, type GitLabLookupSuccess } from './gitlab-lookup-service.js';
 import { resolveGitLabRuntimeToken } from './gitlab-runtime-token-resolver.js';
@@ -163,10 +163,13 @@ import {
   GitLabSessionCapabilityCodec,
   GitLabSessionCapabilityError,
   validateGitLabSessionCapabilityPath,
-  type GitLabAuthType,
   type GitLabCapabilityCredentialSource,
   type GitLabSessionIdentity,
 } from './gitlab-session-capability.js';
+import {
+  GitLabAuthTypeSchema,
+  type GitLabAuthType,
+} from '@kilocode/worker-utils/gitlab-credential';
 import {
   normalizeGitLabInstanceUrl,
   parseGitLabBaseUrl,
@@ -2274,9 +2277,8 @@ export class GitTokenRPCEntrypoint
   }
 
   #getGitLabAuthType(integration: GitLabLookupSuccess): GitLabAuthType | null {
-    if (integration.integrationType === 'oauth' || integration.integrationType === 'pat') {
-      return integration.integrationType;
-    }
+    const parsed = GitLabAuthTypeSchema.safeParse(integration.integrationType);
+    if (parsed.success) return parsed.data;
     return integration.metadata.auth_type ?? null;
   }
 

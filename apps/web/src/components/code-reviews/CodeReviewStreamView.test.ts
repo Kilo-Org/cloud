@@ -73,6 +73,8 @@ const mockRouter = {
     mockSearchParams = new URL(url, 'http://localhost/').searchParams;
   }),
 };
+const mockHistoryReplaceState =
+  jest.fn<(state: unknown, title: string, url?: string | URL | null) => void>();
 
 const mockTrpc = {
   codeReviews: {
@@ -159,12 +161,32 @@ function installDom() {
   );
   const container = document.getElementById('root');
   if (!container) throw new Error('React root missing');
+  if (!window.history) {
+    let state: unknown = null;
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      writable: true,
+      value: {
+        get state() {
+          return state;
+        },
+        replaceState(nextState: unknown) {
+          state = nextState;
+        },
+        pushState(nextState: unknown) {
+          state = nextState;
+        },
+      },
+    });
+  }
   const globals = {
     React,
     window,
     document,
     HTMLElement: window.HTMLElement,
     HTMLSelectElement: window.HTMLSelectElement,
+    HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
     Element: window.Element,
     Node: window.Node,
     Text: window.Text,
@@ -185,6 +207,7 @@ function installDom() {
   }
   return {
     container,
+    window,
     cleanup: () => {
       for (const [name, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -372,6 +395,25 @@ describe('CodeReviewStreamView', () => {
       return manager;
     });
     dom = installDom();
+    mockHistoryReplaceState.mockReset();
+    const nativeReplaceState = dom.window.history.replaceState;
+    mockHistoryReplaceState.mockImplementation(
+      (state: unknown, title: string, url?: string | URL | null) => {
+        if (url != null) {
+          mockSearchParams = new URL(String(url), 'https://example.test/').searchParams;
+        }
+        try {
+          nativeReplaceState?.call(dom.window.history, state, title, url ?? null);
+        } catch {
+          // linkedom does not always support updating location through history.
+        }
+      }
+    );
+    Object.defineProperty(dom.window.history, 'replaceState', {
+      configurable: true,
+      writable: true,
+      value: mockHistoryReplaceState,
+    });
     const reactQuery = await import('@tanstack/react-query');
     expect(reactQuery.isServer).toBe(false);
     QueryClientProvider = reactQuery.QueryClientProvider;
@@ -618,6 +660,100 @@ describe('CodeReviewStreamView', () => {
     expect(text()).toContain('Persisted organization assessment.');
     expect(text()).not.toContain('Unexpected post-terminal update.');
     expect(mockFetchStreamTicket).not.toHaveBeenCalled();
+  });
+
+  it('pauses personal stream status polling while the live socket is healthy and resumes on disconnects or errors', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+    await advanceTime(10_000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+
+    await settle(() =>
+      socket().config.onStateChange?.({ status: 'reconnecting', lastEventId: 0, attempt: 1 })
+    );
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+
+    await settle(() =>
+      socket().config.onStateChange?.({ status: 'connected', executionId: 'exec-current' })
+    );
+    await advanceTime(6000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+
+    await settle(() =>
+      socket().config.onError?.({
+        type: 'error',
+        code: 'WS_INTERNAL_ERROR',
+        message: 'Live transport failed.',
+      })
+    );
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps polling after a stream completion event until the authoritative status is terminal', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+    await advanceTime(6000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
+
+    await settle(() => socket().config.onEvent(streamEvent('complete')));
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    expect(status()).toBe('Running');
+
+    mockGetStreamInfo.mockResolvedValue(
+      streamInfo({ organizationId: undefined, status: 'completed' })
+    );
+    mockGetMessages.mockResolvedValue(transcript('Persisted personal assessment.'));
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(5);
+    expect(status()).toBe('Complete');
+    expect(mockOnComplete).toHaveBeenCalledTimes(1);
+    await advanceTime(10_000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(5);
+  });
+
+  it('backs off personal stream status polling on failed payloads and query errors', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    await settle(() => socket().config.onStateChange?.({ status: 'disconnected' }));
+
+    mockGetStreamInfo.mockResolvedValueOnce({
+      success: false,
+      error: 'Temporary stream status failure.',
+    });
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(3);
+
+    await settle(() => socket().config.onStateChange?.({ status: 'disconnected' }));
+
+    mockGetStreamInfo.mockRejectedValueOnce(
+      TRPCClientError.from<RootRouter>({
+        error: {
+          code: -32000,
+          message: 'Temporary stream query failure.',
+          data: { code: 'BAD_REQUEST', httpStatus: 400 },
+        },
+      })
+    );
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(5);
+    await advanceTime(2000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(6);
   });
 
   it('renders canonical personal text, survives replayed completion, and reconciles authoritative completion', async () => {
@@ -1225,5 +1361,492 @@ describe('CodeReviewStreamView', () => {
     await navigateToAttempt(currentAttemptId);
     expect(mockOnStatusChange).toHaveBeenCalledTimes(2);
     expect(status()).toBe('Failed');
+  });
+
+  it('preserves unrelated query parameters and hash when building attempt URLs', async () => {
+    const { buildAttemptParamUrl } = await import('./CodeReviewStreamView');
+    expect(
+      buildAttemptParamUrl(
+        '/code-reviews/review',
+        'filter=open&attemptId=old&tab=logs',
+        currentAttemptId,
+        '#session-log'
+      )
+    ).toBe(`/code-reviews/review?filter=open&attemptId=${currentAttemptId}&tab=logs#session-log`);
+    expect(
+      buildAttemptParamUrl(
+        '/code-reviews/review',
+        'filter=open&attemptId=old',
+        undefined,
+        '#session-log'
+      )
+    ).toBe('/code-reviews/review?filter=open#session-log');
+  });
+
+  it('syncs attempt selection through history without router navigation', async () => {
+    mockSearchParams = new URLSearchParams({
+      attemptId: previousAttemptId,
+      filter: 'open',
+    });
+    mockGetStreamInfo.mockImplementation(async input =>
+      streamInfo({
+        status: input.attemptId === previousAttemptId ? 'completed' : 'running',
+        cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
+      })
+    );
+    mockGetMessages.mockResolvedValue(transcript('Attempt transcript.'));
+    await renderView({ attempts });
+    const selector = dom.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Select session attempt"]'
+    );
+    if (!selector) throw new Error('Attempt selector missing');
+    await settle(() => {
+      for (const option of selector.options) {
+        option.selected = option.value === currentAttemptId;
+      }
+      selector.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(mockHistoryReplaceState).toHaveBeenLastCalledWith(
+      dom.window.history.state,
+      '',
+      `/code-reviews/review?attemptId=${currentAttemptId}&filter=open`
+    );
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+  });
+
+  it('starts an eligible organization transcript request alongside delayed stream info', async () => {
+    const streamDeferred = Promise.withResolvers<StreamInfo>();
+    mockGetStreamInfo.mockReturnValueOnce(streamDeferred.promise);
+    mockGetMessages.mockResolvedValueOnce(
+      orgTranscript({ status: 'running', organizationId }, 'Early organization progress.')
+    );
+    await renderView({
+      reviewStatusHint: 'running',
+      agentVersionHint: 'v2',
+      organizationIdHint: organizationId,
+      isOrganizationReviewHint: true,
+    });
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    expect(mockGetMessages).toHaveBeenCalledWith({
+      reviewId,
+      attemptId: undefined,
+      includeStreamInfo: true,
+    });
+    expect(text()).not.toContain('Early organization progress.');
+    await settle(() => streamDeferred.resolve(streamInfo()));
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Early organization progress.');
+  });
+
+  it('uses the selected attempt status hint before stream info resolves', async () => {
+    const streamDeferred = Promise.withResolvers<StreamInfo>();
+    mockGetStreamInfo.mockReturnValueOnce(streamDeferred.promise);
+    mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
+    mockGetMessages.mockResolvedValueOnce(transcript('Historical selected attempt.'));
+    await renderView({
+      attempts,
+      reviewStatusHint: 'running',
+      agentVersionHint: 'v2',
+      organizationIdHint: undefined,
+      isOrganizationReviewHint: false,
+    });
+    expect(mockGetMessages).toHaveBeenCalledWith({
+      reviewId,
+      attemptId: previousAttemptId,
+    });
+  });
+
+  it('keeps the authoritative fallback when ownership or version hints are missing', async () => {
+    const streamDeferred = Promise.withResolvers<StreamInfo>();
+    mockGetStreamInfo.mockReturnValueOnce(streamDeferred.promise);
+    mockGetMessages.mockResolvedValueOnce(transcript('Authoritative transcript.'));
+    await renderView({
+      reviewStatusHint: 'completed',
+      agentVersionHint: undefined,
+      organizationIdHint: organizationId,
+      isOrganizationReviewHint: true,
+    });
+    expect(mockGetMessages).not.toHaveBeenCalled();
+    await settle(() => streamDeferred.resolve(streamInfo({ status: 'completed' })));
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Authoritative transcript.');
+  });
+
+  it('hides concurrently loaded transcript data when stream authorization is revoked', async () => {
+    const streamDeferred = Promise.withResolvers<StreamInfo>();
+    mockGetStreamInfo.mockReturnValueOnce(streamDeferred.promise);
+    mockGetMessages.mockResolvedValueOnce(
+      orgTranscript({ status: 'running', organizationId }, 'Concurrent secret transcript.')
+    );
+    await renderView({
+      reviewStatusHint: 'running',
+      agentVersionHint: 'v2',
+      organizationIdHint: organizationId,
+      isOrganizationReviewHint: true,
+    });
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    await settle(() =>
+      streamDeferred.reject(
+        TRPCClientError.from<RootRouter>({
+          error: {
+            code: -32003,
+            message: 'Organization membership revoked.',
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        })
+      )
+    );
+    expect(text()).toContain('Organization membership revoked.');
+    expect(text()).not.toContain('Concurrent secret transcript.');
+    expect(text()).not.toContain(runtimeId);
+    await advanceTime(6000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('virtualizes variable-height transcripts and keeps offscreen rows searchable and copyable', async () => {
+    const entries = Array.from({ length: 1200 }, (_, index) => ({
+      key: `part-${index}`,
+      timestamp,
+      message:
+        index % 37 === 0
+          ? `Long message ${index} ${'wrapped text '.repeat(12)}`
+          : `Message row ${index}`,
+      ...(index % 53 === 0 ? { content: `content ${index} ${'detail '.repeat(20)}` } : {}),
+      eventType: 'text',
+    }));
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue({ success: true, entries });
+    const writeText = jest.fn<(text: string) => Promise<void>>();
+    writeText.mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    await renderView();
+
+    const mountedRows = () => dom.container.querySelectorAll('[data-transcript-row]');
+    expect(mountedRows().length).toBeGreaterThan(0);
+    expect(mountedRows().length).toBeLessThan(120);
+    expect(text()).toContain('Message row 1199');
+
+    const log = dom.container.querySelector<HTMLDivElement>('[role="log"]');
+    if (!log) throw new Error('Transcript log missing');
+    await settle(() => {
+      log.scrollTop = 0;
+      log.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }));
+    });
+    expect(text()).toContain('Long message 0');
+    expect(text()).not.toContain('Message row 1199');
+    expect(mountedRows().length).toBeLessThan(120);
+
+    const searchInput = dom.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search transcript"]'
+    );
+    if (!searchInput) throw new Error('Transcript search input missing');
+    await act(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        'value'
+      );
+      const setter = descriptor?.set;
+      if (setter) setter.call(searchInput, 'Message row 600');
+      else searchInput.value = 'Message row 600';
+      searchInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 1');
+    expect(text()).toContain('Message row 600');
+    expect(mountedRows().length).toBeLessThan(120);
+
+    const copyButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Copy transcript')
+    );
+    if (!copyButton) throw new Error('Transcript copy button missing');
+    await act(async () => {
+      copyButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0]?.[0] ?? '';
+    expect(copied).toContain('Long message 0');
+    expect(copied).toContain('Message row 1199');
+  });
+
+  it('auto-follows only while scrolled to the bottom of a long transcript', async () => {
+    const makeEntry = (index: number) => ({
+      key: `row-${index}`,
+      timestamp,
+      message: `Follow row ${index}`,
+      eventType: 'text',
+    });
+    let entries = Array.from({ length: 800 }, (_, index) => makeEntry(index));
+    mockGetMessages.mockImplementation(async () => ({
+      success: true,
+      entries,
+      streamInfo: streamMetadata({ organizationId, status: 'running' }),
+    }));
+    await renderView();
+    expect(text()).toContain('Follow row 799');
+    const log = dom.container.querySelector<HTMLDivElement>('[role="log"]');
+    if (!log) throw new Error('Transcript log missing');
+    await settle(() => {
+      log.scrollTop = 0;
+      log.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }));
+    });
+    expect(text()).toContain('Follow row 0');
+    entries = [...entries, ...Array.from({ length: 50 }, (_, index) => makeEntry(800 + index))];
+    await advanceTime(2000);
+    expect(text()).toContain('Follow row 0');
+    expect(text()).not.toContain('Follow row 849');
+    expect(log.scrollTop).toBe(0);
+    await settle(() => {
+      log.scrollTop = 1_000_000;
+      log.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }));
+    });
+    expect(text()).toContain('Follow row 849');
+  });
+
+  it('does not snap back to the selected search match when the viewport resizes', async () => {
+    const entries = Array.from({ length: 400 }, (_, index) => ({
+      key: `search-row-${index}`,
+      timestamp,
+      message: `Search row ${index}`,
+      eventType: 'text',
+    }));
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue({ success: true, entries });
+    await renderView();
+
+    const log = dom.container.querySelector<HTMLDivElement>('[role="log"]');
+    if (!log) throw new Error('Transcript log missing');
+    const searchInput = dom.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search transcript"]'
+    );
+    if (!searchInput) throw new Error('Transcript search input missing');
+    await act(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        'value'
+      );
+      const setter = descriptor?.set;
+      if (setter) setter.call(searchInput, 'Search row 200');
+      else searchInput.value = 'Search row 200';
+      searchInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 1');
+    expect(log.scrollTop).toBeGreaterThan(0);
+
+    await settle(() => {
+      log.scrollTop = 0;
+      log.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }));
+    });
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 300 });
+    await settle(() => {
+      dom.window.dispatchEvent(new dom.window.Event('resize'));
+    });
+    await advanceTime(1);
+    expect(log.scrollTop).toBe(0);
+  });
+
+  it('uses the scroll container scrollable height for bottom scroll math', async () => {
+    const entries = Array.from({ length: 600 }, (_, index) => ({
+      key: `padded-row-${index}`,
+      timestamp,
+      message: `Padded row ${index}`,
+      eventType: 'text',
+    }));
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue({ success: true, entries });
+    await renderView();
+
+    const log = dom.container.querySelector<HTMLDivElement>('[role="log"]');
+    if (!log) throw new Error('Transcript log missing');
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 1000 });
+    await settle(() => {
+      dom.window.dispatchEvent(new dom.window.Event('resize'));
+    });
+    expect(log.scrollTop).toBe(600);
+  });
+
+  it('navigates search matches from the bounded cursor after matches shrink', async () => {
+    const makeEntry = (index: number, message = `Filler row ${index}`) => ({
+      key: `shrink-row-${index}`,
+      timestamp,
+      message,
+      eventType: 'text',
+    });
+    let entries = [
+      makeEntry(0, 'Marker alpha'),
+      makeEntry(1, 'Marker beta'),
+      makeEntry(2, 'Marker gamma'),
+      ...Array.from({ length: 50 }, (_, index) => makeEntry(index + 3)),
+    ];
+    mockGetMessages.mockImplementation(async () => ({
+      success: true,
+      entries,
+      streamInfo: streamMetadata({ status: 'running' }),
+    }));
+    await renderView();
+
+    const searchInput = dom.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search transcript"]'
+    );
+    if (!searchInput) throw new Error('Transcript search input missing');
+    await act(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        'value'
+      );
+      const setter = descriptor?.set;
+      if (setter) setter.call(searchInput, 'Marker');
+      else searchInput.value = 'Marker';
+      searchInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 3');
+    const nextButton = dom.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Next match"]'
+    );
+    if (!nextButton) throw new Error('Next match button missing');
+    await act(async () => {
+      nextButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await act(async () => {
+      nextButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('3 of 3');
+
+    entries = entries.filter(entry => entry.message !== 'Marker gamma');
+    await advanceTime(2000);
+    expect(text()).toContain('2 of 2');
+    await act(async () => {
+      nextButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await advanceTime(1);
+    expect(text()).toContain('1 of 2');
+  });
+
+  it('merges incremental transcript updates without copying unchanged history', async () => {
+    const { mergeSessionMessages } = await import('./CodeReviewStreamView');
+    const first = {
+      key: 'first',
+      timestamp,
+      message: 'First entry.',
+      eventType: 'text',
+    };
+    const second = {
+      key: 'second',
+      timestamp,
+      message: 'Second entry.',
+      eventType: 'text',
+    };
+    const initial = mergeSessionMessages(undefined, {
+      success: true,
+      entries: [first, second],
+      nextCursor: 'cursor-1',
+    });
+    if (!initial.success) throw new Error('Initial merge failed');
+    const appended = mergeSessionMessages(initial, {
+      success: true,
+      entries: [{ timestamp, message: 'Third entry.', eventType: 'text' }],
+      incremental: true,
+      fromIndex: 2,
+      nextCursor: 'cursor-2',
+    });
+    if (!appended.success) throw new Error('Incremental merge failed');
+    expect(appended.entries).toHaveLength(3);
+    expect(appended.entries[0]).toBe(first);
+    expect(appended.entries[1]).toBe(second);
+    expect(appended.entries[2]?.message).toBe('Third entry.');
+    expect(initial.entries).toHaveLength(2);
+
+    const truncated = mergeSessionMessages(appended, {
+      success: true,
+      entries: [{ timestamp, message: 'Replacement entry.', eventType: 'text' }],
+      incremental: true,
+      fromIndex: 1,
+      nextCursor: 'cursor-3',
+    });
+    if (!truncated.success) throw new Error('Truncating merge failed');
+    expect(truncated.entries).toHaveLength(2);
+    expect(truncated.entries[0]).toBe(first);
+    expect(truncated.entries[1]?.message).toBe('Replacement entry.');
+
+    const empty = mergeSessionMessages(truncated, {
+      success: true,
+      entries: [],
+      nextCursor: 'cursor-4',
+    });
+    expect(empty).toBe(truncated);
+
+    const retained = mergeSessionMessages(truncated, {
+      success: true,
+      entries: [],
+      incremental: true,
+      fromIndex: 1,
+      nextCursor: 'cursor-4',
+    });
+    if (!retained.success) throw new Error('Retaining merge failed');
+    expect(retained.entries).toHaveLength(2);
+    expect(retained.entries[0]).toBe(first);
+    expect(retained.entries[1]?.message).toBe('Replacement entry.');
+    expect(retained.nextCursor).toBe('cursor-4');
+
+    const failed = mergeSessionMessages(truncated, {
+      success: false,
+      error: 'Temporary failure.',
+      streamInfo: streamMetadata(),
+    });
+    expect(failed.success).toBe(false);
+    expect(failed.streamInfo?.status).toBe('running');
+
+    const replaced = mergeSessionMessages(truncated, {
+      success: true,
+      entries: [
+        { key: 'replacement', timestamp, message: 'Authoritative snapshot.', eventType: 'text' },
+      ],
+    });
+    if (!replaced.success) throw new Error('Replacement merge failed');
+    expect(replaced.entries).toHaveLength(1);
+    expect(replaced.entries[0]?.message).toBe('Authoritative snapshot.');
+  });
+
+  it('keeps personal hinted reviews on the WebSocket path without loading persisted history', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView({
+      reviewStatusHint: 'running',
+      agentVersionHint: 'v2',
+      organizationIdHint: undefined,
+      isOrganizationReviewHint: false,
+    });
+    expect(mockGetMessages).not.toHaveBeenCalled();
+    expect(mockFetchStreamTicket).toHaveBeenCalledWith(runtimeId, undefined, {
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('starts organization transcripts when ownership is known before the organization id arrives', async () => {
+    const streamDeferred = Promise.withResolvers<StreamInfo>();
+    mockGetStreamInfo.mockReturnValueOnce(streamDeferred.promise);
+    mockGetMessages.mockResolvedValueOnce(
+      orgTranscript({ status: 'completed' }, 'Persisted organization transcript.')
+    );
+    await renderView({
+      reviewStatusHint: 'completed',
+      agentVersionHint: 'v2',
+      organizationIdHint: undefined,
+      isOrganizationReviewHint: true,
+    });
+    expect(mockGetMessages).toHaveBeenCalledWith({
+      reviewId,
+      attemptId: undefined,
+      includeStreamInfo: true,
+    });
+    await settle(() => streamDeferred.resolve(streamInfo({ status: 'completed' })));
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Persisted organization transcript.');
   });
 });

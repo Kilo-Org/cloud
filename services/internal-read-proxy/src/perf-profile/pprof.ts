@@ -1,3 +1,4 @@
+import { readBoundedStream } from '@kilocode/worker-utils';
 import {
   PERF_PROFILE_MAX_FRAMES_PER_PROFILE,
   PERF_PROFILE_MAX_LINE,
@@ -6,7 +7,12 @@ import {
   type InternalReadProxyPprofFrame,
   type InternalReadProxyPprofProfile,
 } from '@kilocode/sts-contracts';
-import { OVERSIZED_STRING_PLACEHOLDER, normalizeRepositoryFile, truncate } from './paths';
+import {
+  MAX_RAW_STRING_CHARS,
+  OVERSIZED_STRING_PLACEHOLDER,
+  normalizeRepositoryFile,
+  truncate,
+} from './paths';
 
 /**
  * Minimal, bounded decoder for pprof profiles returned by Cloudflare's on-demand Workers/DO
@@ -33,7 +39,6 @@ const MAX_PACKED_VARINTS = 4_096;
 const MAX_SAMPLE_VALUES = 64;
 const MIN_CAPTURED_AT_MS = Date.UTC(2000, 0, 1);
 const MAX_CAPTURED_AT_MS = Date.UTC(2200, 0, 1);
-const MAX_RAW_STRING_CHARS = 4_096;
 
 class PprofDecodeError extends Error {}
 
@@ -271,36 +276,6 @@ function normalizeFile(raw: string, redact: (value: string) => string): string |
   });
 }
 
-async function readAtMost(
-  stream: ReadableStream<Uint8Array>,
-  limit: number
-): Promise<Uint8Array | null> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return joined;
-}
-
 async function inflateIfGzip(bytes: Uint8Array): Promise<Uint8Array | null> {
   if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
   try {
@@ -312,10 +287,11 @@ async function inflateIfGzip(bytes: Uint8Array): Promise<Uint8Array | null> {
         controller.close();
       },
     });
-    return await readAtMost(
+    const read = await readBoundedStream(
       source.pipeThrough(new DecompressionStream('gzip')),
       MAX_DECOMPRESSED_BYTES
     );
+    return read.ok ? read.bytes : null;
   } catch {
     return null;
   }

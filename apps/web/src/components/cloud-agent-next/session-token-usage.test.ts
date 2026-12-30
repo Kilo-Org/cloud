@@ -451,6 +451,53 @@ describe('getSessionUsage', () => {
     expect(getSessionUsage(messages)).toEqual({ tokens: zeroUsage, models: [] });
   });
 
+  it('attributes step-finish parts to their routed models', () => {
+    const routedPart = {
+      ...createStepFinishPart(createTokens({ input: 10, output: 2 }), 'step-routed', 0.03),
+      model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+    } as StepFinishPart;
+    const message = createAssistantMessage(createTokens({ input: 30 }), [routedPart], {
+      providerID: 'kilo',
+      modelID: 'kilo-auto/efficient',
+      cost: 0.03,
+    });
+
+    const usage = getSessionUsage([message]);
+
+    expect(usage.models).toHaveLength(1);
+    expect(usage.models[0]).toMatchObject({
+      providerID: 'anthropic',
+      modelID: 'claude-sonnet-4',
+      costUsd: 0.03,
+      tokens: { ...zeroUsage, input: 10, output: 2 },
+    });
+  });
+
+  it('splits multiple routed step-finish parts of one message onto their own models', () => {
+    const first = {
+      ...createStepFinishPart(createTokens({ input: 4 }), 'step-a', 0.01),
+      model: { providerID: 'provider-a', modelID: 'model-a' },
+    } as StepFinishPart;
+    const second = {
+      ...createStepFinishPart(createTokens({ input: 6 }), 'step-b', 0.02),
+      model: { providerID: 'provider-b', modelID: 'model-b' },
+    } as StepFinishPart;
+    const message = createAssistantMessage(createTokens({ input: 10 }), [first, second], {
+      providerID: 'kilo',
+      modelID: 'kilo-auto/efficient',
+      cost: 0.03,
+    });
+
+    const usage = getSessionUsage([message]);
+
+    expect(usage.models.map(model => [model.providerID, model.modelID, model.costUsd])).toEqual([
+      ['provider-a', 'model-a', 0.01],
+      ['provider-b', 'model-b', 0.02],
+    ]);
+    expect(usage.models[0].tokens).toEqual({ ...zeroUsage, input: 4 });
+    expect(usage.models[1].tokens).toEqual({ ...zeroUsage, input: 6 });
+  });
+
   it('keeps a zero-cost model in the breakdown', () => {
     const message = createAssistantMessage(
       createTokens({ input: 5 }),

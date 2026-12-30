@@ -1,37 +1,16 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient } from '@tanstack/react-query';
-import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
-import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { rootRouter } from '@/routers/root-router';
+import { collectElements } from '@/tests/helpers/react-tree.helper';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import type * as TrpcServer from '@trpc/server';
 import type * as OrganizationOnboardingChecklistModule from '@/lib/organizations/onboarding-checklist';
 
 const ORG_ID = '123e4567-e89b-12d3-a456-426614174000';
 const URL_ORG_ID = ORG_ID.toUpperCase();
-
-const ONBOARDING_STATE = {
-  sourceControlConnected: true,
-  connectedPlatform: 'github' as const,
-  codeReviewerEnabled: false,
-  teamInvited: false,
-};
-const ONBOARDING_CHECKLIST = {
-  steps: [
-    { key: 'source-control', done: true },
-    { key: 'code-reviewer', done: false },
-    { key: 'invite-team', done: false },
-  ],
-  completedCount: 1,
-  totalCount: 3,
-  connectedPlatform: 'github' as const,
-};
+const ENCODED_ORG_ID = `%31${ORG_ID.slice(1)}`;
 
 const mockGetAuthorizedOrgContext = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockGetOrganizationOnboardingStateForOrganization =
-  jest.fn<(organization: unknown) => Promise<typeof ONBOARDING_STATE>>();
+  jest.fn<(organization: unknown) => Promise<unknown>>();
 const mockGetOrganizationOnboardingState = jest.fn<(organizationId: string) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
 const mockRedirect = jest.fn((url: string): never => {
@@ -70,17 +49,6 @@ jest.mock('@/components/organizations/OrganizationContext', () => ({
 jest.mock('@/components/organizations/SupportAccessRequestDialog', () => ({
   SupportAccessRequestDialog: () => null,
 }));
-jest.mock('@/routers/root-router', () => {
-  const { initTRPC } = jest.requireActual<typeof TrpcServer>('@trpc/server');
-  const t = initTRPC.create();
-  return {
-    rootRouter: t.router({
-      organizations: t.router({
-        getOnboardingChecklist: t.procedure.query(() => null),
-      }),
-    }),
-  };
-});
 jest.mock('@/lib/organizations/onboarding-checklist', () => {
   const actual = jest.requireActual<typeof OrganizationOnboardingChecklistModule>(
     '@/lib/organizations/onboarding-checklist'
@@ -105,15 +73,6 @@ async function loadLayout(): Promise<Layout> {
   return (await import('./layout')).default as Layout;
 }
 
-function expectedQueryKey(organizationId: string): readonly unknown[] {
-  const trpc = createTRPCOptionsProxy({
-    router: rootRouter,
-    ctx: {} as TRPCContext,
-    queryClient: new QueryClient(),
-  });
-  return trpc.organizations.getOnboardingChecklist.queryOptions({ organizationId }).queryKey;
-}
-
 function authorizedResult() {
   return {
     success: true as const,
@@ -128,24 +87,23 @@ function paramsFor(id: string): LayoutProps['params'] {
   return Promise.resolve({ id });
 }
 
-describe('WelcomeLayout onboarding checklist hydration', () => {
+describe('WelcomeLayout authorization and rendering', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetAuthorizedOrgContext.mockResolvedValue(authorizedResult());
-    mockGetOrganizationOnboardingStateForOrganization.mockResolvedValue(ONBOARDING_STATE);
+    mockGetOrganizationOnboardingStateForOrganization.mockRejectedValue(
+      new Error('server checklist work must not run during layout rendering')
+    );
     mockGetOrganizationOnboardingState.mockRejectedValue(
       new Error('existing organization lookup must not run')
     );
   });
 
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('hydrates the checklist for canonical and decoded URL organization ids without re-querying', async () => {
+  it('renders authorized children with organization context and starts no server checklist work', async () => {
     const WelcomeLayout = await loadLayout();
+    const child = React.createElement('span', null, 'wizard');
     const tree = await WelcomeLayout({
-      children: React.createElement('span', null, 'wizard'),
+      children: child,
       params: paramsFor(URL_ORG_ID),
     });
 
@@ -154,31 +112,31 @@ describe('WelcomeLayout onboarding checklist hydration', () => {
       ORGANIZATION_BILLING_ROLES,
       { surface: 'server-component' }
     );
-    expect(mockGetOrganizationOnboardingStateForOrganization).toHaveBeenCalledWith(
-      expect.objectContaining({ id: ORG_ID, created_by_kilo_user_id: 'creator-1' })
-    );
+    expect(mockGetOrganizationOnboardingStateForOrganization).not.toHaveBeenCalled();
     expect(mockGetOrganizationOnboardingState).not.toHaveBeenCalled();
-
-    expect(hydratedQueryData(tree, expectedQueryKey(ORG_ID))).toEqual(ONBOARDING_CHECKLIST);
-    expect(hydratedQueryData(tree, expectedQueryKey(URL_ORG_ID))).toEqual(ONBOARDING_CHECKLIST);
+    expect(mockCaptureException).not.toHaveBeenCalled();
 
     const provider = collectElements(tree).find(
       element => element.type === mockOrganizationContextProvider
     );
     expect(provider?.props.value).toEqual({ userRole: 'owner', isKiloAdmin: false });
+    expect(provider?.props.children).toBe(child);
   });
 
-  it('hydrates only the canonical key when the URL id is already canonical', async () => {
+  it('decodes URL organization ids before authorization', async () => {
     const WelcomeLayout = await loadLayout();
-    const tree = await WelcomeLayout({
+    await WelcomeLayout({
       children: React.createElement('span', null, 'wizard'),
-      params: paramsFor(ORG_ID),
+      params: paramsFor(ENCODED_ORG_ID),
     });
 
-    expect(hydratedQueryData(tree, expectedQueryKey(ORG_ID))).toEqual(ONBOARDING_CHECKLIST);
+    expect(mockGetAuthorizedOrgContext).toHaveBeenCalledWith(ORG_ID, ORGANIZATION_BILLING_ROLES, {
+      surface: 'server-component',
+    });
+    expect(mockGetOrganizationOnboardingStateForOrganization).not.toHaveBeenCalled();
   });
 
-  it('short-circuits the checklist prefetch on every authorization denial branch', async () => {
+  it('short-circuits rendering on every authorization denial branch', async () => {
     const WelcomeLayout = await loadLayout();
 
     mockGetAuthorizedOrgContext.mockResolvedValueOnce({
@@ -221,71 +179,7 @@ describe('WelcomeLayout onboarding checklist hydration', () => {
     );
 
     expect(mockGetOrganizationOnboardingStateForOrganization).not.toHaveBeenCalled();
+    expect(mockGetOrganizationOnboardingState).not.toHaveBeenCalled();
     expect(mockCaptureException).not.toHaveBeenCalled();
-  });
-
-  it('falls back to client fetching and reports non-timeout failures to Sentry', async () => {
-    const failure = new Error('checklist backend unavailable');
-    mockGetOrganizationOnboardingStateForOrganization.mockRejectedValueOnce(failure);
-    const WelcomeLayout = await loadLayout();
-
-    const tree = await WelcomeLayout({
-      children: React.createElement('span', null, 'wizard'),
-      params: paramsFor(ORG_ID),
-    });
-
-    expect(mockCaptureException).toHaveBeenCalledWith(failure);
-    expect(hydratedQueryData(tree, expectedQueryKey(ORG_ID))).toBeUndefined();
-    expect(collectElements(tree).some(element => element.type === HydrationBoundary)).toBe(true);
-  });
-
-  it('times out cleanly and ignores a late resolution', async () => {
-    jest.useFakeTimers();
-    let resolveState: (state: typeof ONBOARDING_STATE) => void = () => {};
-    mockGetOrganizationOnboardingStateForOrganization.mockReturnValueOnce(
-      new Promise(resolve => {
-        resolveState = resolve;
-      })
-    );
-    const WelcomeLayout = await loadLayout();
-
-    const layoutPromise = WelcomeLayout({
-      children: React.createElement('span', null, 'wizard'),
-      params: paramsFor(ORG_ID),
-    });
-    await jest.advanceTimersByTimeAsync(1500);
-    const tree = await layoutPromise;
-
-    resolveState(ONBOARDING_STATE);
-    await jest.advanceTimersByTimeAsync(0);
-
-    expect(hydratedQueryData(tree, expectedQueryKey(ORG_ID))).toBeUndefined();
-    expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(jest.getTimerCount()).toBe(0);
-  });
-
-  it('ignores a late rejection after timing out', async () => {
-    jest.useFakeTimers();
-    let rejectState: (error: Error) => void = () => {};
-    mockGetOrganizationOnboardingStateForOrganization.mockReturnValueOnce(
-      new Promise((_resolve, reject) => {
-        rejectState = reject;
-      })
-    );
-    const WelcomeLayout = await loadLayout();
-
-    const layoutPromise = WelcomeLayout({
-      children: React.createElement('span', null, 'wizard'),
-      params: paramsFor(ORG_ID),
-    });
-    await jest.advanceTimersByTimeAsync(1500);
-    const tree = await layoutPromise;
-
-    rejectState(new Error('late checklist failure'));
-    await jest.advanceTimersByTimeAsync(0);
-
-    expect(hydratedQueryData(tree, expectedQueryKey(ORG_ID))).toBeUndefined();
-    expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(jest.getTimerCount()).toBe(0);
   });
 });

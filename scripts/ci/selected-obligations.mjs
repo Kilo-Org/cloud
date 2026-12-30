@@ -404,18 +404,7 @@ function profile(family, id, row = {}) {
     if (row.fast === true) return 'fast';
     return 'normal';
   })();
-  const result = { lane, needs: LANES.has(lane) && lane === 'postgres' ? ['postgres'] : ['node'] };
-  // The kilo-extension workspace rows run no tests on pull requests and
-  // main pushes (extension-ci.yml's verify job owns them there); on
-  // merge_group the ci.yml "Run kilo-extension tests" step does run them.
-  if (
-    family === 'workspace-tests' &&
-    row.name === 'kilo-extension' &&
-    row.eventName !== 'merge_group'
-  ) {
-    result.executesTests = false;
-  }
-  return result;
+  return { lane, needs: LANES.has(lane) && lane === 'postgres' ? ['postgres'] : ['node'] };
 }
 
 function makeRow(family, id, reason, row = {}, extra = {}) {
@@ -573,15 +562,15 @@ function dedicatedRows({
   add('format-check', 'broad-fallback');
   add('repo-guards', 'broad-fallback');
   if (on('browser_acl') && !mainReused) add('browser-acl');
-  // ci.yml gates the firewall check on the merge-group path filter only:
-  // same-repository pull requests and main pushes always run it (when the
-  // policy variable is configured), and main tree reuse alone skips it.
+  // ci.yml gates the firewall check on the vercel_firewall_rules path filter
+  // for pull_request and merge_group; main pushes always run it (unless main
+  // tree reuse skips it).
   const firewallApplies =
     !mainReused &&
     !fork &&
     firewallPolicyConfigured &&
     (eventName !== 'pull_request' || !fork) &&
-    (eventName !== 'merge_group' || on('vercel_firewall_rules'));
+    (eventName === 'push' || on('vercel_firewall_rules'));
   if (firewallApplies) add('vercel-firewall-rules');
   if (on('wiring')) for (const leg of wiringLegNames()) add(`ci-wiring:${leg}`);
   if (on('harness_sdk') || harnessSdk) add('harness-sdk');
@@ -624,16 +613,15 @@ function mobileRows({ mobile, full }) {
   const add = id =>
     rows.push(makeRow('mobile', `mobile/${id}`, full ? 'broad-fallback' : 'dependent'));
   if (!selected && !mobile.forceFull && !mobile.catalogs) return rows;
-  const typesChanged = mobile.typesChanged !== false;
   if (selected) {
-    add('prepare-harness-sdk');
-    add('prepare-trpc');
-    if (!mobile.lintOnly && (!mobile.trpcOnly || typesChanged)) add('mobile-typecheck');
-    if (!mobile.trpcOnly || typesChanged) add('mobile-lint');
+    if (!mobile.lintOnly) add('mobile-typecheck');
+    add('mobile-lint');
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      for (const shard of [1, 2, 3, 4, 5, 6]) add(`mobile-test-${shard}/6`);
+      for (const identity of MOBILE_IDENTITIES) {
+        if (identity.startsWith('mobile-test-')) add(identity);
+      }
     }
   }
   if (mobile.forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
@@ -646,8 +634,9 @@ function extensionRows({ extension, full }) {
   const add = id =>
     rows.push(makeRow('extension', `extension/${id}`, full ? 'broad-fallback' : 'dependent'));
   // verify (with its build-firefox step) gates on `extension`; the Chrome
-  // shards gate on `extension_e2e` independently. extension-ci.yml runs on
-  // merge_group too, so no event narrows either gate.
+  // shards gate on `extension_e2e` independently. `extension_e2e` names only
+  // real Chrome bundle inputs (never web or tRPC-only sources), so the same
+  // gate applies on merge_group.
   if (extension.extension === true || extension.forceFull) {
     add('build-firefox');
     add('verify');
@@ -679,8 +668,9 @@ function extensionRows({ extension, full }) {
  * must not be empty in full mode. mobile and extension selections may be
  * omitted; all of their identities
  * are then emitted. mainReused (main tree reuse) and kwfReceiptReused (a
- * verified KWF receipt for the pull request) are separate states: the
- * firewall check runs in the second, not the first. priorObligations, when
+ * verified KWF receipt for the pull request) are separate states: both skip
+ * heavy path filters (including the firewall check on PR; merge_group still
+ * runs it when firewall inputs change). priorObligations, when
  * supplied, must be a full earlier document: its changedFiles decide
  * whether file-less rows survive.
  */
@@ -800,7 +790,7 @@ export function buildSelectedObligations(input = {}) {
   // the excludes ci.yml passes are applied here so a broader caller-supplied
   // matrix cannot leak a family another job owns.
   const excludedDirs = new Set(['services/cloud-agent-next', 'apps/web', 'apps/mobile']);
-  if (full) excludedDirs.add('apps/extension');
+  if (full || eventName !== 'merge_group') excludedDirs.add('apps/extension');
   if (truthy(filters.harness_sdk) || ttscPluginMissing) {
     excludedDirs.add('packages/harness-sdk');
   }
@@ -829,7 +819,7 @@ export function buildSelectedObligations(input = {}) {
     );
   }
 
-  // Web tests. Full mode fans out to the 36 shards; related modes name the
+  // Web tests. Full mode fans out to the 56 shards; related modes name the
   // related files (plus the source guards Jest cannot discover) before the
   // shard packing Jest --shard performs.
   const webFromTestOnly =
@@ -863,7 +853,7 @@ export function buildSelectedObligations(input = {}) {
         (shards.length !== FULL_WEB_SHARDS.length ||
           shards.some((shard, index) => shard !== FULL_WEB_SHARDS[index]))
       ) {
-        fail('filters.web_test_shards must be the 36 known shards in full web mode');
+        fail('filters.web_test_shards must be the 56 known shards in full web mode');
       }
       for (const shard of shards) {
         add(makeRow('web-test', `web-test/shard-${shard}`, 'broad-fallback'));
@@ -1012,14 +1002,17 @@ export function buildSelectedObligations(input = {}) {
   // A row with a file list survives only when one of its files still
   // differs from the base. A row without one survives only when one of
   // the prior document's changed files still differs. A broad document
-  // replaces earlier rows outright, and a full 36-shard web selection
+  // replaces earlier rows outright, and a full 56-shard web selection
   // replaces earlier web file rows. File lists merged from earlier rows
   // keep only files that still differ from the base.
   const changedSet = new Set(changedFiles);
   const priorStillDiffers = priorChangedFiles.some(file => changedSet.has(file));
   const fullWeb =
-    obligations.filter(row => row.id.startsWith('web-test/shard-')).length >= 36 &&
-    obligations.some(row => row.id === 'web-test/shard-36');
+    obligations.filter(row => row.id.startsWith('web-test/shard-')).length >=
+      FULL_WEB_SHARDS.length &&
+    obligations.some(
+      row => row.id === `web-test/shard-${FULL_WEB_SHARDS[FULL_WEB_SHARDS.length - 1]}`
+    );
   const byId = new Map(obligations.map(row => [row.id, row]));
   for (const prior of priorRows) {
     const existing = byId.get(prior.id);

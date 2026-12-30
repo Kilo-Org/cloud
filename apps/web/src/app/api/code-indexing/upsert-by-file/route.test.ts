@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
@@ -12,6 +13,7 @@ import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { createFlexibleAIAttributionTracker } from '@/lib/ai-attribution-service';
 import { MilvusIndexStorage } from '@/lib/code-indexing/milvus-storage';
 import { EmbeddingService } from '@/lib/embeddings/embedding-providers';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
@@ -53,6 +55,55 @@ const mockedGetIndexStorage = jest.mocked(getIndexStorage);
 
 const ORGANIZATION_ID = '6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6b';
 const FIXED_FAILURE = 'An error occurred while processing the file';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function contentWithChunks(chunkCount: number): string {
+  const line = 'x'.repeat(2000);
+  return `${Array.from({ length: chunkCount * 4 }, () => line).join('\n')}\n`;
+}
+
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 10; i++) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  expect(predicate()).toBe(true);
+}
+
+function admitUpload(): void {
+  mockedGetUserFromAuth.mockResolvedValue({
+    authFailedResponse: null,
+    user: { id: 'member-1', is_admin: false },
+    credential: 'human_bearer',
+  } as never);
+  mockedResolveOrganizationAccessAndFetchOrg.mockResolvedValue({
+    access: { kind: 'member', role: 'owner' },
+    user: { id: 'member-1', is_admin: false },
+    organization: {
+      id: ORGANIZATION_ID,
+      settings: { code_indexing_enabled: true },
+    },
+  } as never);
+  jest.mocked(createFlexibleAIAttributionTracker).mockReturnValue({
+    processChunk: jest.fn(),
+    getStats: async () => ({ totalLines: 1, totalAiLines: 1, retentionScore: 0 }),
+  });
+}
 
 function upload(
   organizationId: string | null = ORGANIZATION_ID,
@@ -342,6 +393,164 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       consoleError.mockRestore();
       embedMany.mockRestore();
       deleteByFilePath.mockRestore();
+    }
+  });
+
+  test('overlaps the next embedding with the prior upsert, bounds in-flight work, and keeps writes ordered', async () => {
+    admitUpload();
+    const upsertDeferreds = [deferred<number>(), deferred<number>(), deferred<number>()];
+    const calls: string[] = [];
+    const prepareBatches: number[] = [];
+    const upsertOrder: number[] = [];
+    let upsertIndex = 0;
+    const session = {
+      deleteByFilePath: jest.fn(async () => {
+        calls.push('delete');
+      }),
+      prepareBatch: jest.fn(async () => {
+        const index = prepareBatches.length;
+        prepareBatches.push(index);
+        calls.push(`prepare-${index}`);
+        return { data: [], chunkCount: 4 };
+      }),
+      upsertPrepared: jest.fn(() => {
+        const index = upsertIndex++;
+        upsertOrder.push(index);
+        calls.push(`upsert-${index}`);
+        return upsertDeferreds[index].promise;
+      }),
+    };
+    mockedGetIndexStorage.mockReturnValue({
+      createUploadSession: () => session,
+    } as never);
+    const insert = jest.spyOn(db, 'insert');
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const responsePromise = PUT(upload(ORGANIZATION_ID, contentWithChunks(12)));
+
+      await waitUntil(() => prepareBatches.length === 2);
+      expect(calls[0]).toBe('delete');
+      expect(calls.slice(0, 3)).toEqual(['delete', 'prepare-0', 'upsert-0']);
+      expect(prepareBatches).toEqual([0, 1]);
+      expect(upsertOrder).toEqual([0]);
+
+      await flushAsync();
+      expect(prepareBatches).toEqual([0, 1]);
+      expect(upsertOrder).toEqual([0]);
+
+      upsertDeferreds[0].resolve(4);
+      await waitUntil(() => prepareBatches.length === 3 && upsertOrder.length === 2);
+      expect(upsertOrder).toEqual([0, 1]);
+      expect(calls).toEqual([
+        'delete',
+        'prepare-0',
+        'upsert-0',
+        'prepare-1',
+        'upsert-1',
+        'prepare-2',
+      ]);
+
+      upsertDeferreds[1].resolve(4);
+      await waitUntil(() => upsertOrder.length === 3);
+      upsertDeferreds[2].reject(new Error('synthetic upsert failure'));
+
+      const response = await responsePromise;
+      expect(response.status).toBe(500);
+      expect(insert).not.toHaveBeenCalled();
+    } finally {
+      insert.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
+  test('drains an in-flight upsert before failing and never writes a success manifest when the next embedding fails', async () => {
+    admitUpload();
+    const prepareSecond = deferred<{ data: []; chunkCount: number }>();
+    const firstUpsert = deferred<number>();
+    const prepareBatch = jest
+      .fn()
+      .mockResolvedValueOnce({ data: [], chunkCount: 4 })
+      .mockReturnValueOnce(prepareSecond.promise);
+    const upsertPrepared = jest.fn(() => firstUpsert.promise);
+    const session = {
+      deleteByFilePath: jest.fn(async () => {}),
+      prepareBatch,
+      upsertPrepared,
+    };
+    mockedGetIndexStorage.mockReturnValue({
+      createUploadSession: () => session,
+    } as never);
+    const insert = jest.spyOn(db, 'insert');
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      let settled = false;
+      const responsePromise = PUT(upload(ORGANIZATION_ID, contentWithChunks(8))).then(response => {
+        settled = true;
+        return response;
+      });
+
+      await waitUntil(() => prepareBatch.mock.calls.length === 2);
+      prepareSecond.reject(new Error('synthetic embedding failure'));
+      await flushAsync();
+
+      expect(settled).toBe(false);
+      expect(upsertPrepared).toHaveBeenCalledTimes(1);
+
+      firstUpsert.resolve(4);
+      const response = await responsePromise;
+      expect(response.status).toBe(500);
+      expect(upsertPrepared).toHaveBeenCalledTimes(1);
+      expect(insert).not.toHaveBeenCalled();
+    } finally {
+      insert.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
+  test('stops scheduling writes and drains a pending embedding when an earlier upsert fails', async () => {
+    admitUpload();
+    const prepareSecond = deferred<{ data: []; chunkCount: number }>();
+    const firstUpsert = deferred<number>();
+    const prepareBatch = jest
+      .fn()
+      .mockResolvedValueOnce({ data: [], chunkCount: 4 })
+      .mockReturnValueOnce(prepareSecond.promise);
+    const upsertPrepared = jest.fn(() => firstUpsert.promise);
+    const session = {
+      deleteByFilePath: jest.fn(async () => {}),
+      prepareBatch,
+      upsertPrepared,
+    };
+    mockedGetIndexStorage.mockReturnValue({
+      createUploadSession: () => session,
+    } as never);
+    const insert = jest.spyOn(db, 'insert');
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      let settled = false;
+      const responsePromise = PUT(upload(ORGANIZATION_ID, contentWithChunks(8))).then(response => {
+        settled = true;
+        return response;
+      });
+
+      await waitUntil(() => prepareBatch.mock.calls.length === 2);
+      firstUpsert.reject(new Error('synthetic upsert failure'));
+      await flushAsync();
+
+      expect(settled).toBe(false);
+      expect(upsertPrepared).toHaveBeenCalledTimes(1);
+
+      prepareSecond.resolve({ data: [], chunkCount: 4 });
+      const response = await responsePromise;
+      expect(response.status).toBe(500);
+      expect(upsertPrepared).toHaveBeenCalledTimes(1);
+      expect(insert).not.toHaveBeenCalled();
+    } finally {
+      insert.mockRestore();
+      consoleError.mockRestore();
     }
   });
 });

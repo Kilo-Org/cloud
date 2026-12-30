@@ -17,9 +17,11 @@ import {
   packageTypecheckGroups,
   packageTypecheckGroupsForRepository,
   parseWorkspacePatterns,
+  relativeReferences,
   selectAffected,
   selectGroups,
   workspaceDirectories,
+  workspaceDirs,
 } from './affected-workspaces.mjs';
 
 test('the --full command line keeps the real base and its validity', () => {
@@ -1763,6 +1765,168 @@ test('a blacksmith dependency keyed to a test file runs only that test', t => {
   assert.deepEqual(page.dirs, ['apps/web']);
   assert.deepEqual(page.test_only_dirs, []);
   assert.deepEqual(page.test_only_files, []);
+});
+
+test('a blacksmith dependency keyed to a test file after a spread runs only that test', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-blacksmith-spread-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{}\n');
+  write('apps/web/src/app/page.ts', 'export const page = 1;\n');
+  write('apps/web/tests/mobile-mermaid-host/diagram.spec.ts', 'export const spec = 1;\n');
+  write(
+    'apps/mobile/package.json',
+    '{"name":"kilo-app","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'apps/mobile/vitest.config.ts',
+    "import blacksmith from '@useblacksmith/vitest';\n" +
+      'const buildDeps = () => ({});\n' +
+      'export default { plugins: [blacksmith({ dependencies: { ' +
+      "'**': ['../../patches/**'], ...buildDeps(), " +
+      "'src/mermaid.test.ts': ['src/**', '../../apps/web/tests/mobile-mermaid-host/**'] } })] };\n"
+  );
+  write('apps/mobile/src/mermaid.test.ts', 'export const mermaid = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/tests/mobile-mermaid-host/diagram.spec.ts', 'export const spec = 2;\n');
+  commit('mermaid fixture edit');
+  const fixture = select(base);
+  assert.deepEqual(fixture.dirs, ['apps/web']);
+  assert.deepEqual(fixture.test_only_dirs, ['apps/mobile']);
+  assert.deepEqual(fixture.test_only_files, ['apps/mobile/src/mermaid.test.ts']);
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/app/page.ts', 'export const page = 2;\n');
+  commit('unrelated web edit');
+  const unrelated = select(base);
+  assert.deepEqual(unrelated.dirs, ['apps/web']);
+  assert.deepEqual(unrelated.test_only_dirs, []);
+  assert.deepEqual(unrelated.test_only_files, []);
+});
+
+test('real repo: mobile and auto-routing-contracts vitest configs attribute apps/web globs to single test files', () => {
+  const refs = relativeReferences(workspaceDirs());
+  const mobileConfigWebRefs = refs.filter(
+    ([reader, target]) =>
+      reader === 'apps/mobile/vitest.config.ts' &&
+      (target === 'apps/web' || target.startsWith('apps/web/'))
+  );
+  assert.deepEqual(
+    mobileConfigWebRefs,
+    [],
+    'apps/mobile/vitest.config.ts must not create a whole-workspace config edge into apps/web'
+  );
+  assert.ok(
+    refs.some(
+      ([reader, target]) =>
+        reader === 'apps/mobile/src/components/agents/markdown-mermaid-host.test.ts' &&
+        target === 'apps/web/tests/mobile-mermaid-host'
+    ),
+    'markdown-mermaid-host.test.ts must still track apps/web/tests/mobile-mermaid-host'
+  );
+  const autoRoutingConfigWebRefs = refs.filter(
+    ([reader, target]) =>
+      reader === 'packages/auto-routing-contracts/vitest.config.ts' &&
+      (target === 'apps/web' || target.startsWith('apps/web/'))
+  );
+  assert.deepEqual(
+    autoRoutingConfigWebRefs,
+    [],
+    'packages/auto-routing-contracts/vitest.config.ts must attribute web fixture globs to prompt-text-equivalence.test.ts'
+  );
+});
+
+test('relativeReferences scopes git grep to literal dirs and handles root, dot dirs and glob characters', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-references-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('apps/web/package.json', '{"name":"web","private":true}\n');
+  write('apps/web/src/page.ts', "import '../shared';\n");
+  write('apps/web/src/app/[id]/page.ts', "import '../../../outside';\n");
+  write('.github/workflows/ci.ts', "const ref = '../scripts/helper';\n");
+  write('.custom/config.json', '{"path":"../apps/web/src/page"}\n');
+  write('loose/outside.ts', "import '../apps/web/src/missing';\n");
+  write('apps/web/readme.md', '../ignored\n');
+  write('apps/web/component.jsx', "export const ignored = '../ignored';\n");
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial');
+  const script = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const query = dirs => {
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { relativeReferences } from ${JSON.stringify(script)};\n` +
+          `process.stdout.write(JSON.stringify(relativeReferences(${JSON.stringify(dirs)})));`,
+      ],
+      { cwd: dir, encoding: 'utf8' }
+    );
+    return JSON.parse(stdout);
+  };
+  const tupleKey = reference => JSON.stringify(reference);
+  const expectTuples = (actual, expected, message) => {
+    assert.deepEqual(actual.map(tupleKey).sort(), expected.map(tupleKey).sort(), message);
+  };
+  const webReference = ['apps/web/src/page.ts', 'apps/web/shared', false];
+  const globReference = ['apps/web/src/app/[id]/page.ts', 'apps/web/outside', false];
+  const githubReference = ['.github/workflows/ci.ts', '.github/scripts/helper', true];
+  const customReference = ['.custom/config.json', 'apps/web/src/page', true];
+  const looseReference = ['loose/outside.ts', 'apps/web/src/missing', false];
+
+  expectTuples(
+    query(['apps/web']),
+    [webReference, globReference],
+    'apps/web includes its nested [id] directory and excludes readers outside it'
+  );
+  expectTuples(query(['apps/web/']), [webReference, globReference], 'trailing slash is normalized');
+  expectTuples(
+    query(['apps/web', 'apps/web/']),
+    [webReference, globReference],
+    'duplicate dirs are scanned once'
+  );
+  expectTuples(
+    query(['apps/web/src/app/[id]']),
+    [globReference],
+    'a dir with glob characters is matched literally'
+  );
+  expectTuples(query(['.github']), [githubReference], 'a dot directory is matched literally');
+  expectTuples(query(['.custom']), [customReference], 'a dot directory is matched literally');
+  expectTuples(query(['loose']), [looseReference], 'a plain dir is scoped');
+  expectTuples(query(['does/not/exist']), [], 'a nonexistent dir matches no references');
+  expectTuples(
+    query(['.']),
+    [webReference, globReference, githubReference, customReference, looseReference],
+    'root spans the whole repository and skips non-source extensions'
+  );
+  expectTuples(
+    query(['.', 'apps/web']),
+    [webReference, globReference, githubReference, customReference, looseReference],
+    'root alongside another dir still spans the whole repository'
+  );
 });
 
 test('a blacksmith glob dependency key stays on the config', t => {

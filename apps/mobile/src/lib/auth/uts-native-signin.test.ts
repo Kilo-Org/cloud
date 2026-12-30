@@ -325,4 +325,29 @@ describe('native sign-in completion', () => {
     expect(native.fetch).toHaveBeenCalledTimes(1);
     expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
   });
+
+  it('maps X-Kilo-Attestation-Refused on native email start to device_attestation_refused without reclassifying ordinary invalid_grant', async () => {
+    native.attestation.mockResolvedValue({
+      kind: 'other',
+      attestation: { type: 'play_integrity', proof: 'token' },
+    });
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: 'invalid_grant', error_description: 'the device attestation was refused' },
+          { status: 400, headers: { 'X-Kilo-Attestation-Refused': '1' } }
+        )
+      );
+    await expect(startNativeEmailSignIn(EMAIL)).rejects.toMatchObject({
+      code: 'device_attestation_refused',
+    });
+
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('C'.repeat(43), 'D'.repeat(43))))
+      .mockResolvedValueOnce(refusal('invalid_grant'));
+    await expect(startNativeEmailSignIn(EMAIL)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+  });
 });

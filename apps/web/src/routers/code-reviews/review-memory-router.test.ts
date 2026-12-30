@@ -1,6 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -12,10 +12,12 @@ import {
 } from '@kilocode/db/schema';
 
 import { reviewMemoryRouter } from '@/routers/code-reviews/review-memory-router';
-import { rootRouter } from '@/routers/root-router';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
 
-const createRootCaller = createCallerFactory(rootRouter);
+const testRouter = createTRPCRouter({ reviewMemory: reviewMemoryRouter });
+const createRootCaller = createCallerFactory(testRouter);
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 // Keyset pagination contract for `listProposalsPage`: the cursor encodes the last
 // row's `(updated_at, id)` and the list orders by `updated_at` desc with `id`

@@ -9,7 +9,7 @@
     "cf-typegen": "wrangler types",
     "catalog:ensure-index": "node scripts/embed-catalog.ts ensure-index",
     "catalog:embed": "node scripts/embed-catalog.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/kilo-mcp/src",
     "test": "vitest run",
     "conformance": "node scripts/conformance.mjs"
@@ -29,7 +29,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "drizzle-kit": "catalog:",
     "jsonc-parser": "3.3.1",

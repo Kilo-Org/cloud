@@ -15045,7 +15045,7 @@
             },
             "githubRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "githubIntegrationId": {
               "type": "string",
@@ -15067,7 +15067,7 @@
               "properties": {
                 "fullName": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "workspaceUuid": {
                   "type": "string",
@@ -15736,7 +15736,7 @@
             },
             "githubRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "githubIntegrationId": {
               "type": "string",
@@ -15758,7 +15758,7 @@
               "properties": {
                 "fullName": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "workspaceUuid": {
                   "type": "string",
@@ -29479,7 +29479,7 @@
             },
             "primaryRepo": {
               "type": "string",
-              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
             },
             "page": {
               "type": "integer",
@@ -30057,7 +30057,7 @@
                 },
                 "githubRepo": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "githubIntegrationId": {
                   "type": "string",
@@ -30079,7 +30079,7 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
-                      "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                      "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                     },
                     "workspaceUuid": {
                       "type": "string",
@@ -30754,7 +30754,7 @@
                 },
                 "githubRepo": {
                   "type": "string",
-                  "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                  "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                 },
                 "githubIntegrationId": {
                   "type": "string",
@@ -30776,7 +30776,7 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
-                      "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+                      "pattern": "^[a-zA-Z0-9_.-]{1,100}\\/[a-zA-Z0-9_.-]{1,100}$"
                     },
                     "workspaceUuid": {
                       "type": "string",
@@ -31984,6 +31984,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "includeSummary": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -31994,9 +31997,10 @@
       "organizations",
       "credittransactionspage",
       "organizationid",
-      "cursor"
+      "cursor",
+      "includesummary"
     ],
-    "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
+    "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor includesummary organizationId cursor includeSummary"
   },
   "organizations.effectivePolicies.getBrowserPolicy": {
     "path": "organizations.effectivePolicies.getBrowserPolicy",
@@ -54917,6 +54921,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "errorsOnly": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -54931,9 +54938,10 @@
       "triggerid",
       "requestid",
       "organizationid",
-      "cursor"
+      "cursor",
+      "errorsonly"
     ],
-    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor triggerId requestId organizationId cursor"
+    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor errorsonly triggerId requestId organizationId cursor errorsOnly"
   },
   "webhookTriggers.invoke": {
     "path": "webhookTriggers.invoke",

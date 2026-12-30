@@ -4,6 +4,7 @@ import type { Socket } from 'node:net';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { TLSSocket } from 'node:tls';
+import { EGRESS_TLS_COMPAT_CURVES, EGRESS_TLS_STRICT_CIPHERS } from '@kilocode/sts-contracts';
 import { DestinationError, isPublicAddress } from './destination';
 
 /** The one request function the transport uses; a test injects a local one. */
@@ -74,8 +75,8 @@ export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 // TLS 1.3 edge currently rejects secp384r1-only offers.
 export const UPSTREAM_TLS_POLICY = {
   minVersion: 'TLSv1.3',
-  ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
-  ciphers: 'TLS_AES_256_GCM_SHA384',
+  ecdhCurve: EGRESS_TLS_COMPAT_CURVES,
+  ciphers: EGRESS_TLS_STRICT_CIPHERS,
 } as const;
 
 const CONNECT_FAILURE_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT']);

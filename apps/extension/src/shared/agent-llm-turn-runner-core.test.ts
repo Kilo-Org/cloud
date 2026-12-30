@@ -13,6 +13,7 @@ import type {
 import {
   runLlmTurn,
   STOPPED_MESSAGE,
+  STREAM_RETRY_DELAYS_MS,
   TARGET_TAB_UNAVAILABLE_ABORT_REASON,
 } from './agent-llm-turn-runner-core';
 import { buildGatewayMessagesFromEvents } from './agent-llm-harness';
@@ -36,6 +37,7 @@ vi.mock('./kilo-api-client', async importOriginal => {
 
 const stringBodySchema = z.string();
 const requestBodySchema = z.looseObject({ messages: z.array(z.unknown()) });
+const FAST_RETRY_DELAYS_MS = [10, 20];
 
 // The stream gate validates streamed tool-call names against the offered `tools` set.
 // Fixtures stream a `kilo_browser_snapshot` call, so the offered set must include that name.
@@ -430,6 +432,7 @@ describe('agent LLM turn runner core', () => {
         onAssistantStreaming: eventId => {
           streamingCalls.push(eventId);
         },
+        retryDelaysMs: FAST_RETRY_DELAYS_MS,
         signal: undefined,
         toToolCallEvents: () => [],
         getToken: () => Promise.resolve('token-1'),
@@ -1067,6 +1070,7 @@ describe('prepareTools', () => {
         prepareCallCount += 1;
         return Promise.resolve(prepareCallCount === 1 ? firstList : secondList);
       },
+      retryDelaysMs: FAST_RETRY_DELAYS_MS,
       signal: undefined,
       toToolCallEvents: () => [],
       getToken: () => Promise.resolve('token-1'),
@@ -1242,6 +1246,7 @@ describe('stream retry', () => {
     maxToolRounds: 4,
     model: 'kilo-auto/efficient',
     noResponseMessage: 'no response',
+    retryDelaysMs: FAST_RETRY_DELAYS_MS,
     toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
       toolCalls.flatMap(toolCall =>
         toolCall.name === 'kilo_browser_snapshot'
@@ -1273,6 +1278,38 @@ describe('stream retry', () => {
 
     expect(fetch).not.toHaveBeenCalled();
     expect(appended.some(event => event.type === 'error')).toBe(true);
+  });
+
+  it('pins production stream retry delays at [1000, 4000] ms and uses the first delay by default', async () => {
+    expect(STREAM_RETRY_DELAYS_MS).toStrictEqual([1000, 4000]);
+
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const fetch: FetchLike = () => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve(new Response('', { status: 503 }));
+        }
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"Ok."},"finish_reason":"stop"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      };
+      const { retryDelaysMs: _omit, ...defaultOptions } = baseOptions(fetch, () => {});
+      const run = runLlmTurn(defaultOptions);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await run;
+
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('retries a 503 response transparently and completes the turn', async () => {
@@ -1453,6 +1490,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
+      retryDelaysMs: FAST_RETRY_DELAYS_MS,
       getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
@@ -2457,6 +2495,7 @@ describe('incremental gateway message construction', () => {
       model: 'anthropic/claude-sonnet-4',
       noResponseMessage: 'No response.',
       onUsage: () => {},
+      retryDelaysMs: FAST_RETRY_DELAYS_MS,
       signal: undefined,
       supportsImages: true,
       toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>

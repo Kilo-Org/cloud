@@ -48,12 +48,6 @@ function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
       }
     }
   }
-  // Drift guard reads the web fixture and vendored mermaid asset outside src/.
-  deps['src/components/agents/markdown-mermaid-host.test.ts'] = [
-    'src/**',
-    '../../apps/web/tests/mobile-mermaid-host/**',
-    'assets/vendor/mermaid-*',
-  ];
   return deps;
 }
 
@@ -81,6 +75,16 @@ export default defineConfig({
               'targets/**',
             ],
             ...buildFsReadingDependencies(configRootDir),
+            // Drift guard reads the web fixture and vendored mermaid asset
+            // outside src/. Keep it as an explicit key here so
+            // scripts/affected-workspaces.mjs attributes the apps/web glob to
+            // this one test file instead of turning all of apps/web into a
+            // whole-workspace reader edge for apps/mobile.
+            'src/components/agents/markdown-mermaid-host.test.ts': [
+              'src/**',
+              '../../apps/web/tests/mobile-mermaid-host/**',
+              'assets/vendor/mermaid-*',
+            ],
           },
         }),
       ]

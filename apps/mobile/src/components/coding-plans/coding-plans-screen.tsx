@@ -19,9 +19,10 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
+  CODING_PLAN_STATUS_BADGE_CLASS,
+  CODING_PLAN_STATUS_BADGE_TEXT_CLASS,
   codingPlanAttentionNoteKey,
   codingPlanBillingDateLabelKey,
-  type CodingPlanDisplayStatus,
   type CodingPlansListState,
   codingPlanStatusLabelKey,
   type CodingPlanSubscription,
@@ -32,30 +33,20 @@ import {
 import { formatDate, formatPrefixedUsd } from '@/lib/format';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
-import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { codingPlanDetailHref, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
 
 const SKELETON_ROW_COUNT = 3;
 
-const STATUS_BADGE_CLASS = {
-  active: 'border-good-tile-border bg-good-tile-bg',
-  pending_cancellation: 'border-warn-tile-border bg-warn-tile-bg',
-  past_due: 'border-danger-tile-border bg-danger-tile-bg',
-  canceled: 'border-border bg-hair-soft',
-} satisfies Record<CodingPlanDisplayStatus, string>;
-
-const STATUS_BADGE_TEXT_CLASS = {
-  active: 'text-good',
-  pending_cancellation: 'text-warn',
-  past_due: 'text-destructive',
-  canceled: 'text-muted-foreground',
-} satisfies Record<CodingPlanDisplayStatus, string>;
-
-function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
+function CodingPlanRow({
+  subscription,
+  onSelect,
+}: Readonly<{ subscription: CodingPlanSubscription; onSelect?: () => void }>) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
@@ -77,7 +68,11 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const title = `${subscription.providerName} ${subscription.planName}`;
 
   return (
-    <RowFrame icon={Code}>
+    <RowFrame
+      icon={Code}
+      onPress={onSelect}
+      trailing={onSelect === undefined ? undefined : { kind: 'chevron' }}
+    >
       <View className="gap-1">
         <Text
           numberOfLines={2}
@@ -88,9 +83,12 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
         </Text>
         <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
           <View
-            className={cn('shrink-0 rounded-full border px-2 py-0.5', STATUS_BADGE_CLASS[status])}
+            className={cn(
+              'shrink-0 rounded-full border px-2 py-0.5',
+              CODING_PLAN_STATUS_BADGE_CLASS[status]
+            )}
           >
-            <Text variant="caption" className={STATUS_BADGE_TEXT_CLASS[status]}>
+            <Text variant="caption" className={CODING_PLAN_STATUS_BADGE_TEXT_CLASS[status]}>
               {t(codingPlanStatusLabelKey(status))}
             </Text>
           </View>
@@ -118,6 +116,7 @@ type CodingPlansListViewProps = Readonly<{
   onRetry: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  onSelect?: (subscription: CodingPlanSubscription) => void;
 }>;
 
 /**
@@ -136,6 +135,7 @@ export function CodingPlansListView({
   onRetry,
   refreshing,
   onRefresh,
+  onSelect,
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
@@ -227,7 +227,17 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>
                 {state.live.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onSelect={
+                      onSelect === undefined
+                        ? undefined
+                        : () => {
+                            onSelect(subscription);
+                          }
+                    }
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -236,7 +246,17 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionEnded')}>
               <RowGroup leadingTile>
                 {state.ended.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onSelect={
+                      onSelect === undefined
+                        ? undefined
+                        : () => {
+                            onSelect(subscription);
+                          }
+                    }
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -261,6 +281,7 @@ export function CodingPlansListView({
 /** The personal Coding Plans subscription list, read through `codingPlans.listSubscriptions`. */
 export function CodingPlansScreen() {
   const { t } = useTranslation();
+  const pushOnce = useSinglePushRoute();
   const trpc = useTRPC();
   const query = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
   const committedConnectivity = useCommittedConnectivityStatus();
@@ -289,6 +310,9 @@ export function CodingPlansScreen() {
       }}
       refreshing={refreshing}
       onRefresh={onRefresh}
+      onSelect={subscription => {
+        pushOnce(codingPlanDetailHref(subscription.id));
+      }}
     />
   );
 }

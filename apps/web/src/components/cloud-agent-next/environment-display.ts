@@ -1,9 +1,11 @@
+import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import {
   environmentMembers,
   type EnvironmentMemberResponse,
   type EnvironmentRepository,
 } from '@/hooks/useCloudAgentEnvironments';
+import { gitlabProjectPath } from './environment-repositories';
 
 /** Whether one environment member is the repository, matched as the server stores it. */
 export function memberMatchesRepository(
@@ -17,10 +19,16 @@ export function memberMatchesRepository(
       member.bitbucketRepositoryUuid?.toLowerCase() === repository.repositoryUuid.toLowerCase()
     );
   }
-  const fullName = (
-    repository.platform === 'gitlab' ? repository.projectPath : repository.fullName
-  ).toLowerCase();
-  return member.platform === repository.platform && member.repoFullName.toLowerCase() === fullName;
+  const repositoryName =
+    repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
+  const memberName =
+    repository.platform === 'gitlab'
+      ? gitlabProjectPath(member.repoFullName, member.gitlabCloneUrl)
+      : member.repoFullName;
+  return (
+    member.platform === repository.platform &&
+    canonicalRepoFullName(memberName) === canonicalRepoFullName(repositoryName)
+  );
 }
 
 /**
@@ -29,9 +37,33 @@ export function memberMatchesRepository(
  */
 export function additionalEnvironmentMembers(
   environment: EnvironmentSummary,
-  repository: EnvironmentRepository
+  repository: EnvironmentRepository,
+  members: EnvironmentMemberResponse[] = environmentMembers(environment)
 ): EnvironmentMemberResponse[] {
-  const members = environmentMembers(environment);
   if (members.length <= 1) return [];
   return members.filter(member => !memberMatchesRepository(member, repository));
+}
+
+export type EnvironmentPickerOption = {
+  environment: EnvironmentSummary;
+  members: EnvironmentMemberResponse[];
+  additionalMembers: EnvironmentMemberResponse[];
+};
+
+/**
+ * Candidate environments for the picker, mapping each environment's
+ * repositories once for both its member count and additional members.
+ */
+export function environmentPickerOptions(
+  environments: EnvironmentSummary[],
+  repository: EnvironmentRepository
+): EnvironmentPickerOption[] {
+  return environments.map(environment => {
+    const members = environmentMembers(environment);
+    return {
+      environment,
+      members,
+      additionalMembers: additionalEnvironmentMembers(environment, repository, members),
+    };
+  });
 }

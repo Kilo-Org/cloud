@@ -38,7 +38,11 @@ import {
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
-import { checkProductionWriteTarget, checkZeroPolicyRefs } from '../../src/secret-crud/gates';
+import {
+  checkLiteralWriteTarget,
+  checkProductionWriteTarget,
+  checkZeroPolicyRefs,
+} from '../../src/secret-crud/gates';
 import {
   findVercelIdentifiers,
   vercelIdentityProblems,
@@ -185,8 +189,15 @@ describe('policy files', () => {
     if (!reader || !owner) throw new Error('missing private drift policies');
     const path = '/ci/ci-infra-bouncer-drift';
     expect(bundleFolder(reader).path).toBe(path);
-    expect(reader.secrets).toEqual(owner.secrets);
-    expect(reader.localOnlySecrets).toEqual(owner.localOnlySecrets);
+    expect(bundleFolder(owner).path).toBe(path);
+    expect(owner.secrets).toEqual(['KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(owner.localOnlySecrets ?? []).toEqual([]);
+    expect(reader.localOnlySecrets).toEqual([
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]);
     const entries = reader.secrets.map(name => ({
       name,
       path,
@@ -210,20 +221,99 @@ describe('policy files', () => {
     expect(resolve([]).missing).toEqual(reader.localOnlySecrets);
     const { secrets, missing } = resolve(entries);
     expect(missing).toEqual([]);
-    for (const name of owner.localOnlySecrets ?? []) {
+    for (const name of reader.localOnlySecrets ?? []) {
       expect(secrets[name]).toMatchObject({ source: 'own', value: 'drift' });
       expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
       expect(checkProductionWriteTarget([reader, owner], path, name).ok).toBe(true);
       expect(checkZeroPolicyRefs([reader], path, name).ok).toBe(false);
+      expect(checkZeroPolicyRefs([reader, owner], path, name).ok).toBe(false);
+    }
+  });
+
+  it('keeps the bouncer provider keys rotatable through Secret CRUD after the owner stopped declaring them', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    for (const name of [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]) {
+      expect(reader.localOnlySecrets).toContain(name);
+      expect(owner.secrets).not.toContain(name);
+      expect(checkProductionWriteTarget([reader, owner], path, name)).toEqual({ ok: true });
+      expect(
+        checkProductionWriteTarget(policyIndex.forEnvironment('production'), path, name)
+      ).toEqual({ ok: true });
+      expect(checkProductionWriteTarget([reader], path, name).ok).toBe(false);
+    }
+  });
+
+  it('refuses a literal overwrite of an overlap-reader local-only alias in the mapped folder', () => {
+    const reader = policyIndex.get('production', 'ci-infra-private-drift');
+    const owner = policyIndex.get('production', 'ci-infra-bouncer-drift');
+    if (!reader || !owner) throw new Error('missing private drift policies');
+    const path = '/ci/ci-infra-bouncer-drift';
+    const key = 'BOUNCER_INFRA_AXIOM_TOKEN';
+    // The reader legitimately rotates the plain local-only key: no alias, no refusal.
+    expect(checkLiteralWriteTarget([reader, owner], path, key)).toEqual({ ok: true });
+    // Once the reader serves the name from an approved alias reference, a plain literal
+    // would silently change what the workload receives, so it must refuse even though the
+    // canonical owner declares neither the local-only key nor the alias.
+    const aliasedReader = {
+      ...reader,
+      aliases: { [key]: 'SHARED_AXIOM_KEY' },
+    };
+    expect(checkLiteralWriteTarget([aliasedReader, owner], path, key)).toEqual({
+      ok: false,
+      reason: 'invalid_reference_value',
+    });
+    expect(checkLiteralWriteTarget([owner], path, key)).toEqual({ ok: true });
+  });
+
+  it('refuses a write to an owner folder for keys declared only by a policy in another folder', () => {
+    const ownerPath = '/workloads/owner-app';
+    const otherPath = '/workloads/other-app';
+    const policies = loadPolicies({
+      'owner-app.yaml': `workload: owner-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+      'other-app.yaml': `workload: other-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets:
+  - FOREIGN_KEY
+  - FOREIGN_ALIAS
+environmentGrants:
+  production:
+    aliases:
+      FOREIGN_ALIAS: NEXTAUTH_SECRET
+`,
+    });
+    const owner = policies.get('production', 'owner-app');
+    const unrelated = policies.get('production', 'other-app');
+    if (owner === null || unrelated === null) {
+      throw new Error('missing synthetic production policies');
+    }
+    expect(bundleFolder(owner).path).toBe(ownerPath);
+    expect(bundleFolder(unrelated).path).toBe(otherPath);
+    for (const key of ['FOREIGN_KEY', 'FOREIGN_ALIAS']) {
+      expect(checkProductionWriteTarget([owner, unrelated], ownerPath, key)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([owner, unrelated], otherPath, key)).toEqual({ ok: true });
     }
   });
 
   describe('grant presets', () => {
-    const BOUNCER_FILES = [
-      'ci-infra-bouncer-apply.yaml',
-      'ci-infra-bouncer-drift.yaml',
-      'ci-infra-private-drift.yaml',
-    ];
+    const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-private-drift.yaml'];
 
     it.each(BOUNCER_FILES)(
       '%s references the shared bouncer-infra-read preset without preset-owned fields',
@@ -248,7 +338,7 @@ describe('policy files', () => {
           }
         }
         expect(document.dynamic.map(entry => entry.permissionSet)).toEqual([
-          file === 'ci-infra-bouncer-drift.yaml' ? 'bouncer-drift-read' : 'bouncer-infra-read',
+          'bouncer-infra-read',
           undefined,
         ]);
       }

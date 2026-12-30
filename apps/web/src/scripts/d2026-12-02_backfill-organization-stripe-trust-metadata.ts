@@ -16,11 +16,13 @@ import '../lib/load-env';
 import { and, asc, gt, isNotNull, isNull } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
-import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  getStripeClient,
+  isMissingStripeCustomerError,
+} from '@kilocode/web-shared/lib/stripe-client';
 import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 
 const DEFAULT_BATCH_SIZE = 50;
-const NO_SUCH_CUSTOMER = 'No such customer';
 
 type Options = { execute: boolean; batchSize: number };
 
@@ -126,11 +128,11 @@ export async function backfill(options: Options): Promise<void> {
         }
         updated++;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes(NO_SUCH_CUSTOMER)) {
+        if (isMissingStripeCustomerError(error)) {
           missing++;
           continue;
         }
+        const message = error instanceof Error ? error.message : String(error);
         failures.push({ stripeCustomerId: customer.stripeCustomerId, error: message });
         console.error(`✗ Failed ${customer.stripeCustomerId}: ${message}`);
       }

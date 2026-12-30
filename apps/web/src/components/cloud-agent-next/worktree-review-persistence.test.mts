@@ -56,6 +56,48 @@ function createFakeDatabase(initial: Record<string, unknown> = {}) {
   return { valuesAtom, store, deleted, fakeDatabase, wasCleared: () => cleared };
 }
 
+function createFakeStorage(initial?: Record<string, string>) {
+  const entries = new Map(Object.entries(initial ?? {}));
+  return {
+    entries,
+    getItem(key: string) {
+      return entries.has(key) ? entries.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      entries.set(key, value);
+    },
+    removeItem(key: string) {
+      entries.delete(key);
+    },
+  };
+}
+
+function createCountingDatabase(initial: Record<string, unknown> = {}) {
+  const valuesAtom = atom<Record<string, unknown>>(initial);
+  const store = createStore();
+  const scans = { count: 0 };
+  const itemsAtom = atom(get => {
+    scans.count += 1;
+    return get(valuesAtom);
+  });
+  const deleted: string[] = [];
+  const fakeDatabase = {
+    items: itemsAtom,
+    item: (key: string) => atom(get => get(itemsAtom)[key]),
+    set: atom(null, (get, set, key: string, value: unknown) => {
+      set(valuesAtom, { ...get(valuesAtom), [key]: value });
+    }),
+    delete: atom(null, (get, set, key: string) => {
+      deleted.push(key);
+      const next = { ...get(valuesAtom) };
+      delete next[key];
+      set(valuesAtom, next);
+    }),
+    clear: atom(null, () => {}),
+  } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+  return { valuesAtom, store, scans, deleted, fakeDatabase };
+}
+
 function draftWithFixtureText(text: string): PersistedWorktreeReviewDraft {
   return {
     ...emptyDraft,
@@ -508,6 +550,309 @@ describe('worktree review IndexedDB persistence', () => {
       assert.deepEqual([...deleted].sort(), [badScopeKey, scopeKey].sort());
       assert.equal(store.get(valuesAtom)[badScopeKey], undefined);
       assert.equal(store.get(valuesAtom)[scopeKey], undefined);
+    });
+  });
+
+  it('skips database construction and scans on repeated shell loads before the marker is due', async () => {
+    await withBrowser(async () => {
+      const { sweepWorktreeReviewDraftsIfDue, WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS } =
+        persistenceModule();
+      const now = 1_800_000_000_000;
+      const storage = createFakeStorage();
+      const { store, scans, fakeDatabase } = createCountingDatabase({
+        [scopeKey]: { ...emptyDraft, savedAt: now },
+      });
+      let constructions = 0;
+      const createDb = () => {
+        constructions += 1;
+        return fakeDatabase;
+      };
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now,
+        store,
+        createDb,
+      });
+      assert.equal(constructions, 1);
+      assert.ok(scans.count > 0);
+      assert.equal(storage.entries.size, 1);
+      const scansAfterFirstSweep = scans.count;
+
+      for (let load = 0; load < 4; load += 1) {
+        await sweepWorktreeReviewDraftsIfDue({
+          storage,
+          now: () => now + WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS - 1,
+          store,
+          createDb,
+        });
+      }
+      assert.equal(constructions, 1);
+      assert.equal(scans.count, scansAfterFirstSweep);
+
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now + WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS,
+        store,
+        createDb,
+      });
+      assert.equal(constructions, 2);
+    });
+  });
+
+  it('schedules the next sweep at the earliest surviving draft expiration', async () => {
+    await withBrowser(async () => {
+      const { sweepWorktreeReviewDraftsIfDue, WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS } =
+        persistenceModule();
+      const now = 1_800_000_000_000;
+      const expiresInOneHour = 60 * 60 * 1000;
+      const storage = createFakeStorage();
+      const { store, valuesAtom, deleted, fakeDatabase } = createCountingDatabase({
+        [scopeKey]: {
+          ...emptyDraft,
+          savedAt: now - 30 * 24 * 60 * 60 * 1000 + expiresInOneHour,
+        },
+      });
+      let constructions = 0;
+      const createDb = () => {
+        constructions += 1;
+        return fakeDatabase;
+      };
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now,
+        store,
+        createDb,
+      });
+      const marker = JSON.parse([...storage.entries.values()][0]!);
+      assert.equal(marker.nextDueAt, now + expiresInOneHour);
+      assert.equal(constructions, 1);
+
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now + expiresInOneHour - 1,
+        store,
+        createDb,
+      });
+      assert.equal(constructions, 1);
+      assert.deepEqual(deleted, []);
+
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now + expiresInOneHour,
+        store,
+        createDb,
+      });
+      assert.equal(constructions, 2);
+      assert.deepEqual(deleted, [scopeKey]);
+      assert.equal(store.get(valuesAtom)[scopeKey], undefined);
+      const nextMarker = JSON.parse([...storage.entries.values()][0]!);
+      assert.equal(
+        nextMarker.nextDueAt,
+        now + expiresInOneHour + WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS
+      );
+    });
+  });
+
+  it('treats malformed markers and clock rollback as due and retries after marker expiry', async () => {
+    await withBrowser(async () => {
+      const { sweepWorktreeReviewDraftsIfDue, WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS } =
+        persistenceModule();
+      const now = 1_800_000_000_000;
+      const { store, fakeDatabase } = createCountingDatabase();
+      let constructions = 0;
+      const createDb = () => {
+        constructions += 1;
+        return fakeDatabase;
+      };
+      const baseOptions = { store, createDb };
+      const validStorage = createFakeStorage();
+      await sweepWorktreeReviewDraftsIfDue({
+        ...baseOptions,
+        storage: validStorage,
+        now: () => now,
+      });
+      assert.equal(constructions, 1);
+      const [markerKey, markerRaw] = [...validStorage.entries.entries()][0]!;
+
+      for (const raw of [
+        '{not-json',
+        JSON.stringify({ version: 1, nextDueAt: -1 }),
+        JSON.stringify({ version: 2, nextDueAt: now + 1000 }),
+      ]) {
+        const malformedStorage = createFakeStorage({ [markerKey]: raw });
+        const beforeMalformed: number = constructions;
+        await sweepWorktreeReviewDraftsIfDue({
+          ...baseOptions,
+          storage: malformedStorage,
+          now: () => now,
+        });
+        assert.equal(constructions, beforeMalformed + 1);
+      }
+
+      const rollbackStorage = createFakeStorage({ [markerKey]: markerRaw });
+      const beforeRollback = constructions;
+      await sweepWorktreeReviewDraftsIfDue({
+        ...baseOptions,
+        storage: rollbackStorage,
+        now: () => now - WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS,
+      });
+      assert.equal(constructions, beforeRollback + 1);
+      const rolledMarker = JSON.parse([...rollbackStorage.entries.values()][0]!);
+      assert.ok(rolledMarker.nextDueAt <= now + 1);
+    });
+  });
+
+  it('sweeps and persists drafts when marker storage is inaccessible or failing', async () => {
+    await withBrowser(async () => {
+      const { sweepWorktreeReviewDraftsIfDue, createWorktreeReviewPersistence } =
+        persistenceModule();
+      const now = 1_800_000_000_000;
+      const storage = {
+        getItem() {
+          throw new Error('storage unavailable');
+        },
+        setItem() {
+          throw new Error('storage unavailable');
+        },
+        removeItem() {
+          throw new Error('storage unavailable');
+        },
+      };
+      const draft = draftWithFixtureText('failing storage draft body');
+      const { store, valuesAtom, fakeDatabase } = createCountingDatabase({
+        [scopeKey]: { ...draft, savedAt: now },
+      });
+      let constructions = 0;
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now,
+        store,
+        createDb: () => {
+          constructions += 1;
+          return fakeDatabase;
+        },
+      });
+      assert.equal(constructions, 1);
+      const persistence = createWorktreeReviewPersistence({
+        storage,
+        now: () => now,
+        store,
+        createDb: () => fakeDatabase,
+      });
+      assert.deepEqual(await persistence.load(scopeKey), draft);
+      const savedDraft = draftWithFixtureText('saved with failing storage');
+      await persistence.save(scopeKey, savedDraft);
+      assert.deepEqual(store.get(valuesAtom)[scopeKey], { ...savedDraft, savedAt: now });
+    });
+  });
+
+  it('invalidates an incomplete sweep marker and retries cleanup on a later load', async () => {
+    await withBrowser(async () => {
+      const {
+        sweepWorktreeReviewDraftsIfDue,
+        WORKTREE_REVIEW_DRAFT_RETENTION_MS,
+        WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS,
+      } = persistenceModule();
+      const now = 1_800_000_000_000;
+      const markerKey = 'kilocode-worktree-review-draft-maintenance';
+      const storage = createFakeStorage({
+        [markerKey]: JSON.stringify({ version: 1, nextDueAt: now - 1 }),
+      });
+      const valuesAtom = atom<Record<string, unknown>>({
+        [scopeKey]: { ...emptyDraft, savedAt: now - WORKTREE_REVIEW_DRAFT_RETENTION_MS },
+      });
+      const store = createStore();
+      let shouldFail = true;
+      const deleted: string[] = [];
+      const fakeDatabase = {
+        items: atom(get => get(valuesAtom)),
+        item: (key: string) => atom(get => get(valuesAtom)[key]),
+        set: atom(null, (get, set, key: string, value: unknown) => {
+          set(valuesAtom, { ...get(valuesAtom), [key]: value });
+        }),
+        delete: atom(null, (get, set, key: string) => {
+          if (shouldFail) throw new Error('delete failed');
+          deleted.push(key);
+          const next = { ...get(valuesAtom) };
+          delete next[key];
+          set(valuesAtom, next);
+        }),
+        clear: atom(null, () => {}),
+      } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+      let constructions = 0;
+      const previousError = console.error;
+      console.error = () => {};
+      try {
+        const createDb = () => {
+          constructions += 1;
+          return fakeDatabase;
+        };
+        await sweepWorktreeReviewDraftsIfDue({
+          storage,
+          now: () => now,
+          store,
+          createDb,
+        });
+        assert.equal(constructions, 1);
+        assert.equal(storage.entries.has(markerKey), false);
+        assert.deepEqual(deleted, []);
+
+        shouldFail = false;
+        await sweepWorktreeReviewDraftsIfDue({
+          storage,
+          now: () => now,
+          store,
+          createDb,
+        });
+        assert.equal(constructions, 2);
+        assert.deepEqual(deleted, [scopeKey]);
+        assert.equal(store.get(valuesAtom)[scopeKey], undefined);
+        const marker = JSON.parse([...storage.entries.values()][0]!);
+        assert.equal(marker.nextDueAt, now + WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS);
+      } finally {
+        console.error = previousError;
+      }
+    });
+  });
+
+  it('still validates requested drafts when the full sweep is skipped', async () => {
+    await withBrowser(async () => {
+      const { sweepWorktreeReviewDraftsIfDue, createWorktreeReviewPersistence } =
+        persistenceModule();
+      const now = 1_800_000_000_000;
+      const storage = createFakeStorage();
+      const { store, fakeDatabase } = createCountingDatabase();
+      await sweepWorktreeReviewDraftsIfDue({
+        storage,
+        now: () => now,
+        store,
+        createDb: () => fakeDatabase,
+      });
+      const otherKey = JSON.stringify(['user-one', null, 'worktree-two']);
+      const {
+        store: nextStore,
+        valuesAtom,
+        deleted,
+        fakeDatabase: nextDatabase,
+      } = createCountingDatabase({
+        [scopeKey]: {
+          ...emptyDraft,
+          savedAt: now - 30 * 24 * 60 * 60 * 1000,
+        },
+        [otherKey]: {
+          ...emptyDraft,
+          savedAt: now - 30 * 24 * 60 * 60 * 1000,
+        },
+      });
+      const persistence = createWorktreeReviewPersistence({
+        storage,
+        now: () => now,
+        store: nextStore,
+        createDb: () => nextDatabase,
+      });
+      assert.equal(await persistence.load(scopeKey), null);
+      assert.deepEqual(deleted, [scopeKey]);
+      assert.ok(nextStore.get(valuesAtom)[otherKey]);
     });
   });
 });

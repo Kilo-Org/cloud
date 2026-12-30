@@ -35,6 +35,21 @@ together.
 For input scanning, follow the [Enkrypt policy](src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md),
 including its exceptions to the general retry guidance.
 
+**Deliberate decision: defer legacy API bearer SSO enforcement in shared tRPC
+context.** Do not attach `browserSso` for legacy human API bearer tokens in
+`createTRPCContext` (`src/lib/trpc/init.ts`), and do not fail closed for legacy
+bearers inside shared `assertOrganizationSso` or `assertOrganizationsSso` until
+legacy clients have drained. Pre-UTS CLI versions, stable Kilo Desktop
+(`v1.0.3`), and active Enterprise SSO integrations still authenticate with
+legacy Kilo API bearer tokens against `/api/v1/organizations/[id]/models` (gated
+on `kilocode-ai-gateway` by `LEGACY_GATEWAY_ORG_HEADER_POLICY`) and `apps/web`
+tRPC organization procedures (`usageAnalytics.getTable`, which do not consult
+that gateway flag). Failing closed in shared tRPC helpers breaks both surfaces
+with HTTP 403 while `LEGACY_GATEWAY_ORG_HEADER_POLICY` is `allow` (reverted in
+PR #22585 and after PR #25477). Cut over `kilocode-ai-gateway` via
+`LEGACY_GATEWAY_ORG_HEADER_POLICY` and cut over `apps/web` tRPC procedures in a
+separate explicit change once legacy clients have drained.
+
 ## AI gateway request compatibility
 
 On proxy paths, including embeddings, forward unknown body fields even when

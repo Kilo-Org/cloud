@@ -98,6 +98,18 @@ describe('projectAgentBoard', () => {
     );
   });
 
+  it('reuses participant objects for the same agent within one projection only', () => {
+    const rows = projectAgentBoard(board);
+    expect(rows[0]?.to.participants[0]).toBe(rows[1]?.from);
+    const later = projectAgentBoard({
+      ...board,
+      messages: [...board.messages, message('board_4', { from: 'main', to: 'ALL' })],
+    });
+    const all = later[3]?.to.participants ?? [];
+    expect(all[1]).toBe(later[2]?.from);
+    expect(later[1]?.from).not.toBe(rows[1]?.from);
+  });
+
   it('gives sibling agents distinct colors', () => {
     const agents = Array.from({ length: 8 }, (_, index) => `ses_agent_${index}`);
     const rows = projectAgentBoard({

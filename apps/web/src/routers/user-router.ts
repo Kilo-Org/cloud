@@ -2304,10 +2304,21 @@ export const userRouter = createTRPCRouter({
     .output(GetCreditSummaryOutputSchema)
     .query(async ({ ctx }) => {
       const now = new Date();
+      // Reading the summary is a balance read, so it lazily expires due
+      // personal credits just like getBalanceForUser; otherwise the balance
+      // would include expired credits until the cron processes the user.
+      const { microdollars_used, total_microdollars_acquired, next_credit_expiration_at } =
+        await getBalanceForUser(ctx.user, { now });
+      const user = {
+        ...ctx.user,
+        microdollars_used,
+        total_microdollars_acquired,
+        next_credit_expiration_at,
+      };
       const [transactions, paidPurchases] = await Promise.all([
         loadOpenExpiringCreditTransactions({
           type: 'user',
-          id: ctx.user.id,
+          id: user.id,
         }),
         db
           .select({ id: credit_transactions.id })
@@ -2333,8 +2344,8 @@ export const userRouter = createTRPCRouter({
           .limit(1),
       ]);
       return {
-        totalBalance_mUsd: ctx.user.total_microdollars_acquired - ctx.user.microdollars_used,
-        expiringCreditGroups: computeExpiringCreditGroups(transactions, ctx.user, now),
+        totalBalance_mUsd: user.total_microdollars_acquired - user.microdollars_used,
+        expiringCreditGroups: computeExpiringCreditGroups(transactions, user, now),
         isFirstPurchase: paidPurchases.length === 0,
       };
     }),

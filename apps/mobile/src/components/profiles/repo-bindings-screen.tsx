@@ -95,7 +95,7 @@ export function RepoBindingsScreen({
   const router = useRouter();
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const { frameStyle, measureFrame, sideInsetMarginStyle } = useTabScreenFrame();
   const bindingsQuery = useRepoBindings(organizationId);
   const committedConnectivity = useCommittedConnectivityStatus();
   const readError = selectProfileReadErrorView({
@@ -281,7 +281,11 @@ export function RepoBindingsScreen({
       <View className="pt-6">{manageSlot}</View>
     ) : null;
   const listOrBody = hasBindings ? (
-    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <Animated.View
+      className="flex-1"
+      style={[frameStyle, sideInsetMarginStyle]}
+      onLayout={measureFrame}
+    >
       <FlashList<RepoBindingListItem>
         style={listStyle}
         data={bindings}

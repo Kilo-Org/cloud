@@ -89,12 +89,8 @@ export function useTabScreenFrame() {
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   // The provider's keyboard height reaches the screen bottom on both platforms.
   const keyboardHeight = useKeyboardMotionHeight();
-  const { frameStyle, measureFrame } = useClampedFrameMargin(
-    tabBarHeight,
-    keyboardHeight,
-    sideInsetMarginStyle
-  );
-  return { frameStyle, measureFrame };
+  const { frameStyle, measureFrame } = useClampedFrameMargin(tabBarHeight, keyboardHeight);
+  return { frameStyle, measureFrame, sideInsetMarginStyle };
 }
 
 /**
@@ -107,17 +103,12 @@ export function useTabScreenFrame() {
  * animated style worklet never reads a keyboard height (iOS form sheets own
  * their keyboard insets natively).
  */
-function useClampedFrameMargin(
-  baseBand: number,
-  keyboardHeight: SharedValue<number> | null,
-  extraStyle?: ViewStyle
-) {
+function useClampedFrameMargin(baseBand: number, keyboardHeight: SharedValue<number> | null) {
   const availableHeight = useSharedValue<number | null>(null);
   const frameStyle = useAnimatedStyle<ViewStyle>(() => {
     const occlusion = keyboardHeight === null ? 0 : Math.max(keyboardHeight.value, 0);
     const reservedBand = occlusion > 0 ? occlusion : baseBand;
     return {
-      ...extraStyle,
       marginBottom: clampFrameMargin(reservedBand, availableHeight.value),
     };
   });
@@ -163,8 +154,7 @@ export function SheetScrollView({ children, style, onLayout, ...props }: ScrollV
   const baseBand = usesKeyboardBand ? tabBarHeight : 0;
   const { frameStyle, measureFrame } = useClampedFrameMargin(
     baseBand,
-    usesKeyboardBand ? keyboardHeight : null,
-    sideInsetMarginStyle
+    usesKeyboardBand ? keyboardHeight : null
   );
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -174,7 +164,11 @@ export function SheetScrollView({ children, style, onLayout, ...props }: ScrollV
     [measureFrame, onLayout]
   );
   return (
-    <Animated.ScrollView {...props} onLayout={handleLayout} style={[style, frameStyle]}>
+    <Animated.ScrollView
+      {...props}
+      onLayout={handleLayout}
+      style={[style, frameStyle, sideInsetMarginStyle]}
+    >
       {children}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
     </Animated.ScrollView>
@@ -203,7 +197,7 @@ export function TabScreenScrollView({
    */
   onKeyboardOcclusionChange?: (occlusion: number) => void;
 }) {
-  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const { frameStyle, measureFrame, sideInsetMarginStyle } = useTabScreenFrame();
   const keyboardHeight = useKeyboardMotionHeight();
   // The wrapper's own scroll-view ref, so the reveal below can drive the
   // responder even when the caller passes none.
@@ -340,7 +334,7 @@ export function TabScreenScrollView({
       automaticallyAdjustKeyboardInsets={false}
       refreshControl={refreshControl}
       keyboardShouldPersistTaps={keyboardShouldPersistTaps}
-      style={[style, frameStyle]}
+      style={[style, frameStyle, sideInsetMarginStyle]}
     >
       {children}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />

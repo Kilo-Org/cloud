@@ -262,7 +262,7 @@ export function ProviderAllowList({
   const [filters, setFilters] = useState<ProviderFilters>(initialFilters);
   const [headquarters, setHeadquarters] = useState<readonly string[]>(initialHeadquarters);
   const [filterSheetVisible, setFilterSheetVisible] = useState(initialFilterSheetVisible);
-  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const { frameStyle, measureFrame, sideInsetMarginStyle } = useTabScreenFrame();
   const metadataBySlug = metadata.status === 'ready' ? metadata.bySlug : EMPTY_PROVIDER_METADATA;
   // A row is searchable by its slug and by the name it shows, so a query typed
   // from either answer finds it.
@@ -437,7 +437,11 @@ export function ProviderAllowList({
     // The frame reserves the tab-bar band, or the IME band while the keyboard
     // is up, so a filtered result's empty state stays above the keyboard. The
     // IME band replaces the tab-bar band rather than stacking on it.
-    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <Animated.View
+      className="flex-1"
+      style={[frameStyle, sideInsetMarginStyle]}
+      onLayout={measureFrame}
+    >
       <FlashList
         data={shown}
         keyExtractor={provider => provider}
@@ -539,7 +543,7 @@ export function ModelAllowList({
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
   const [deniedOnly, setDeniedOnly] = useState(false);
-  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const { frameStyle, measureFrame, sideInsetMarginStyle } = useTabScreenFrame();
   const enabled = useMemo(() => new Set(draft.modelAllowList), [draft.modelAllowList]);
   const searchableModels = useMemo(
     () => models.map(model => ({ model, fields: prepareSearchFields([model.name, model.id]) })),
@@ -595,7 +599,11 @@ export function ModelAllowList({
     // The frame reserves the tab-bar band, or the IME band while the keyboard
     // is up, so a filtered result's empty state stays above the keyboard. The
     // IME band replaces the tab-bar band rather than stacking on it.
-    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <Animated.View
+      className="flex-1"
+      style={[frameStyle, sideInsetMarginStyle]}
+      onLayout={measureFrame}
+    >
       <FlashList
         data={shown}
         keyExtractor={model => model.id}

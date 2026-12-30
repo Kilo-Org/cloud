@@ -24,6 +24,8 @@ const DEFAULT_FONT_SCALE = 1.5;
 const layout = vi.hoisted(() => ({
   bottom: 16,
   fontScale: 1.5,
+  left: 0,
+  right: 0,
   platform: 'android' as 'android' | 'ios',
 }));
 /**
@@ -126,12 +128,18 @@ vi.mock('react-native', () => ({
   },
   ScrollView: 'ScrollView',
   View: 'View',
+  I18nManager: { isRTL: false, doLeftAndRightSwapInRTL: true },
   useWindowDimensions: () => ({ height: 320, width: 160, fontScale: layout.fontScale }),
   Keyboard: { addListener: () => ({ remove: () => undefined }) },
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ bottom: layout.bottom, left: 0, right: 0, top: 0 }),
+  useSafeAreaInsets: () => ({
+    bottom: layout.bottom,
+    left: layout.left,
+    right: layout.right,
+    top: 0,
+  }),
 }));
 
 function Probe() {
@@ -169,8 +177,21 @@ const frame = (width: number, height: number) => ({
 /** The viewport margin (`marginBottom`) the mounted scroll view reserves. */
 function reservedMargin(renderer: ReactTestRenderer): number | undefined {
   const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
-  const style = scroll?.props.style as [{ marginBottom?: number } | undefined];
-  return style.at(-1)?.marginBottom;
+  const style = scroll?.props.style as ({ marginBottom?: number } | undefined)[];
+  return style.find(entry => entry?.marginBottom !== undefined)?.marginBottom;
+}
+
+/** Merges the mounted scroll view's style entries the way React Native does. */
+function mergedStyleOf(renderer: ReactTestRenderer): Record<string, unknown> {
+  const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
+  const style = scroll?.props.style as (Record<string, unknown> | undefined)[];
+  const merged: Record<string, unknown> = {};
+  for (const entry of style) {
+    if (entry) {
+      Object.assign(merged, entry);
+    }
+  }
+  return merged;
 }
 
 /** Feeds one frame layout pass through the mounted scroll view's own handler. */
@@ -210,6 +231,8 @@ beforeEach(() => {
 afterEach(() => {
   layout.bottom = 16;
   layout.fontScale = DEFAULT_FONT_SCALE;
+  layout.left = 0;
+  layout.right = 0;
   layout.platform = 'android';
   keyboard.height = 0;
   keyboard.heightReads = 0;
@@ -277,7 +300,7 @@ describe('TabScreenScrollView', () => {
       renderer.root.findAll(node => typeof node.type === 'string' && node.type === type);
     const scroll = findByType('ScrollView')[0];
 
-    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 84 }]);
+    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 84 }, undefined]);
     // The final gap is breathing room for the last row, so it rides on a
     // trailing spacer inside the scroll content instead of on the viewport.
     const childTypes = scroll?.children.map(child =>
@@ -304,7 +327,7 @@ describe('TabScreenScrollView', () => {
       )
     );
     const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
-    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 34 }]);
+    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 34 }, undefined]);
     unmount();
   });
 });
@@ -454,7 +477,11 @@ describe('SheetScrollView', () => {
       platform: 'android',
       fontScale: 1.5,
     });
-    expect(scroll?.props.style).toEqual([{ backgroundColor: '#000' }, { marginBottom: band }]);
+    expect(scroll?.props.style).toEqual([
+      { backgroundColor: '#000' },
+      { marginBottom: band },
+      undefined,
+    ]);
     // The 16pt breathing room rides on a trailing spacer, as on a tab screen.
     const childTypes = scroll?.children.map(child =>
       typeof child === 'string' ? child : child.type
@@ -483,7 +510,7 @@ describe('SheetScrollView', () => {
     );
     const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
 
-    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 300 }]);
+    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 300 }, undefined]);
     expect(scroll?.props.automaticallyAdjustKeyboardInsets).toBe(true);
     // A room tall enough for the IME and the floor keeps the whole band.
     layoutFrame(renderer, 402, 400);
@@ -524,7 +551,7 @@ describe('SheetScrollView', () => {
     );
     const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
 
-    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 0 }]);
+    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 0 }, undefined]);
     expect(scroll?.props.automaticallyAdjustKeyboardInsets).toBe(true);
     // The iOS form sheet owns its keyboard insets; the worklet never reads the
     // keyboard height.
@@ -543,7 +570,7 @@ describe('TabScreenScrollView keyboard occlusion', () => {
       createElement(TabScreenScrollView, null, createElement('Content'))
     );
     const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
-    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 300 }]);
+    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 300 }, undefined]);
     unmount();
   });
 
@@ -565,7 +592,7 @@ describe('TabScreenScrollView keyboard occlusion', () => {
       )
     );
     const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
-    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 300 }]);
+    expect(scroll?.props.style).toEqual([undefined, { marginBottom: 300 }, undefined]);
     expect(scroll?.props.automaticallyAdjustKeyboardInsets).toBe(false);
     unmount();
   });
@@ -708,6 +735,39 @@ describe('TabScreenScrollView keyboard occlusion', () => {
     expect(clampFrameMargin(300, 400)).toBe(300);
     expect(clampFrameMargin(300, 200)).toBe(112);
     expect(clampFrameMargin(50, 40)).toBe(0);
+  });
+
+  it('drops the side margins when the side insets go away', async () => {
+    layout.left = 44;
+    layout.right = 20;
+    const ui = createElement(TabScreenScrollView, null, createElement('Content'));
+    const { renderer, unmount } = await renderWithProviders(ui);
+    expect(mergedStyleOf(renderer)).toMatchObject({ marginLeft: 44, marginRight: 20 });
+
+    layout.left = 0;
+    layout.right = 0;
+    act(() => {
+      renderer.update(createElement(TabScreenScrollView, null, createElement('Content')));
+    });
+    expect(mergedStyleOf(renderer)).not.toHaveProperty('marginLeft');
+    expect(mergedStyleOf(renderer)).not.toHaveProperty('marginRight');
+    unmount();
+  });
+
+  it('keeps caller horizontal margins when the side insets are zero', async () => {
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(
+        TabScreenScrollView,
+        { style: { marginHorizontal: 12 } },
+        createElement('Content')
+      )
+    );
+    const mergedStyle = mergedStyleOf(renderer);
+    expect(mergedStyle).toMatchObject({ marginHorizontal: 12 });
+    expect(typeof mergedStyle.marginBottom).toBe('number');
+    expect(mergedStyle).not.toHaveProperty('marginLeft');
+    expect(mergedStyle).not.toHaveProperty('marginRight');
+    unmount();
   });
 
   it('re-reveals the focused input when the IME opens and when the frame re-lays out', async () => {

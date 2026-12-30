@@ -68,7 +68,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const toggleRepo = useRepoSelectionToggle(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const { t } = useTranslation();
-  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const { frameStyle, measureFrame, sideInsetMarginStyle } = useTabScreenFrame();
   const capabilities = PLATFORM_CAPABILITIES[platform];
   const mode = data?.repositorySelectionMode ?? 'all';
   const githubRepos = useGitHubRepositories(scope, platform === 'github');
@@ -361,7 +361,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={refreshRepositories} />
           }
-          style={frameStyle}
+          style={[frameStyle, sideInsetMarginStyle]}
           onLayout={measureFrame}
         />
       )}

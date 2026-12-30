@@ -232,12 +232,17 @@ function listFrames(root: ReactTestRenderer['root']) {
 /** The margin each list's frame reserves at the window's bottom edge. */
 function frameMargins(root: ReactTestRenderer['root']) {
   return listFrames(root).map(node => {
-    const style: unknown = node.props.style;
-    if (typeof style !== 'object' || style === null || !('marginBottom' in style)) {
-      return undefined;
+    const styles: unknown[] = Array.isArray(node.props.style)
+      ? node.props.style
+      : [node.props.style];
+    for (let index = styles.length - 1; index >= 0; index -= 1) {
+      const style = styles[index];
+      if (typeof style === 'object' && style !== null && 'marginBottom' in style) {
+        const { marginBottom } = style;
+        return typeof marginBottom === 'number' ? marginBottom : undefined;
+      }
     }
-    const { marginBottom } = style;
-    return typeof marginBottom === 'number' ? marginBottom : undefined;
+    return undefined;
   });
 }
 

@@ -400,7 +400,8 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     const loaded = renderScreen();
     expect(loaded.root.findByType(ScrollView).props.style).toEqual([
       undefined,
-      { marginBottom: 0, marginLeft: 47, marginRight: 59 },
+      { marginBottom: 0 },
+      { marginLeft: 47, marginRight: 59 },
     ]);
   });
 
@@ -412,6 +413,7 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       expect(tree.root.findByType(ScrollView).props.style).toEqual([
         undefined,
         { marginBottom: 883 },
+        undefined,
       ]);
     } finally {
       keyboard.height = 0;

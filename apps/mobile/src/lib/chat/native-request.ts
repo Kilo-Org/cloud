@@ -148,14 +148,18 @@ export function nativeRequestAccounting(native: NativeRequest): string {
     low = Math.imul(low ^ v, HASH_PRIME) >>> 0;
     high = Math.imul(high ^ ((v + 2246822507) >>> 0), HASH_PRIME) >>> 0;
   };
-  const feedString = (value: string | undefined): void => {
-    const scalars: number[] = [];
-    for (const scalar of value ?? '') {
-      scalars.push(scalar.codePointAt(0) ?? 0);
+  const feedString = (value = ''): void => {
+    const text = value;
+    let count = 0;
+    for (let index = 0; index < text.length;) {
+      // Advance by a full scalar, matching Swift's unicodeScalars.
+      const codePoint = text.codePointAt(index) ?? 0;
+      index += codePoint > 65535 ? 2 : 1;
+      count += 1;
     }
-    mix(scalars.length);
-    for (const scalar of scalars) {
-      mix(scalar);
+    mix(count);
+    for (const scalar of text) {
+      mix(scalar.codePointAt(0) ?? 0);
     }
   };
   const hex = (value: number): string => (value >>> 0).toString(16).padStart(8, '0');

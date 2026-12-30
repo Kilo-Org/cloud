@@ -393,6 +393,40 @@ describe('native on-device model client with tools', () => {
     expect(countTokens).not.toHaveBeenCalled();
   });
 
+  it('does not trust a resumed tool-round count without an input identity', async () => {
+    const countTokens = vi
+      .fn<NonNullable<NativeModelBridge['countTokens']>>()
+      .mockResolvedValue(55);
+    const secondCall = { id: 'fm-call-2', name: 'time', arguments: '{}' };
+    const { bridge, emit } = toolBridge((native, send) => {
+      send({ id: native.id, kind: 'toolCalls', calls: [call], inputTokens: 40 });
+    });
+    bridge.availability.mockResolvedValue({ ...TOOLS, accounting: true });
+    const fake = { ...bridge, countTokens };
+    const client = nativeModelClient(fake);
+    await said(client);
+    bridge.resume.mockImplementation(async (resumed, results) => {
+      await Promise.resolve();
+      expect(results[0]).toHaveProperty('accounting');
+      emit({ id: resumed, kind: 'toolCalls', calls: [secondCall], inputTokens: 77 });
+    });
+    const resumed = await said(client, answered([{ callId: call.id, body: '12:00' }]));
+    expect(resumed).toEqual([
+      { kind: 'toolCall', call: secondCall },
+      {
+        kind: 'done',
+        stop: 'tools',
+        usage: {
+          inputTokens: 55,
+          outputTokens: expect.any(Number),
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      },
+    ]);
+    expect(countTokens).toHaveBeenCalledOnce();
+  });
+
   it('falls back to countTokens for mismatched or legacy resumed tool-round counts', async () => {
     const countTokens = vi
       .fn<NonNullable<NativeModelBridge['countTokens']>>()

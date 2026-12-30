@@ -131,6 +131,9 @@ private struct ToolRound {
   let calls: [PendingToolCall]
   let index: AppleModelToolCallIndex
   var results: [String: String]?
+  // True once JavaScript has been asked for this round's results, so an
+  // unannounced round cannot be mistaken for an abandoned tool wait.
+  var announced = false
   var waiting: [String: CheckedContinuation<String, Error>] = [:]
 
   init(token: UUID, entryID: String, calls: [PendingToolCall]) {
@@ -241,7 +244,8 @@ private actor AppleModelEngine {
     do {
       // A request that waits on tool results nobody sends is abandoned: the
       // conversation moved on. Any other running request makes this one busy.
-      if let current = active, round?.token == current.token, round?.results == nil {
+      if let current = active, let open = round, open.token == current.token,
+         open.announced, open.results == nil {
         await stop(current)
       }
       guard active == nil else { throw AppleModelFailure(reason: "busy") }
@@ -265,11 +269,6 @@ private actor AppleModelEngine {
       emit(completion.event(id: request.id))
     } catch {
       let reason = Self.safeReason(error)
-      if reason == "cancelled" {
-        cancelPendingDelta()
-      } else {
-        flushPendingDelta(id: request.id, emit: emit)
-      }
       emit(["id": request.id, "kind": "error", "reason": reason])
       throw AppleModelFailure(reason: reason)
     }
@@ -426,6 +425,7 @@ private actor AppleModelEngine {
     accounting = state
   }
 
+  @available(iOS 26.0, *)
   private func toolRoundAccounting(reference: SessionReference) async -> ToolRoundAccounting? {
     guard let state = accounting else { return nil }
     let key = AppleModelBudget.requestIdentity(
@@ -461,9 +461,16 @@ private actor AppleModelEngine {
     case .reuse(let tokens):
       return tokens
     case .incremental(let base, let start):
-      if await transcriptCountsCompose(model: model, consumed: consumed, start: start) == true,
-         let appended = try? await model.tokenCount(for: Array(consumed[start...])) {
-        return base + appended
+      if let composition = await transcriptCountsCompose(
+        model: model, consumed: consumed, start: start
+      ), composition.exact {
+        let appended: Int?
+        if let computed = composition.appended {
+          appended = computed
+        } else {
+          appended = try? await model.tokenCount(for: Array(consumed[start...]))
+        }
+        if let appended { return base + appended }
       }
       return try? await model.tokenCount(for: consumed)
     case .full:
@@ -476,9 +483,9 @@ private actor AppleModelEngine {
     model: SystemLanguageModel,
     consumed: [Transcript.Entry],
     start: Int
-  ) async -> Bool? {
-    if let cached = accounting?.compositionExact { return cached }
-    guard start > 0, start <= consumed.count else { return false }
+  ) async -> (exact: Bool, appended: Int?)? {
+    if let cached = accounting?.compositionExact { return (cached, nil) }
+    guard start > 0, start <= consumed.count else { return (false, nil) }
     let anchor = [consumed[start - 1]]
     let appended = Array(consumed[start...])
     guard let anchorTokens = try? await model.tokenCount(for: anchor),
@@ -490,7 +497,7 @@ private actor AppleModelEngine {
       prefixTail: anchorTokens, appended: appendedTokens, combined: combined
     )
     accounting?.compositionExact = exact
-    return exact
+    return (exact, appendedTokens)
   }
 
   /// One tool call from the model. The first call of a turn reports every call
@@ -529,6 +536,7 @@ private actor AppleModelEngine {
         event["inputKey"] = reported.key
       }
       latest.emit(event)
+      round?.announced = true
       recordToolRound(entry.calls)
     }
     guard let open = round, let call = open.index.claim(name: name, arguments: arguments) else {
@@ -637,7 +645,7 @@ private actor AppleModelEngine {
         try Task.checkCancellation()
         guard retry.start(
           reason: Self.safeReason(error), hasText: !output.isEmpty,
-          pendingResults: round != nil && round?.results == nil
+          pendingResults: round?.announced == true && round?.results == nil
         ) else {
           flushPendingDelta(id: request.id, emit: emit)
           throw error

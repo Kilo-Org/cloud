@@ -99,6 +99,9 @@ it('uses the counted transcript budget for generation and reported truncation', 
     answerSource.indexOf('latest.emit(event)')
   );
   expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) fileprivate func answer\(/);
+  expect(normalizedModuleSource).toMatch(
+    /@available\(iOS 26\.0, \*\) private func toolRoundAccounting\(/
+  );
 
   const newestCallsSource = swiftFunctionSource('newestCalls');
   expect(newestCallsSource).toContain('toolCallCache.newest(in: session.transcript');

@@ -88,9 +88,8 @@ enum AppleModelBudget {
     }
 
     func feedString(_ value: String) {
-      let scalars = Array(value.unicodeScalars)
-      mix(UInt32(scalars.count))
-      for scalar in scalars {
+      mix(UInt32(value.unicodeScalars.count))
+      for scalar in value.unicodeScalars {
         mix(UInt32(scalar.value))
       }
     }

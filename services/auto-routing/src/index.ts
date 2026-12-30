@@ -32,6 +32,7 @@ import {
   publicDecideHandler,
 } from './public-routes';
 import { autoRoutingProtectedResourceMetadata } from './uts-route';
+import { parseTraceContext, runWithTraceContext } from './trace';
 
 export { AutoRoutingDecisionCacheDO } from './decision-cache';
 export { AutoRoutingModeConfigDO } from './routing-mode';
@@ -47,6 +48,9 @@ app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   if (metadata !== null) return metadata;
   await next();
 });
+
+// Capture the caller's W3C trace context for every route, including the credential-free ones.
+app.use('*', (c, next) => runWithTraceContext(parseTraceContext(c.req.raw.headers), () => next()));
 
 // Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing' }));

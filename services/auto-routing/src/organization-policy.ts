@@ -12,6 +12,7 @@ import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts
 import { formatError } from '@kilocode/worker-utils';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { internalAuthorization } from './internal-authorization';
+import { currentTraceContext, withTraceHeaders } from './trace';
 
 const POLICY_CACHE_TTL_MS = 60_000;
 const POLICY_CACHE_LIMIT = 2_000;
@@ -57,17 +58,20 @@ async function fetchPolicy(
   const production = env.STS_ENVIRONMENT === 'production';
   const res = await fetch(new URL(AUTO_ROUTING_DENIED_MODELS_PATH, env.KILO_AI_GATEWAY_BASE_URL), {
     method: 'POST',
-    headers: {
-      authorization: await internalAuthorization(
-        env,
-        production ? 'sts' : 'legacy',
-        STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
-        'auto_routing_denied_models_sender_unavailable',
-        ctx,
-        DENIED_MODELS_TOKEN_WAIT_MS
-      ),
-      'content-type': 'application/json',
-    },
+    headers: withTraceHeaders(
+      {
+        authorization: await internalAuthorization(
+          env,
+          production ? 'sts' : 'legacy',
+          STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+          'auto_routing_denied_models_sender_unavailable',
+          ctx,
+          DENIED_MODELS_TOKEN_WAIT_MS
+        ),
+        'content-type': 'application/json',
+      },
+      currentTraceContext()
+    ),
     body: JSON.stringify(request),
     signal: AbortSignal.timeout(DENIED_MODELS_ATTEMPT_TIMEOUT_MS),
     redirect: production ? 'manual' : undefined,

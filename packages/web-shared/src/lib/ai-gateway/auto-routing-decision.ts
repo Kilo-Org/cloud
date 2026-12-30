@@ -31,6 +31,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
+import { traceHeaders, type TraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { autoRoutingCredential } from './auto-routing-sender';
 
 export type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
@@ -78,6 +79,7 @@ type FetchEfficientDecisionOptions = {
   workerUrl?: string;
   timeoutMs?: number;
   onError?: (message: string, data: { error: string } & ResponseDiagnostics) => void;
+  traceContext?: TraceContext;
 };
 
 function responseDiagnostics(response: Response): ResponseDiagnostics {
@@ -206,6 +208,7 @@ async function postDecision(
       headers: new Headers({
         authorization: credential.authorization,
         'content-type': 'application/json',
+        ...traceHeaders(options.traceContext),
       }),
       body: JSON.stringify(payload),
       signal,
@@ -302,7 +305,7 @@ async function isClassifierRefusal(response: Response): Promise<boolean> {
 
 export async function fetchAutoRoutingPreview(
   payload: AutoRoutingPreviewRequest,
-  options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs'> = {}
+  options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs' | 'traceContext'> = {}
 ): Promise<AutoRoutingPreviewResponse | typeof CLASSIFIER_NOT_ALLOWED_ERROR | null> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
   if (!workerUrl) return null;
@@ -315,6 +318,7 @@ export async function fetchAutoRoutingPreview(
       headers: {
         authorization: credential.authorization,
         'content-type': 'application/json',
+        ...traceHeaders(options.traceContext),
       },
       body: JSON.stringify(payload),
       redirect: 'error',

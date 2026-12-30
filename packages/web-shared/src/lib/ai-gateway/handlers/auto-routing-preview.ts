@@ -19,6 +19,7 @@ import {
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import { classifierNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
@@ -366,7 +367,8 @@ export async function prepareAutoRoutingPreview(request: Request) {
             })
           )
         : undefined;
-    const result = await fetchAutoRoutingPreview({
+    const traceContext = parseTraceContext(request.headers);
+    const previewParams = {
       input,
       router: profile,
       userId: principalKiloUserId,
@@ -378,7 +380,10 @@ export async function prepareAutoRoutingPreview(request: Request) {
       ...(deniedModelIds.size && { routingPolicy: { deniedModelIds: [...deniedModelIds] } }),
       ...(promptTokensEstimate > 0 && { constraints: { promptTokensEstimate } }),
       ...(current && { currentModel: current }),
-    });
+    };
+    const result = traceContext
+      ? await fetchAutoRoutingPreview(previewParams, { traceContext })
+      : await fetchAutoRoutingPreview(previewParams);
     if (!result)
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     if (result === CLASSIFIER_NOT_ALLOWED_ERROR) {

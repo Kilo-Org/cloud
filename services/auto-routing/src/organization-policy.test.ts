@@ -3,6 +3,7 @@ import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-co
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { clearOrganizationPolicyCache, organizationRoutingPolicy } from './organization-policy';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { stsBinding } from './test-support/sts-bundle';
 
 // Use a synthetic origin distinct from any historical literal so the tests fail if production
@@ -64,6 +65,35 @@ it('uses the legacy bearer in local development', async () => {
   expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
     'Bearer internal-secret'
   );
+});
+
+it('propagates the ambient trace context through denied-models retries', async () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const tracestate = 'congo=t61rcWkgMzE';
+  const context = parseTraceContext(new Headers({ traceparent, tracestate }));
+  fetchMock.mockRejectedValueOnce(new Error('transient network failure'));
+  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(['fixture/model']));
+
+  await expect(
+    runWithTraceContext(context, () => organizationRoutingPolicy(env, request))
+  ).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  for (const [, init] of fetchMock.mock.calls) {
+    const headers = new Headers(init?.headers);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe(tracestate);
+    expect(headers.get('authorization')).toBe('Bearer internal-secret');
+    expect(headers.get('content-type')).toBe('application/json');
+  }
+});
+
+it('omits trace headers when no trace context is active', async () => {
+  fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer([]));
+  await organizationRoutingPolicy(env, request);
+  const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+  expect(headers.get('traceparent')).toBeNull();
+  expect(headers.get('tracestate')).toBeNull();
 });
 
 function gatewayStsEnv() {

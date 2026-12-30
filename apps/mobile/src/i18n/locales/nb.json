@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ble slått av for Bitbucket, så denne gjennomgangen ble kansellert. Slå den på igjen, og kjør gjennomgangen på nytt.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull-forespørselen ble endret, så denne gjennomgangen ble erstattet.",
       "cancelReasonCancelled": "Denne gjennomgangen ble kansellert.",
-      "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt."
+      "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt.",
+      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen."
     },
     "reviewMemory": {
       "title": "Gjennomgangsminne",
@@ -1699,7 +1700,7 @@
       "title_one": "{{count}} kodelager ble slått av mens Kodeanmelder ble aktivert"
     },
     "compute": {
-      "description": "Velg maskinen som hver kodegjennomgang kjører på. Kilo-standard bruker den dedikerte datakraften for gjennomgang.",
+      "description": "Velg maskinen hver kodegjennomgang kjører på. $t(organization.auditLog.detail.dataCollection.followSetting) bruker den dedikerte gjennomgangsmaskinen.",
       "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",
       "rowTitle": "Tildeling",
       "rowLabel": "Datakraft: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Triggere og webhooker",
       "subtitle": "Automatiser Cloud Agent-kjøringer fra et webhook-kall eller en tidsplan.",
+      "capped": "Viser de nyeste triggerne.",
       "new": "Ny trigger",
       "create": "Opprett trigger",
       "emptyTitle": "Ingen triggere ennå",

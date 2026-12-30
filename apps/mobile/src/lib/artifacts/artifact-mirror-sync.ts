@@ -16,6 +16,7 @@ import {
   MIRROR_SESSION_LIMIT,
   type MirrorMessagePage,
   type MirrorSessionRow,
+  presignArtifactDownloads,
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
@@ -794,6 +795,42 @@ async function materializePage(
     }
   }
 
+  // Check the session folder before any authenticated presign runs: when there
+  // is no browsable container (or it cannot be created) no artifact can be
+  // written, so a page retried on every run must not spend presign mutations.
+  // The fence and the run budget are checked first so a stale or exhausted run
+  // never creates a directory for a page it cannot attempt.
+  if (!canPublish(advance.epoch)) {
+    return { ...outcome, discarded: true };
+  }
+  const canAttempt = advance.budget.artifacts > 0 && advance.budget.bytes >= MAX_ARTIFACT_BYTES;
+  const staging = candidates.length > 0 && canAttempt ? preflightSessionStaging(advance) : null;
+
+  // Issue the eligible sandbox presigns before any download slot starts, in
+  // synchronous chunks so tRPC's batch link coalesces the page's presigns into
+  // one HTTP batch request per chunk instead of one per download wave. The run
+  // budget bounds the chunk and the first candidates, later chunks are fetched
+  // only as workers reach them, and a tripped fence skips new chunks.
+  let pageDeps = advance.deps;
+  if (staging?.kind === 'ready') {
+    const eligible = candidates.slice(0, advance.budget.artifacts);
+    pageDeps = await presignArtifactDownloads(
+      eligible.map(entry => entry.artifact),
+      advance.deps,
+      {
+        chunkSize: () =>
+          Math.max(
+            MAX_CONCURRENT_ARTIFACT_DOWNLOADS,
+            Math.floor(advance.budget.bytes / MAX_ARTIFACT_BYTES)
+          ),
+        shouldContinue: () => canPublish(advance.epoch),
+      }
+    );
+    if (!canPublish(advance.epoch)) {
+      return { ...outcome, discarded: true };
+    }
+  }
+
   let nextCandidate = 0;
   const pool = { activeDownloads: 0, discarded: false };
   const waiters: (() => void)[] = [];
@@ -827,7 +864,7 @@ async function materializePage(
     pool.activeDownloads += 1;
     let spentBytes = 0;
     try {
-      const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+      const result = await materializeArtifact(artifact, staged.staging, pageDeps);
       spentBytes = result.ok ? result.size : 0;
       // The download is the run's longest await, and sign-out can land inside
       // it: teardown has already dropped the mirror by then, so the fence is
@@ -846,39 +883,27 @@ async function materializePage(
     }
   }
 
-  // The session folder is shared by every artifact on the page, so resolve it
-  // and create it lazily at most once, on the first candidate that gets staged.
-  // A failure is memoized too: every candidate on the page then fails as
-  // retryable instead of repeating the same synchronous filesystem error.
-  function resolvePageDirectory(): { directory: Directory | null } | { error: unknown } {
-    try {
-      const directory = advance.deps.mirrorSessionDir(advance.sessionId);
-      directory?.create({ idempotent: true, intermediates: true });
-      return { directory };
-    } catch (error) {
-      return { error };
-    }
-  }
-  let pageDirectory: ReturnType<typeof resolvePageDirectory> | undefined = undefined;
-  function sessionDirectory(): Directory | null {
-    pageDirectory ??= resolvePageDirectory();
-    if ('error' in pageDirectory) {
-      throw pageDirectory.error;
-    }
-    return pageDirectory.directory;
-  }
-
   function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
+    if (staging === null) {
+      return null;
+    }
+    if (staging.kind !== 'ready') {
+      if (staging.kind === 'failed') {
+        advance.budget.artifacts -= 1;
+        candidate.note = artifactNote({ failed: 1, retryable: true });
+      } else {
+        candidate.note = artifactNote();
+      }
+      return null;
+    }
     try {
-      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, {
-        generation: advance.generation,
-        resolveSessionDirectory: sessionDirectory,
-      });
+      const staged = mirrorStagedTarget(staging.directory, candidate.artifact, advance);
       if (staged === null) {
         candidate.note = artifactNote();
       }
       return staged;
     } catch {
+      advance.budget.artifacts -= 1;
       candidate.note = artifactNote({ failed: 1, retryable: true });
       return null;
     }
@@ -1028,27 +1053,50 @@ function commitDownload(entry: PageArtifact, advance: SessionAdvance): ArtifactN
 /** This run's private staging file, plus the canonical path it becomes. */
 type StagedTarget = { canonical: File; staging: File };
 
+/** Whether the session folder can accept artifacts, is missing, or failed. */
+type StagingPreflight =
+  | { directory: Directory; kind: 'ready' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed' };
+
 /**
- * The target files for one artifact, with its session folder created first
- * because a run materializes before the snapshot creates the layout. Null means
- * this build has nowhere browsable to put the bytes. Filesystem errors throw so
- * the caller holds the page for a retry instead of treating it as a no-op.
+ * Resolve and create the session folder once per page before any presign work.
+ * `unavailable` is a build with nowhere browsable to put the bytes; `failed` is
+ * a filesystem error, so the page is held for a retry instead of treated as a
+ * no-op.
+ */
+function preflightSessionStaging(advance: SessionAdvance): StagingPreflight {
+  if (!isSafeMirrorPathSegment(advance.sessionId)) {
+    return { kind: 'unavailable' };
+  }
+  try {
+    const directory = advance.deps.mirrorSessionDir(advance.sessionId);
+    if (directory === null) {
+      return { kind: 'unavailable' };
+    }
+    directory.create({ idempotent: true, intermediates: true });
+    return { directory, kind: 'ready' };
+  } catch {
+    return { kind: 'failed' };
+  }
+}
+
+/**
+ * The target files for one artifact in the preflighted session folder. Null
+ * means the artifact id cannot name a file; the folder itself was already
+ * created by {@link preflightSessionStaging}.
  */
 function mirrorStagedTarget(
-  sessionId: string,
+  directory: Directory,
   artifact: CrawledArtifact,
-  target: { generation: number; resolveSessionDirectory: () => Directory | null }
+  advance: SessionAdvance
 ): StagedTarget | null {
-  if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
-    return null;
-  }
-  const directory = target.resolveSessionDirectory();
-  if (directory === null) {
+  if (!isSafeMirrorPathSegment(artifact.id)) {
     return null;
   }
   return {
     canonical: new File(directory, artifact.id),
-    staging: new File(directory, stagingFileName(artifact.id, target.generation)),
+    staging: new File(directory, stagingFileName(artifact.id, advance.generation)),
   };
 }
 

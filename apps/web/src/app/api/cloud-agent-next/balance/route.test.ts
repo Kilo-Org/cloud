@@ -6,6 +6,7 @@ import type { User } from '@kilocode/db/schema';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 
 const mockVerify = jest.fn();
 const mockResolveOrganizationSsoPolicy = jest.fn();
@@ -35,6 +36,7 @@ const auth = jest.mocked(getUserFromAuth);
 const balance = jest.mocked(getProfileBalance);
 
 beforeEach(() => {
+  invalidateAllOrganizationSsoPolicyCache();
   mockUtsEnvironmentTransport.mockReturnValue({
     status: 'configured',
     transport: { environment: 'production' },
@@ -59,6 +61,29 @@ it('requires Cloud Agent audience authentication and uses the authorized organiz
   expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledWith('org_123');
   expect(balance).toHaveBeenCalledWith('org_123', user);
   expect(await response.json()).toEqual({ balance: 12, isDepleted: false });
+});
+
+it('reuses the cached SSO policy across repeated org-scoped requests while authorizing and reading balances each time', async () => {
+  const user = { id: 'user_123' };
+  auth.mockResolvedValue({ user, organizationId: 'org_123' } as Awaited<
+    ReturnType<typeof getUserFromAuth>
+  >);
+  mockResolveOrganizationSsoPolicy.mockResolvedValue({
+    status: 'not_required',
+    organizationId: 'org_123',
+  });
+  balance.mockResolvedValue(12);
+
+  const first = await GET();
+  const second = await GET();
+
+  expect(first.status).toBe(200);
+  expect(second.status).toBe(200);
+  expect(await second.json()).toEqual({ balance: 12, isDepleted: false });
+  expect(auth).toHaveBeenCalledTimes(2);
+  expect(balance).toHaveBeenCalledTimes(2);
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledWith('org_123');
 });
 
 it('skips organization SSO checks for personal balances', async () => {

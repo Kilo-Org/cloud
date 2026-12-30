@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type MouseEvent,
   type RefObject,
@@ -197,6 +198,40 @@ export function WorktreeChangesButton({
 }
 
 const NO_WORKTREE_CHANGES_FILES: readonly WorktreeChangesFile[] = [];
+const DESKTOP_MEDIA_QUERY = '(min-width: 640px)';
+
+function subscribeDesktopViewport(onStoreChange: () => void) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mediaQuery = window.matchMedia(DESKTOP_MEDIA_QUERY);
+  if (typeof mediaQuery.addEventListener === 'function') {
+    mediaQuery.addEventListener('change', onStoreChange);
+    return () => mediaQuery.removeEventListener('change', onStoreChange);
+  }
+  if (typeof mediaQuery.addListener === 'function') {
+    mediaQuery.addListener(onStoreChange);
+    return () => mediaQuery.removeListener(onStoreChange);
+  }
+  return () => {};
+}
+
+function getDesktopViewportSnapshot() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
+
+function getServerDesktopViewportSnapshot() {
+  return true;
+}
+
+function useIsDesktopViewport() {
+  return useSyncExternalStore(
+    subscribeDesktopViewport,
+    getDesktopViewportSnapshot,
+    getServerDesktopViewportSnapshot
+  );
+}
 
 export function WorktreeChangesView({
   userId,
@@ -256,6 +291,7 @@ export function WorktreeChangesView({
     [activeFileKey]
   );
   const [mobilePane, setMobilePane] = useState<'list' | 'diff'>('list');
+  const isDesktopViewport = useIsDesktopViewport();
   const setViewModeRef = useRef(setViewMode);
   setViewModeRef.current = setViewMode;
   const handleViewModeChange = useCallback(
@@ -286,6 +322,7 @@ export function WorktreeChangesView({
   if (!open) return null;
 
   const showDiff = mobilePane === 'diff' && selected !== null;
+  const paneVisible = isDesktopViewport || showDiff;
 
   return (
     <div
@@ -333,7 +370,7 @@ export function WorktreeChangesView({
           </Button>
         </div>
         <div className="min-h-0 flex-1">
-          {selectedFile ? (
+          {!paneVisible ? null : selectedFile ? (
             <MemoizedWorktreeFilePane
               userId={userId}
               cloudAgentSessionId={cloudAgentSessionId}

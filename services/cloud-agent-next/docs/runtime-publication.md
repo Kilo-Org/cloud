@@ -40,16 +40,35 @@ version metadata (`cliVersion`, observed CLI version, `wrapperVersion`, `wrapper
 `protocol`) independently of any client selection. Its layout is `manifest.json`,
 `releases/<descriptor-sha256>.json`, and `objects/<sha256>` payloads. Export records the current
 `WRAPPER_VERSION`; pass `--wrapper-version` when exporting a state built from another wrapper
-revision. Import verifies the manifest,
-canonical descriptors, metadata agreement, and every payload digest and size before publishing
-objects and descriptors. It writes `<state-root>/runtime-local-vars.json` (and the default
+revision. Import verifies the manifest, canonical descriptors, metadata agreement, and every payload
+digest and size before publishing objects and descriptors through the production immutable
+publication path. It writes `<state-root>/runtime-local-vars.json` (and the default
 `.wrangler/runtime-local-vars.json` for the default root) and records the bundle metadata at
-`<state-root>/runtime-local-bundle.json`. Production pins and normal dev startup without
-`RUNTIME_LOCAL_BUNDLE` are unchanged.
+`<state-root>/runtime-local-bundle.json`.
 
-After starting the local stack from an imported bundle, `pnpm runtime:bundle:check -- [--state-root <dir>]`
-verifies the observed sandbox runtime versions, completes a deterministic fake-LLM turn, and checks
-ownership-aware fixture teardown.
+The local bundle metadata records the manifest and an explicit
+`declaredDeviation` with kind `declared-local-only-packaging-deviation`, scope, and reproducibility/cost
+justification. The deviation is local-only: one verified bundle is imported into fresh local
+Wrangler R2 roots instead of rebuilding the wrapper and downloading pinned CLIs for each root.
+Production runtime publication, descriptor and object keys, immutable stored-byte verification,
+the runtime-free image, downloaded startup, production pins, and normal dev startup without
+`RUNTIME_LOCAL_BUNDLE` are unchanged. The production manifest (`runtime-targets.json`) and release
+descriptors are not modified by bundle import. The import command prints the same deviation record
+with its sanitized state summary.
+
+`pnpm runtime:bundle:check -- --bundle /tmp/runtime-bundle` verifies the production path without a
+running stack, signed-in client, fixture provider, fixture auth or handoff, direct account/profile
+writes, minted token, `NEXTAUTH_SECRET`, `E2E_ACCESS_*`, shared cookies, `skipBalanceCheck`, custom
+runtime endpoint, or production behavior branch. It imports the bundle into two fresh temporary
+local Wrangler R2 roots and verifies existing descriptor/object keys and stored bytes (including
+payload sizes and digests) with `publishImmutableObject` and `verifyStoredRuntime`, loader descriptor
+identity and artifact sizes through `loadRuntimeRelease` and `loadFreshAllocationRelease`, downloaded
+runtime-free startup selection for the supported providers and harnesses, and production bootstrap
+rendering. It validates production target-catalog defaults, checks that both roots match, removes its
+owned temporary workspace and roots, and prints sanitized evidence including the declared packaging
+deviation. The authenticated metered
+turn and owned sandbox teardown are separate isolated-environment acceptance owned by #440; this
+check establishes local packaging only.
 
 `Dockerfile.containers.runtime-free` contains generic tools and the initial entrypoint. It has no
 Kilo CLI, wrapper, supervisor or credential helper. Its input identity covers the runtime ABI, Dockerfile and

@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket 的 Code Reviewer 已關閉，因此此審查已取消。請重新啟用，然後再次執行審查。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 提取要求已變更，因此此審查已被取代。",
       "cancelReasonCancelled": "此審查已取消。",
-      "cancelReasonInterrupted": "此審查已中斷。"
+      "cancelReasonInterrupted": "此審查已中斷。",
+      "gitlabCredentialRejected": "GitLab 在準備此審查時拒絕了已連線的憑證。"
     },
     "reviewList": {
       "configureProvider": "設定平台",
@@ -1129,7 +1130,7 @@
       "description_other": "Code Reviewer 已為你選取的其他存放庫啟用。下列存放庫無法完成設定，且已從你的選取項目中移除："
     },
     "compute": {
-      "description": "選擇每項程式碼審查執行所在的機器。Kilo 預設使用專用的審查運算資源。",
+      "description": "選擇每次程式碼審查執行所用的機器。$t(organization.auditLog.detail.dataCollection.followSetting) 使用專用的審查運算。",
       "kiloDefaultDescription": "專用審查運算資源",
       "rowTitle": "運算配置",
       "rowLabel": "運算：{{value}}",
@@ -5197,6 +5198,7 @@
     "triggers": {
       "title": "觸發器與網路鉤子",
       "subtitle": "透過網路鉤子呼叫或排程自動執行 Cloud Agent。",
+      "capped": "顯示最近的觸發器。",
       "new": "新增觸發器",
       "create": "建立觸發器",
       "emptyTitle": "尚無觸發器",

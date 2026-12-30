@@ -45,12 +45,28 @@ type StubImageRef = {
   saveAsync: (options?: unknown) => Promise<ImageResult>;
 };
 
+type UploadOneArgs = {
+  organizationId?: string;
+  attachmentId: string;
+  path: string;
+  extension: string;
+  contentType: string;
+  contentLength: number;
+  localUri: string;
+  onProgress: (progress: number | null) => void;
+  onTask?: (task: { cancel: () => void }) => void;
+  onAdmitted?: (key: string) => void;
+  isCancelled?: () => boolean;
+};
+
 const hoisted = vi.hoisted(() => {
   let idCounter = 0;
   return {
     randomUUID: vi.fn(() => `uuid-${(idCounter += 1)}`),
-    uploadOne: vi.fn(),
-    releasePendingUploads: vi.fn(() => undefined),
+    uploadOne: vi.fn<(args: UploadOneArgs) => Promise<{ key: string }>>(),
+    releasePendingUploads: vi.fn<
+      (args: { organizationId?: string; objectKeys: string[] }) => Promise<void> | undefined
+    >(() => undefined),
     announceForA11y: vi.fn(),
     announcingToastError: vi.fn(),
     announcingToastWarning: vi.fn(),
@@ -466,9 +482,10 @@ let rejectUpload: ((reason?: unknown) => void) | undefined = undefined;
 type HookApi = ReturnType<typeof useAgentAttachmentUpload>;
 
 const hookRef: { current: HookApi | undefined } = { current: undefined };
+let mountedOptions: Parameters<typeof useAgentAttachmentUpload>[0] = undefined;
 
 function Harness() {
-  hookRef.current = useAgentAttachmentUpload();
+  hookRef.current = useAgentAttachmentUpload(mountedOptions);
   return null;
 }
 
@@ -480,7 +497,10 @@ function hookApi(): HookApi {
   return current;
 }
 
-async function mountHook(): Promise<TestRenderer.ReactTestRenderer> {
+async function mountHook(
+  options?: Parameters<typeof useAgentAttachmentUpload>[0]
+): Promise<TestRenderer.ReactTestRenderer> {
+  mountedOptions = options;
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
@@ -1214,6 +1234,360 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     // The restored set replaces the seeded chip: no merge, no cap overrun.
     expect(hookApi().attachments.map(item => item.filename)).toEqual([restoredName]);
     expect(hookApi().attachments[0]?.id).not.toBe('existing');
+    renderer.unmount();
+  });
+});
+
+describe('restoreFileParts — releasing displaced admitted uploads', () => {
+  type UploadCall = {
+    resolve: (value: { key: string }) => void;
+    reject: (reason?: unknown) => void;
+  };
+
+  function armAdmittedUploads(keys: readonly string[]): UploadCall[] {
+    const calls: UploadCall[] = [];
+    hoisted.uploadOne.mockImplementation(
+      (args: {
+        onAdmitted?: (key: string) => void;
+        onTask?: (task: { cancel: () => void }) => void;
+      }) => {
+        const key = keys[calls.length];
+        if (key !== undefined) {
+          args.onAdmitted?.(key);
+        }
+        args.onTask?.({ cancel: hoisted.cancel });
+        const { promise, resolve, reject } = Promise.withResolvers<{ key: string }>();
+        calls.push({ resolve, reject });
+        return promise;
+      }
+    );
+    return calls;
+  }
+
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.releasePendingUploads.mockReset();
+    hoisted.releasePendingUploads.mockReturnValue(undefined);
+    hoisted.announceForA11y.mockReset();
+    hoisted.announcingToastError.mockReset();
+    hoisted.announcingToastWarning.mockReset();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.deletedUris.clear();
+    resolveUpload = undefined;
+    rejectUpload = undefined;
+  });
+
+  it('releases displaced uploaded, failed, and in-flight admitted keys in one batch', async () => {
+    const keys = [
+      'user-1/cloud-agent/msg-up/up.pdf',
+      'user-1/cloud-agent/msg-fail/fail.pdf',
+      'user-1/cloud-agent/msg-wait/wait.pdf',
+    ];
+    const [upKey, failKey, waitKey] = keys;
+    if (upKey === undefined || failKey === undefined || waitKey === undefined) {
+      throw new Error('expected admitted keys missing');
+    }
+    const calls = armAdmittedUploads(keys);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'up.pdf', uri: 'file:///cache/up.pdf' },
+        { name: 'fail.pdf', uri: 'file:///cache/fail.pdf' },
+        { name: 'wait.pdf', uri: 'file:///cache/wait.pdf' },
+      ]);
+    });
+    expect(hookApi().attachments.map(chip => chip.status)).toEqual([
+      'uploading',
+      'uploading',
+      'uploading',
+    ]);
+
+    await act(async () => {
+      calls[0]?.resolve({ key: upKey });
+      calls[1]?.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    expect(hookApi().attachments.map(chip => chip.status)).toEqual([
+      'uploaded',
+      'error',
+      'uploading',
+    ]);
+    expect(hookApi().attachments.map(chip => chip.remoteKey)).toEqual(keys);
+
+    hoisted.announceForA11y.mockClear();
+    hoisted.announcingToastError.mockClear();
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: keys,
+    });
+
+    // A stale completion of the cancelled in-flight upload must not announce
+    // or write its chip back into the restored composer.
+    await act(async () => {
+      calls[2]?.resolve({ key: waitKey });
+      await settle();
+    });
+    expect(hoisted.announceForA11y).not.toHaveBeenCalled();
+    expect(hoisted.announcingToastError).not.toHaveBeenCalled();
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    renderer.unmount();
+  });
+
+  it('uses the current organizationId for the release batch', async () => {
+    const key = 'user-1/cloud-agent/msg-org/org.pdf';
+    armAdmittedUploads([key]);
+    const renderer = await mountHook({ organizationId: 'org-123' });
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'org.pdf', uri: 'file:///cache/org.pdf' }]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: 'org-123',
+      objectKeys: [key],
+    });
+    renderer.unmount();
+  });
+
+  it('does not issue an empty release for in-flight chips without an admitted key', async () => {
+    armAdmittedUploads([]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'early.pdf', uri: 'file:///cache/early.pdf' }]);
+    });
+    expect(hookApi().attachments[0]?.remoteKey).toBeUndefined();
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('leaves the composer and admitted keys untouched when every part is unrecoverable', async () => {
+    const key = 'user-1/cloud-agent/msg-existing/existing.pdf';
+    armAdmittedUploads([key]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'existing.pdf', uri: 'file:///cache/existing.pdf' }]);
+    });
+    const existingId = hookApi().attachments[0]?.id;
+
+    await act(async () => {
+      hookApi().restoreFileParts([{ filename: 'ghost.pdf', mime: 'application/pdf', url: '' }]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.id)).toEqual([existingId]);
+    expect(hookApi().attachments[0]?.remoteKey).toBe(key);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('does not release objects still referenced by restored parts in any URL form', async () => {
+    const sandboxKey = 'user-1/cloud-agent/msg-sandbox/shared.pdf';
+    const signedKey = 'user-2/cloud-agent/msg-signed/shared.md';
+    const optimisticKey = 'user-3/cloud-agent/msg-optimistic/shared2.md';
+    const discardedKey = 'user-4/cloud-agent/msg-keep/keep.pdf';
+    armAdmittedUploads([sandboxKey, signedKey, optimisticKey, discardedKey]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'shared.pdf', uri: 'file:///cache/shared.pdf' },
+        { name: 'shared.md', uri: 'file:///cache/shared.md' },
+        { name: 'shared2.md', uri: 'file:///cache/shared2.md' },
+        { name: 'keep.pdf', uri: 'file:///cache/keep.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'shared.pdf',
+          mime: 'application/pdf',
+          url: 'file:///tmp/attachments/session-1/user-1/msg-sandbox/shared.pdf',
+        },
+        {
+          filename: 'shared.md',
+          mime: 'text/markdown',
+          url: 'https://r2.example.com/attachments/user-2/cloud-agent/msg-signed/shared.md?expires=3600&opaque=fixture',
+        },
+        {
+          filename: 'shared2.md',
+          mime: 'text/markdown',
+          url: 'cloud-agent://msg-optimistic/shared2.md',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual([
+      'shared.pdf',
+      'shared.md',
+      'shared2.md',
+    ]);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: [discardedKey],
+    });
+    renderer.unmount();
+  });
+
+  it('does not release displaced non-key references in any URL form', async () => {
+    armAdmittedUploads([
+      'https://r2.example.com/bucket/signed.pdf?expires=3600&opaque=fixture',
+      'cloud-agent://msg-optimistic/optimistic.pdf',
+      'file:///tmp/attachments/session-1/user-1/msg-sandbox/sandbox.pdf',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'signed.pdf', uri: 'file:///cache/signed.pdf' },
+        { name: 'optimistic.pdf', uri: 'file:///cache/optimistic.pdf' },
+        { name: 'sandbox.pdf', uri: 'file:///cache/sandbox.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('does not release restored markers, data URIs, or relative paths', async () => {
+    armAdmittedUploads([
+      'cloud-agent/msg-marker/marker.pdf',
+      `data:text/plain;base64,${'A'.repeat(1100)}`,
+      'relative/dir/relative.pdf',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'marker.pdf', uri: 'file:///cache/marker.pdf' },
+        { name: 'data.pdf', uri: 'file:///cache/data.pdf' },
+        { name: 'relative.pdf', uri: 'file:///cache/relative.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('releases only the credential-free key from a canonical signed URL', async () => {
+    armAdmittedUploads([
+      'https://r2.example.com/bucket/user-2/cloud-agent/msg-signed/signed.pdf?expires=3600&opaque=fixture',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'signed.pdf', uri: 'file:///cache/signed.pdf' }]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: ['user-2/cloud-agent/msg-signed/signed.pdf'],
+    });
+    renderer.unmount();
+  });
+
+  it('keeps the restore usable when the release rejects', async () => {
+    const key = 'user-1/cloud-agent/msg-reject/reject.pdf';
+    armAdmittedUploads([key]);
+    hoisted.releasePendingUploads.mockImplementationOnce(() =>
+      Promise.reject(new Error('relay down'))
+    );
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([{ name: 'reject.pdf', uri: 'file:///cache/reject.pdf' }]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.filename)).toEqual(['restored.pdf']);
+    const result = await uploadPendingResult();
+    expect(result).toEqual(expect.objectContaining({ ok: true }));
+    if (!result.ok) {
+      throw new Error('expected restored upload to succeed');
+    }
+    expect(result.wire?.path).toBe('msg-restored');
+    expect(result.wire?.files).toEqual(['restored.pdf']);
     renderer.unmount();
   });
 });
@@ -2052,7 +2426,7 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
     renderer.unmount();
   });
 
-  it('releases the prior admitted key before re-presigning on Retry', async () => {
+  it('retries without releasing the admitted key and reuses the upload identity', async () => {
     const renderer = await mountHook();
     await addDocument();
     await act(async () => {
@@ -2067,35 +2441,32 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
     expect(chip.remoteKey).toBe('org/2026/08/uuid/doc.pdf');
     expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
 
-    // The retried attempt gets a fresh pending promise to resolve.
     const retried = new Promise<{ key: string }>((resolve, reject) => {
       resolveUpload = resolve;
       rejectUpload = reject;
     });
     hoisted.uploadOne.mockReturnValueOnce(retried);
 
-    // Record how many presigns had already run when the release fires: the
-    // release must precede the retry's re-presign, or the stale row is still
-    // pending when the replacement row is admitted and the cap can trip.
-    let presignsBeforeRelease = -1;
-    hoisted.releasePendingUploads.mockImplementation(() => {
-      presignsBeforeRelease = hoisted.uploadOne.mock.calls.length;
-    });
-
     await act(async () => {
       hookApi().retryAttachment(id);
       await settle();
     });
 
-    // One released row (the prior key) plus one fresh presign: the pending
-    // count stays the same instead of growing one row per retry.
-    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
-    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
-      organizationId: undefined,
-      objectKeys: ['org/2026/08/uuid/doc.pdf'],
-    });
+    // The ledger refreshes the matching pending row in place, so Retry must
+    // not release the retained key before re-presigning.
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
     expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
-    expect(presignsBeforeRelease).toBe(1);
+    const [firstAttempt, retriedAttempt] = hoisted.uploadOne.mock.calls;
+    expect(retriedAttempt?.[0]).toEqual(
+      expect.objectContaining({
+        organizationId: firstAttempt?.[0].organizationId,
+        attachmentId: firstAttempt?.[0].attachmentId,
+        path: firstAttempt?.[0].path,
+        extension: firstAttempt?.[0].extension,
+        localUri: firstAttempt?.[0].localUri,
+      })
+    );
+    expect(retriedAttempt?.[0].attachmentId).toBe(id);
 
     await act(async () => {
       resolveUpload?.({ key: 'org/2026/08/uuid/doc.pdf' });
@@ -2103,6 +2474,224 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
     });
     expect(hookApi().attachments[0]?.status).toBe('uploaded');
     expect(hookApi().attachments[0]?.remoteKey).toBe('org/2026/08/uuid/doc.pdf');
+
+    const result = await uploadPendingResult();
+    expect(result).toEqual(expect.objectContaining({ ok: true }));
+    if (!result.ok) {
+      throw new Error('expected submit to succeed');
+    }
+    expect(result.wire?.files).toEqual(['doc.pdf']);
+    expect(result.submission?.files).toEqual([
+      { remoteName: 'doc.pdf', originalName: 'doc.pdf', size: 1024 },
+    ]);
+    renderer.unmount();
+  });
+
+  it('starts only one retry when Retry is called repeatedly before the next render', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    await act(async () => {
+      rejectUpload?.(new TypeError('Network request failed'));
+      await settle();
+    });
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+    const retry = hookApi().retryAttachment;
+
+    const retried = new Promise<{ key: string }>((resolve, reject) => {
+      resolveUpload = resolve;
+      rejectUpload = reject;
+    });
+    hoisted.uploadOne.mockReturnValueOnce(retried);
+
+    await act(async () => {
+      retry(id);
+      retry(id);
+      await settle();
+    });
+
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveUpload?.({ key: 'org/2026/08/uuid/doc.pdf' });
+      await settle();
+    });
+    expect(hookApi().attachments[0]?.status).toBe('uploaded');
+    renderer.unmount();
+  });
+
+  it('retries a failure that never admitted a key', async () => {
+    const initial = Promise.withResolvers<{ key: string }>();
+    hoisted.uploadOne.mockReturnValueOnce(initial.promise);
+    const renderer = await mountHook();
+    await addDocument();
+    await act(async () => {
+      initial.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    const chip = hookApi().attachments[0];
+    const id = chip?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+    expect(chip.status).toBe('error');
+    expect(chip.remoteKey).toBeUndefined();
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+
+    const retried = Promise.withResolvers<{ key: string }>();
+    hoisted.uploadOne.mockImplementationOnce(args => {
+      args.onAdmitted?.('org/2026/08/uuid/doc.pdf');
+      return retried.promise;
+    });
+
+    await act(async () => {
+      hookApi().retryAttachment(id);
+      await settle();
+    });
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+
+    await act(async () => {
+      retried.resolve({ key: 'org/2026/08/uuid/doc.pdf' });
+      await settle();
+    });
+    expect(hookApi().attachments[0]?.status).toBe('uploaded');
+    expect(hookApi().attachments[0]?.remoteKey).toBe('org/2026/08/uuid/doc.pdf');
+    renderer.unmount();
+  });
+
+  it('keeps the prior key when the retry presign fails', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    await act(async () => {
+      rejectUpload?.(new TypeError('Network request failed'));
+      await settle();
+    });
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+
+    const retried = Promise.withResolvers<{ key: string }>();
+    hoisted.uploadOne.mockReturnValueOnce(retried.promise);
+    await act(async () => {
+      hookApi().retryAttachment(id);
+      await settle();
+    });
+    expect(hookApi().attachments[0]).toMatchObject({
+      status: 'uploading',
+      remoteKey: 'org/2026/08/uuid/doc.pdf',
+    });
+
+    await act(async () => {
+      retried.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    const chip = hookApi().attachments[0];
+    expect(chip?.status).toBe('error');
+    expect(chip?.terminal).toBe(false);
+    expect(chip?.remoteKey).toBe('org/2026/08/uuid/doc.pdf');
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('replaces the retained key when the retry admission returns a different key', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    await act(async () => {
+      rejectUpload?.(new TypeError('Network request failed'));
+      await settle();
+    });
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+
+    const retried = Promise.withResolvers<{ key: string }>();
+    hoisted.uploadOne.mockImplementationOnce(args => {
+      args.onAdmitted?.('org/2026/08/uuid/doc-new.pdf');
+      return retried.promise;
+    });
+    await act(async () => {
+      hookApi().retryAttachment(id);
+      await settle();
+    });
+    expect(hookApi().attachments[0]).toMatchObject({
+      status: 'uploading',
+      remoteKey: 'org/2026/08/uuid/doc-new.pdf',
+    });
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: ['org/2026/08/uuid/doc.pdf'],
+    });
+
+    await act(async () => {
+      retried.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    expect(hookApi().attachments[0]).toMatchObject({
+      status: 'error',
+      terminal: false,
+      remoteKey: 'org/2026/08/uuid/doc-new.pdf',
+    });
+
+    await act(async () => {
+      hookApi().removeAttachment(id);
+      await settle();
+    });
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(2);
+    expect(hoisted.releasePendingUploads).toHaveBeenLastCalledWith({
+      organizationId: undefined,
+      objectKeys: ['org/2026/08/uuid/doc-new.pdf'],
+    });
+    renderer.unmount();
+  });
+
+  it('releases the retained key and discards the retry when removed during presign', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    await act(async () => {
+      rejectUpload?.(new TypeError('Network request failed'));
+      await settle();
+    });
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+
+    const retried = Promise.withResolvers<{ key: string }>();
+    hoisted.uploadOne.mockReturnValueOnce(retried.promise);
+    await act(async () => {
+      hookApi().retryAttachment(id);
+      await settle();
+    });
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+
+    await act(async () => {
+      hookApi().removeAttachment(id);
+      await settle();
+    });
+    expect(hookApi().attachments).toHaveLength(0);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
+    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
+      organizationId: undefined,
+      objectKeys: ['org/2026/08/uuid/doc.pdf'],
+    });
+
+    const announcementsBefore = hoisted.announceForA11y.mock.calls.length;
+    const errorsBefore = hoisted.announcingToastError.mock.calls.length;
+    await act(async () => {
+      retried.resolve({ key: 'org/2026/08/uuid/doc.pdf' });
+      await settle();
+    });
+    expect(hookApi().attachments).toHaveLength(0);
+    expect(hoisted.announceForA11y.mock.calls.length).toBe(announcementsBefore);
+    expect(hoisted.announcingToastError.mock.calls.length).toBe(errorsBefore);
     renderer.unmount();
   });
 

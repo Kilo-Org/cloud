@@ -403,6 +403,7 @@ describe('alias moved: routing falls back with a warning', () => {
     expect(statuses.entries).toEqual([
       {
         key: `gateway:${ALIAS}`,
+        aliasTarget: NEW_TARGET,
         variants: [
           {
             variant: null,

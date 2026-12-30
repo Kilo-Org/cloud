@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu bola pre Bitbucket vypnutá, takže táto kontrola bola zrušená. Znovu ju povoľte a potom spustite kontrolu znova.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku sa zmenil, takže táto kontrola bola nahradená.",
       "cancelReasonCancelled": "Táto kontrola bola zrušená.",
-      "cancelReasonInterrupted": "Táto kontrola bola prerušená."
+      "cancelReasonInterrupted": "Táto kontrola bola prerušená.",
+      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly."
     },
     "reviewMemory": {
       "title": "Pamäť kontrol",
@@ -1767,7 +1768,7 @@
       "title_one": "Pri zapnutí funkcie Kontrola kódu bol vypnutý {{count}} repozitár"
     },
     "compute": {
-      "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostredie na kontrolu.",
+      "description": "Vyberte stroj, na ktorom sa každá kontrola kódu spúšťa. $t(organization.auditLog.detail.dataCollection.followSetting) používa vyhradený výpočtový výkon na kontrolu.",
       "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",
       "rowTitle": "Alokácia",
       "rowLabel": "Výpočtové prostredie: {{value}}",
@@ -5487,6 +5488,7 @@
     "triggers": {
       "title": "Spúšťače a webhooky",
       "subtitle": "Automatizujte spustenia Cloud Agent pomocou volania webhooku alebo podľa plánu.",
+      "capped": "Zobrazujú sa najnovšie spúšťače.",
       "new": "Nový spúšťač",
       "create": "Vytvorte spúšťač",
       "emptyTitle": "Zatiaľ žiadne spúšťače",

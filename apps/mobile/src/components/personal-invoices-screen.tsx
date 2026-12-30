@@ -24,7 +24,8 @@ export function PersonalInvoicesScreen() {
   const queryClient = useQueryClient();
   const { query, entries, hasMore, isRetentionLimited } = usePersonalInvoicesPage();
   // An invoice can appear off-screen (a renewal charging while the app is
-  // backgrounded), so the list refreshes when the route regains foreground.
+  // backgrounded), so the list reconciles page one when the route regains
+  // foreground instead of refetching every retained page.
   useRouteForegroundRefresh([PERSONAL_INVOICES_QUERY_KEY], {
     onRefresh: () => reconcileFirstPage(queryClient, PERSONAL_INVOICES_QUERY_KEY),
   });

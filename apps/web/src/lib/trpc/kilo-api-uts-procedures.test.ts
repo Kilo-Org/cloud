@@ -401,6 +401,8 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.list',
     'cliSessionsV2.search',
     'cliSessionsV2.get',
+    'cliSessionsV2.getPreviewStatus',
+    'cliSessionsV2.getShareIdentity',
     'cliSessionsV2.getWithRuntimeState',
     'cliSessionsV2.getSessionDiff',
     'cliSessionsV2.getSessionMessages',
@@ -417,6 +419,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test.each([
     'activeSessions.createWebTicket',
+    'cliSessionsV2.deleteWorktree',
     'cloudAgentNext.prepareSession',
     'cloudAgentNext.initiateFromPreparedSession',
     'cloudAgentNext.sendMessage',
@@ -494,8 +497,67 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('another Cloud Agent procedure keeps the legacy bearer only', () => {
     expect(
-      kiloApiUtsProcedurePolicy(calls('mutation', 'cloudAgentNext.deleteWorkspaceArtifact'))
+      kiloApiUtsProcedurePolicy(calls('mutation', 'cloudAgentNext.reportTerminalClientFailure'))
     ).toBeUndefined();
+  });
+
+  test('personal workspace artifact procedures take the Cloud Agent session scopes', () => {
+    for (const path of [
+      'cloudAgentNext.listWorkspaceArtifacts',
+      'cloudAgentNext.getWorkspaceArtifactDownloadUrl',
+    ] as const) {
+      const scope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+      expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+        scope,
+        allowedClients: utsScopeEntry(scope)?.allowedClients,
+        requiresSession: true,
+      });
+    }
+    const writeScope = KILO_API_UTS_SCOPES.cloudAgentSessionsWrite;
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['cloudAgentNext.deleteWorkspaceArtifact']).toBe(
+      writeScope
+    );
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'cloudAgentNext.deleteWorkspaceArtifact'))
+    ).toEqual({
+      scope: writeScope,
+      allowedClients: utsScopeEntry(writeScope)?.allowedClients,
+      requiresSession: true,
+    });
+  });
+
+  test('organization workspace artifact procedures bind the signed organization', () => {
+    const organizationId = crypto.randomUUID();
+    for (const path of [
+      'organizations.cloudAgentNext.listWorkspaceArtifacts',
+      'organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl',
+    ] as const) {
+      const scope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+      expect(kiloApiUtsProcedurePolicy(calls('query', path), null, organizationId)).toEqual({
+        scope,
+        allowedClients: utsScopeEntry(scope)?.allowedClients,
+        requiresSession: true,
+        organizationId,
+      });
+    }
+    const writeScope = KILO_API_UTS_SCOPES.cloudAgentSessionsWrite;
+    expect(
+      KILO_API_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.deleteWorkspaceArtifact']
+    ).toBe(writeScope);
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.cloudAgentNext.deleteWorkspaceArtifact'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: writeScope,
+      allowedClients: utsScopeEntry(writeScope)?.allowedClients,
+      requiresSession: true,
+      organizationId,
+    });
   });
 
   test('a signed organization selects only a target-bound Cloud Agent procedure', () => {
@@ -633,7 +695,7 @@ describe('utsSignedOrganizationId', () => {
   const bearer = (claims: { scope?: string; org?: string }) =>
     `Bearer ${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
 
-  test.each(['list', 'getSessionMessages', 'getSessionDiff'])(
+  test.each(['list', 'getPreviewStatus', 'getSessionMessages', 'getSessionDiff'])(
     'CLI session %s binds a signed organization and leaves a personal token unbound',
     async procedure => {
       const org = crypto.randomUUID();
@@ -813,17 +875,41 @@ describe('mobile organization usage-details and Kilo Pass procedures', () => {
     ).toBe(KILO_API_UTS_MIXED_SCOPES);
   });
 
+  test('organizations.usageDetails.getRecommendations takes organizations.read bound to the signed organization', () => {
+    const scope = KILO_API_UTS_SCOPES.organizationsRead;
+    const path = 'organizations.usageDetails.getRecommendations';
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('query', path), null, signedOrganizationId)).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      organizationId: signedOrganizationId,
+    });
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+    });
+  });
+
+  test.each([
+    'organizations.usageDetails.dismissRecommendation',
+    'organizations.usageDetails.restoreRecommendation',
+  ] as const)('%s takes organizations.write bound to the signed organization', path => {
+    const scope = KILO_API_UTS_SCOPES.organizationsWrite;
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', path), null, signedOrganizationId)).toEqual({
+      scope,
+      allowedClients: ['kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+      organizationId: signedOrganizationId,
+    });
+  });
+
   test('usage-details procedures without a scope stay unlisted for UTS', () => {
-    for (const path of [
-      'organizations.usageDetails.getRecommendations',
-      'organizations.usageDetails.dismissRecommendation',
-      'organizations.usageDetails.restoreRecommendation',
-      'organizations.kiloPass.createCheckout',
-    ]) {
-      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeUndefined();
-    }
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['organizations.kiloPass.createCheckout']).toBeUndefined();
     expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'organizations.usageDetails.getRecommendations'))
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.kiloPass.createCheckout'))
     ).toBeUndefined();
   });
 });
@@ -848,6 +934,26 @@ describe('policy table against the router', () => {
       thirdPartySafe: false,
     });
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+  });
+
+  test('getPreviewStatus is a narrow query withheld from the MCP catalog', () => {
+    expect(leaves.get('cliSessionsV2.getPreviewStatus')).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
+  });
+
+  test('getShareIdentity is a narrow query withheld from the MCP catalog', () => {
+    expect(leaves.get('cliSessionsV2.getShareIdentity')).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['cliSessionsV2.getShareIdentity']).toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

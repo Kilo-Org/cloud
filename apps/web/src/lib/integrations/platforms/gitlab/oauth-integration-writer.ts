@@ -35,6 +35,7 @@ import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './i
 import {
   ensureStoredProjectTokensSettledBeforeInstanceChange,
   gitLabCredentialActor,
+  invalidateGitLabCredentialStatusCache,
   settleStoredProjectTokens,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -242,7 +243,6 @@ export async function storeGitLabOAuthIntegration(
             changedInstance || changedAccount
               ? generateWebhookSecret()
               : (currentWebhookSecret ?? generateWebhookSecret()),
-          auth_type: 'oauth',
           ...oauthMetadata.set,
           ...(retirement.set ?? {}),
         },
@@ -251,6 +251,7 @@ export async function storeGitLabOAuthIntegration(
           'refresh_token',
           'token_expires_at',
           'client_secret',
+          'auth_type',
           ...retirement.delete,
           ...oauthMetadata.delete,
           ...(changedInstance || changedAccount ? ['configured_webhooks'] : []),
@@ -345,6 +346,8 @@ export async function storeGitLabOAuthIntegration(
       });
     });
 
+    invalidateGitLabCredentialStatusCache(integrationId);
+
     if (changedAccount) {
       const retirement = await retireProjectCredentialsForReplacedAccount({
         integration: { id: integrationId, metadata: replacedAccountMetadata },
@@ -368,7 +371,6 @@ export async function storeGitLabOAuthIntegration(
 
   const metadata: Record<string, unknown> = {
     webhook_secret: generateWebhookSecret(),
-    auth_type: 'oauth',
     ...gitLabOAuthMetadataFields(input).set,
   };
 

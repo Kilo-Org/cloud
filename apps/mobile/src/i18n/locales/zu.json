@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "I-Code Reviewer yavalwa ku-Bitbucket, ngakho-ke lolu hlolo lwakhanselwa. Phinda uyivule, bese uphinda ulwenza ukuhlola.",
       "cancelReasonBitbucketPullRequestChanged": "Isicelo sokudonsa se-Bitbucket sashintsha, ngakho-ke lolu hlolo lwathathwa indawo.",
       "cancelReasonCancelled": "Lolu hlolo lwakhanselwa.",
-      "cancelReasonInterrupted": "Lolu hlolo lwaphazanyiswa."
+      "cancelReasonInterrupted": "Lolu hlolo lwaphazanyiswa.",
+      "gitlabCredentialRejected": "I-GitLab yenqabe imininingwane yokufinyelela exhunyiwe ngenkathi ilungiselela lokhu kuhlolwa."
     },
     "reviewMemory": {
       "title": "Inkumbulo yokuhlola",
@@ -1699,7 +1700,7 @@
       "title_one": "{{count}} isinqolobane sekhodi savalwa ngenkathi kuvulwa uMhloli wekhodi"
     },
     "compute": {
-      "description": "Khetha umshini okuhlola kwekhodi ngakunye okusebenza kuwo. Okuzenzakalelayo kwe-Kilo kusebenzisa ikhompiyutha yokuhlola enikezelwe.",
+      "description": "Khetha umshini okusebenza kuwo ukuhlolwa kwekhodi ngakunye. $t(organization.auditLog.detail.dataCollection.followSetting) kusetshenziswa ikhompuyutha yokuhlola enikezelwe.",
       "kiloDefaultDescription": "Ikhompiyutha yokuhlola enikezelwe",
       "rowTitle": "Isabelo",
       "rowLabel": "Ikhompiyutha: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Izibangeli nama-webhook",
       "subtitle": "Yenza kuzenzekele ukusebenza kwe-Cloud Agent kusuka ocingweni lwe-webhook noma ohlelweni lwesikhathi.",
+      "capped": "Kuboniswa izibangeli zakamuva.",
       "new": "Isibangeli esisha",
       "create": "Dala isibangeli",
       "emptyTitle": "Azikho izibangeli okwamanje",

@@ -12,7 +12,12 @@ import {
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { artifactPublications, contextLinks } from './handoff-schema';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  kfactoryTaskRevisionContainsUnits,
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  lockKFactoryTaskContext,
+} from './task-context';
 
 export const MAX_KFACTORY_CONTEXT_LINK_REQUEST_BYTES = 64 * 1024;
 export const MAX_KFACTORY_CONTEXT_LINK_LIST_LIMIT = 100;
@@ -331,12 +336,15 @@ export async function listKFactoryContextLinks(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.sourceUnitId !== undefined && !context.unitIds.has(input.sourceUnitId)) {
-    return { status: 'not_found' };
-  }
-  if (input.targetUnitId !== undefined && !context.unitIds.has(input.targetUnitId)) {
+  const unitFilters = [input.sourceUnitId, input.targetUnitId].filter(
+    (unitId): unitId is string => unitId !== undefined
+  );
+  if (
+    unitFilters.length > 0 &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, unitFilters))
+  ) {
     return { status: 'not_found' };
   }
   if (input.targetPublicationId !== undefined) {

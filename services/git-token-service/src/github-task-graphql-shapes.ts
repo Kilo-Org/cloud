@@ -247,7 +247,16 @@ export const githubTaskGraphqlShapes: Record<string, Shape> = {
     types: ['ProjectV2ItemFieldValue', 'ProjectV2ItemFieldSingleSelectValue'],
     scalars: ['optionId', 'name'],
   },
-  pullCommit: { types: ['PullRequestCommit'], scalars: [], children: { commit: 'gitObject' } },
+  pullCommit: {
+    types: ['PullRequestCommit'],
+    scalars: [],
+    children: { commit: 'pullCommitIdentity' },
+  },
+  pullCommitIdentity: {
+    types: ['Commit'],
+    scalars: ['id', 'oid', 'abbreviatedOid'],
+    children: { statusCheckRollup: 'statusRollup' },
+  },
   statusRollup: {
     types: ['StatusCheckRollup'],
     scalars: ['state'],

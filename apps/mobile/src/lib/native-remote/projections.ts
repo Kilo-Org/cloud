@@ -1,4 +1,4 @@
-import { type NativeSessionConnection } from '@kilocode/cloud-agent-sdk';
+import { type NativeSessionConnection, type NativeSessionSummary } from '@kilocode/cloud-agent-sdk';
 import {
   createdSession as sharedCreatedSession,
   sendNativePrompt as sharedSendNativePrompt,
@@ -7,6 +7,21 @@ import {
 import { i18n } from '@/i18n';
 
 export { transcriptText };
+
+export function mergeSessionPage(
+  previous: NativeSessionSummary[],
+  items: NativeSessionSummary[],
+  append: boolean
+): NativeSessionSummary[] {
+  if (!append) {
+    return items;
+  }
+  const combined = new Map(previous.map(item => [item.sessionID, item]));
+  for (const item of items) {
+    combined.set(item.sessionID, item);
+  }
+  return [...combined.values()];
+}
 
 export function createdSession(body: unknown) {
   return sharedCreatedSession(body, {

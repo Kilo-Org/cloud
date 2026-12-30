@@ -7,6 +7,7 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_MOBILE_CLIENT_ID,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -301,6 +302,12 @@ describe('mobile UTS procedure coverage', () => {
     expect(MOBILE_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']).toBe(
       'kilo-api:cloud-agent.org-session-history.hydrate'
     );
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
+      CLOUD_AGENT_SESSIONS_READ_SCOPE
+    );
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getShareIdentity']).toBe(
+      CLOUD_AGENT_SESSIONS_READ_SCOPE
+    );
   });
 
   it('uses only scopes mobile can mint to route its procedures', () => {
@@ -338,6 +345,7 @@ describe('mobile UTS procedure coverage', () => {
     // personal, or `/signin/native/token` and `/authorize` refuse the whole request as
     // `invalid_scope`.
     const requested = [...MOBILE_SCOPES, KILO_API_HOME_WIDGET_SCOPE];
+    expect(requested.length).toBeLessThanOrEqual(UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES);
     expect(
       requested.filter(scope => UTS_SCOPE_REGISTRY[scope]?.requiresOrgClaim !== false)
     ).toEqual([]);
@@ -345,10 +353,16 @@ describe('mobile UTS procedure coverage', () => {
 
   it('keeps every org-bound procedure mapped to a mobile silent-org scope that is not account-only', () => {
     const mobileSilentOrgScopes = new Set<string>([
+      KILO_API_UTS_SCOPES.autoRoutingRead,
+      KILO_API_UTS_SCOPES.autoRoutingWrite,
       KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
       KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
       KILO_API_UTS_SCOPES.codeReviewsWrite,
     ]);
+    for (const scope of mobileSilentOrgScopes) {
+      expect(MOBILE_SCOPES).toContain(scope);
+    }
     for (const path of MOBILE_UTS_ORG_BOUND_PROCEDURES) {
       const scope = (MOBILE_UTS_PROCEDURE_SCOPES as Record<string, string | undefined>)[path];
       expect(scope).toBeDefined();

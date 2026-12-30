@@ -26,6 +26,7 @@ import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { buildGitHubInstallState } from './github-install-state';
 import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { useConfirm } from '@/components/ui/confirm';
+import { PENDING_APPROVAL_STATUS } from '@/lib/integrations/core/constants';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { GitHubIdentityCard } from './GitHubIdentityCard';
 import {
@@ -386,7 +387,7 @@ function GitHubIntegrationDetailsContent({
   };
   const isInstalled = installationData?.installed;
   const status = installation?.status;
-  const isPendingApproval = status === 'awaiting_installation';
+  const isPendingApproval = status === PENDING_APPROVAL_STATUS.AWAITING_INSTALLATION;
   const isMismatchLanding = error === 'install_state_user_mismatch' && !fromApp;
   const isFromAppOutcomeLanding = Boolean(fromApp && hasAppOutcome);
 

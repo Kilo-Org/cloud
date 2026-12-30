@@ -14,6 +14,7 @@ import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-bac
 
 export const SETTLE_INTERVAL = sql`interval '1 hour'`;
 const HEALTH_RECHECK_MS = 20_000;
+const REPLICATION_RETRY_MS = 5_000;
 
 type Cursor = { cursor_at: string; cursor_id: string | null; end_at: string };
 type CopyResult = {
@@ -252,7 +253,15 @@ export async function runUsageBackfill(
     if (Date.now() >= nextProbe) {
       const safety = await checkSafety(db, telemetry, deadline);
       if (safety.stop === 'budget') break;
-      // Only operators change paused. End this run and probe again next minute.
+      // Leave nextProbe due so every gate must pass again before copying.
+      if (
+        safety.stop === 'replication' &&
+        Date.now() + REPLICATION_RETRY_MS + INGEST_PROBE_BUDGET_MS < deadline
+      ) {
+        log('replication_retry', { waitMs: REPLICATION_RETRY_MS });
+        await sleep(REPLICATION_RETRY_MS);
+        continue;
+      }
       if (safety.stop !== null) return { status: 'unsafe', stop: safety.stop, ...progress };
       // Pull the last recheck forward to the start of the final safety window.
       // Even a 10s pacing interval then leaves room for the full 8s ingest probe.

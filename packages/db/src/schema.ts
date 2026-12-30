@@ -2480,6 +2480,18 @@ export const impact_referral_rewards = pgTable(
     unique('UQ_impact_referral_rewards_decision_id').on(table.decision_id),
     index('IDX_impact_referral_rewards_beneficiary_user_id').on(table.beneficiary_user_id),
     index('IDX_impact_referral_rewards_status').on(table.status),
+    index('IDX_impact_referral_rewards_kilo_pass_expirable')
+      .on(table.product, table.reward_kind, table.status, table.expires_at)
+      .where(
+        sql`${table.status} IN ('pending', 'earned') AND ${table.applied_at} IS NULL AND ${table.consumed_kilo_pass_issuance_id} IS NULL AND ${table.expires_at} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_impact_referral_rewards_kilo_pass_redeemable_order')
+      .on(table.earned_at, table.created_at)
+      .where(
+        sql`${table.product} = 'kilo_pass' AND ${table.reward_kind} = 'kilo_pass_bonus' AND ${table.status} IN ('pending', 'earned', 'applied') AND ${table.reward_amount_usd} > 0`
+      )
+      .concurrently(),
     enumCheck('impact_referral_rewards_product_check', table.product, ImpactReferralProduct),
     enumCheck(
       'impact_referral_rewards_beneficiary_role_check',
@@ -2730,6 +2742,12 @@ export const kilo_pass_subscriptions = pgTable(
       table.payment_provider,
       table.provider_subscription_id
     ),
+    index('IDX_kilo_pass_subscriptions_stripe_yearly_due')
+      .on(table.next_yearly_issue_at)
+      .where(
+        sql`${table.cadence} = 'yearly' AND ${table.status} IN ('active', 'paused') AND ${table.payment_provider} = 'stripe' AND ${table.stripe_subscription_id} IS NOT NULL AND ${table.next_yearly_issue_at} IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'kilo_pass_subscriptions_current_streak_months_non_negative_check',
       sql`${table.current_streak_months} >= 0`
@@ -3918,6 +3936,7 @@ export const api_request_log_2 = pgTable(
   },
   table => [
     index('idx_api_request_log_2_created_at').on(table.created_at),
+    index('idx_api_request_log_2_created_at_id').on(table.created_at, table.id).concurrently(),
     index('idx_api_request_log_2_generation_id')
       .on(table.generation_id)
       .where(isNotNull(table.generation_id)),
@@ -4640,6 +4659,12 @@ export const organizations = pgTable(
       .concurrently(),
     index('IDX_organizations_active_oss_sponsorship_name')
       .on(table.name)
+      .where(
+        sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_organizations_active_oss_sponsorship_created_at_id')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
       .where(
         sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
       )
@@ -7281,6 +7306,9 @@ export const magic_link_tokens = pgTable(
   table => [
     index('idx_magic_link_tokens_email').on(table.email),
     index('idx_magic_link_tokens_expires_at').on(table.expires_at),
+    index('idx_magic_link_tokens_email_purpose_expires_at')
+      .on(table.email, table.purpose, table.expires_at)
+      .concurrently(),
     uniqueIndex('UQ_magic_link_tokens_challenge_id')
       .on(table.challenge_id)
       .concurrently()
@@ -9823,6 +9851,12 @@ export const cloud_agent_session_runs = pgTable(
       table.cloud_agent_session_id,
       table.queued_at
     ),
+    index('IDX_cloud_agent_session_runs_session_retention_at')
+      .on(
+        table.cloud_agent_session_id,
+        sql`coalesce(${table.queued_at}, ${table.terminal_at}) DESC`
+      )
+      .concurrently(),
     index('IDX_cloud_agent_session_runs_latest')
       .on(
         table.cloud_agent_session_id,
@@ -11449,6 +11483,14 @@ export const security_audit_log = pgTable(
         sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
         table.id
       )
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_org_created_id')
+      .on(table.owned_by_organization_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_created_id')
+      .on(table.owned_by_user_id, table.created_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
   ]
@@ -15305,6 +15347,20 @@ export const external_side_effect_outbox = pgTable(
       .on(table.operation)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Terminal invite-email cleanup and redaction sweeps scan oldest rows
+    // first; these partial indexes match their filters and sort order.
+    index('IDX_external_side_effect_outbox_invite_terminal_cleanup')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed')`
+      )
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_invite_terminal_redact')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed') AND (coalesce(${table.payload}->>'redacted', 'false') <> 'true' OR ${table.last_error} IS NOT NULL)`
+      )
+      .concurrently(),
   ]
 );
 
@@ -15380,6 +15436,16 @@ export const bouncer_credit_event_outbox = pgTable(
     // oldest-first, without reading terminal or other-state rows.
     index('IDX_bouncer_credit_event_outbox_pending_claim')
       .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_bouncer_credit_event_outbox_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
     index('IDX_bouncer_credit_event_outbox_sending_reclaim')

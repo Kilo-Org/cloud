@@ -1,6 +1,32 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
+import {
+  buildGuardrailSearchIndex,
+  filterGuardrailSearchIndex,
+  normalizeGuardrailSearch,
+} from './guardrail-search';
+
+type GuardrailFixture = {
+  id: string;
+  name: string;
+  description: string | null;
+  type: 'mcp';
+  source: { registry: 'custom' };
+  config: { kind: 'remote'; url: string };
+};
+
+function makeGuardrail(index: number, overrides: Partial<GuardrailFixture> = {}): GuardrailFixture {
+  return {
+    id: `guardrail-${index}`,
+    name: `Server ${index}`,
+    description: `Description ${index}`,
+    type: 'mcp',
+    source: { registry: 'custom' },
+    config: { kind: 'remote', url: `https://server-${index}.example.com/mcp` },
+    ...overrides,
+  };
+}
 
 type ListQueryState = {
   isPending: boolean;
@@ -10,7 +36,7 @@ type ListQueryState = {
       mcp: 'off' | 'shadow' | 'enforce';
       skill: { enabled: boolean; scanBeforeUse: boolean };
     };
-    guardrails: [];
+    guardrails: GuardrailFixture[];
   };
   error?: Error;
   refetch?: () => Promise<unknown>;
@@ -26,6 +52,8 @@ const mockPrefetchInfiniteQuery = jest.fn(async (options: unknown) => {
   mockPrefetchCalls.push(options);
 });
 const mockQueryClient = { prefetchInfiniteQuery: mockPrefetchInfiniteQuery };
+let mockTableLastGuardrails: GuardrailFixture[] = [];
+let mockTableLastOnEdit: ((guardrail: GuardrailFixture) => void) | null = null;
 
 const mockListConnectionsInfiniteQueryOptions = jest.fn((input: unknown, options: unknown) => ({
   kind: 'infinite',
@@ -105,7 +133,20 @@ jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpSkillGuardrai
   return { McpGuardrailsCard, SkillGuardrailsCard: Box };
 });
 jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpGuardrailsTable', () => ({
-  McpGuardrailsTable: () => null,
+  McpGuardrailsTable: (props: {
+    guardrails: GuardrailFixture[];
+    onEdit: (guardrail: GuardrailFixture) => void;
+  }) => {
+    mockTableLastGuardrails = props.guardrails;
+    mockTableLastOnEdit = props.onEdit;
+    return React.createElement(
+      'div',
+      { 'data-testid': 'table' },
+      props.guardrails.map(guardrail =>
+        React.createElement('span', { key: guardrail.id }, guardrail.name)
+      )
+    );
+  },
 }));
 jest.mock('@/components/organizations/guardrails/mcp-and-skills/AddMcpGuardrailDialog', () => ({
   AddMcpGuardrailDialog: () => null,
@@ -140,6 +181,11 @@ async function renderSection(organizationId = 'org-1') {
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
   }
 
+  // linkedom does not expose an `oninput` property, which makes React fall back to
+  // legacy value-change polyfills instead of listening for input events.
+  if (!('oninput' in document)) {
+    (document as Document & { oninput?: unknown }).oninput = null;
+  }
   const { createRoot } = await import('react-dom/client');
   const { McpSkillGuardrailsSection } = await import('./McpSkillGuardrailsSection');
   const container = document.getElementById('root');
@@ -148,8 +194,32 @@ async function renderSection(organizationId = 'org-1') {
   await act(async () => {
     root.render(createElement(McpSkillGuardrailsSection, { organizationId }));
   });
+  const setSearch = async (value: string) => {
+    const input = container.querySelector('input[type="search"]');
+    if (!input) throw new Error('Missing search input');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(input, value);
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    // Flush the deferred search render scheduled by useDeferredValue.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  };
+  const clickButton = async (label: string) => {
+    const button = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent?.trim() === label
+    );
+    if (!button) throw new Error(`Missing button: ${label}`);
+    await act(async () => {
+      button.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+  };
   return {
     container,
+    setSearch,
+    clickButton,
     async cleanup() {
       await act(async () => root.unmount());
       for (const [name, descriptor] of previous) {
@@ -165,6 +235,8 @@ afterEach(() => {
   mockCardAuditMode = undefined;
   mockPrefetchCalls.length = 0;
   mockInfiniteQueryCalls.length = 0;
+  mockTableLastGuardrails = [];
+  mockTableLastOnEdit = null;
   mockPrefetchInfiniteQuery.mockClear();
   mockListConnectionsInfiniteQueryOptions.mockClear();
 });
@@ -349,5 +421,108 @@ describe('McpSkillGuardrailsSection audit-log prefetch', () => {
     } finally {
       await cleanup();
     }
+  });
+});
+
+describe('McpSkillGuardrailsSection search pagination', () => {
+  test('renders only the first page and expands through Show more', async () => {
+    const guardrails = Array.from({ length: 120 }, (_, index) => makeGuardrail(index));
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'enforce', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails,
+      },
+    };
+    const { container, clickButton, cleanup } = await renderSection('org-1');
+    try {
+      expect(mockTableLastGuardrails.map(guardrail => guardrail.id)).toEqual(
+        guardrails.slice(0, 50).map(guardrail => guardrail.id)
+      );
+      expect(container.textContent).toContain('Showing 50 of 120 allowed MCP servers');
+
+      await clickButton('Show more');
+      expect(mockTableLastGuardrails).toHaveLength(100);
+      expect(container.textContent).toContain('Showing 100 of 120 allowed MCP servers');
+
+      await clickButton('Show more');
+      expect(mockTableLastGuardrails).toHaveLength(120);
+      expect(container.textContent).toContain('Showing 120 of 120 allowed MCP servers');
+      const showMoreButton = Array.from(container.querySelectorAll('button')).find(
+        candidate => candidate.textContent?.trim() === 'Show more'
+      );
+      expect(showMoreButton?.disabled).toBe(true);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('searches all guardrails and normalizes the deferred query', async () => {
+    const guardrails = Array.from({ length: 120 }, (_, index) => makeGuardrail(index));
+    guardrails[119] = makeGuardrail(119, {
+      name: 'Zeta',
+      description: 'Remote mirror',
+      config: { kind: 'remote', url: 'https://special.example.com/mcp' },
+    });
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'enforce', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails,
+      },
+    };
+    const { setSearch, cleanup } = await renderSection('org-1');
+    try {
+      await setSearch('  SPECIAL.EXAMPLE.COM  ');
+      expect(mockTableLastGuardrails).toEqual([guardrails[119]]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('resets the visible count to the first page when the query changes', async () => {
+    const guardrails = Array.from({ length: 120 }, (_, index) => makeGuardrail(index));
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'enforce', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails,
+      },
+    };
+    const { container, setSearch, clickButton, cleanup } = await renderSection('org-1');
+    try {
+      await clickButton('Show more');
+      await clickButton('Show more');
+      expect(mockTableLastGuardrails).toHaveLength(120);
+      const initialOnEdit = mockTableLastOnEdit;
+
+      await setSearch('SERVER');
+      expect(mockTableLastGuardrails).toHaveLength(50);
+      expect(container.textContent).toContain('Showing 50 of 120 allowed MCP servers');
+      expect(mockTableLastOnEdit).toBe(initialOnEdit);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe('guardrail search index', () => {
+  test('precomputes lowercase text once and preserves the original array for empty queries', () => {
+    const items = [{ name: 'Alpha' }, { name: 'Beta' }];
+    let getTextCalls = 0;
+    const index = buildGuardrailSearchIndex(items, item => {
+      getTextCalls += 1;
+      return `Name\0${item.name}\0Identity`;
+    });
+    expect(getTextCalls).toBe(2);
+    expect(normalizeGuardrailSearch('  ALPHA ')).toBe('alpha');
+    expect(filterGuardrailSearchIndex(index, '', items)).toBe(items);
+    expect(filterGuardrailSearchIndex(index, 'name\0alpha\0identity', items)).toEqual([items[0]]);
+    expect(filterGuardrailSearchIndex(index, 'name\0beta\0', items)).toEqual([items[1]]);
+    expect(filterGuardrailSearchIndex(index, 'missing', items)).toEqual([]);
+    expect(getTextCalls).toBe(2);
   });
 });

@@ -1362,7 +1362,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ຖືກປິດໄວ້ສຳລັບ Bitbucket, ດັ່ງນັ້ນການກວດສອບນີ້ຈຶ່ງຖືກຍົກເລີກ. ກະລຸນາເປີດຄືນໃໝ່ ແລ້ວດຳເນີນການກວດສອບອີກຄັ້ງ.",
       "cancelReasonBitbucketPullRequestChanged": "pull request ຂອງ Bitbucket ມີການປ່ຽນແປງ, ດັ່ງນັ້ນການກວດສອບນີ້ຈຶ່ງຖືກແທນທີ່.",
       "cancelReasonCancelled": "ການກວດສອບນີ້ຖືກຍົກເລີກ.",
-      "cancelReasonInterrupted": "ການກວດສອບນີ້ຖືກຢຸດຊົ່ວຄາວ."
+      "cancelReasonInterrupted": "ການກວດສອບນີ້ຖືກຢຸດຊົ່ວຄາວ.",
+      "gitlabCredentialRejected": "GitLab ປະຕິເສດຂໍ້ມູນຢືນຢັນທີ່ເຊື່ອມຕໍ່ໄວ້ ໃນຂະນະທີ່ກຳລັງກະກຽມການກວດທານນີ້."
     },
     "reviewMemory": {
       "title": "ຄວາມຈຳສຳລັບການກວດສອບ",
@@ -1670,7 +1671,7 @@
       "description_other": "ຜູ້ກວດສອບໂຄ້ດເປີດໃຊ້ງານແລ້ວສຳລັບຄັງໂຄ້ດອື່ນໆທີ່ເຈົ້າເລືອກ. ຄັງໂຄ້ດຂ້າງລຸ່ມນີ້ບໍ່ສາມາດຕັ້ງຄ່າໄດ້ ແລະ ຖືກລຶບອອກຈາກການເລືອກຂອງເຈົ້າ:"
     },
     "compute": {
-      "description": "ເລືອກເຄື່ອງຈັກທີ່ການກວດທານໂຄ້ດແຕ່ລະຄັ້ງດຳເນີນການຢູ່. ຄ່າເລີ່ມຕົ້ນຂອງ Kilo ໃຊ້ການປະມວນຜົນການກວດທານແບບສະເພາະ.",
+      "description": "ເລືອກເຄື່ອງຈັກທີ່ການກວດທານໂຄ້ດແຕ່ລະຄັ້ງຈະເຮັດວຽກຢູ່. $t(organization.auditLog.detail.dataCollection.followSetting) ໃຊ້ຄອມພິວການກວດທານສະເພາະ.",
       "kiloDefaultDescription": "ການປະມວນຜົນການກວດທານແບບສະເພາະ",
       "rowTitle": "ການຈັດສັນ",
       "rowLabel": "ການປະມວນຜົນ: {{value}}",
@@ -5201,6 +5202,7 @@
     "triggers": {
       "title": "ຕົວກະຕຸ້ນ ແລະ ເວັບຮຸກ",
       "subtitle": "ອັດຕະໂນມັດການຣັນ Cloud Agent ຈາກການເອີ້ນເວັບຮຸກ ຫຼື ຕາຕະລາງເວລາ.",
+      "capped": "ກຳລັງສະແດງຕົວກະຕຸ້ນຫຼ້າສຸດ.",
       "new": "ຕົວກະຕຸ້ນໃໝ່",
       "create": "ສ້າງຕົວກະຕຸ້ນ",
       "emptyTitle": "ຍັງບໍ່ມີຕົວກະຕຸ້ນ",

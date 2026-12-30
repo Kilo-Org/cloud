@@ -1,10 +1,23 @@
 import { Buffer } from 'node:buffer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
 import type { RuntimeProxyHandleClaims } from '../runtime-credential-proxy.js';
 import type { Env } from '../types.js';
+import { AwsStackProxy } from './aws-stack-proxy-do.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
 
 const gitTokenRpcAuthMock = vi.hoisted(() =>
   vi.fn(async (_env: unknown, _route: string, _ctx?: unknown) => undefined)
@@ -557,5 +570,456 @@ describe('AWS stack proxy SCM request', () => {
     expect(forwardedBody?.buffer.byteLength).toBe(raw.byteLength);
     expect(forwardedBody).toEqual(raw);
     expect(message.body.base64).toBe('');
+  });
+});
+
+describe('AWS stack proxy downstream deadlines', () => {
+  const never = <T>(): Promise<T> => new Promise<T>(() => {});
+  const managedAdmission = {
+    ok: true as const,
+    authority: {
+      type: 'managed' as const,
+      provider: 'github' as const,
+      capability: 'repo:read',
+      outboundContainerId: 'container-1',
+    },
+  };
+  const scmMessage = (extra?: { body?: { contentType: string; base64: string } }) => ({
+    type: 'scm' as const,
+    id: crypto.randomUUID(),
+    sandboxId: 'sbx_test',
+    allocationId: '11111111-1111-4111-8111-111111111111',
+    method: 'POST' as const,
+    url: 'https://api.github.com/graphql',
+    headers: [] as [],
+    ...extra,
+  });
+  const gitSignMessage = () => ({
+    type: 'git_sign' as const,
+    id: crypto.randomUUID(),
+    sandboxId: 'sbx_test',
+    allocationId: '11111111-1111-4111-8111-111111111111',
+    handle: 'handle-token',
+    commit: { base64: VALID_COMMIT_BASE64 },
+  });
+  const auditMessage = () => ({
+    type: 'audit' as const,
+    id: crypto.randomUUID(),
+    sandboxId: 'sbx_test',
+    allocationId: '11111111-1111-4111-8111-111111111111',
+    request: {
+      requestId: '00000000-0000-4000-8000-000000000010',
+      allocationRef: 'aws-ec2/test',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'GET',
+      hostname: 'api.github.com',
+      protocol: 'https:' as const,
+      port: 443,
+      decision: 'allowed' as const,
+    },
+  });
+  const secretMessage = () => ({
+    type: 'secret' as const,
+    id: crypto.randomUUID(),
+    sandboxId: 'sbx_test',
+    allocationId: '11111111-1111-4111-8111-111111111111',
+    credential: `kcp1.abc.secret.${'a'.repeat(64)}`,
+    method: 'GET' as const,
+    url: 'https://api.github.com/',
+  });
+  const buildGrant: AwsStackProxyGrant = {
+    ...grant,
+    build: {
+      environmentId: '00000000-0000-4000-8000-000000000002',
+      buildId: '00000000-0000-4000-8000-000000000003',
+    },
+  };
+  const authorizedSigning = {
+    type: 'authorized' as const,
+    sandboxId: 'sbx_test',
+    provider: 'aws-ec2' as const,
+    capability: 'capability',
+    outboundContainerId: 'container-1',
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    gitTokenRpcAuthMock.mockReset();
+    gitTokenRpcAuthMock.mockImplementation(async () => undefined);
+    redeemScmCapabilityHeadersMock.mockReset();
+    redeemScmCapabilityHeadersMock.mockImplementation(async () => undefined);
+    verifyRuntimeCredentialProxyHandleMock.mockReset();
+    verifyRuntimeCredentialProxyHandleMock.mockImplementation(async () => null);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('denies an SCM request whose admission RPC never settles at the shared deadline', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: () => never() }),
+      },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('denies an SCM request whose token auth RPC never settles and clears base64 first', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: async () => managedAdmission }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    gitTokenRpcAuthMock.mockImplementation(() => never());
+    const message = scmMessage({
+      body: { contentType: 'application/json', base64: 'e30=' },
+    });
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gitTokenRpcAuthMock).toHaveBeenCalledTimes(1);
+    expect(message.body?.base64).toBe('');
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(redeemScmCapabilityHeadersMock).not.toHaveBeenCalled();
+  });
+
+  it('denies an SCM request whose capability redemption RPC never settles', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: async () => managedAdmission }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    redeemScmCapabilityHeadersMock.mockImplementation(() => never());
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('shares one deadline across sequential SCM hops and skips RPCs after expiry', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: () =>
+            new Promise(resolve => {
+              setTimeout(() => resolve(managedAdmission), 10_000);
+            }),
+        }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    redeemScmCapabilityHeadersMock.mockImplementation(() => never());
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(gitTokenRpcAuthMock).toHaveBeenCalledTimes(1);
+    expect(redeemScmCapabilityHeadersMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('does not start the next SCM RPC when the budget is consumed by the previous hop', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: () =>
+            new Promise(resolve => {
+              setTimeout(() => resolve(managedAdmission), AWS_EGRESS_CONTROL_TIMEOUT_MS);
+            }),
+        }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(gitTokenRpcAuthMock).not.toHaveBeenCalled();
+    expect(redeemScmCapabilityHeadersMock).not.toHaveBeenCalled();
+  });
+
+  it('absorbs late rejections from downstream RPCs that settle after the timeout', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: () =>
+            new Promise((_, reject) => {
+              setTimeout(
+                () => reject(new Error('late failure')),
+                AWS_EGRESS_CONTROL_TIMEOUT_MS + 1
+              );
+            }),
+        }),
+      },
+    } as unknown as Env;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const message = scmMessage();
+      const pending = answerStackProxyRequest(env, grant, message);
+      await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS + 1);
+      await expect(pending).resolves.toEqual({
+        type: 'scm_result',
+        id: message.id,
+        result: { kind: 'deny', status: 503 },
+      });
+      await Promise.resolve();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('bounds build-grant SCM admission and audit RPCs', async () => {
+    const env = {
+      ENVIRONMENT_BUILD: {
+        getByName: () => ({
+          admitAwsBuildScm: () => never(),
+          recordAwsBuildEgressAudit: () => never(),
+        }),
+      },
+    } as unknown as Env;
+    const scm = scmMessage();
+    const audit = auditMessage();
+    const scmPending = answerStackProxyRequest(env, buildGrant, scm);
+    const auditPending = answerStackProxyRequest(env, buildGrant, audit);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(scmPending).resolves.toEqual({
+      type: 'scm_result',
+      id: scm.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    await expect(auditPending).resolves.toEqual({
+      type: 'audit_result',
+      id: audit.id,
+      accepted: false,
+    });
+  });
+
+  it('bounds a hung runtime handle verification RPC and clears commit base64 first', async () => {
+    verifyRuntimeCredentialProxyHandleMock.mockImplementation(() => never());
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest({} as Env, grant, message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(verifyRuntimeCredentialProxyHandleMock).toHaveBeenCalledTimes(1);
+    expect(message.commit.base64).toBe('');
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('bounds a hung session authorization RPC', async () => {
+    verifyRuntimeCredentialProxyHandleMock.mockResolvedValueOnce({
+      userId: 'user-1',
+      sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    } as unknown as RuntimeProxyHandleClaims);
+    const env = {
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: () => ({ authorizeAwsGitCommitSigning: () => never() }),
+      },
+    } as unknown as Env;
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('bounds a hung commit signing RPC', async () => {
+    verifyRuntimeCredentialProxyHandleMock.mockResolvedValueOnce({
+      userId: 'user-1',
+      sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    } as unknown as RuntimeProxyHandleClaims);
+    const env = {
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: () => ({ authorizeAwsGitCommitSigning: async () => authorizedSigning }),
+      },
+      GIT_COMMIT_SIGNER: { signGitCommit: () => never() },
+    } as unknown as Env;
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('bounds a hung audit RPC', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ recordAwsEgressAudit: () => never() }),
+      },
+    } as unknown as Env;
+    const message = auditMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'audit_result',
+      id: message.id,
+      accepted: false,
+    });
+  });
+
+  it('bounds a hung secret resolution RPC and reports it as retryable unavailability', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ resolveAwsNetworkSecret: () => never() }),
+      },
+    } as unknown as Env;
+    const message = secretMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await expect(pending).resolves.toEqual({
+      type: 'secret_result',
+      id: message.id,
+      result: { kind: 'unavailable', retryable: true },
+    });
+  });
+
+  it('caps body decisions, releases slots after timeout, and recovers a healthy request', async () => {
+    let hung = true;
+    const admitAwsScm = vi.fn(async () =>
+      hung ? never<never>() : { ok: true as const, authority: { type: 'unmanaged' as const } }
+    );
+    const env = {
+      SANDBOX_CONTROL: { getByName: () => ({ admitAwsScm }) },
+    } as unknown as Env;
+    const activeLink = {
+      seq: 1,
+      instanceId: grant.instanceId,
+      protocolVersion: 3,
+      connectedAt: 0,
+    };
+    const storage = new Map<string, unknown>([
+      ['active-link', activeLink],
+      [`grant:${grant.address}`, grant],
+    ]);
+    const ctx = {
+      id: { name: '11111111-1111-4111-8111-111111111111' },
+      storage: {
+        get: async (key: string) => storage.get(key),
+        list: async ({ prefix = '' }: { prefix?: string } = {}) =>
+          new Map([...storage].filter(([key]) => key.startsWith(prefix))),
+        put: async (key: string, value: unknown) => {
+          storage.set(key, value);
+        },
+        delete: async (keys: string | string[]) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) storage.delete(key);
+        },
+      },
+    };
+    const proxy = new AwsStackProxy(ctx as never, env);
+    let attachment: unknown = {
+      phase: 'ready',
+      seq: activeLink.seq,
+      instanceId: activeLink.instanceId,
+      protocolVersion: activeLink.protocolVersion,
+      snapshotAt: 0,
+      acknowledged: true,
+    };
+    const sent: unknown[] = [];
+    const socket = {
+      readyState: WebSocket.OPEN,
+      serializeAttachment: (value: unknown) => {
+        attachment = value;
+      },
+      deserializeAttachment: () => attachment,
+      send: (data: string) => sent.push(JSON.parse(data)),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+
+    const bodyMessages = Array.from({ length: 4 }, () =>
+      scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } })
+    );
+    const pending = bodyMessages.map(message =>
+      proxy.webSocketMessage(socket, JSON.stringify(message))
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(admitAwsScm).toHaveBeenCalledTimes(4);
+    expect(sent).toEqual([]);
+
+    const refused = scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } });
+    await proxy.webSocketMessage(socket, JSON.stringify(refused));
+    expect(admitAwsScm).toHaveBeenCalledTimes(4);
+    expect(sent).toContainEqual({
+      type: 'scm_result',
+      id: refused.id,
+      result: { kind: 'deny', status: 503 },
+    });
+
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await Promise.all(pending);
+    expect(sent).toHaveLength(5);
+    for (const message of bodyMessages) {
+      expect(sent).toContainEqual({
+        type: 'scm_result',
+        id: message.id,
+        result: { kind: 'deny', status: 503 },
+      });
+    }
+
+    hung = false;
+    const healthy = scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } });
+    const healthyPending = proxy.webSocketMessage(socket, JSON.stringify(healthy));
+    await vi.advanceTimersByTimeAsync(0);
+    await healthyPending;
+    expect(admitAwsScm).toHaveBeenCalledTimes(5);
+    expect(sent).toContainEqual({
+      type: 'scm_result',
+      id: healthy.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
   });
 });

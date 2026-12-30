@@ -1,4 +1,5 @@
 import { KFactoryJournalCursorError } from '@/lib/kfactory/journal';
+import { KFactoryTaskCursorError } from '@/lib/kfactory/tasks';
 
 const mockAdmitKFactoryApiRequest = jest.fn();
 const mockListKFactoryTasksForOwner = jest.fn();
@@ -225,7 +226,7 @@ describe('KFactory task routes', () => {
   });
 
   it('creates lists reads previews edits revises reads revisions and journals for the admitted owner', async () => {
-    mockListKFactoryTasksForOwner.mockResolvedValue([summary]);
+    mockListKFactoryTasksForOwner.mockResolvedValue({ tasks: [summary], nextCursor: null });
     mockGetKFactoryTaskForOwner.mockResolvedValue(task);
     mockCreateKFactoryTaskForOwner.mockResolvedValue({ status: 'applied', response: summary });
     mockReviseKFactoryTaskForOwner.mockResolvedValue({ status: 'applied', response: summary });
@@ -255,8 +256,8 @@ describe('KFactory task routes', () => {
     );
     expect(list.status).toBe(200);
     expect(list.headers.get('cache-control')).toBe('private, no-store');
-    await expect(list.json()).resolves.toEqual({ tasks: [summary] });
-    expect(mockListKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId);
+    await expect(list.json()).resolves.toEqual({ tasks: [summary], nextCursor: null });
+    expect(mockListKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId, {});
 
     const create = await POST(
       jsonRequest('https://example.com/api/kfactory/tasks', {
@@ -348,6 +349,59 @@ describe('KFactory task routes', () => {
     expect(mockReadKFactoryTaskJournalForOwner).toHaveBeenCalledWith(ownerId, taskId, {
       limit: 10,
     });
+  });
+
+  it('parses task list pagination and rejects invalid limits and cursors', async () => {
+    mockListKFactoryTasksForOwner.mockResolvedValue({ tasks: [summary], nextCursor: otherId });
+    const { GET } = await collectionRoute();
+    const ok = await GET(
+      jsonRequest(
+        `https://example.com/api/kfactory/tasks?limit=5&cursor=${otherId}&ownerId=${otherId}&ignored=value`
+      )
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('cache-control')).toBe('private, no-store');
+    await expect(ok.json()).resolves.toEqual({ tasks: [summary], nextCursor: otherId });
+    expect(mockListKFactoryTasksForOwner).toHaveBeenCalledWith(ownerId, {
+      limit: 5,
+      cursor: otherId,
+    });
+
+    mockListKFactoryTasksForOwner.mockClear();
+    for (const query of [
+      '?limit=0',
+      '?limit=-1',
+      '?limit=101',
+      '?limit=1.5',
+      '?limit=abc',
+      '?limit=',
+    ]) {
+      await expectErrorResponse(
+        await GET(jsonRequest(`https://example.com/api/kfactory/tasks${query}`)),
+        400,
+        'invalid_request'
+      );
+    }
+    expect(mockListKFactoryTasksForOwner).not.toHaveBeenCalled();
+
+    mockListKFactoryTasksForOwner.mockRejectedValueOnce(new KFactoryTaskCursorError());
+    await expectErrorResponse(
+      await GET(jsonRequest('https://example.com/api/kfactory/tasks?cursor=bad')),
+      400,
+      'invalid_cursor'
+    );
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockListKFactoryTasksForOwner.mockRejectedValueOnce(new Error('secret'));
+    await expectErrorResponse(
+      await GET(jsonRequest('https://example.com/api/kfactory/tasks')),
+      503,
+      'unavailable'
+    );
+    expect(warn).toHaveBeenCalledWith(
+      'KFactory tasks read unavailable',
+      expect.objectContaining({ route: '/api/kfactory/tasks', operation: 'read' })
+    );
   });
 
   it('refuses browser-session task writes and previews without origin or JSON proof', async () => {

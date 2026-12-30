@@ -78,72 +78,36 @@ export type ToolPatchFile = {
 
 export type ToolPatchModel = { files: ToolPatchFile[]; truncated: boolean };
 
-/**
- * Rows (file headers plus diff lines) `ToolPatchPreview` mounts in its first
- * commit. A patch can retain up to `PATCH_TOTAL_LINE_CAP` rows across 50 files,
- * and every `DiffLine` mounts native views and highlights its line on mount, so
- * opening a large preview mounts only a screen-sized front first and appends
- * the rest in bounded batches (see `ToolPatchPreview`).
- */
-export const PATCH_FIRST_PAINT_ROWS = 60;
-
-/** Rows appended per bounded batch after the first paint. */
-export const PATCH_MOUNT_BATCH_ROWS = 60;
-
-/** One file section visible at the current mounted-row budget. */
-export type ToolPatchVisibleFile = {
-  file: ToolPatchFile;
-  fileIndex: number;
-  lines: readonly ParsedDiffLine[];
-};
-
-/** Total mount rows: one header per file plus every retained diff line. */
-export function countPatchRows(files: readonly ToolPatchFile[]): number {
-  let total = 0;
-  for (const file of files) {
-    total += 1 + file.lines.length;
-  }
-  return total;
-}
-
-/** The mount count after one more bounded batch, never past `totalRows`. */
-export function nextPatchRowMountCount(mountedRows: number, totalRows: number): number {
-  return Math.min(mountedRows + PATCH_MOUNT_BATCH_ROWS, totalRows);
-}
+/** One virtualized row in the patch preview: a file header or a diff line. */
+export type ToolPatchRow =
+  | {
+      kind: 'header';
+      file: ToolPatchFile;
+      fileIndex: number;
+    }
+  | {
+      kind: 'line';
+      file: ToolPatchFile;
+      fileIndex: number;
+      line: ParsedDiffLine;
+      lineIndex: number;
+    };
 
 /**
- * Slice the model's files to the rows visible at `rowLimit`, preserving file
- * and line order. A file's header takes one row and up to the remaining rows of
- * its lines follow; later files are omitted until the budget grows. A file that
- * fits wholly keeps its original `lines` array so its memoized section (and the
- * memoized `DiffLine`s below it) keep their identities across batches.
+ * Flatten the model into the preview's virtualized row order: one header for
+ * every retained file (including delete and empty add files), followed by that
+ * file's diff lines in order. Every retained row is represented exactly once,
+ * so the list's structural row count is the sum of headers and retained lines.
  */
-export function slicePatchFiles(
-  files: readonly ToolPatchFile[],
-  rowLimit: number
-): ToolPatchVisibleFile[] {
-  let remaining = Math.max(rowLimit, 0);
-  const visible: ToolPatchVisibleFile[] = [];
-  for (let fileIndex = 0; fileIndex < files.length && remaining > 0; fileIndex += 1) {
-    const file = files[fileIndex];
-    if (!file) {
-      break;
-    }
-    remaining -= 1;
-    const lines = file.lines;
-    if (lines.length <= remaining) {
-      visible.push({ file, fileIndex, lines });
-      remaining -= lines.length;
-    } else {
-      visible.push({
-        file,
-        fileIndex,
-        lines: remaining > 0 ? lines.slice(0, remaining) : [],
-      });
-      remaining = 0;
+export function flattenPatchRows(files: readonly ToolPatchFile[]): ToolPatchRow[] {
+  const rows: ToolPatchRow[] = [];
+  for (const [fileIndex, file] of files.entries()) {
+    rows.push({ kind: 'header', file, fileIndex });
+    for (const [lineIndex, line] of file.lines.entries()) {
+      rows.push({ kind: 'line', file, fileIndex, line, lineIndex });
     }
   }
-  return visible;
+  return rows;
 }
 
 /**
@@ -166,11 +130,14 @@ export function listPatchFilePaths(patchText: string): string[] {
  * Returns null when the tool is neither patch name, `patchText` is absent or
  * empty, the patch does not parse, or the patch carries no files.
  */
-export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
+export function buildToolPatchModel(
+  part: ToolPart,
+  patchTextOverride?: string
+): ToolPatchModel | null {
   if (part.tool !== 'patch' && part.tool !== 'apply_patch') {
     return null;
   }
-  const patchText = toolInputFields(part).patchText ?? '';
+  const patchText = patchTextOverride ?? toolInputFields(part).patchText ?? '';
   if (!patchText) {
     return null;
   }

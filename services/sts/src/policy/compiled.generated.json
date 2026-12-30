@@ -4160,6 +4160,17 @@
           "statuses": "read"
         },
         "maxPerHour": 240
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "checks": "write"
+        },
+        "maxPerHour": 240
       }
     ]
   },
@@ -4376,16 +4387,8 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "CALLBACK_TOKEN_SECRET",
       "NEXTAUTH_SECRET"
     ],
-    "environmentGrants": {
-      "production": {
-        "secrets": [
-          "CODE_REVIEW_CALLBACK_TOKEN_SECRET"
-        ]
-      }
-    },
     "scopes": [
       "web:security-notifications.lifecycle",
       "session-ingest:security-analysis.result.read",

@@ -1,9 +1,10 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
+  enrichment_data,
   kilo_pass_subscriptions,
   kilocode_users,
   internal_read_proxy_revocations,
@@ -11,6 +12,7 @@ import {
   passkey_credentials,
   session_step_up_proofs,
   transactional_email_log,
+  modelStats,
   user_admin_notes,
   user_auth_provider,
 } from '@kilocode/db/schema';
@@ -20,6 +22,7 @@ import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.se
 
 import {
   createDeletionInProgressBlockedReason,
+  createRetiredInternalBotBlockedReason,
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -52,6 +55,7 @@ import {
   readOpenAiChatGptConnectorCache,
   writeOpenAiChatGptConnectorCache,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
 
 const testRouter = createTRPCRouter({ admin: adminRouter });
 const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
@@ -487,6 +491,54 @@ describe('admin action audit logging', () => {
         target_id: null,
         message: 'Unblocked users via bulk unblock: no users affected',
         metadata: expect.objectContaining({ previousBlockedReason: 'no such wave' }),
+      }),
+    ]);
+  });
+
+  test.each([
+    ['soft-deleted', createSoftDeletedBlockedReason(new Date('2026-01-15T12:00:00.000Z'))],
+    [
+      'deletion-in-progress',
+      createDeletionInProgressBlockedReason(new Date('2026-01-15T12:00:00.000Z')),
+    ],
+    [
+      'retired internal bot',
+      createRetiredInternalBotBlockedReason('legacy', new Date('2026-01-15T12:00:00.000Z')),
+    ],
+    ['service-account-deleted', 'service-account-deleted'],
+  ])('bulk unblock refuses %s block reasons with a failure audit row', async (_label, reason) => {
+    const admin = await insertTestUser({ is_admin: true });
+    const blockedAt = '2026-01-15T12:00:00.000Z';
+    const user = await insertTestUser({
+      blocked_reason: reason,
+      blocked_at: blockedAt,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.bulkBlock.unblockRecentBlock({
+        blocked_reason: reason,
+        date: '2026-01-15',
+        blocked_by_kilo_user_id: admin.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await getBlockState(user.id)).toMatchObject({
+      blocked_reason: reason,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    expect(await getAdminActionAudits(admin.id)).toEqual([
+      expect.objectContaining({
+        action: 'user.unblock',
+        outcome: 'failure',
+        metadata: expect.objectContaining({
+          bulk: true,
+          previousBlockedReason: reason,
+          previousBlockedDate: '2026-01-15',
+          previousBlockedByKiloUserId: admin.id,
+          errorCode: 'FORBIDDEN',
+        }),
       }),
     ]);
   });
@@ -1458,6 +1510,139 @@ describe('admin.syncProviders manual sync', () => {
   });
 });
 
+describe('admin.modelStats.list', () => {
+  const searchPrefix = `model-stats-list-${crypto.randomUUID()}`;
+  const createdIds: string[] = [];
+
+  afterEach(async () => {
+    if (createdIds.length > 0) {
+      await db.delete(modelStats).where(inArray(modelStats.id, createdIds));
+      createdIds.length = 0;
+    }
+  });
+
+  test('returns only rendered columns with pagination and lastUpdated independent of page offset', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const older = await insertTestModelStats({
+      name: `${searchPrefix} A`,
+      openrouterId: `${searchPrefix}-a`,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+      openrouterData: {
+        id: `${searchPrefix}-a`,
+        name: 'wide blob',
+        description: 'x'.repeat(10_000),
+      } as never,
+    });
+    const newer = await insertTestModelStats({
+      name: `${searchPrefix} B`,
+      openrouterId: `${searchPrefix}-b`,
+      isActive: true,
+      createdAt: '2026-01-02T00:00:00.000Z',
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    });
+    createdIds.push(older.id, newer.id);
+
+    const firstPage = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 1,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      search: searchPrefix,
+    });
+
+    expect(firstPage.models).toHaveLength(1);
+    expect(firstPage.models[0]!.name).toBe(`${searchPrefix} A`);
+    expect(Object.keys(firstPage.models[0]!).sort()).toEqual([
+      'aaSlug',
+      'codingIndex',
+      'createdAt',
+      'id',
+      'isActive',
+      'isFeatured',
+      'isStealth',
+      'name',
+      'openrouterId',
+      'slug',
+      'updatedAt',
+    ]);
+    expect(firstPage.pagination).toEqual({ page: 1, limit: 1, total: 2, totalPages: 2 });
+    expect(firstPage.lastUpdated).not.toBeNull();
+
+    const outOfRange = await caller.admin.modelStats.list({
+      page: 5,
+      limit: 1,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      search: searchPrefix,
+    });
+
+    expect(outOfRange.models).toEqual([]);
+    expect(outOfRange.pagination).toEqual({ page: 5, limit: 1, total: 2, totalPages: 2 });
+    expect(outOfRange.lastUpdated).toBe(firstPage.lastUpdated);
+  });
+
+  test('preserves search, isActive filtering, and sorting', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const active = await insertTestModelStats({
+      name: `${searchPrefix} Active`,
+      openrouterId: `${searchPrefix}-active`,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const inactive = await insertTestModelStats({
+      name: `${searchPrefix} Inactive`,
+      openrouterId: `${searchPrefix}-inactive`,
+      isActive: false,
+      createdAt: '2026-01-02T00:00:00.000Z',
+    });
+    createdIds.push(active.id, inactive.id);
+
+    const activeOnly = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 10,
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+      search: searchPrefix,
+      isActive: 'true',
+    });
+
+    expect(activeOnly.models.map(model => model.id)).toEqual([active.id]);
+    expect(activeOnly.pagination.total).toBe(1);
+
+    const all = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 10,
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+      search: searchPrefix,
+    });
+
+    expect(all.models.map(model => model.id)).toEqual([inactive.id, active.id]);
+    expect(all.pagination.total).toBe(2);
+  });
+
+  test('returns zero total and null lastUpdated when no rows match', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const result = await caller.admin.modelStats.list({
+      page: 1,
+      limit: 10,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      search: `${searchPrefix}-missing`,
+    });
+
+    expect(result.models).toEqual([]);
+    expect(result.pagination).toEqual({ page: 1, limit: 10, total: 0, totalPages: 0 });
+    expect(result.lastUpdated).toBeNull();
+  });
+});
+
 describe('admin.modelStats.triggerSync', () => {
   test('preserves summary fields returned by the sync endpoint', async () => {
     const admin = await insertTestUser({ is_admin: true });
@@ -2040,5 +2225,133 @@ describe('superadmin credential-reset protection', () => {
       where: eq(kilocode_users.id, target.id),
     });
     expect(unchanged?.web_session_pepper).toBe('before-concurrent-promotion');
+  });
+});
+
+describe('admin.enrichmentData.upsert', () => {
+  test('inserts omitted fields as null with timestamps', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const result = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      github_enrichment_data: { login: 'octocat' },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data.user_id).toBe(user.id);
+    expect(result.data.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(result.data.linkedin_enrichment_data).toBeNull();
+    expect(result.data.clay_enrichment_data).toBeNull();
+    expect(result.data.created_at).toEqual(expect.any(String));
+    expect(result.data.updated_at).toEqual(expect.any(String));
+  });
+
+  test('partially updates fields, clears explicit nulls, preserves id/created_at, and refreshes updated_at', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const initial = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      github_enrichment_data: { login: 'octocat' },
+      linkedin_enrichment_data: { headline: 'engineer' },
+      clay_enrichment_data: { company: 'acme' },
+    });
+
+    await db
+      .update(enrichment_data)
+      .set({
+        created_at: '2000-01-01T00:00:00.000Z',
+        updated_at: '2000-01-01T00:00:00.000Z',
+      })
+      .where(eq(enrichment_data.user_id, user.id));
+
+    const updated = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      linkedin_enrichment_data: null,
+    });
+
+    expect(updated.data.id).toBe(initial.data.id);
+    expect(new Date(updated.data.created_at).getTime()).toBe(
+      new Date('2000-01-01T00:00:00.000Z').getTime()
+    );
+    expect(updated.data.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(updated.data.linkedin_enrichment_data).toBeNull();
+    expect(updated.data.clay_enrichment_data).toEqual({ company: 'acme' });
+    expect(new Date(updated.data.updated_at).getTime()).toBeGreaterThan(
+      new Date('2000-01-01T00:00:00.000Z').getTime()
+    );
+  });
+
+  test('all-omitted update still executes and refreshes updated_at', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const initial = await caller.admin.enrichmentData.upsert({
+      user_id: user.id,
+      github_enrichment_data: { login: 'octocat' },
+      clay_enrichment_data: { company: 'acme' },
+    });
+    await db
+      .update(enrichment_data)
+      .set({ updated_at: '2000-01-01T00:00:00.000Z' })
+      .where(eq(enrichment_data.user_id, user.id));
+
+    const updated = await caller.admin.enrichmentData.upsert({ user_id: user.id });
+
+    expect(updated.data.id).toBe(initial.data.id);
+    expect(updated.data.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(updated.data.linkedin_enrichment_data).toBeNull();
+    expect(updated.data.clay_enrichment_data).toEqual({ company: 'acme' });
+    expect(new Date(updated.data.updated_at).getTime()).toBeGreaterThan(
+      new Date('2000-01-01T00:00:00.000Z').getTime()
+    );
+  });
+
+  test('maps a nonexistent user foreign-key violation to NOT_FOUND', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.enrichmentData.upsert({
+        user_id: crypto.randomUUID(),
+        github_enrichment_data: { login: 'ghost' },
+      })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'User not found',
+    });
+  });
+
+  test('concurrent first-time upserts with disjoint fields both succeed and merge', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const [first, second] = await Promise.all([
+      caller.admin.enrichmentData.upsert({
+        user_id: user.id,
+        github_enrichment_data: { login: 'octocat' },
+      }),
+      caller.admin.enrichmentData.upsert({
+        user_id: user.id,
+        linkedin_enrichment_data: { headline: 'engineer' },
+      }),
+    ]);
+
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+
+    const rows = await db
+      .select()
+      .from(enrichment_data)
+      .where(eq(enrichment_data.user_id, user.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.github_enrichment_data).toEqual({ login: 'octocat' });
+    expect(rows[0]?.linkedin_enrichment_data).toEqual({ headline: 'engineer' });
+    expect(rows[0]?.clay_enrichment_data).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import { InvoiceListScreen } from '@/components/invoice-list-screen';
@@ -8,15 +8,30 @@ import { useOrgBoundary, useOrgInvoicesPage } from '@/lib/hooks/use-organization
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
-const ORG_INVOICES_QUERY_KEY = [['organizations', 'invoicesPage']] as const;
+const ORGANIZATION_INVOICES_QUERY_KEY = [['organizations', 'invoicesPage']] as const;
+
+async function reconcileStaleOrganizationInvoices(queryClient: QueryClient): Promise<void> {
+  const entries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ORGANIZATION_INVOICES_QUERY_KEY });
+  await Promise.all(
+    entries
+      .filter(
+        query =>
+          query.state.status !== 'pending' &&
+          (query.observers.length === 0 || (query.isStale() && !query.isDisabled()))
+      )
+      .map(query => reconcileFirstPage(queryClient, query.queryKey, { exact: true }))
+  );
+}
 
 export function OrganizationInvoicesScreen() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { organizationId, org, isResolving } = useOrgBoundary();
   const { query, entries, hasMore, isRetentionLimited } = useOrgInvoicesPage(organizationId);
-  useRouteForegroundRefresh([ORG_INVOICES_QUERY_KEY], {
-    onRefresh: () => reconcileFirstPage(queryClient, ORG_INVOICES_QUERY_KEY),
+  useRouteForegroundRefresh([ORGANIZATION_INVOICES_QUERY_KEY], {
+    onRefresh: () => reconcileStaleOrganizationInvoices(queryClient),
   });
 
   if (isResolving || organizationId == null || org == null) {
@@ -42,7 +57,7 @@ export function OrganizationInvoicesScreen() {
       subtitle={org.organizationName}
       backFallback={ORGANIZATION_HUB_PATH}
       query={query}
-      refreshQueryKey={ORG_INVOICES_QUERY_KEY}
+      refreshQueryKey={ORGANIZATION_INVOICES_QUERY_KEY}
       entries={entries}
       hasMore={hasMore}
       isRetentionLimited={isRetentionLimited}

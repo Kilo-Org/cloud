@@ -12,6 +12,10 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const DRAIN_SOURCE = readFileSync(
+  new URL('ios/HomeWidgetRevocationDrain.swift', import.meta.url),
+  'utf8'
+);
 const CONTRACT_SOURCE = readFileSync(
   new URL('ios/HomeWidgetContract.swift', import.meta.url),
   'utf8'
@@ -172,6 +176,19 @@ it('awaits the bounded revocation batch before refresh returns on every path', (
 
   // Every early exit belongs in refreshSnapshot so no return can skip the await.
   expect(refreshBody).not.toMatch(/\breturn\b/);
+
+  // Refusal publishes the signed-out timeline without starting or awaiting a drain.
+  const terminalBody = swiftBlock(
+    STORE_SOURCE,
+    'static func terminal(_ config: [String: Any], _ generation: String) async {'
+  );
+  expect(terminalBody).not.toContain('revokeRetired');
+  expect(terminalBody).not.toMatch(/\bawait\b/);
+  expect(terminalBody).toContain('try? retireLocked(defaults, config)');
+  expect(terminalBody.indexOf('try? retireLocked(defaults, config)')).toBeLessThan(
+    terminalBody.indexOf('defaults.set([["timestamp"')
+  );
+  expect(terminalBody).toContain('defaults.synchronize()');
 });
 
 it('keeps the snapshot early exits inside refreshSnapshot', () => {
@@ -233,11 +250,16 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
   const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');
 
   // One cross-process lock acquisition and at most one keychain context read per
-  // timeline evaluation; pending revocations reuse that same locked snapshot.
+  // timeline evaluation.
   expect(policyBody.match(/\blocked\s*[({]/g) ?? []).toHaveLength(1);
   expect(policyBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
-  expect(policyBody).toContain('hasPendingRevocationsLocked()');
+
+  // Queued revocations are drained by app flows, never by timeline wakes: a
+  // widget-initiated terminal leaves no context, so waking for the queue would
+  // reschedule every 15 minutes indefinitely without draining anything.
+  expect(policyBody).not.toContain('hasPendingRevocationsLocked');
   expect(policyBody).not.toContain('hasPendingRevocations()');
+  expect(policyBody).not.toMatch(/addingTimeInterval\(900\)/);
 
   // The timeline provider delegates entirely to timelinePolicy and never takes
   // its own lock or reads Keychain state directly.
@@ -251,6 +273,7 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
 it('removes the superseded timeline policy helpers', () => {
   expect(STORE_SOURCE).not.toContain('static func refreshable()');
   expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
+  expect(STORE_SOURCE).not.toContain('static func hasPendingRevocationsLocked()');
   expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
 });
 
@@ -339,7 +362,7 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   const admitBody = swiftBlock(MODULE_SOURCE, 'private func admitClear(');
   const queueBody = swiftBlock(STORE_SOURCE, 'private static func queueRevocationLocked(');
   const releaseBody = swiftBlock(STORE_SOURCE, 'static func releaseRevocationHold(');
-  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
+  const claimBody = swiftBlock(DRAIN_SOURCE, 'static func claim(');
   const retireBody = swiftBlock(STORE_SOURCE, 'static func retireLocked(');
 
   // Clear admits the retirement with a hold so a detached configure revocation
@@ -350,14 +373,15 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   );
 
   // The hold is persisted in the shared revocation queue with a bounded TTL and
-  // skipped by any drain (app configure or widget refresh) while still active.
+  // skipped by any drain while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
-  const holdIndex = revokeBody.indexOf('heldUntil');
-  const revokeIndex = revokeBody.indexOf('HomeWidgetUts.revoke(grant)');
+  const holdIndex = claimBody.indexOf(
+    'grant["heldUntil"] as? Double, heldUntil > now { return nil }'
+  );
+  const mutateIndex = claimBody.indexOf('queue[item.id] = entry');
   expect(holdIndex).toBeGreaterThanOrEqual(0);
-  expect(revokeIndex).toBeGreaterThan(holdIndex);
-  expect(revokeBody).toContain('continue');
+  expect(mutateIndex).toBeGreaterThan(holdIndex);
 
   // Unregister completion explicitly invalidates the hold before revoking.
   expect(releaseBody).toContain('removeValue(forKey: "heldUntil")');
@@ -399,13 +423,16 @@ it('invalidates persisted DPoP nonces on clear, retirement and background disabl
 });
 
 it('revokes queued grants concurrently and rewrites the queue once per batch', () => {
-  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
-  const groupBody = swiftBlock(revokeBody, 'withTaskGroup(');
+  const runBody = swiftBlock(DRAIN_SOURCE, 'static func run(');
+  const groupBody = swiftBlock(runBody, 'withTaskGroup(');
+  const claimStoreBody = swiftBlock(STORE_SOURCE, 'private static func claimRevocations(');
+  const reconcileStoreBody = swiftBlock(STORE_SOURCE, 'private static func reconcileRevocations(');
 
   // The batch runs under structured concurrency with a fixed concurrency bound.
-  expect(revokeBody).toContain('withTaskGroup');
-  expect(revokeBody).toContain('revocationConcurrency');
+  expect(runBody).toContain('withTaskGroup');
+  expect(runBody).toContain('dependencies.concurrency');
   expect(STORE_SOURCE).toMatch(/static let revocationConcurrency = [0-9]+/);
+  expect(STORE_SOURCE).toContain('concurrency: revocationConcurrency');
 
   // No cross-process lock, keychain rewrite or deletion happens per revoked item
   // inside the task group.
@@ -413,11 +440,21 @@ it('revokes queued grants concurrently and rewrites the queue once per batch', (
   expect(groupBody).not.toContain('writeProtected');
   expect(groupBody).not.toContain('SecItemDelete');
 
-  // The queue is re-read under the lock and written once after the group ends.
-  const groupEnd = revokeBody.indexOf(groupBody) + groupBody.length;
-  const writeIndex = revokeBody.indexOf('writeProtected(revocationQuery');
-  expect(writeIndex).toBeGreaterThan(groupEnd);
-  expect(revokeBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
+  // Claim and reconciliation each take the state lock around one protected read
+  // and write; the network group runs between them outside that lock.
+  const groupEnd = runBody.indexOf(groupBody) + groupBody.length;
+  const reconcileIndex = runBody.indexOf('dependencies.reconcile(revoked)');
+  expect(reconcileIndex).toBeGreaterThan(groupEnd);
+  expect(claimStoreBody).toContain('HomeWidgetRevocationDrain.claim(&queue');
+  expect(claimStoreBody).toContain(
+    'try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue'
+  );
+  expect(claimStoreBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
+  expect(reconcileStoreBody).toContain('HomeWidgetRevocationDrain.reconcile(&remaining');
+  expect(reconcileStoreBody).toContain(
+    'try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue'
+  );
+  expect(reconcileStoreBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
 });
 
 it('keeps Android mutable widget state only in dedicated preferences', () => {
@@ -460,6 +497,88 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     'putString("protectedContext", protectConfig(latest.put("uts", renewed)))'
   );
   expect(tokenBody).not.toMatch(/\bprotect\s*\(/);
+});
+
+it('bounds Android widget config, fence and presence caches with monotonic TTLs', () => {
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val CONFIG_CACHE_TTL_MS = 30_000L\b/);
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val WIDGET_PRESENCE_CACHE_TTL_MS = 5_000L\b/);
+  // Each cache holds at most one entry, never a growing map.
+  expect(ANDROID_STORE_SOURCE).toContain('private var cachedConfig: CachedConfigEntry? = null');
+  expect(ANDROID_STORE_SOURCE).toContain('private var cachedFence: CachedFenceEntry? = null');
+  expect(ANDROID_STORE_SOURCE).toContain(
+    'private var cachedWidgetPresence: CachedWidgetPresenceEntry? = null'
+  );
+
+  const configCacheBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun cachedConfigEntry(');
+  expect(configCacheBody).toContain('SystemClock.elapsedRealtime()');
+  expect(configCacheBody).toContain('existing.packageName == context.packageName');
+  expect(configCacheBody).toContain('existing.ciphertext == ciphertext');
+  expect(configCacheBody).toContain('now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS');
+  expect(configCacheBody).toContain('runCatching { value.number("accountEpoch") }.getOrNull()');
+  // Missing ciphertext and transient decryption failures are never cached.
+  expect(configCacheBody).toContain('if (ciphertext == null)');
+  expect(configCacheBody).toContain('if (value == null)');
+  // Legacy migration re-reads the committed ciphertext after readProtected returns.
+  expect(configCacheBody).toContain('store.getString("protectedContext", null) ?: ciphertext');
+
+  const fenceCacheBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun cachedFenceEntry(');
+  expect(fenceCacheBody).toContain('SystemClock.elapsedRealtime()');
+  expect(fenceCacheBody).toContain('existing.packageName == context.packageName');
+  expect(fenceCacheBody).toContain('existing.fence == fence');
+  expect(fenceCacheBody).toContain('now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS');
+  expect(fenceCacheBody).toContain('runCatching { parsed.number("accountEpoch") }.getOrNull()');
+
+  const hasWidgetsBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun hasWidgets(');
+  expect(hasWidgetsBody).toContain('cachedWidgetPresence');
+  expect(hasWidgetsBody).toContain('existing.packageName == context.packageName');
+  expect(hasWidgetsBody).toContain(
+    'now - existing.cachedAtMs in 0L until WIDGET_PRESENCE_CACHE_TTL_MS'
+  );
+  expect(hasWidgetsBody).toContain('BuildConfig.ANDROID_WIDGET_NAME');
+});
+
+it('reads Android current from cached entries and returns a fresh config copy', () => {
+  const currentBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun current(context');
+  expect(currentBody).toContain('cachedConfigEntry(context)');
+  expect(currentBody).toContain('cachedFenceEntry(context)');
+  expect(currentBody).toContain('entry.scopeKey == scope && entry.accountEpoch == epoch');
+  expect(currentBody).toContain('fence.scopeKey == scope && fence.accountEpoch == epoch');
+  expect(currentBody).not.toContain('config(context)');
+
+  const configBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun config(context');
+  expect(configBody).toContain('cachedConfigEntry(context)');
+  expect(configBody).toContain('JSONObject(it.sanitizedJson)');
+});
+
+it('invalidates Android config and widget-presence caches on every mutation', () => {
+  for (const declaration of [
+    'fun configure(',
+    'fun clear(',
+    'fun disableBackground(',
+    'private fun widgetToken(',
+    'private fun terminal(',
+  ]) {
+    const body = swiftBlock(ANDROID_STORE_SOURCE, declaration);
+    expect(body, `${declaration} must invalidate the config cache`).toContain(
+      'invalidateConfigCache()'
+    );
+  }
+
+  const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
+  expect(readBody).toContain('if (name == "protectedContext") invalidateConfigCache()');
+
+  const changedBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun widgetsChanged(');
+  expect(changedBody).toContain('invalidateWidgetPresence()');
+  expect(changedBody.indexOf('invalidateWidgetPresence()')).toBeGreaterThanOrEqual(0);
+  expect(changedBody.indexOf('invalidateWidgetPresence()')).toBeLessThan(
+    changedBody.indexOf('schedule(context, replace = true)')
+  );
+  expect(ANDROID_MODULE_SOURCE).toContain(
+    'AsyncFunction("widgetsChanged") { HomeWidgetStore.widgetsChanged(context) }'
+  );
+  expect(ANDROID_MODULE_SOURCE).not.toContain(
+    'AsyncFunction("widgetsChanged") { HomeWidgetStore.schedule(context, replace = true) }'
+  );
 });
 
 it('validates and converts the widget payload off the Android UI thread', () => {

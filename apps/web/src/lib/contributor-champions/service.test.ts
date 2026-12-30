@@ -150,10 +150,13 @@ function sqlTemplateText(query: unknown): string {
   return chunks
     .map(chunk => {
       if (typeof chunk === 'string') return chunk;
-      if (chunk && typeof chunk === 'object' && 'value' in chunk) {
-        const value = (chunk as { value: unknown }).value;
-        if (Array.isArray(value)) return value.map(String).join('');
-        return typeof value === 'string' ? value : '?';
+      if (chunk && typeof chunk === 'object') {
+        if ('queryChunks' in chunk) return sqlTemplateText(chunk);
+        if ('value' in chunk) {
+          const value = (chunk as { value: unknown }).value;
+          if (Array.isArray(value)) return value.map(String).join('');
+          return typeof value === 'string' ? value : '?';
+        }
       }
       return '?';
     })
@@ -439,6 +442,191 @@ describe('contributor champions service', () => {
 
     const reviewQueueAfter = await getContributorChampionReviewQueue();
     expect(reviewQueueAfter.map(row => row.contributorId)).not.toContain(contributorId);
+  });
+
+  it('resolves the latest non-null event email and counts events across window boundaries', async () => {
+    const contributorId = await insertContributor({
+      login: 'boundary-contributor',
+      allTimeContributions: 6,
+      manualEmail: 'manual-fallback@example.com',
+    });
+
+    await insertEvent({
+      contributorId,
+      prNumber: 9_001,
+      mergedAt: daysAgo(120),
+      login: 'boundary-contributor',
+      email: 'older@example.com',
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 9_002,
+      mergedAt: daysAgo(95),
+      login: 'boundary-contributor',
+      email: 'latest-non-null@example.com',
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 9_003,
+      mergedAt: daysAgo(60),
+      login: 'boundary-contributor',
+      email: null,
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 9_004,
+      mergedAt: daysAgo(31),
+      login: 'boundary-contributor',
+      email: null,
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 9_005,
+      mergedAt: daysAgo(29),
+      login: 'boundary-contributor',
+      email: null,
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 9_006,
+      mergedAt: daysAgo(5),
+      login: 'boundary-contributor',
+      email: null,
+    });
+
+    const nullOnlyContributorId = await insertContributor({
+      login: 'null-email-contributor',
+      allTimeContributions: 1,
+      manualEmail: 'manual-only@example.com',
+    });
+    await insertEvent({
+      contributorId: nullOnlyContributorId,
+      prNumber: 9_007,
+      mergedAt: daysAgo(3),
+      login: 'null-email-contributor',
+      email: null,
+    });
+
+    const leaderboard = await getContributorChampionLeaderboard();
+    const byLogin = new Map(leaderboard.map(row => [row.githubLogin, row]));
+
+    expect(byLogin.get('boundary-contributor')?.email).toBe('latest-non-null@example.com');
+    expect(byLogin.get('boundary-contributor')?.contributions30d).toBe(2);
+    expect(byLogin.get('boundary-contributor')?.contributions90d).toBe(4);
+    expect(byLogin.get('boundary-contributor')?.contributionsAllTime).toBe(6);
+
+    expect(byLogin.get('null-email-contributor')?.email).toBe('manual-only@example.com');
+    expect(byLogin.get('null-email-contributor')?.contributions30d).toBe(1);
+    expect(byLogin.get('null-email-contributor')?.contributions90d).toBe(1);
+  });
+
+  it('includes zero-event manual contributors in leaderboard and enrolled results but not the review queue', async () => {
+    const manualEnrolledId = await insertContributor({
+      login: 'manual-enrolled',
+      allTimeContributions: 12,
+      manualEmail: 'manual-enrolled@example.com',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: manualEnrolledId,
+      selected_tier: 'ambassador',
+      enrolled_tier: 'ambassador',
+      enrolled_at: daysAgo(2),
+    });
+
+    const manualUnenrolledId = await insertContributor({
+      login: 'manual-unenrolled',
+      allTimeContributions: 3,
+      manualEmail: 'manual-unenrolled@example.com',
+    });
+
+    const leaderboard = await getContributorChampionLeaderboard();
+    const leaderboardById = new Map(leaderboard.map(row => [row.contributorId, row]));
+    expect(leaderboardById.get(manualEnrolledId)?.contributions30d).toBe(0);
+    expect(leaderboardById.get(manualEnrolledId)?.contributions90d).toBe(0);
+    expect(leaderboardById.get(manualEnrolledId)?.email).toBe('manual-enrolled@example.com');
+    expect(leaderboardById.get(manualUnenrolledId)?.contributions90d).toBe(0);
+
+    const enrolled = await getEnrolledContributorChampions();
+    expect(enrolled.map(row => row.contributorId)).toEqual([manualEnrolledId]);
+
+    const reviewQueue = await getContributorChampionReviewQueue();
+    expect(reviewQueue.map(row => row.contributorId)).not.toContain(manualEnrolledId);
+    expect(reviewQueue.map(row => row.contributorId)).not.toContain(manualUnenrolledId);
+  });
+
+  it('keeps selected-but-unenrolled contributors in the review queue only when they have recent contributions', async () => {
+    const selectedWithEventsId = await insertContributor({
+      login: 'selected-with-events',
+      allTimeContributions: 5,
+    });
+    await insertEvent({
+      contributorId: selectedWithEventsId,
+      prNumber: 9_101,
+      mergedAt: daysAgo(10),
+      login: 'selected-with-events',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: selectedWithEventsId,
+      selected_tier: 'champion',
+      enrolled_tier: null,
+      enrolled_at: null,
+    });
+
+    const selectedWithoutEventsId = await insertContributor({
+      login: 'selected-without-events',
+      allTimeContributions: 0,
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: selectedWithoutEventsId,
+      selected_tier: 'contributor',
+      enrolled_tier: null,
+      enrolled_at: null,
+    });
+
+    const reviewQueue = await getContributorChampionReviewQueue();
+    const queued = reviewQueue.find(row => row.contributorId === selectedWithEventsId);
+    expect(queued?.selectedTier).toBe('champion');
+    expect(reviewQueue.map(row => row.contributorId)).not.toContain(selectedWithoutEventsId);
+
+    const enrolled = await getEnrolledContributorChampions();
+    expect(enrolled.map(row => row.contributorId)).not.toContain(selectedWithEventsId);
+  });
+
+  it('scans contributor_champion_events once and pushes leaderboard scope filters into SQL', async () => {
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      await getContributorChampionLeaderboard();
+      const leaderboardQueries = executeSpy.mock.calls.map(call => sqlTemplateText(call[0]));
+      expect(leaderboardQueries).toHaveLength(1);
+      const leaderboardQuery = leaderboardQueries[0] ?? '';
+      expect(leaderboardQuery).not.toMatch(/last_email|counts_30d|counts_90d/);
+      expect(leaderboardQuery.match(/FROM contributor_champion_events/g)).toHaveLength(1);
+
+      executeSpy.mockClear();
+      await getContributorChampionReviewQueue();
+      const reviewQueueQueries = executeSpy.mock.calls.map(call => sqlTemplateText(call[0]));
+      expect(reviewQueueQueries).toHaveLength(1);
+      const reviewQueueQuery = reviewQueueQueries[0] ?? '';
+      expect(reviewQueueQuery.match(/FROM contributor_champion_events/g)).toHaveLength(1);
+      expect(reviewQueueQuery).toMatch(/WHERE NOT EXISTS/);
+      expect(reviewQueueQuery).toContain('m.enrolled_tier IS NULL');
+      expect(reviewQueueQuery).toContain('m.enrolled_at IS NULL');
+      expect(reviewQueueQuery).toContain('COALESCE(es.contributions_90d, 0) > 0');
+
+      executeSpy.mockClear();
+      await getEnrolledContributorChampions();
+      const enrolledQueries = executeSpy.mock.calls.map(call => sqlTemplateText(call[0]));
+      expect(enrolledQueries).toHaveLength(1);
+      const enrolledQuery = enrolledQueries[0] ?? '';
+      expect(enrolledQuery.match(/FROM contributor_champion_events/g)).toHaveLength(1);
+      expect(enrolledQuery).toMatch(/WHERE EXISTS/);
+      expect(enrolledQuery).not.toMatch(/WHERE NOT EXISTS/);
+      expect(enrolledQuery).toContain(
+        'WHERE m.enrolled_tier IS NOT NULL OR m.enrolled_at IS NOT NULL'
+      );
+    } finally {
+      executeSpy.mockRestore();
+    }
   });
 
   it.each([
@@ -1726,6 +1914,196 @@ describe('contributor champions service', () => {
 
     const afterRenewal = await readMembership(contributorId);
     expect(afterRenewal?.credits_window_granted_microdollars).toBe(50_000_000);
+  });
+
+  it('scopes enroll and upgrade lookups to the targeted contributor', async () => {
+    const user = await insertTestUser({ google_user_email: 'scoped-enroll@example.com' });
+    const contributorId = await insertLinkedContributor({
+      login: 'scoped-enroll',
+      email: 'scoped-enroll@example.com',
+    });
+    await insertContributor({ login: 'other-contributor', allTimeContributions: 30 });
+    expect(user.id).toBeTruthy();
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 100,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      await enrollContributorChampion({ contributorId, tier: 'contributor' });
+      const enrollQuery = executeSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(enrollQuery).toContain('WHERE c.id =');
+      expect(enrollQuery).toMatch(/LEFT JOIN LATERAL/i);
+      expect(enrollQuery).not.toMatch(/DISTINCT ON/i);
+      expect(enrollQuery).not.toMatch(/counts_30d|counts_90d/);
+
+      executeSpy.mockClear();
+
+      await upgradeContributorChampionTier({ contributorId, newTier: 'ambassador' });
+      const upgradeQuery = executeSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(upgradeQuery).toContain('WHERE c.id =');
+      expect(upgradeQuery).not.toMatch(/DISTINCT ON/i);
+      expect(upgradeQuery).not.toMatch(/counts_30d|counts_90d/);
+      expect(upgradeQuery).not.toContain("interval '90 days'");
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('rejects team and missing contributors for enroll and upgrade', async () => {
+    process.env.CONTRIBUTOR_CHAMPION_TEAM_EMAILS = 'engineer@example.test,teammate@example.test';
+    const eventTeamContributorId = await insertContributor({
+      login: 'team-event-email',
+      allTimeContributions: 5,
+    });
+    await insertEvent({
+      contributorId: eventTeamContributorId,
+      prNumber: 11_001,
+      mergedAt: daysAgo(1),
+      login: 'team-event-email',
+      email: 'engineer@example.test',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: eventTeamContributorId,
+      enrolled_tier: 'contributor',
+      enrolled_at: daysAgo(1),
+    });
+
+    const manualTeamContributorId = await insertContributor({
+      login: 'team-manual-email',
+      allTimeContributions: 5,
+      manualEmail: 'teammate@example.test',
+    });
+
+    for (const contributorId of [eventTeamContributorId, manualTeamContributorId]) {
+      await expect(
+        enrollContributorChampion({ contributorId, tier: 'ambassador' })
+      ).rejects.toThrow('Contributor not found');
+      await expect(
+        upgradeContributorChampionTier({ contributorId, newTier: 'ambassador' })
+      ).rejects.toThrow('Contributor not found');
+    }
+
+    await expect(
+      enrollContributorChampion({
+        contributorId: '00000000-0000-4000-8000-000000000001',
+        tier: 'ambassador',
+      })
+    ).rejects.toThrow('Contributor not found');
+    await expect(
+      upgradeContributorChampionTier({
+        contributorId: '00000000-0000-4000-8000-000000000001',
+        newTier: 'ambassador',
+      })
+    ).rejects.toThrow('Contributor not found');
+  });
+
+  it('does not resolve a linked Kilo user from manual_email', async () => {
+    const user = await insertTestUser({ google_user_email: 'manual-only@example.com' });
+    const contributorId = await insertContributor({
+      login: 'manual-only-link',
+      allTimeContributions: 5,
+      manualEmail: 'manual-only@example.com',
+    });
+
+    const result = await enrollContributorChampion({ contributorId, tier: 'ambassador' });
+
+    expect(result.creditedKiloUserId).toBeNull();
+    expect(result.creditGranted).toBe(false);
+    expect(mockedGrantCredit).not.toHaveBeenCalled();
+    expect(user.id).toBeTruthy();
+  });
+
+  it('prefers the membership linked Kilo user over the latest event email match', async () => {
+    const membershipUser = await insertTestUser({
+      google_user_email: 'membership-priority@example.com',
+    });
+    const eventEmailUser = await insertTestUser({
+      google_user_email: 'event-priority@example.com',
+    });
+    const contributorId = await insertContributor({
+      login: 'linked-priority',
+      allTimeContributions: 5,
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 11_002,
+      mergedAt: daysAgo(1),
+      login: 'linked-priority',
+      email: 'event-priority@example.com',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: contributorId,
+      linked_kilo_user_id: membershipUser.id,
+    });
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const enrollment = await enrollContributorChampion({ contributorId, tier: 'ambassador' });
+    expect(enrollment.creditedKiloUserId).toBe(membershipUser.id);
+    expect(mockedGrantCredit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: membershipUser.id }),
+      expect.objectContaining({ amount_usd: 50 })
+    );
+
+    mockedGrantCredit.mockClear();
+    const upgrade = await upgradeContributorChampionTier({
+      contributorId,
+      newTier: 'champion',
+    });
+    expect(upgrade.creditedKiloUserId).toBe(membershipUser.id);
+    expect(mockedGrantCredit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: membershipUser.id }),
+      expect.objectContaining({ amount_usd: 100 })
+    );
+    expect(eventEmailUser.id).not.toBe(membershipUser.id);
+  });
+
+  it('keeps explicit and selected tier precedence when enrolling without a tier', async () => {
+    const selectedContributorId = await insertContributor({
+      login: 'selected-tier-enroll',
+      allTimeContributions: 20,
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: selectedContributorId,
+      selected_tier: 'ambassador',
+    });
+
+    const selected = await enrollContributorChampion({
+      contributorId: selectedContributorId,
+      tier: null,
+    });
+    expect(selected.enrolledTier).toBe('ambassador');
+
+    const suggestedContributorId = await insertContributor({
+      login: 'suggested-tier-enroll',
+      allTimeContributions: 0,
+    });
+    await insertEvent({
+      contributorId: suggestedContributorId,
+      prNumber: 11_003,
+      mergedAt: daysAgo(1),
+      login: 'suggested-tier-enroll',
+    });
+
+    const suggested = await enrollContributorChampion({
+      contributorId: suggestedContributorId,
+      tier: null,
+    });
+    expect(suggested.enrolledTier).toBe('contributor');
+
+    const explicit = await enrollContributorChampion({
+      contributorId: selectedContributorId,
+      tier: 'champion',
+    });
+    expect(explicit.enrolledTier).toBe('champion');
   });
 
   it('tops up a mid-window tier change to the target tier amount', async () => {

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { isCurrentUserAdmin } from '@/lib/admin/admin-permissions';
 import {
   OSS_SPONSORSHIP_SORT_FIELDS,
   isOssTier,
@@ -66,7 +67,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (!isAppOriginRequest(request.headers)) {
     return jsonError('Cross-origin request refused', 403);
   }
-  const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+  const { user, authFailedResponse, webSessionPepper } = await getUserFromAuth({
+    adminOnly: true,
+  });
   if (authFailedResponse) return authFailedResponse;
 
   const searchParams = request.nextUrl.searchParams;
@@ -146,6 +149,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         if (request.signal.aborted) {
           finished = true;
           controller.close();
+          return;
+        }
+        if (!(await isCurrentUserAdmin(user.id, { webSessionPepper }))) {
+          finished = true;
+          controller.error(new Error('Admin access required'));
           return;
         }
         if (!headerSent) {

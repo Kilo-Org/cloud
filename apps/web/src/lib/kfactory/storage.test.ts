@@ -3118,8 +3118,15 @@ describe('KFactory storage with real PostgreSQL', () => {
       });
       const failingProfileStore: KFactoryProfileStore = {
         ...realProfileStore,
-        async updateSkill() {
-          throw new Error('Simulated partial skill update failure');
+        async syncSkills(profileId, plan) {
+          const applied = await realProfileStore.syncSkills(profileId, {
+            ...plan,
+            updates: [],
+          });
+          return {
+            ...applied,
+            updates: plan.updates.map(item => ({ ...item, status: 'failed' as const })),
+          };
         },
       };
       const partialResult = await publishKFactoryConfigurationProfile({

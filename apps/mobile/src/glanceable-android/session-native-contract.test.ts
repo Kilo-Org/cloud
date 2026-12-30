@@ -125,6 +125,51 @@ describe('SessionNotifications', () => {
     expect(BRIDGE).toContain('finishedUntil: z.number().optional()');
   });
 
+  it('prunes every stale card through one shared editor and one commit', () => {
+    const prune = body(NOTIFICATIONS, 'fun prune(');
+    expect(prune).toContain(
+      'val stale = storedSessionIds(context).filterNot { keepSet.contains(it) }'
+    );
+    const guard = prune.indexOf('if (stale.isEmpty())');
+    const edit = prune.indexOf('val editor = state(context).edit()');
+    expect(guard, 'empty prune must return before writing').toBeGreaterThan(-1);
+    expect(edit, 'prune must open one shared editor').toBeGreaterThan(guard);
+    expect(prune.match(/cancelWithEditor\(context, sessionId, editor\)/g)).toHaveLength(1);
+    expect(prune).not.toMatch(/\bcancel\(context, sessionId\)/);
+    expect(prune.match(/commitOrReport\(/g)).toHaveLength(1);
+    const commit = prune.indexOf('.commitOrReport(');
+    expect(commit).toBeGreaterThan(prune.indexOf('cancelWithEditor(context, sessionId, editor)'));
+    expect(prune.slice(0, guard)).not.toContain('commitOrReport(');
+  });
+
+  it('commits a standalone cancellation once after its teardown', () => {
+    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    const edit = cancel.indexOf('val editor = state(context).edit()');
+    const teardown = cancel.indexOf('cancelWithEditor(context, sessionId, editor)');
+    const commit = cancel.indexOf('.commitOrReport(');
+    expect(edit).toBeGreaterThan(-1);
+    expect(teardown).toBeGreaterThan(edit);
+    expect(commit).toBeGreaterThan(teardown);
+    expect(cancel.match(/commitOrReport\(/g)).toHaveLength(1);
+    const helper = body(NOTIFICATIONS, 'private fun cancelWithEditor(');
+    expect(helper).not.toContain('commitOrReport(');
+    expect(helper).not.toContain('.edit()');
+  });
+
+  it("retires a pruned session's asks through the shared editor without another commit", () => {
+    const sweep = body(NOTIFICATIONS, 'private fun sweepRetiring(');
+    expect(sweep).toContain('editor: SharedPreferences.Editor? = null');
+    expect(sweep).toContain(
+      'updateRetiring(context, sessionId, editor) { keys -> keys - cancelled }'
+    );
+    const update = body(NOTIFICATIONS, 'private fun updateRetiring(');
+    expect(update).toContain('val target = editor ?: state(context).edit()');
+    expect(update.match(/commitOrReport\(/g)).toHaveLength(1);
+    const commit = update.indexOf('.commitOrReport(');
+    expect(commit).toBeGreaterThan(-1);
+    expect(update.slice(0, commit)).toContain('if (editor == null)');
+  });
+
   it('gives each session its own explicit notification group', () => {
     expect(body(NOTIFICATIONS, 'private fun builder(')).toMatch(
       /\.setGroup\("followed-session:\$\{card\.sessionId\}"\)/
@@ -138,7 +183,7 @@ describe('SessionNotifications', () => {
     const gate = kotlin('ApprovalGate.kt');
     const identity = kotlin('SessionNotificationIdentity.kt');
     const post = body(NOTIFICATIONS, 'fun post(');
-    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    const cancel = body(NOTIFICATIONS, 'private fun cancelWithEditor(');
     expect(post).toContain('SessionNotificationIdentity.tag(card.sessionId)');
     expect(post).toContain('SessionNotificationIdentity.NOTIFICATION_ID');
     expect(cancel).toContain('SessionNotificationIdentity.tag(sessionId)');
@@ -199,7 +244,7 @@ describe('SessionNotifications', () => {
     expect(guard).toBeGreaterThan(-1);
     expect(retirement).toBeGreaterThan(guard);
     expect(marker).toBeGreaterThan(retirement);
-    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    const cancel = body(NOTIFICATIONS, 'private fun cancelWithEditor(');
     expect(cancel).toContain('.remove(LEGACY_RETIRED_PREFIX + sessionId)');
     expect(cancel).toContain('cancelLegacy(context, sessionId, card)');
     expect(cancel).not.toContain('getBoolean(LEGACY_RETIRED_PREFIX');
@@ -338,9 +383,13 @@ describe('a post that does not land leaves the card answering the request it sho
     );
     const sweep = body(NOTIFICATIONS, 'private fun sweepRetiring(');
     expect(sweep).toContain('retiring(context, sessionId) - keep');
-    expect(sweep).toContain('updateRetiring(context, sessionId) { keys -> keys - cancelled }');
+    expect(sweep).toContain(
+      'updateRetiring(context, sessionId, editor) { keys -> keys - cancelled }'
+    );
     // The teardown removes the cards themselves, so it keeps nothing.
-    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('sweepRetiring(context, sessionId)');
+    expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
+      'sweepRetiring(context, sessionId, editor = editor)'
+    );
   });
 
   it('keeps the post alive when a stored entry cannot be read', () => {
@@ -357,7 +406,9 @@ describe('a post that does not land leaves the card answering the request it sho
   });
 
   it('retires an ask a crash left recorded from the teardown too', () => {
-    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('sweepRetiring(context, sessionId)');
+    expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
+      'sweepRetiring(context, sessionId, editor = editor)'
+    );
     expect(NOTIFICATIONS).toContain('private const val RETIRING_PREFIX = "retiring:"');
   });
 
@@ -452,7 +503,9 @@ describe('the quiet moment of a Working card', () => {
     expect(quiet).toContain('?: return');
     expect(quiet).toContain('json.has(FINISHED_UNTIL)');
     expect(quiet).toContain('card.quietAtMs.toLong() != quietAtMs');
-    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('quietIntent(context, sessionId, 0)');
+    expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
+      'quietIntent(context, sessionId, 0)'
+    );
   });
 
   it('routes the quiet alarm to the re-post, with no JS', () => {
@@ -675,7 +728,7 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
     expect(body(DEADLINE, 'private fun expire(')).toMatch(
-      /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
+      /if \(!preferences\.edit\(\)[\s\S]*?commit\(\)\s*\)\s*\{\s+Log\.e\([\s\S]*?\n\s+return\n\s+\}/
     );
   });
 
@@ -687,7 +740,136 @@ describe('ActiveAgentsDeadlineReceiver', () => {
 
   it('stores the deadline before it arms the alarm', () => {
     const replace = body(DEADLINE, 'private fun replace(');
-    expect(replace.indexOf('if (!editor.commit())')).toBeLessThan(replace.indexOf('AlarmManager'));
-    expect(replace).toContain('if (deadline <= System.currentTimeMillis())');
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(replace.indexOf('if (!editor.commit())')).toBeLessThan(replace.indexOf('armAlarm('));
+    expect(arm).toContain('as AlarmManager');
+    expect(arm).toContain('if (deadline <= System.currentTimeMillis())');
+  });
+
+  it('schedules local widget redraws for the snapshot boundaries without a periodic tick', () => {
+    const write = body(DEADLINE, 'fun setWidgetSnapshot(');
+    const replace = body(DEADLINE, 'private fun replace(');
+    const redraw = body(DEADLINE, 'private fun redraw(');
+    expect(DEADLINE).toContain('private const val WIDGET_REDRAW = "widget-redraw"');
+    expect(write).toContain('parseTimes(redrawTimesJson)');
+    expect(replace).toContain('putString(REDRAW_TIMES, JSONArray(scheduledRedraws).toString())');
+    expect(replace).toContain('armAlarm(context, WIDGET_REDRAW, redrawDeadline, redrawGeneration)');
+    expect(redraw).toContain('deadline != intent.getLongExtra(DEADLINE, 0)');
+    expect(redraw).toContain('generation != intent.getStringExtra(GENERATION)');
+    expect(replace).toContain('it > now');
+    expect(replace).not.toContain('it < deadline');
+    expect(replace).toContain('elapsedRedraw');
+    expect(redraw).toContain('armAlarm(context, WIDGET_REDRAW, next, nextGeneration)');
+    expect(redraw).toContain('triggerWidgetRedraw(context)');
+    expect(DEADLINE).toContain('context.sendBroadcast(');
+    expect(DEADLINE).toContain('Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)');
+  });
+
+  it('keeps pending redraws when the widget expires and restores them after boot', () => {
+    const expire = body(DEADLINE, 'private fun expire(');
+    const restore = body(DEADLINE, 'private fun restoreWidgetDeadline(');
+    expect(expire).not.toContain('remove(WIDGET_REDRAW)');
+    expect(expire).not.toContain('cancelAlarm(context, WIDGET_REDRAW)');
+    expect(restore).toContain('preferences.getLong(WIDGET_REDRAW, 0)');
+    expect(restore).toContain('redraw(context, Intent(WIDGET_REDRAW)');
+    expect(restore).not.toContain('if (deadline <= 0) return');
+    expect(restore.indexOf('preferences.getLong(WIDGET_REDRAW, 0)')).toBeGreaterThan(
+      restore.indexOf('if (deadline > 0)')
+    );
+  });
+
+  it('reuses the alarm and generation for snapshot-only updates with the same deadline', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.indexOf('val reuseAlarm =');
+    expect(guard).toBeGreaterThan(-1);
+    expect(replace.slice(guard, replace.indexOf('val generation ='))).toMatch(
+      /snapshot != null && storedGeneration != null && storedArmed &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| \(armedGenerations\[action\] == storedGeneration && deadline > now\)\)/
+    );
+    expect(replace).toContain(
+      'val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()'
+    );
+    expect(replace).toMatch(/if \(!reuseAlarm\) \{\s+editor\.putLong\(action, deadline\)/);
+    expect(replace).toMatch(/if \(snapshot != null\) editor\.putString\(SNAPSHOT, snapshot\)/);
+    expect(replace).toMatch(/if \(!reuseAlarm\) \{\s+val armed = armAlarm\(/);
+    expect(replace).toContain('if (snapshot != null)');
+    expect(replace.indexOf('if (!reuseAlarm)')).toBeLessThan(
+      replace.indexOf('armAlarm(context, action, deadline, generation)')
+    );
+  });
+
+  it('only reuses the alarm after arming completed, so a failed or interrupted arm re-arms', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(replace).toContain('val storedArmed = preferences.getBoolean("$action-$ARMED", false)');
+    expect(replace).toContain('.putBoolean("$action-$ARMED", false)');
+    expect(arm).toContain('alarmWhileIdle(alarms, deadline, operation)');
+    expect(arm.indexOf('alarmWhileIdle(alarms, deadline, operation)')).toBeGreaterThan(
+      arm.indexOf('PendingIntent.getBroadcast(')
+    );
+    const armDone = replace.indexOf('val armed = armAlarm(context, action, deadline, generation)');
+    const markArmed = replace.indexOf('putBoolean("$action-$ARMED", true)');
+    expect(armDone).toBeGreaterThan(replace.indexOf('if (!editor.commit())'));
+    expect(markArmed).toBeGreaterThan(armDone);
+    expect(body(DEADLINE, 'private fun expire(')).toContain('.remove("$action-$ARMED")');
+  });
+
+  it('only reuses an alarm this process armed after the last OS reset', () => {
+    // Persisted ARMED survives force-stop while the OS cancels the alarm, so
+    // the reuse guard must also check the process-local armed generation.
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.slice(
+      replace.indexOf('val reuseAlarm ='),
+      replace.indexOf('val generation =')
+    );
+    expect(guard).toContain(
+      '(deadline == 0L || (armedGenerations[action] == storedGeneration && deadline > now))'
+    );
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(arm).toContain('armedGenerations[action] = generation');
+    expect(arm).toContain('armedGenerations.remove(action)');
+    expect(body(DEADLINE, 'private fun expire(')).toContain('armedGenerations.remove(action)');
+    expect(DEADLINE).toContain('private val armedGenerations = mutableMapOf<String, String>()');
+  });
+
+  it('reuses zero-deadline snapshot updates without an in-memory armed alarm', () => {
+    // A zero deadline never arms an alarm, so armedGenerations has no entry for
+    // it. Privacy and signed-out snapshot updates still reuse the persisted
+    // generation instead of minting a UUID and repeating the full alarm path.
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.slice(
+      replace.indexOf('val reuseAlarm ='),
+      replace.indexOf('val generation =')
+    );
+    expect(guard).toContain('deadline == 0L || (armedGenerations[action] == storedGeneration');
+    expect(guard).toContain('storedDeadline == deadline');
+    expect(guard).toContain('storedArmed');
+  });
+
+  it('restores the stored notification deadline after process start', () => {
+    const restore = body(DEADLINE, 'private fun restoreNotificationDeadline(');
+    expect(restore).toContain('preferences.getLong(NOTIFICATION, 0)');
+    expect(restore).toContain('replace(context, NOTIFICATION, deadline)');
+    expect(restore).toContain('expire(context, Intent(NOTIFICATION)');
+  });
+
+  it('heals alarms cancelled by force-stop when the app process starts', () => {
+    const restoreOnStart = body(DEADLINE, 'fun restoreDeadlinesAfterProcessStart(');
+    expect(restoreOnStart).toContain('.putBoolean("$WIDGET-$ARMED", false)');
+    expect(restoreOnStart).toContain('.putBoolean("$NOTIFICATION-$ARMED", false)');
+    expect(restoreOnStart).toContain('restoreWidgetDeadline(context)');
+    expect(restoreOnStart).toContain('restoreNotificationDeadline(context)');
+    expect(DEADLINE).toContain('private fun restoreNotificationDeadline(');
+    const create = body(MODULE, 'OnCreate {');
+    expect(create).toContain('restoreDeadlinesAfterProcessStart(context)');
+    expect(create).toContain('DurableWrites.durable');
+  });
+
+  it('bypasses the reuse guard for snapshot-less callers so boot restore re-arms', () => {
+    const replace = body(DEADLINE, 'private fun replace(');
+    expect(replace).toContain('snapshot: String? = null');
+    expect(replace).toContain('snapshot != null && storedGeneration != null');
+    const restore = body(DEADLINE, 'private fun restoreWidgetDeadline(');
+    expect(restore).toContain('replace(context, WIDGET, deadline)');
+    expect(DEADLINE).toContain('replace(context, NOTIFICATION, deadline)');
   });
 });

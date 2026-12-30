@@ -1353,6 +1353,40 @@ describe('named policy v2 member snapshot', () => {
     }
   );
 
+  it('skips gateway feature parsing for non-Enterprise organizations when config is malformed', async () => {
+    const { organizationId: teamsOrgId } = await createOrganization('teams');
+    const { organizationId: enterpriseOrgId } = await createOrganization('enterprise');
+    const malformed = { organization_features: { org_permission_policy: null } };
+    await db
+      .insert(ai_gateway_config)
+      .values({ config: malformed })
+      .onConflictDoUpdate({
+        target: ai_gateway_config.id,
+        set: { config: malformed },
+      });
+
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId: teamsOrgId, kiloUserId: member })
+    ).resolves.toEqual({
+      schema_version: 1,
+      organization_id: teamsOrgId,
+      revision: 0,
+      managed: false,
+      max_age_seconds: 300,
+      policy: {},
+    });
+    await expect(
+      db.transaction(tx => assertNamedPolicyMembersCompatible(tx, teamsOrgId, [member]))
+    ).resolves.toBeUndefined();
+
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId: enterpriseOrgId, kiloUserId: member })
+    ).rejects.toThrow();
+    await expect(
+      db.transaction(tx => assertNamedPolicyMembersCompatible(tx, enterpriseOrgId, [member]))
+    ).rejects.toThrow();
+  });
+
   it('returns an empty managed v2 envelope for an enrolled organization with no attachments', async () => {
     const { organizationId } = await createOrganization();
     await enableFor(organizationId);

@@ -43,6 +43,7 @@ let mockTimeseriesData:
   | {
       timeseries: { datetime: string; value: number; label?: string }[];
       effectiveGranularity: 'day';
+      users?: { id: string; name: string | null; email: string | null }[];
     }
   | undefined;
 let mockDashboardQueryFailed = false;
@@ -77,6 +78,7 @@ let mockTableData:
         cacheHitTokens: number;
         errorCount: number;
       }[];
+      users?: { id: string; name: string | null; email: string | null }[];
     }
   | undefined;
 let mockLastTableProps:
@@ -1097,6 +1099,52 @@ describe('UsageAnalyticsDashboard error state', () => {
     if (!userColumn || !row) throw new Error('User table column missing');
     expect(userColumn.render?.('user-inline', row)).toBe('inline@example.test');
     expect(mockLastSeriesLabelFor?.('user-inline')).toBe('inline@example.test');
+  });
+
+  it('uses inline dashboard user labels for timeseries and table without a targeted fallback lookup', () => {
+    mockDashboardGroupBy = 'user';
+    mockDashboardUsers = [
+      { id: 'user-ts-inline', name: 'Ts Inline', email: 'ts-inline@example.test' },
+      { id: 'user-table-inline', name: 'Table Inline', email: 'table-inline@example.test' },
+    ];
+    mockTimeseriesData = {
+      effectiveGranularity: 'day',
+      timeseries: [{ datetime: '2026-12-01T00:00:00.000Z', value: 1, label: 'user-ts-inline' }],
+    };
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-table-inline' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: { users: [] }, isPending: false, isSuccess: true }
+          : { data: { users: [] }, isPending: false, isSuccess: true }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
+    );
+    expect(enabledTargetedCalls).toEqual([]);
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const row = mockLastTableProps?.data[0];
+    if (!userColumn || !row) throw new Error('User table column missing');
+    expect(userColumn.render?.('user-table-inline', row)).toBe('table-inline@example.test');
+    expect(mockLastSeriesLabelFor?.('user-ts-inline')).toBe('ts-inline@example.test');
   });
 
   it('merges filter, inline dashboard, and fallback user labels with precedence', () => {

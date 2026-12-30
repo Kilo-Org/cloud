@@ -179,10 +179,13 @@ export async function POST(req: NextRequest) {
     { expiresIn: ONE_HOUR_IN_SECONDS }
   );
 
-  return NextResponse.json({
-    token: apiToken,
-    userId,
-    organizationId,
-    expiresAt: new Date(Date.now() + ONE_HOUR_IN_SECONDS * 1000).toISOString(),
-  });
+  return NextResponse.json(
+    {
+      token: apiToken,
+      userId,
+      organizationId,
+      expiresAt: new Date(Date.now() + ONE_HOUR_IN_SECONDS * 1000).toISOString(),
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

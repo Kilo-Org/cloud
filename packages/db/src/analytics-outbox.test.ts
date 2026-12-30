@@ -7,6 +7,7 @@ import {
   OUTBOX_MAX_ATTEMPTS,
   OUTBOX_MAX_RETRY_BACKOFF_MS,
   OUTBOX_PURGE_LIMIT,
+  OUTBOX_RECLAIM_LIMIT,
   OUTBOX_STALE_SENDING_WINDOW_MS,
   markOutboxRetry,
   purgeExpired,
@@ -226,10 +227,27 @@ describe('outbox shared retry policy and stale reclaim', () => {
     expect(query.sql).toMatch(
       /"analytics_event_outbox"\."claimed_at" <= now\(\) - \(\$\d+ \* interval '1 millisecond'\)/
     );
+    expect(query.sql).toContain('"analytics_event_outbox"."status" = \'sending\'');
+    expect(query.sql).toContain(
+      'ORDER BY "analytics_event_outbox"."claimed_at" ASC, "analytics_event_outbox"."id" ASC'
+    );
+    expect(query.sql).toMatch(/LIMIT \$\d+/);
+    expect(query.sql).toContain('FOR UPDATE SKIP LOCKED');
     expect(query.params).toContain(OUTBOX_STALE_SENDING_WINDOW_MS);
+    expect(query.params).toContain(OUTBOX_RECLAIM_LIMIT);
     expect(query.params).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/)])
     );
+  });
+
+  it('clamps the reclaim limit to at least one row', async () => {
+    const recorder = recordingPurgeDb([0]);
+
+    await reclaimStaleSendingEvents(recorder.db, 0);
+    expect(recorder.queries[0]?.params).toContain(1);
+
+    await reclaimStaleSendingEvents(recorder.db, 7.9);
+    expect(recorder.queries[1]?.params).toContain(7);
   });
 
   it('derives the retry outcome from the persisted status and shared backoff policy', async () => {

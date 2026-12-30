@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer გამორთულია Bitbucket-ისთვის, ამიტომ ეს შემოწმება გაუქმდა. ხელახლა ჩართეთ იგი, შემდეგ კი ხელახლა გაუშვით შემოწმება.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ის pull request შეიცვალა, ამიტომ ეს შემოწმება ჩაანაცვლდა.",
       "cancelReasonCancelled": "ეს შემოწმება გაუქმდა.",
-      "cancelReasonInterrupted": "ეს შემოწმება შეწყდა."
+      "cancelReasonInterrupted": "ეს შემოწმება შეწყდა.",
+      "gitlabCredentialRejected": "ამ შემოწმების მომზადებისას GitLab-მა უარყო დაკავშირებული სერთიფიკატი."
     },
     "reviewMemory": {
       "title": "შემოწმების მეხსიერება",
@@ -1699,7 +1700,7 @@
       "title_one": "{{count}} რეპოზიტორი გამოირთო კოდის შემმოწმებლის ჩართვისას"
     },
     "compute": {
-      "description": "აირჩიე მანქანა, რომელზეც ყოველი კოდის შემოწმება ჩატარდება. Kilo-ს ნაგულისხმევი იყენებს შემოწმებისთვის გამოყოფილ გამოთვლით რესურსს.",
+      "description": "აირჩიე მანქანა, რომელზეც თითოეული კოდის შემოწმება გაეშვება. $t(organization.auditLog.detail.dataCollection.followSetting) იყენებს შემოწმებისთვის გამოყოფილ გამოთვლით რესურსს.",
       "kiloDefaultDescription": "შემოწმებისთვის გამოყოფილი გამოთვლითი რესურსი",
       "rowTitle": "განაწილება",
       "rowLabel": "გამოთვლითი რესურსი: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "ტრიგერები და ვებჰუკები",
       "subtitle": "Cloud Agent-ის გაშვებების ავტომატიზაცია ვებჰუკის გამოძახებით ან განრიგით.",
+      "capped": "ნაჩვენებია უახლესი ტრიგერები.",
       "new": "ახალი ტრიგერი",
       "create": "შექმენით ტრიგერი",
       "emptyTitle": "ტრიგერები ჯერ არ არის",

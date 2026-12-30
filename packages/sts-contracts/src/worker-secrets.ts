@@ -95,10 +95,7 @@ export const WORKER_SECRET_CONTRACTS = {
       CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
       NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
     },
-    canonicalStsNames: {
-      CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-    },
-    localOnlyReaderNames: [],
+    localOnlyReaderNames: ['CALLBACK_TOKEN_SECRET'],
   },
   'cloudflare-webhook-agent-ingest': {
     ...WORKER_SECRET_POLICY_GRANTS['cloudflare-webhook-agent-ingest'],

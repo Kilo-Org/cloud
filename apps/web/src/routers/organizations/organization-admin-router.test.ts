@@ -4183,8 +4183,14 @@ describe('organization admin router', () => {
             /order by/i.test(query.text) &&
             /\blimit\b/i.test(query.text)
         );
-        const isCountQuery = (query: CapturedQuery) =>
+        const isDirectCountQuery = (query: CapturedQuery) =>
           /^select count\(\*\) from "organizations"/i.test(query.text);
+        const isGroupedCountQuery = (query: CapturedQuery) =>
+          /^select count\(\*\) from \(select "organizations"\."id" from "organizations"/i.test(
+            query.text
+          );
+        const isCountQuery = (query: CapturedQuery) =>
+          isDirectCountQuery(query) || isGroupedCountQuery(query);
         expect(mainQueries.length).toBeGreaterThanOrEqual(5);
 
         const fromClauseOf = (query: CapturedQuery) => {
@@ -4260,16 +4266,17 @@ describe('organization admin router', () => {
 
         const subscriptionCountWithoutMembershipsQuery = captured.find(
           query =>
-            isCountQuery(query) &&
+            isDirectCountQuery(query) &&
             query.text.includes('"latest_subscriptions"') &&
             !query.text.includes('"organization_memberships"') &&
             !query.text.includes('"organization_kilo_pass_agreements"')
         );
         expect(subscriptionCountWithoutMembershipsQuery).toBeDefined();
+        expect(isGroupedCountQuery(subscriptionCountQuery!)).toBe(true);
 
         const membershipCountWithoutSubscriptionQuery = captured.find(
           query =>
-            isCountQuery(query) &&
+            isGroupedCountQuery(query) &&
             query.text.includes('"organization_memberships"') &&
             !query.text.includes('"latest_subscriptions"') &&
             !query.text.includes('"organization_kilo_pass_agreements"')
@@ -4278,7 +4285,7 @@ describe('organization admin router', () => {
 
         const simpleCountQuery = captured.find(
           query =>
-            isCountQuery(query) &&
+            isDirectCountQuery(query) &&
             !query.text.includes('"latest_subscriptions"') &&
             !query.text.includes('"organization_kilo_pass_agreements"') &&
             !query.text.includes('"organization_memberships"')

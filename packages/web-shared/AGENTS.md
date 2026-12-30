@@ -251,6 +251,9 @@ refusal (organization model or provider policy, gateway settings, inference regi
 400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is, nor its error
 codes: a rejected credential the caller can fix (BYOK key, ChatGPT or Claude connection) answers
 422, one the caller cannot fix (Kilo's, a partner's, a custom LLM's) 502, and a 403 422.
+Provider-managed (`payer === 'provider'`) 401 and 403 responses never append upstream message text;
+platform-funded 402s and per-API-key limit 403s answer 503 via `applyUpstreamErrorPolicy` (and
+System One's `classifyPlatformAccountLimit`) instead.
 
 ## Data collection versus ZDR
 

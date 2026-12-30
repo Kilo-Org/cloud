@@ -854,7 +854,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a été désactivé pour Bitbucket, cette revue a donc été annulée. Réactivez-le, puis relancez la revue.",
       "cancelReasonBitbucketPullRequestChanged": "La pull request Bitbucket a changé, cette revue a donc été remplacée.",
       "cancelReasonCancelled": "Cette revue a été annulée.",
-      "cancelReasonInterrupted": "Cette revue a été interrompue."
+      "cancelReasonInterrupted": "Cette revue a été interrompue.",
+      "gitlabCredentialRejected": "GitLab a rejeté les identifiants connectés lors de la préparation de cette revue."
     },
     "reviewList": {
       "configureProvider": "Configurer le fournisseur",
@@ -1111,7 +1112,7 @@
       "title_one": "{{count}} dépôt a été désactivé lors de l'activation du réviseur de code"
     },
     "compute": {
-      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. Par défaut, Kilo utilise l'infrastructure de calcul dédiée aux revues.",
+      "description": "Choisissez la machine sur laquelle s'exécute chaque revue de code. $t(organization.auditLog.detail.dataCollection.followSetting) utilise le calcul dédié aux revues.",
       "kiloDefaultDescription": "Infrastructure de calcul dédiée aux revues",
       "rowTitle": "Allocation",
       "rowLabel": "Calcul : {{value}}",
@@ -5388,6 +5389,7 @@
     "triggers": {
       "title": "Déclencheurs et webhooks",
       "subtitle": "Automatisez les exécutions de Cloud Agent à partir d’un appel webhook ou d’une planification.",
+      "capped": "Affichage des déclencheurs les plus récents.",
       "new": "Nouveau déclencheur",
       "create": "Créer un déclencheur",
       "emptyTitle": "Aucun déclencheur pour l’instant",

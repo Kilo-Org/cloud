@@ -179,8 +179,21 @@ export async function createScopedCloudAgentClient(
         url: `${origin}/trpc`,
         headers: { authorization: `Bearer ${minted.token}` },
         fetch: (url, init) => {
-          signal.throwIfAborted();
-          return fetch(url, { ...init, signal, redirect: 'error', cache: 'no-store' });
+          // Start the Worker query budget when the request is issued, not when the
+          // grant was minted: setup can overlap other reads before this query begins.
+          const requestSignal = init?.signal;
+          const querySignal = AbortSignal.any([
+            AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS),
+            ...(outerSignal ? [outerSignal] : []),
+            ...(requestSignal ? [requestSignal] : []),
+          ]);
+          querySignal.throwIfAborted();
+          return fetch(url, {
+            ...init,
+            signal: querySignal,
+            redirect: 'error',
+            cache: 'no-store',
+          });
         },
       }),
     ],

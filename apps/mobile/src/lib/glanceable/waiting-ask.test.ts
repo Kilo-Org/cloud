@@ -7,7 +7,10 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 import {
@@ -246,6 +249,7 @@ describe('selectWaitingAsk', () => {
 
 describe('waiting ask store', () => {
   beforeEach(() => {
+    _resetWidgetStoreClassCacheForTests();
     _resetWaitingAskForTests();
     _resetGlanceablePersistForTests();
     _setSecureStoreForTests(secureStoreMock);

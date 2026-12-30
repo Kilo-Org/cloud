@@ -42,7 +42,11 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   private val outputQueue = BoundedOutputQueue(
     scheduleDrain = { runnable -> mainHandler.post(runnable) },
-    deliverData = { bytes, offset, count -> session.appendOutput(bytes, offset, count) },
+    deliverData = { bytes, offset, count -> session.appendOutputDeferred(bytes, offset, count) },
+    deliverContinuation = { bytes, offset, count ->
+      session.appendOutputContinuation(bytes, offset, count)
+    },
+    deliverDrainComplete = { session.notifyOutputDrained() },
     deliverClosed = { exitStatus, error ->
       // One transport closes once: the notice and the event are skipped for
       // every later close report, and a rebound source starts a new cycle.

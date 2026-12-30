@@ -13,6 +13,13 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 
+const mockRedisGet = jest.fn();
+const mockRedisSet = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+}));
+
 const testRouter = createTRPCRouter({
   admin: createTRPCRouter({ codeReviews: adminCodeReviewsRouter }),
 });
@@ -29,6 +36,8 @@ type FilterInput = {
   organizationId?: string;
   ownershipType?: 'all' | 'personal' | 'organization';
   retryAccountingMode?: 'final_outcome' | 'all_attempts';
+  limit?: number;
+  cursor?: { createdAt: string; id: string; attemptNumber?: number };
 };
 type CodeReviewInsert = typeof cloud_agent_code_reviews.$inferInsert;
 
@@ -103,6 +112,18 @@ describe('adminCodeReviewsRouter', () => {
   let regularUser: User;
   let testOrganizationId = '';
   let reviewSequence = 0;
+  const auditWindows = new Map<string, string>();
+
+  beforeEach(() => {
+    mockRedisGet.mockReset();
+    mockRedisSet.mockReset();
+    auditWindows.clear();
+    mockRedisGet.mockImplementation(async (key: string) => auditWindows.get(key) ?? null);
+    mockRedisSet.mockImplementation(async (key: string, value: string) => {
+      auditWindows.set(key, value);
+      return 'OK';
+    });
+  });
 
   beforeAll(async () => {
     adminUser = await insertTestUser({
@@ -495,6 +516,214 @@ describe('adminCodeReviewsRouter', () => {
       [reviewA.id, 2],
       [reviewA.id, 1],
     ]);
+  });
+
+  it('strictly caps all-attempts export rows and paginates attempts within a review', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(600) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values([
+      {
+        code_review_id: review.id,
+        attempt_number: 1,
+        status: 'failed',
+        created_at: timestamp(601),
+      },
+      {
+        code_review_id: review.id,
+        attempt_number: 2,
+        status: 'failed',
+        created_at: timestamp(602),
+      },
+      {
+        code_review_id: review.id,
+        attempt_number: 3,
+        status: 'failed',
+        created_at: timestamp(603),
+      },
+      {
+        code_review_id: review.id,
+        attempt_number: 4,
+        status: 'completed',
+        created_at: timestamp(604),
+      },
+    ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      retryAccountingMode: 'all_attempts',
+      startDate: timestamp(600),
+      endDate: timestamp(620),
+      limit: 2,
+    });
+
+    const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
+    expect(firstPage).toHaveLength(2);
+    expect(firstPage.map(row => row.attempt_number)).toEqual([4, 3]);
+
+    const lastFirstPage = firstPage[firstPage.length - 1];
+    expect(lastFirstPage?.created_at).toBeDefined();
+    expect(lastFirstPage?.attempt_number).toBeDefined();
+
+    const secondPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(lastFirstPage?.created_at),
+        id: String(lastFirstPage?.id),
+        attemptNumber: Number(lastFirstPage?.attempt_number),
+      },
+    });
+    expect(secondPage.map(row => row.attempt_number)).toEqual([2, 1]);
+
+    const lastSecondPage = secondPage[secondPage.length - 1];
+    const thirdPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(lastSecondPage?.created_at),
+        id: String(lastSecondPage?.id),
+        attemptNumber: Number(lastSecondPage?.attempt_number),
+      },
+    });
+    expect(thirdPage).toHaveLength(0);
+  });
+
+  it('paginates equal-timestamp export rows deterministically without duplicates or gaps', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const createdAt = timestamp(650);
+    const inserted = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({ owner, status: 'completed', createdAt }),
+        reviewValues({ owner, status: 'completed', createdAt }),
+        reviewValues({ owner, status: 'completed', createdAt }),
+      ])
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(600),
+      endDate: timestamp(700),
+      limit: 2,
+    });
+    const auditCountBefore = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+
+    const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
+    expect(firstPage).toHaveLength(2);
+    const lastFirst = firstPage[firstPage.length - 1];
+    const secondPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(lastFirst?.created_at),
+        id: String(lastFirst?.id),
+      },
+    });
+    expect(secondPage).toHaveLength(1);
+
+    const returnedIds = [...firstPage, ...secondPage].map(row => row.id);
+    const expectedIds = inserted
+      .map(row => row.id)
+      .sort()
+      .reverse();
+    expect(returnedIds).toEqual(expectedIds);
+    expect(new Set(returnedIds).size).toBe(3);
+
+    const auditCountAfter = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('audits an export page that starts from a client-supplied cursor', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(650) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(600),
+      endDate: timestamp(700),
+      limit: 2,
+    });
+    const auditCountBefore = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+
+    const rows = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: { createdAt: timestamp(690), id: review.id },
+    });
+    expect(rows).toHaveLength(1);
+
+    const auditCountAfter = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves microsecond cursor precision across export pages', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const newerCreatedAt = '2035-01-10T00:00:00.123456Z';
+    const olderCreatedAt = '2035-01-10T00:00:00.123455Z';
+    await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({ owner, status: 'completed', createdAt: olderCreatedAt }),
+        reviewValues({ owner, status: 'completed', createdAt: newerCreatedAt }),
+      ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(-10),
+      endDate: timestamp(10),
+      limit: 1,
+    });
+
+    const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
+    expect(firstPage).toHaveLength(1);
+    expect(String(firstPage[0]?.created_at)).toContain('.123456');
+
+    const secondPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(firstPage[0]?.created_at),
+        id: String(firstPage[0]?.id),
+      },
+    });
+    expect(secondPage).toHaveLength(1);
+    expect(String(secondPage[0]?.created_at)).toContain('.123455');
   });
 
   it('buckets sandbox capacity and delivery failures instead of Other', async () => {

@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je isključen za Bitbucket, pa je ovaj pregled otkazan. Ponovo ga uključi, pa ponovo pokreni pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request se promenio, pa je ovaj pregled zamenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
-      "cancelReasonInterrupted": "Ovaj pregled je prekinut."
+      "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
+      "gitlabCredentialRejected": "GitLab je odbio povezane akreditive tokom pripreme ovog pregleda."
     },
     "reviewMemory": {
       "title": "Memorija pregleda",
@@ -1733,7 +1734,7 @@
       "title_one": "{{count}} repozitorijum je isključen prilikom omogućavanja Code Reviewer-a"
     },
     "compute": {
-      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske računarske resurse za preglede.",
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. $t(organization.auditLog.detail.dataCollection.followSetting) koristi namenski računar za preglede.",
       "kiloDefaultDescription": "Namenski računarski resursi za preglede",
       "rowTitle": "Alokacija",
       "rowLabel": "Računarski resursi: {{value}}",
@@ -5388,6 +5389,7 @@
     "triggers": {
       "title": "Okidači i vebhukovi",
       "subtitle": "Automatizujte pokretanja Cloud Agent-a pomoću vebhuk poziva ili po rasporedu.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Napravite okidač",
       "emptyTitle": "Još nema okidača",

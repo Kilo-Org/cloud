@@ -1,6 +1,6 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -26,6 +26,7 @@ import {
   getBriefingPreferences,
   getBriefingReport,
   getBriefingSnapshotTarget,
+  getBriefingSnapshotTargets,
   listBriefings,
   loadBriefingOrganizationContext,
   loadBriefingPreferencesState,
@@ -33,6 +34,7 @@ import {
   saveBriefingPreferences,
   type BriefingContextPreferenceRow,
   type BriefingPreferencesRow,
+  type BriefingSnapshotTarget,
   type BriefingTenantScope,
 } from '@/lib/agent-briefing/store';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -47,6 +49,7 @@ import {
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 const reportInput = z.object({ reportId: z.uuid() });
+const dismissBatchInput = z.object({ reportIds: z.array(z.uuid()).min(1).max(8) });
 const safeguardInput = {
   model: z.string().min(1).max(200).optional(),
   maxSpendMicrodollars: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -79,14 +82,18 @@ async function assertBriefingTenant(
   await ensureOrganizationAccess(ctx, organizationId);
 }
 
+function briefingTargetContextAccessible(target: BriefingSnapshotTarget): boolean {
+  const expectedContextKey = target.organizationId ?? 'personal';
+  return (
+    target.contextKey === expectedContextKey &&
+    (target.organizationId === null ||
+      (target.organizationIsLive && target.membershipRole !== null))
+  );
+}
+
 async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Promise<void> {
   const target = await getBriefingSnapshotTarget(ctx.user.id, reportId);
-  const expectedContextKey = target.organizationId ?? 'personal';
-  if (
-    target.contextKey !== expectedContextKey ||
-    (target.organizationId !== null &&
-      (!target.organizationIsLive || target.membershipRole === null))
-  ) {
+  if (!briefingTargetContextAccessible(target)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Briefing context is no longer accessible',
@@ -334,75 +341,53 @@ export const agentBriefingRouter = createTRPCRouter({
       // directions: a personal grant never lists organization briefings, and
       // an organization grant never lists personal ones through `all`.
       const scope = input?.scope ?? 'all';
-      if (ctx.utsPersonalScopeOnly === true) {
-        assertSignedOrganizationScope(
-          ctx,
-          scope === 'personal' ? undefined : input?.organizationId
-        );
-        if (scope === 'organization') {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Organization does not match the credential',
-          });
-        }
+      const tenant = briefingTenant(ctx);
+      const personalOnly = tenant?.kind === 'personal';
+      const signedOrganizationId =
+        tenant?.kind === 'organization' ? tenant.organizationId : undefined;
+
+      if (
+        (personalOnly && scope === 'organization') ||
+        (signedOrganizationId !== undefined && scope === 'personal')
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      const validationOrganizationId =
+        scope === 'personal'
+          ? undefined
+          : personalOnly
+            ? input?.organizationId
+            : (input?.organizationId ?? signedOrganizationId);
+      assertSignedOrganizationScope(ctx, validationOrganizationId);
+
+      if (personalOnly || scope === 'personal') {
         return listBriefings(
           ctx.user.id,
-          {
-            ...input,
-            scope: 'personal',
-            organizationId: undefined,
-          },
+          { ...input, scope: 'personal', organizationId: undefined },
           { contexts: [personalBriefingContext] }
         );
       }
-      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
-      if (signedOrganizationId !== undefined) {
-        if (scope === 'personal') {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Organization does not match the credential',
-          });
-        }
-        assertSignedOrganizationScope(ctx, input?.organizationId ?? signedOrganizationId);
-        const access = await loadBriefingOrganizationContext(ctx.user.id, signedOrganizationId);
+
+      const organizationId = signedOrganizationId ?? input?.organizationId;
+      if (organizationId !== undefined) {
+        const access = await loadBriefingOrganizationContext(ctx.user.id, organizationId);
         await ensureOrganizationAccess(
           ctx,
-          signedOrganizationId,
+          organizationId,
           undefined,
           access ? [{ role: access.membershipRole }] : undefined
         );
         return listBriefings(
           ctx.user.id,
-          {
-            ...input,
-            scope: 'organization',
-            organizationId: signedOrganizationId,
-          },
+          { ...input, scope: 'organization', organizationId },
           { contexts: access ? [access.context] : [] }
         );
       }
-      assertSignedOrganizationScope(ctx, scope === 'personal' ? undefined : input?.organizationId);
-      if (scope === 'personal') {
-        return listBriefings(
-          ctx.user.id,
-          {
-            ...input,
-            scope: 'personal',
-            organizationId: undefined,
-          },
-          { contexts: [personalBriefingContext] }
-        );
-      }
-      if (input?.organizationId) {
-        const access = await loadBriefingOrganizationContext(ctx.user.id, input.organizationId);
-        await ensureOrganizationAccess(
-          ctx,
-          input.organizationId,
-          undefined,
-          access ? [{ role: access.membershipRole }] : undefined
-        );
-        return listBriefings(ctx.user.id, input, { contexts: access ? [access.context] : [] });
-      }
+
       const contexts = await filterBriefingContextsBySso(ctx, await briefingContexts(ctx.user.id));
       return listBriefings(ctx.user.id, input, { contexts });
     }),
@@ -446,5 +431,79 @@ export const agentBriefingRouter = createTRPCRouter({
           )
         );
       return { success: true as const };
+    }),
+  dismissBatch: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite, mcpExcluded: true })
+    .input(dismissBatchInput)
+    .mutation(async ({ ctx, input }) => {
+      const uniqueIds = [...new Set(input.reportIds)];
+      const targets = await getBriefingSnapshotTargets(ctx.user.id, uniqueIds);
+      const missingIds: string[] = [];
+      const forbiddenIds: string[] = [];
+      const authorized: { id: string; organizationId: string | null }[] = [];
+      for (const reportId of uniqueIds) {
+        const target = targets.get(reportId.toLowerCase());
+        if (!target) {
+          missingIds.push(reportId);
+          continue;
+        }
+        if (!briefingTargetContextAccessible(target)) {
+          forbiddenIds.push(reportId);
+          continue;
+        }
+        try {
+          assertSignedOrganizationScope(ctx, target.organizationId ?? undefined);
+        } catch (error) {
+          if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+            forbiddenIds.push(reportId);
+            continue;
+          }
+          throw error;
+        }
+        authorized.push({ id: reportId, organizationId: target.organizationId });
+      }
+
+      const organizationIds = [
+        ...new Set(
+          authorized
+            .map(entry => entry.organizationId)
+            .filter((organizationId): organizationId is string => organizationId !== null)
+        ),
+      ];
+      const enforcesSso =
+        (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) ||
+        ctx.browserSso !== undefined;
+      let ssoForbidden: ReadonlySet<string> = new Set();
+      if (organizationIds.length > 0 && enforcesSso) {
+        const admitted = new Set(await filterOrganizationIdsBySso(ctx, organizationIds));
+        ssoForbidden = new Set(
+          organizationIds.filter(organizationId => !admitted.has(organizationId))
+        );
+      }
+
+      const dismissedIds: string[] = [];
+      for (const entry of authorized) {
+        if (entry.organizationId !== null && ssoForbidden.has(entry.organizationId)) {
+          forbiddenIds.push(entry.id);
+          continue;
+        }
+        dismissedIds.push(entry.id);
+      }
+
+      if (dismissedIds.length > 0) {
+        await db
+          .update(agent_briefing_snapshots)
+          .set({ dismissed_at: new Date().toISOString() })
+          .where(
+            and(
+              inArray(agent_briefing_snapshots.id, dismissedIds),
+              eq(agent_briefing_snapshots.kilo_user_id, ctx.user.id),
+              isNull(agent_briefing_snapshots.dismissed_at),
+              isNotNull(agent_briefing_snapshots.published_at)
+            )
+          );
+      }
+
+      return { dismissedIds, missingIds, forbiddenIds };
     }),
 });

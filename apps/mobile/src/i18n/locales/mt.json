@@ -1469,7 +1469,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ġie mitfi għal Bitbucket, għalhekk din ir-reviżjoni ġiet ikkanċellata. Attivah mill-ġdid, imbagħad erġa' ħaddem ir-reviżjoni.",
       "cancelReasonBitbucketPullRequestChanged": "Il-pull request ta' Bitbucket nbidlet, għalhekk din ir-reviżjoni ġiet sostitwita.",
       "cancelReasonCancelled": "Din ir-reviżjoni ġiet ikkanċellata.",
-      "cancelReasonInterrupted": "Din ir-reviżjoni ġiet interrotta."
+      "cancelReasonInterrupted": "Din ir-reviżjoni ġiet interrotta.",
+      "gitlabCredentialRejected": "GitLab irrifjuta l-kredenzjali konnessa waqt il-preparazzjoni ta' din ir-reviżjoni."
     },
     "reviewMemory": {
       "title": "Memorja tar-reviżjonijiet",
@@ -1801,7 +1802,7 @@
       "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
     },
     "compute": {
-      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. $t(organization.auditLog.detail.dataCollection.followSetting) juża l-kompjuter ddedikat għar-reviżjoni.",
       "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
       "rowTitle": "Allokazzjoni",
       "rowLabel": "Compute: {{value}}",
@@ -5586,6 +5587,7 @@
     "triggers": {
       "title": "Skattaturi u webhooks",
       "subtitle": "Awtomatizza l-eżekuzzjonijiet tal-Cloud Agent minn sejħa webhook jew skeda.",
+      "capped": "Qed jintwerew l-iskattaturi l-aktar reċenti.",
       "new": "Skattatur ġdid",
       "create": "Oħloq skattatur",
       "emptyTitle": "Għadhom ma hemmx skattaturi",

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "I whakawetoa a Code Reviewer mō Bitbucket, nō reira kua whakakorehia tēnei arotake. Whakahohea anō, ka whakahaerehia anō te arotake.",
       "cancelReasonBitbucketPullRequestChanged": "Kua huri te tono huki Bitbucket, nō reira kua whakakapihia tēnei arotake.",
       "cancelReasonCancelled": "Kua whakakorehia tēnei arotake.",
-      "cancelReasonInterrupted": "I whakamutua tēnei arotake."
+      "cancelReasonInterrupted": "I whakamutua tēnei arotake.",
+      "gitlabCredentialRejected": "I whakahē a GitLab i te waitohu hono i te wā e whakarite ana i tēnei arotake."
     },
     "reviewMemory": {
       "title": "Te mahara arotake",
@@ -1699,7 +1700,7 @@
       "title_one": "I whakawetohia {{count}} pūranga i te wā e whakahohea ana te Kaiarotake waehere"
     },
     "compute": {
-      "description": "Kōwhiria te mīhini e rere ai ia arotake waehere. Ka whakamahia e te taunoa o Kilo te rorohiko arotake motuhake.",
+      "description": "Kōwhiria te mīhini e whakahaerehia ai ia arotake waehere. Ka whakamahia e $t(organization.auditLog.detail.dataCollection.followSetting) te rorohiko arotake motuhake.",
       "kiloDefaultDescription": "Rorohiko arotake motuhake",
       "rowTitle": "Tohanga",
       "rowLabel": "Rorohiko: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Ngā kaiwhakaara me ngā hononga tukutuku",
       "subtitle": "Whakahaere aunoa i ngā rerenga Cloud Agent mai i tētahi karanga hononga tukutuku, i tētahi hōtaka wā rānei.",
+      "capped": "E whakaatu ana i ngā kaiwhakaara tino hou.",
       "new": "Kaiwhakaara hou",
       "create": "Waihanga kaiwhakaara",
       "emptyTitle": "Kāore anō he kaiwhakaara",

@@ -7,6 +7,8 @@ import {
 } from '@kilocode/sts-contracts';
 import cloudflareCatalog from './policy/cloudflare-catalog.json';
 
+export { GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES } from '@kilocode/sts-contracts';
+
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
 
@@ -419,9 +421,6 @@ export const GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS = 30_000;
 
 /** A failed mint: the caller retries after this many seconds. */
 export const GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS = 30;
-
-/** A GitHub App token request body is a repository and permission subset; above this it is refused. */
-export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 
 /** A mint row stays this long: the hourly limit is the only reader. */
 export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;

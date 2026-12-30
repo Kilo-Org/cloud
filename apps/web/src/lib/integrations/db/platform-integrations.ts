@@ -378,6 +378,31 @@ export async function getIntegrationById(integrationId: string, organizationId?:
   return integration || null;
 }
 
+/**
+ * Narrow projection for code-review fix session confirmation. The route only
+ * validates ownership and provenance and reads the bot model metadata, so wide
+ * integration columns (`repositories`, `permissions`, `scopes`, ...) stay
+ * unread. The primary-key lookup keeps the same row selection as
+ * `getIntegrationById` without an organization filter.
+ */
+export async function getIntegrationForFixSession(integrationId: string) {
+  const [integration] = await db
+    .select({
+      id: platform_integrations.id,
+      platform: platform_integrations.platform,
+      owned_by_user_id: platform_integrations.owned_by_user_id,
+      owned_by_organization_id: platform_integrations.owned_by_organization_id,
+      platform_installation_id: platform_integrations.platform_installation_id,
+      github_app_type: platform_integrations.github_app_type,
+      metadata: platform_integrations.metadata,
+    })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId))
+    .limit(1);
+
+  return integration || null;
+}
+
 export async function getGitHubIntegrationById(owner: Owner, integrationId: string) {
   const ownershipCondition = ownerCondition(owner);
 

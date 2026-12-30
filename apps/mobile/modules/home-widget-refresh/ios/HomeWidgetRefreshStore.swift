@@ -143,60 +143,48 @@ enum HomeWidgetRefreshStore {
   }
 
   static let revocationConcurrency = 4
+  /// Separate from the state lock: held across the network requests so the app
+  /// and widget never claim the same queued grant, without blocking snapshot
+  /// reads while a request is in flight.
+  static let revocationLockURL = group.flatMap {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+  }?.appendingPathComponent("home-widget-revocation.lock")
 
-  static func revokeRetired(limit: Int = Int.max) async {
-    guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
-    let now = HomeWidgetUts.now
-    var attempted = 0
-    var batch: [(id: String, grant: [String: Any])] = []
-    for (id, grant) in queue {
-      if attempted >= limit { break }
-      if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
-      attempted += 1
-      batch.append((id, grant))
-    }
-    guard !batch.isEmpty else { return }
-    let revoked: [(id: String, token: String)] = await withTaskGroup(of: (id: String, token: String)?.self) { group in
-      var next = 0
-      var active = 0
-      var results: [(id: String, token: String)] = []
-      while next < batch.count || active > 0 {
-        while active < revocationConcurrency && next < batch.count {
-          let (id, grant) = batch[next]
-          next += 1
-          active += 1
-          group.addTask {
-            guard await HomeWidgetUts.revoke(grant) else { return nil }
-            return (id, grant["refreshToken"] as? String ?? "")
-          }
-        }
-        if let result = await group.next() {
-          active -= 1
-          if let result { results.append(result) }
-        }
-      }
-      return results
-    }
-    guard !revoked.isEmpty else { return }
-    try? locked { _ in
-      guard var remaining = try protectedJSON(revocationQuery) else { return }
-      var changed = false
-      for (id, token) in revoked {
-        guard let stored = remaining[id] as? [String: Any],
-              stored["refreshToken"] as? String == token else { continue }
-        remaining.removeValue(forKey: id)
-        changed = true
-      }
-      guard changed else { return }
+  private static func claimRevocations(now: Double, limit: Int) -> [HomeWidgetRevocationDrain.Claimed]? {
+    var available = false
+    let batch: [HomeWidgetRevocationDrain.Claimed] = (try? locked { _ -> [HomeWidgetRevocationDrain.Claimed] in
+      available = true
+      guard var queue = try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue else { return [] }
+      let claimed = HomeWidgetRevocationDrain.claim(&queue, now: now, limit: limit)
+      if !claimed.isEmpty { try writeProtected(revocationQuery, queue) }
+      return claimed
+    }) ?? []
+    return available ? batch : nil
+  }
+
+  private static func reconcileRevocations(_ revoked: [(id: String, token: String)]) {
+    _ = try? locked { _ in
+      guard var remaining = try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue,
+            HomeWidgetRevocationDrain.reconcile(&remaining, revoked: revoked) else { return }
       if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
       else { try writeProtected(revocationQuery, remaining) }
     }
   }
 
-  /** Whether an undrained revocation is queued; callers hold the cross-process lock. */
-  private static func hasPendingRevocationsLocked() -> Bool {
-    let queue = (try? protectedJSON(revocationQuery)) ?? nil ?? [:]
-    return !queue.isEmpty
+  static func revokeRetired(limit: Int = Int.max) async {
+    let ownership = HomeWidgetAdvisoryLock(path: revocationLockURL?.path)
+    await HomeWidgetRevocationDrain.run(
+      limit: limit,
+      dependencies: HomeWidgetRevocationDrain.Dependencies(
+        claim: { now, limit in claimRevocations(now: now, limit: limit) },
+        reconcile: { revoked in reconcileRevocations(revoked) },
+        acquireOwnership: { ownership.acquire() },
+        releaseOwnership: { ownership.release() },
+        revoke: { grant in await HomeWidgetUts.revoke(grant) },
+        now: { HomeWidgetUts.now },
+        concurrency: revocationConcurrency
+      )
+    )
   }
 
   static func prepareUtsGrant(_ id: String, _ scope: String) throws -> String {
@@ -297,11 +285,17 @@ enum HomeWidgetRefreshStore {
               defaults.string(forKey: "homeWidgetGeneration") != nil else { throw HomeWidgetUts.Failure.refused }
         config["uts"] = stored
       }
+      let previousRegistration = HomeWidgetPushRegistration.Basis(config: previous)
+      let nextRegistration = HomeWidgetPushRegistration.Basis(config: config)
       if previous?["scopeKey"] as? String != config["scopeKey"] as? String ||
          previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int {
         reloadTimeline = defaults.object(forKey: timelineKey) != nil ||
           defaults.string(forKey: "homeWidgetGeneration") != nil
         clearWidgetDataLocked(defaults)
+      }
+      if previousRegistration == nil || nextRegistration == nil ||
+         previousRegistration != nextRegistration {
+        defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
       }
       let oldGrant = HomeWidgetUts.grant(previous)
       if oldGrant?["grantId"] as? String != HomeWidgetUts.grant(config)?["grantId"] as? String {
@@ -337,6 +331,7 @@ enum HomeWidgetRefreshStore {
   }
 
   private static func clearWidgetDataLocked(_ defaults: UserDefaults) {
+    defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
     defaults.removeObject(forKey: "homeWidgetGeneration")
     for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
       defaults.removeObject(forKey: key)
@@ -348,6 +343,7 @@ enum HomeWidgetRefreshStore {
   /// frame the sink already rendered on screen.
   static func disableBackground() {
     let done: Void? = locked { defaults in
+      defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
       SecItemDelete(keyQuery as CFDictionary)
       defaults.removeObject(forKey: "homeWidgetRefreshAt")
       defaults.removeObject(forKey: "homeWidgetRefreshDelay")
@@ -384,6 +380,7 @@ enum HomeWidgetRefreshStore {
   }
   static func fixture(_ enabled: Bool) {
     locked { defaults in
+      defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
       defaults.set(enabled, forKey: "homeWidgetFixture")
       if defaults.string(forKey: "homeWidgetGeneration") != nil {
         defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")
@@ -441,12 +438,10 @@ enum HomeWidgetRefreshStore {
   static func timelinePolicy(now: Date = Date()) -> TimelinePolicy {
     var retiredStagingKey: String? = nil
     let policy = locked { defaults -> TimelinePolicy in
-      // The pending revocation check only runs on branches that would stop waking:
-      // an active grant keeps its wake on the fast path without an extra Keychain read.
-      func deferred() -> TimelinePolicy {
-        hasPendingRevocationsLocked() ? .after(now.addingTimeInterval(900)) : .never
-      }
-      guard let config = context() else { return deferred() }
+      // Pending revocations are drained by the app's configure/clear/key-retirement
+      // flows, not by the widget extension; waking the timeline for them would spin
+      // every 15 minutes without draining anything.
+      guard let config = context() else { return .never }
       guard let grant = HomeWidgetUts.grant(config) else {
         // A pre-UTS config carries no child grant this build can renew: drop the credential and
         // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
@@ -457,7 +452,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetUtsPending")
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
-        return deferred()
+        return .never
       }
       if let key = grant["key"] as? String, HomeWidgetUts.isRetiredStagingKey(key) {
         // Retired staging grants cannot dial the removed staging issuer: detach the config and
@@ -470,14 +465,14 @@ enum HomeWidgetRefreshStore {
         HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
-        return deferred()
+        return .never
       }
       guard HomeWidgetUtsPolicy.canRefresh(
         accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
         refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
         now: HomeWidgetUts.now,
         renewalMargin: HomeWidgetUts.renewalMargin
-      ), !defaults.bool(forKey: "homeWidgetFixture") else { return deferred() }
+      ), !defaults.bool(forKey: "homeWidgetFixture") else { return .never }
       let next = defaults.double(forKey: "homeWidgetRefreshAt")
       let retryDelay = defaults.double(forKey: "homeWidgetRefreshDelay")
       let timestamp = now.timeIntervalSince1970
@@ -537,7 +532,6 @@ enum HomeWidgetRefreshStore {
       defaults.set([["timestamp": Int(HomeWidgetUts.now), "props": props]], forKey: timelineKey)
       defaults.synchronize()
     }
-    await revokeRetired()
   }
 
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
@@ -724,24 +718,55 @@ enum HomeWidgetRefreshStore {
   }
 
   static func registerStoredPushToken() async {
-    guard let token = locked({ $0.string(forKey: "homeWidgetPushToken") }) ?? nil,
-          let sequence = nextPushSequence() else { return }
-    let widgets: [WidgetInfo]? = await withCheckedContinuation { continuation in
-      WidgetCenter.shared.getCurrentConfigurations { result in
-        continuation.resume(returning: try? result.get())
-      }
-    }
-    guard let widgets else { return }
-    await uploadPushToken(token, enabled: widgets.contains(where: { $0.kind == widgetName }), sequence: sequence)
+    await makePushRegistrationCoordinator().registerStoredPushToken()
   }
 
   static func pushToken(_ token: Data, widgets: [WidgetInfo]) async {
     let hex = token.map { String(format: "%02x", $0) }.joined()
-    guard let sequence = locked({ defaults -> Int in
-      defaults.set(hex, forKey: "homeWidgetPushToken")
-      return nextPushSequenceLocked(defaults)
-    }) ?? nil else { return }
-    await uploadPushToken(hex, enabled: widgets.contains(where: { $0.kind == widgetName }), sequence: sequence)
+    let enabled = widgets.contains(where: { $0.kind == widgetName })
+    await makePushRegistrationCoordinator().pushToken(hex, enabled: enabled)
+  }
+
+  private static func makePushRegistrationCoordinator() -> HomeWidgetPushRegistrationCoordinator {
+    HomeWidgetPushRegistrationCoordinator(
+      locked: { body in
+        locked { defaults in
+          body(HomeWidgetPushRegistrationStoreTransaction(defaults))
+        } != nil
+      },
+      now: { HomeWidgetUts.now },
+      queryEnabled: {
+        let widgets: [WidgetInfo]? = await withCheckedContinuation { continuation in
+          WidgetCenter.shared.getCurrentConfigurations { result in
+            continuation.resume(returning: try? result.get())
+          }
+        }
+        guard let widgets else { return nil }
+        return widgets.contains(where: { $0.kind == widgetName })
+      },
+      upload: { snapshot, sequence in
+        let config = snapshot.config
+        let identity = snapshot.identity
+        do {
+          guard let access = try await widgetToken(config, snapshot.generation),
+                let request = request(config, token: access, input: [
+                  "token": identity.token, "enabled": identity.enabled, "sequence": sequence,
+                ]) else { return .failure }
+          let (_, response) = try await session.data(for: request)
+          guard let http = response as? HTTPURLResponse else { return .failure }
+          if HomeWidgetUts.grant(config) != nil, [401, 403].contains(http.statusCode) {
+            await terminal(config, snapshot.generation)
+            return .terminal
+          }
+          return (200...299).contains(http.statusCode) ? .success : .failure
+        } catch HomeWidgetUts.Failure.refused {
+          await terminal(config, snapshot.generation)
+          return .terminal
+        } catch {
+          return .failure
+        }
+      }
+    )
   }
 
   /// The next per-installation push operation counter, allocated under the shared lock when the
@@ -759,33 +784,6 @@ enum HomeWidgetRefreshStore {
     return next
   }
 
-  static func uploadPushToken(_ token: String, enabled: Bool, sequence: Int) async {
-    let captured = locked { defaults -> ([String: Any], String)? in
-      guard !defaults.bool(forKey: "homeWidgetFixture"), let config = context(),
-            let generation = defaults.string(forKey: "homeWidgetGeneration") else { return nil }
-      return (config, generation)
-    } ?? nil
-    guard let (config, generation) = captured else { return }
-    do {
-      guard let access = try await widgetToken(config, generation),
-            locked({ current($0, config, generation) }) == true,
-            let request = request(config, token: access, input: ["token": token, "enabled": enabled, "sequence": sequence]) else { return }
-      let (_, response) = try await session.data(for: request)
-      if HomeWidgetUts.grant(config) != nil, let http = response as? HTTPURLResponse,
-         [401, 403].contains(http.statusCode) {
-        await terminal(config, generation)
-        return
-      }
-    } catch HomeWidgetUts.Failure.refused {
-      await terminal(config, generation)
-      return
-    } catch { return }
-    if locked({ current($0, config, generation) }) != true {
-      // A completed older upload cannot leave the current installation bound to its former scope.
-      await registerStoredPushToken()
-    }
-  }
-
   /// Best-effort unregister before explicit clear. Bounded so sign-out isolation is never held hostage by the network.
   /// Generation-bound: it never sends an expired access token or a legacy bearer.
   static func unregisterPushToken(_ token: String, config: [String: Any], sequence: Int) async {
@@ -799,6 +797,61 @@ enum HomeWidgetRefreshStore {
       await group.next()
       group.cancelAll()
     }
+  }
+}
+
+private final class HomeWidgetPushRegistrationStoreTransaction: HomeWidgetPushRegistrationTransaction {
+  private let defaults: UserDefaults
+
+  init(_ defaults: UserDefaults) {
+    self.defaults = defaults
+  }
+
+  func snapshot(token: String?, enabled: Bool) -> HomeWidgetPushRegistration.Snapshot? {
+    guard !defaults.bool(forKey: "homeWidgetFixture"),
+          let generation = defaults.string(forKey: "homeWidgetGeneration"),
+          let pushToken = token ?? defaults.string(forKey: "homeWidgetPushToken"),
+          let config = HomeWidgetRefreshStore.context(),
+          let identity = HomeWidgetPushRegistration.Identity(
+            config: config, token: pushToken, enabled: enabled
+          ) else { return nil }
+    return HomeWidgetPushRegistration.Snapshot(
+      config: config, generation: generation, token: pushToken, identity: identity
+    )
+  }
+
+  func record() -> HomeWidgetPushRegistration.Record? {
+    guard let data = defaults.data(forKey: HomeWidgetPushRegistration.recordKey),
+          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    return HomeWidgetPushRegistration.Record(dictionary: json)
+  }
+
+  func setRecord(_ record: HomeWidgetPushRegistration.Record?) {
+    guard let record,
+          let data = try? JSONSerialization.data(withJSONObject: record.dictionary) else {
+      defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
+      defaults.synchronize()
+      return
+    }
+    defaults.set(data, forKey: HomeWidgetPushRegistration.recordKey)
+    defaults.synchronize()
+  }
+
+  func sequence() -> Int {
+    defaults.integer(forKey: "homeWidgetPushSequence")
+  }
+
+  func allocateSequence() -> Int {
+    HomeWidgetRefreshStore.nextPushSequenceLocked(defaults)
+  }
+
+  func storedToken() -> String? {
+    defaults.string(forKey: "homeWidgetPushToken")
+  }
+
+  func setStoredToken(_ token: String) {
+    defaults.set(token, forKey: "homeWidgetPushToken")
+    defaults.synchronize()
   }
 }
 

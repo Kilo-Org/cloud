@@ -16,6 +16,7 @@ import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/provid
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { getCloudAgentModelAvailability } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import {
   assertSignedOrganizationScope,
@@ -56,6 +57,20 @@ async function loadSelectorList(
 
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.query(() => getPreferredModels()),
+
+  /**
+   * The global public alias pins, for clients that resolve a fallback alias
+   * target without needing the organization's model catalog.
+   */
+  aliasTargets: baseProcedure
+    .output(z.array(z.object({ id: z.string(), alias_target: z.string() })))
+    .query(async () => {
+      const targets = await getLatestAliasTargets();
+      return [...targets.values()].map(target => ({
+        id: target.alias,
+        alias_target: target.target,
+      }));
+    }),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })

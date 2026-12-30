@@ -16,6 +16,7 @@ const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
 const mockGetModelsByProviderSnapshot = jest.fn();
+const mockGetLatestAliasTargets = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -31,6 +32,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list', ()
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/models', () => ({
   getPersonalModelList: (...args: unknown[]) => mockGetPersonalModelList(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => ({
+  getLatestAliasTargets: (...args: unknown[]) => mockGetLatestAliasTargets(...args),
 }));
 jest.mock(
   '@kilocode/web-shared/routers/organizations/organization-available-models-procedure',
@@ -70,6 +74,7 @@ beforeEach(() => {
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
   mockResolveOrganizationAccess.mockResolvedValue({ kind: 'member', role: 'member' });
+  mockGetLatestAliasTargets.mockResolvedValue(new Map());
 });
 
 const ORGANIZATION_ID = 'a4f1c2d3-0000-4000-8000-9a1b2c3d4e01';
@@ -199,6 +204,34 @@ describe('modelsRouter.list', () => {
 
     const empty = await caller().list({ query: 'nonexistent-model' });
     expect(empty).toEqual([]);
+  });
+});
+
+describe('modelsRouter.aliasTargets', () => {
+  it('returns only global public alias mappings without loading the catalog or organization access', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(
+      new Map([
+        ['~vendor/a-latest', { alias: '~vendor/a-latest', target: 'vendor/a-2' }],
+        [
+          '~vendor/b-latest',
+          {
+            alias: '~vendor/b-latest',
+            target: 'vendor/b-2',
+            pending: { target: 'vendor/b-3', effective_at: '2026-12-31T00:00:00.000Z' },
+          },
+        ],
+      ])
+    );
+
+    await expect(caller().aliasTargets()).resolves.toEqual([
+      { id: '~vendor/a-latest', alias_target: 'vendor/a-2' },
+      { id: '~vendor/b-latest', alias_target: 'vendor/b-2' },
+    ]);
+    expect(mockGetLatestAliasTargets).toHaveBeenCalledTimes(1);
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    expect(mockGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
   });
 });
 

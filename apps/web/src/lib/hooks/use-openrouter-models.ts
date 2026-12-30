@@ -77,6 +77,17 @@ export function useModelSelectorList(
   };
 }
 
+/**
+ * The global public alias pins, shared by every fallback alias-target
+ * resolution on a page through one cached query.
+ */
+export function useModelAliasTargets(enabled = true) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.models.aliasTargets.queryOptions(undefined, { enabled }),
+  });
+}
+
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,

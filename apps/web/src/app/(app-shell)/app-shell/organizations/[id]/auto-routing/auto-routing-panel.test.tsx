@@ -22,12 +22,11 @@ const mockRefresh = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockDelete = jest.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>();
 const mockUpdateMode = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockInvalidatedQueryKeys: unknown[] = [];
-const mockUseModelSelectorList =
-  jest.fn<
-    (...args: unknown[]) => { data: { data: Array<{ id: string; alias_target?: string }> } }
-  >();
-const mockModelList: { data: { data: Array<{ id: string; alias_target?: string }> } } = {
-  data: { data: [] },
+const mockUseModelSelectorList = jest.fn();
+const mockUseModelAliasTargets =
+  jest.fn<(...args: unknown[]) => { data: Array<{ id: string; alias_target: string }> }>();
+const mockAliasTargets: { data: Array<{ id: string; alias_target: string }> } = {
+  data: [],
 };
 
 jest.mock('./actions', () => ({
@@ -38,6 +37,7 @@ jest.mock('./actions', () => ({
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: (...args: unknown[]) => mockUseModelSelectorList(...args),
+  useModelAliasTargets: (...args: unknown[]) => mockUseModelAliasTargets(...args),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
@@ -205,8 +205,9 @@ beforeEach(() => {
   mockUpdateMode.mockReset();
   mockInvalidatedQueryKeys.length = 0;
   mockUseModelSelectorList.mockReset();
-  mockUseModelSelectorList.mockReturnValue(mockModelList);
-  mockModelList.data = { data: [] };
+  mockUseModelAliasTargets.mockReset();
+  mockUseModelAliasTargets.mockReturnValue(mockAliasTargets);
+  mockAliasTargets.data = [];
 });
 
 afterEach(() => {
@@ -215,7 +216,7 @@ afterEach(() => {
 });
 
 describe('AutoRoutingPanel', () => {
-  it('shows alias target warnings using the model selector list', async () => {
+  it('shows alias target warnings using the global alias target lookup', async () => {
     const aliasRouter = routerWith('00000000-0000-4000-8000-000000000011', 'alias-router', [
       {
         key: 'gateway:~vendor/model-latest',
@@ -233,14 +234,13 @@ describe('AutoRoutingPanel', () => {
         ],
       },
     ]);
-    mockModelList.data = {
-      data: [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }],
-    };
+    mockAliasTargets.data = [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }];
 
     const rendered = await renderPanel([aliasRouter]);
     cleanupDom = rendered.cleanup;
 
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith(ORG_ID, true);
+    expect(mockUseModelAliasTargets).toHaveBeenCalledWith(true);
+    expect(mockUseModelSelectorList).not.toHaveBeenCalled();
     expect(rendered.dom.container.textContent).toContain('Active on old target');
     expect(rendered.dom.container.textContent).toContain('now resolves to vendor/model-3');
     expect(rendered.dom.container.textContent).toContain('Serving vendor/model-2');

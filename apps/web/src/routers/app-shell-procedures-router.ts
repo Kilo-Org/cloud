@@ -23,9 +23,10 @@ import { userRouter } from '@/routers/user-router';
  * shell page needs. This router therefore holds exactly the procedures the
  * shell pages and the components they render call, and nothing else:
  *
- * - `models.selectorList` and `models.preferred`: the model picker on the
- *   integration pages, which reads the selectable list and the preferred
- *   ordering `ModelCombobox` groups it by.
+ * - `models.selectorList`, `models.preferred`, and `models.aliasTargets`: the
+ *   model picker on the integration pages, which reads the selectable list and
+ *   the preferred ordering `ModelCombobox` groups it by, plus the public alias
+ *   pins auto-routing fallback resolution reads.
  * - `user.*`: the connected-accounts page's provider list, link and unlink,
  *   plus the Discord guild status card. Link and unlink refuse the shell
  *   credential (they need the account's browser session and an emailed code),
@@ -55,6 +56,7 @@ export const appShellProceduresRouter = createTRPCRouter({
   models: {
     selectorList: modelsRouter.selectorList,
     preferred: modelsRouter.preferred,
+    aliasTargets: modelsRouter.aliasTargets,
   },
   user: {
     getAuthProviders: userRouter.getAuthProviders,

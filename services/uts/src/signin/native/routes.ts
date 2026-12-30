@@ -1,6 +1,7 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
@@ -734,7 +735,12 @@ export async function handleNativeEmailStart(
       // it must not burn the shared network's few daily attempts either.
       if (attestation.kind === 'verified' && proof !== undefined) {
         if (proof.type === 'play_integrity' && !emailStartProofIsWellFormed(proof)) {
-          return refusal('invalid_grant', 'the device attestation was refused');
+          return refusal(
+            'invalid_grant',
+            'the device attestation was refused',
+            {},
+            { [UTS_ATTESTATION_REFUSAL_HEADER]: '1' }
+          );
         }
         if (proof.type === 'play_integrity') {
           let admitted: EmailNetworkStartCount;
@@ -780,7 +786,12 @@ export async function handleNativeEmailStart(
             );
           }
           if (verdict === 'refused') {
-            return refusal('invalid_grant', 'the device attestation was refused');
+            return refusal(
+              'invalid_grant',
+              'the device attestation was refused',
+              {},
+              { [UTS_ATTESTATION_REFUSAL_HEADER]: '1' }
+            );
           }
         } catch (error) {
           return classifyFailure(error, 'native_email_attestation') === 'retryable'

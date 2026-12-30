@@ -1796,7 +1796,11 @@ const SCRIPT = `'use strict';
         event.preventDefault();
         return;
       }
-      if (widget && token() === '' && !untokened) {
+      const bypassTurnstile =
+        event.submitter &&
+        event.submitter.getAttribute &&
+        event.submitter.getAttribute('data-turnstile-bypass') === 'true';
+      if (widget && !bypassTurnstile && token() === '' && !untokened) {
         event.preventDefault();
         if (resetOnRetry) {
           resetOnRetry = false;

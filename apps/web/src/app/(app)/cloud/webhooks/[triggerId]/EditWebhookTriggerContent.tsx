@@ -68,7 +68,11 @@ export function EditWebhookTriggerContent({
 
   // Keep the fallback query disabled so capabilities are never fetched on mount;
   // it exists only for the form's manual retry after the combined read degraded.
-  const { isFetching: isRetryingCapabilities, refetch: refetchCapabilities } = useQuery(
+  const {
+    data: cachedCapabilities,
+    isFetching: isRetryingCapabilities,
+    refetch: refetchCapabilities,
+  } = useQuery(
     trpc.webhookTriggers.capabilities.queryOptions(
       {
         organizationId,
@@ -77,38 +81,27 @@ export function EditWebhookTriggerContent({
       { enabled: false }
     )
   );
-  type RetryCapabilities = NonNullable<Awaited<ReturnType<typeof refetchCapabilities>>['data']>;
-  const [retriedCapabilities, setRetriedCapabilities] = useState<{
-    source: typeof triggerData;
-    capabilities: RetryCapabilities;
-  }>();
 
-  const retriedForCurrentRead =
-    shouldRetryCapabilities && retriedCapabilities?.source === triggerData
-      ? retriedCapabilities.capabilities
-      : undefined;
+  const retriedCapabilities = shouldRetryCapabilities ? cachedCapabilities : undefined;
   const capabilities =
-    retriedForCurrentRead ??
+    retriedCapabilities ??
     (triggerData
       ? {
           canSetSandboxAllocation: triggerData.canSetSandboxAllocation ?? false,
           sandboxSelection: triggerData.sandboxSelection,
         }
       : undefined);
-  const hasCapabilitiesError = shouldRetryCapabilities && !retriedForCurrentRead;
+  const hasCapabilitiesError = shouldRetryCapabilities && !retriedCapabilities;
   const isLoadingCapabilities =
-    shouldRetryCapabilities && isRetryingCapabilities && !retriedForCurrentRead;
+    shouldRetryCapabilities && isRetryingCapabilities && !retriedCapabilities;
 
   const handleRetryCapabilities = useCallback(async () => {
     try {
-      const result = await refetchCapabilities();
-      if (result.data && triggerData) {
-        setRetriedCapabilities({ source: triggerData, capabilities: result.data });
-      }
+      await refetchCapabilities();
     } catch {
       // Keep the error alert so the user can retry again.
     }
-  }, [refetchCapabilities, triggerData]);
+  }, [refetchCapabilities]);
 
   // Fetch models in parallel with the trigger lookup while the trigger may be editable
   const { modelOptions, isLoading: isLoadingModels } = useWebhookTriggerModelOptions(

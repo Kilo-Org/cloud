@@ -615,10 +615,45 @@ describe('EditWebhookTriggerContent query gating', () => {
     mockRefetchCapabilities.mockResolvedValue({ data: retriedCapabilities });
     await act(async () => {
       await Promise.resolve(formProps?.onRetryCapabilities?.());
+      root?.render(
+        createElement(EditWebhookTriggerContent, {
+          params: Promise.resolve({ triggerId: 'daily-report' }),
+          organizationId: 'org-1',
+        })
+      );
     });
     expect(mockRefetchCapabilities).toHaveBeenCalledTimes(1);
     expect(formProps?.hasCapabilitiesError).toBe(false);
     expect(formProps?.canSetSandboxAllocation).toBe(true);
     expect(formProps?.sandboxSelection).toEqual(retriedCapabilities.sandboxSelection);
+
+    triggerQuery = {
+      data: { ...defaultTriggerData(), canSetSandboxAllocation: false, capabilitiesError: true },
+    };
+    await act(async () => {
+      root?.render(
+        createElement(EditWebhookTriggerContent, {
+          params: Promise.resolve({ triggerId: 'daily-report' }),
+          organizationId: 'org-1',
+        })
+      );
+    });
+    expect(formProps?.hasCapabilitiesError).toBe(false);
+    expect(formProps?.canSetSandboxAllocation).toBe(true);
+    expect(formProps?.sandboxSelection).toEqual(retriedCapabilities.sandboxSelection);
+
+    triggerQuery = {
+      data: { ...defaultTriggerData(), canSetSandboxAllocation: false, capabilitiesError: false },
+    };
+    await act(async () => {
+      root?.render(
+        createElement(EditWebhookTriggerContent, {
+          params: Promise.resolve({ triggerId: 'daily-report' }),
+          organizationId: 'org-1',
+        })
+      );
+    });
+    expect(formProps?.hasCapabilitiesError).toBe(false);
+    expect(formProps?.canSetSandboxAllocation).toBe(false);
   });
 });

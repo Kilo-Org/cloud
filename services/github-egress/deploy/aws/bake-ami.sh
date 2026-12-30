@@ -139,24 +139,96 @@ resolve_metadata_file \
 BOOTSTRAP_TEMPLATE_SOURCE="$RESOLVED_SOURCE"
 BOOTSTRAP_TEMPLATE_JSON="$RESOLVED_CONTENT"
 
-if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$BOOTSTRAP_TEMPLATE_JSON"; then
-  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
-
-if ! BASE_AMI_RESOURCE="$(
+if ! BOOTSTRAP_POLICY_LINES="$(
   jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "ReadBaseAmiParameter")
-      | .Resource? | select(type == "object") | .["Fn::Sub"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
+    def single: if length == 1 then .[0] else null end;
+    def line:
+      if . == null then "MISSING"
+      elif test("[\r\n]") then "OK:"
+      else "OK:" + .
+      end;
+    def ci_statements:
+      .Resources? | .CiDeployRole? | .Properties? | .Policies[]?
+      | .PolicyDocument? | .Statement[]?;
+    if type != "object" then error("invalid CI bootstrap template JSON")
+    else
+      (
+        [
+          ci_statements
+          | select(.Sid? == "ReadBaseAmiParameter")
+          | .Resource? | select(type == "object") | .["Fn::Sub"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          .Resources? | .BuilderInstanceRole? | .Properties? | .Policies[]?
+          | select(.PolicyName? == "ReadStagedArtifact")
+          | .PolicyDocument? | .Statement[]?
+          | select(
+              .Effect? == "Allow"
+              and ((.Action? | if type == "array" then . else [.] end) | index("s3:GetObject") != null)
+            )
+          | .Resource? | select(type == "object") | .["Fn::Sub"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "StageArtifacts")
+          | .Resource? | select(type == "object") | .["Fn::Sub"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "ListStagedArtifacts")
+          | .Condition? | select(type == "object")
+          | .StringLike? | select(type == "object")
+          | .["s3:prefix"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "LaunchBuilderInstanceAndVolume")
+          | .Condition? | select(type == "object")
+          | .StringEquals? | select(type == "object")
+          | .["aws:RequestTag/Purpose"]
+          | select(type == "string")
+        ] | single | line
+      ),
+      (
+        [
+          ci_statements
+          | select(.Sid? == "ManageTaggedBuilders")
+          | .Condition? | select(type == "object")
+          | .StringEquals? | select(type == "object")
+          | .["ec2:ResourceTag/Purpose"]
+          | select(type == "string")
+        ] | single | line
+      )
+    end
   ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
 )"; then
-  die "missing CiDeployRole ReadBaseAmiParameter policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
 fi
+{
+  IFS= read -r BASE_AMI_LINE
+  IFS= read -r BUILDER_STAGED_LINE
+  IFS= read -r STAGE_ARTIFACTS_LINE
+  IFS= read -r LIST_STAGED_LINE
+  IFS= read -r LAUNCH_BUILDER_LINE
+  IFS= read -r MANAGE_BUILDER_LINE
+} <<<"$BOOTSTRAP_POLICY_LINES"
+
+case "$BASE_AMI_LINE" in
+  OK:*) BASE_AMI_RESOURCE="${BASE_AMI_LINE#OK:}" ;;
+  *) die "missing CiDeployRole ReadBaseAmiParameter policy in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$BASE_AMI_RESOURCE" =~ ^arn:\$\{AWS::Partition\}:ssm:us-east-1::parameter(/[A-Za-z0-9._/-]+)$ ]]; then
   die "invalid ReadBaseAmiParameter resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BASE_AMI_RESOURCE}"
 fi
@@ -165,24 +237,10 @@ if [[ ! "$BASE_AMI_SSM_PARAM" =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
   die "invalid base AMI SSM parameter in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BASE_AMI_SSM_PARAM}"
 fi
 
-if ! BUILDER_STAGED_RESOURCE="$(
-  jq -er '
-    [
-      .Resources.BuilderInstanceRole.Properties.Policies[]?
-      | select(.PolicyName == "ReadStagedArtifact")
-      | .PolicyDocument.Statement[]?
-      | select(
-          .Effect == "Allow"
-          and ((.Action | if type == "array" then . else [.] end) | index("s3:GetObject") != null)
-        )
-      | .Resource? | select(type == "object") | .["Fn::Sub"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing BuilderInstanceRole ReadStagedArtifact policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$BUILDER_STAGED_LINE" in
+  OK:*) BUILDER_STAGED_RESOURCE="${BUILDER_STAGED_LINE#OK:}" ;;
+  *) die "missing BuilderInstanceRole ReadStagedArtifact policy in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$BUILDER_STAGED_RESOURCE" =~ ^\$\{StagingBucket\.Arn\}/(.+)/\*$ ]]; then
   die "invalid BuilderInstanceRole ReadStagedArtifact resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BUILDER_STAGED_RESOURCE}"
 fi
@@ -191,20 +249,10 @@ if [[ ! "$BUILDER_STAGED_PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; the
   die "invalid S3 staging prefix in BuilderInstanceRole ReadStagedArtifact: ${BUILDER_STAGED_PREFIX}"
 fi
 
-if ! STAGE_ARTIFACTS_RESOURCE="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "StageArtifacts")
-      | .Resource? | select(type == "object") | .["Fn::Sub"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole StageArtifacts policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$STAGE_ARTIFACTS_LINE" in
+  OK:*) STAGE_ARTIFACTS_RESOURCE="${STAGE_ARTIFACTS_LINE#OK:}" ;;
+  *) die "missing CiDeployRole StageArtifacts policy in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$STAGE_ARTIFACTS_RESOURCE" =~ ^\$\{StagingBucket\.Arn\}/(.+)/\*$ ]]; then
   die "invalid CiDeployRole StageArtifacts resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${STAGE_ARTIFACTS_RESOURCE}"
 fi
@@ -213,22 +261,10 @@ if [[ ! "$STAGE_ARTIFACTS_PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; th
   die "invalid S3 staging prefix in CiDeployRole StageArtifacts: ${STAGE_ARTIFACTS_PREFIX}"
 fi
 
-if ! LIST_STAGED_PREFIX="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "ListStagedArtifacts")
-      | .Condition? | select(type == "object")
-      | .StringLike? | select(type == "object")
-      | .["s3:prefix"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$LIST_STAGED_LINE" in
+  OK:*) LIST_STAGED_PREFIX="${LIST_STAGED_LINE#OK:}" ;;
+  *) die "missing CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$LIST_STAGED_PREFIX" =~ ^(.+)/\*$ ]]; then
   die "invalid CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${LIST_STAGED_PREFIX}"
 fi
@@ -242,42 +278,18 @@ if [[ "$BUILDER_STAGED_PREFIX" != "$STAGE_ARTIFACTS_PREFIX" || "$BUILDER_STAGED_
 fi
 S3_STAGING_PREFIX="$BUILDER_STAGED_PREFIX"
 
-if ! LAUNCH_BUILDER_PURPOSE="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "LaunchBuilderInstanceAndVolume")
-      | .Condition? | select(type == "object")
-      | .StringEquals? | select(type == "object")
-      | .["aws:RequestTag/Purpose"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole LaunchBuilderInstanceAndVolume aws:RequestTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$LAUNCH_BUILDER_LINE" in
+  OK:*) LAUNCH_BUILDER_PURPOSE="${LAUNCH_BUILDER_LINE#OK:}" ;;
+  *) die "missing CiDeployRole LaunchBuilderInstanceAndVolume aws:RequestTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$LAUNCH_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid builder Purpose in CiDeployRole LaunchBuilderInstanceAndVolume: ${LAUNCH_BUILDER_PURPOSE}"
 fi
 
-if ! MANAGE_BUILDER_PURPOSE="$(
-  jq -er '
-    [
-      .Resources.CiDeployRole.Properties.Policies[]?
-      | .PolicyDocument.Statement[]?
-      | select(.Sid == "ManageTaggedBuilders")
-      | .Condition? | select(type == "object")
-      | .StringEquals? | select(type == "object")
-      | .["ec2:ResourceTag/Purpose"]
-      | select(type == "string")
-    ]
-    | if length == 1 then .[0] else empty end
-  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
-)"; then
-  die "missing CiDeployRole ManageTaggedBuilders ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
-fi
+case "$MANAGE_BUILDER_LINE" in
+  OK:*) MANAGE_BUILDER_PURPOSE="${MANAGE_BUILDER_LINE#OK:}" ;;
+  *) die "missing CiDeployRole ManageTaggedBuilders ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}" ;;
+esac
 if [[ ! "$MANAGE_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid builder Purpose in CiDeployRole ManageTaggedBuilders: ${MANAGE_BUILDER_PURPOSE}"
 fi

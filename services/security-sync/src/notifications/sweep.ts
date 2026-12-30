@@ -16,9 +16,7 @@ import {
   getSecurityNotificationDispatchStatus,
   parseSecurityNotificationConfigState,
   type SecurityNotificationConfigState,
-  type SecurityNotificationDispatchCancelledReason,
   type SecurityNotificationDispatchResponse,
-  type SecurityNotificationEligibilityDecision,
   type SlaNotificationKind,
 } from '@kilocode/worker-utils/security-notification-policy';
 import {
@@ -292,24 +290,26 @@ async function resolveRecipientsForEnabledOwners(
   return resolveNotificationRecipientUserIdsForOwners(db, enabledOwners);
 }
 
-type NotificationCancellationReason = Extract<
-  SecurityNotificationDispatchCancelledReason,
-  'security_agent_disabled' | 'recipient_not_authorized' | 'finding_ineligible'
->;
+type NotificationCancellationReason = 'security_agent_disabled' | 'finding_ineligible';
+
+type NotificationEligibilityDecision =
+  | { outcome: 'eligible' }
+  | { outcome: 'deferred'; reason: 'invalid_notification_config' }
+  | { outcome: 'cancelled'; reason: NotificationCancellationReason };
 
 function classifyNotificationEligibility(
   row: NotificationFindingRow,
   states: Map<OwnerKey, OwnerConfigState>,
   recipients: Map<OwnerKey, Set<string>>,
   now: Date
-): SecurityNotificationEligibilityDecision {
+): NotificationEligibilityDecision {
   const owner = rowOwner(row);
-  const state = owner ? states.get(ownerKey(owner)) : undefined;
+  if (!owner) return { outcome: 'cancelled', reason: 'finding_ineligible' };
+  const state = states.get(ownerKey(owner));
   const recipientAuthorized =
-    owner !== null &&
     state?.state === 'enabled' &&
     (recipients.get(ownerKey(owner))?.has(row.recipientUserId) ?? false);
-  return classifySecurityNotificationEligibility({
+  const decision = classifySecurityNotificationEligibility({
     configState: state ?? { state: 'disabled' },
     recipientAuthorized,
     kind: row.kind,
@@ -319,6 +319,14 @@ function classifyNotificationEligibility(
     ignoredReason: row.ignoredReason,
     now,
   });
+  if (decision.outcome === 'eligible' || decision.outcome === 'deferred') return decision;
+  return {
+    outcome: 'cancelled',
+    reason:
+      decision.reason === 'security_agent_disabled'
+        ? 'security_agent_disabled'
+        : 'finding_ineligible',
+  };
 }
 
 async function recoverStuckClaims(db: WorkerDb): Promise<number> {

@@ -27,6 +27,8 @@ import {
 } from '@/components/ui/table';
 import type { DateRange } from './hooks';
 
+const secondsFormatter = new Intl.NumberFormat();
+
 export function ComputeUsageSection({
   organizationId,
   view,
@@ -121,7 +123,7 @@ export function ComputeUsageSection({
                   )}
                   <TableCell className="max-w-64 break-words">{row.skuName}</TableCell>
                   <TableCell className="whitespace-nowrap tabular-nums">
-                    {row.seconds.toLocaleString()} seconds
+                    {secondsFormatter.format(row.seconds)} seconds
                   </TableCell>
                   <TableCell className="whitespace-nowrap tabular-nums">
                     {formatComputePrice(computeHourlyUsdFromCentsPerSecond(row.rateCentsPerSecond))}

@@ -16,6 +16,17 @@ const mockVerifyOwnership =
   jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string; worktreeId?: string } | null>>();
 const mockAssertSessionWorktree = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockEnsureOrganizationAccess = jest.fn<(...args: unknown[]) => Promise<string>>();
+const mockCreateScopedOrganizationQuery = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockFetchGitHubRepositoriesForOrganization =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockFetchGitLabRepositoriesForOrganization =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockFetchBitbucketRepositoriesForOrganization =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockFetchRepositoryUsageByKey = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockSortRepositoriesByUsage = jest.fn(
+  ({ repositories }: { repositories: unknown[] }) => repositories
+);
 
 const mockGetWorktreeChanges = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockRefreshWorktreeChanges = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -131,17 +142,13 @@ jest.mock('@/lib/cloud-agent-next/github-prepare-params', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/github-integration-helpers', () => ({
-  fetchAllGitHubRepositoriesForOrganization: jest.fn(async () => ({
-    repositories: [],
-    integrationInstalled: false,
-    syncedAt: null,
-  })),
+  fetchAllGitHubRepositoriesForOrganization: (...args: unknown[]) =>
+    mockFetchGitHubRepositoriesForOrganization(...args),
 }));
 
 jest.mock('@/lib/cloud-agent/bitbucket-integration-helpers', () => ({
-  fetchBitbucketRepositoriesForOrganization: jest.fn(async () => ({
-    status: 'not_available',
-  })),
+  fetchBitbucketRepositoriesForOrganization: (...args: unknown[]) =>
+    mockFetchBitbucketRepositoriesForOrganization(...args),
   BitbucketOrganizationRepositoryListResultSchema: {
     parse: (value: unknown) => value,
   },
@@ -149,21 +156,17 @@ jest.mock('@/lib/cloud-agent/bitbucket-integration-helpers', () => ({
 
 jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   buildGitLabCloneUrl: jest.fn(() => 'https://gitlab.com/acme/repo.git'),
-  fetchGitLabRepositoriesForOrganization: jest.fn(async () => ({
-    repositories: [],
-    integrationInstalled: false,
-    syncedAt: null,
-  })),
+  fetchGitLabRepositoriesForOrganization: (...args: unknown[]) =>
+    mockFetchGitLabRepositoriesForOrganization(...args),
   getGitLabInstanceUrlForOrganization: jest.fn(async () => 'https://gitlab.com'),
   validateGitLabRepoAccessForOrganization: jest.fn(async () => true),
 }));
 
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  fetchRepositoryUsageByKey: jest.fn(async () => null),
-  orderRepositoriesByUsage: jest.fn(
-    async ({ repositories }: { repositories: unknown[] }) => repositories
-  ),
-  sortRepositoriesByUsage: jest.fn(({ repositories }: { repositories: unknown[] }) => repositories),
+  fetchRepositoryUsageByKey: (...args: unknown[]) => mockFetchRepositoryUsageByKey(...args),
+  orderRepositoriesByUsage: async ({ repositories }: { repositories: unknown[] }) => repositories,
+  sortRepositoriesByUsage: (params: { repositories: unknown[] }) =>
+    mockSortRepositoriesByUsage(params),
 }));
 
 jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => ({
@@ -206,7 +209,7 @@ jest.mock('@/lib/cloud-agent-next/release-refused-send', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
-  createScopedOrganizationQuery: jest.fn(),
+  createScopedOrganizationQuery: (...args: unknown[]) => mockCreateScopedOrganizationQuery(...args),
 }));
 
 jest.mock('@/lib/cloud-agent-next/org-pending-interactions', () => ({
@@ -252,6 +255,7 @@ const ownership = { kiloSessionId: 'ses_12345678901234567890123456' };
 type CallerContext = {
   user: User;
   headersList?: Headers;
+  scopedUtsBrowserSession?: true;
 };
 
 type SessionInput = { organizationId: string; cloudAgentSessionId: string };
@@ -336,6 +340,18 @@ type Caller = {
     cursor?: string;
     limit?: number;
   }) => Promise<unknown>;
+  listGitHubRepositories: (input: {
+    organizationId: string;
+    forceRefresh?: boolean;
+  }) => Promise<unknown>;
+  listGitLabRepositories: (input: {
+    organizationId: string;
+    forceRefresh?: boolean;
+  }) => Promise<unknown>;
+  listBitbucketRepositories: (input: {
+    organizationId: string;
+    forceRefresh?: boolean;
+  }) => Promise<unknown>;
   getEgressAudit: (input: SessionInput) => Promise<unknown>;
   getSandboxStatus: (input: SessionInput) => Promise<unknown>;
   sendMessage: (input: {
@@ -346,7 +362,7 @@ type Caller = {
   }) => Promise<unknown>;
 };
 
-let createCaller: (ctx: CallerContext) => Caller;
+let createCaller: (ctx: CallerContext, opts?: { signal?: AbortSignal }) => Caller;
 
 function deferred<T>() {
   return Promise.withResolvers<T>();
@@ -582,6 +598,21 @@ beforeEach(() => {
   mockVerifyOwnership.mockReset().mockResolvedValue(ownership);
   mockCreateCloudAgentControlToken.mockReset().mockResolvedValue('cloud-agent-token');
   mockAssertSessionWorktree.mockReset().mockResolvedValue(undefined);
+  mockCreateScopedOrganizationQuery.mockReset();
+  mockFetchGitHubRepositoriesForOrganization.mockReset().mockResolvedValue({
+    repositories: [],
+    integrationInstalled: false,
+    syncedAt: null,
+  });
+  mockFetchGitLabRepositoriesForOrganization.mockReset().mockResolvedValue({
+    repositories: [],
+    integrationInstalled: false,
+    syncedAt: null,
+  });
+  mockFetchBitbucketRepositoriesForOrganization.mockReset().mockResolvedValue({
+    status: 'not_available',
+  });
+  mockFetchRepositoryUsageByKey.mockReset().mockResolvedValue(null);
 
   mockGetWorktreeChanges.mockReset().mockResolvedValue({ snapshot: null });
   mockRefreshWorktreeChanges.mockReset().mockResolvedValue({ status: 'offline', snapshot: null });
@@ -886,6 +917,249 @@ describe('organizationCloudAgentNextRouter preflight concurrency', () => {
     });
     expect(mockSendMessage).toHaveBeenCalledTimes(1);
   });
+
+  it('overlaps scoped session history ownership and grant setup without calling the Worker before ownership', async () => {
+    const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    const pendingSetup = deferred<(...args: unknown[]) => Promise<unknown>>();
+    const page = {
+      kind: 'success' as const,
+      info: { id: 'ses_12345678901234567890123456' },
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+      updateCursor: 42,
+    };
+    const query = jest.fn(async (..._args: unknown[]) => page);
+    const controller = new AbortController();
+    mockVerifyOwnership.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateScopedOrganizationQuery.mockReturnValueOnce(pendingSetup.promise);
+    const caller = createCaller(
+      {
+        user,
+        headersList: new Headers(),
+        scopedUtsBrowserSession: true,
+      },
+      { signal: controller.signal }
+    );
+
+    const result = settle(
+      caller.getSessionMessagesPage({
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+        sessionId,
+        limit: 25,
+      })
+    );
+    await flush();
+
+    expect(mockVerifyOwnership).toHaveBeenCalledTimes(1);
+    expect(mockCreateScopedOrganizationQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ user, scopedUtsBrowserSession: true }),
+      {
+        scope: 'cloud-agent-next:org-session-history.hydrate',
+        org: ORGANIZATION_ID.toLowerCase(),
+      },
+      expect.any(Function),
+      controller.signal
+    );
+    expect(query).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+
+    pendingSetup.resolve(query);
+    await flush();
+    expect(query).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+
+    pendingOwnership.resolve(ownership);
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(query).toHaveBeenCalledWith(
+      'getSessionMessagesPage',
+      {
+        sessionId,
+        limit: 25,
+        organizationId: ORGANIZATION_ID.toLowerCase(),
+      },
+      { signal: expect.any(AbortSignal) }
+    );
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('prefers scoped session ownership failure over a concurrent grant setup failure', async () => {
+    const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    mockVerifyOwnership.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateScopedOrganizationQuery.mockRejectedValueOnce(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'grant setup failed' })
+    );
+    const caller = createCaller({
+      user,
+      headersList: new Headers(),
+      scopedUtsBrowserSession: true,
+    });
+
+    const result = settle(
+      caller.getSessionMessagesPage({ organizationId: ORGANIZATION_ID, sessionId, limit: 25 })
+    );
+    await flush();
+    pendingOwnership.reject(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization does not own this session' })
+    );
+
+    const outcome = await result;
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.error).toBeInstanceOf(TRPCError);
+      expect((outcome.error as TRPCError).code).toBe('FORBIDDEN');
+    }
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('rethrows scoped grant setup failures without falling back to a control token', async () => {
+    mockCreateScopedOrganizationQuery.mockRejectedValueOnce(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'grant setup failed' })
+    );
+    const caller = createCaller({
+      user,
+      headersList: new Headers(),
+      scopedUtsBrowserSession: true,
+    });
+
+    await expect(
+      caller.getSessionMessagesPage({ organizationId: ORGANIZATION_ID, sessionId, limit: 25 })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('answers an aborted caller as CLIENT_CLOSED_REQUEST when scoped grant setup fails', async () => {
+    const controller = new AbortController();
+    const setupError = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'grant setup failed',
+    });
+    mockCreateScopedOrganizationQuery.mockRejectedValueOnce(setupError);
+    const caller = createCaller(
+      {
+        user,
+        headersList: new Headers(),
+        scopedUtsBrowserSession: true,
+      },
+      { signal: controller.signal }
+    );
+    controller.abort(new Error('caller left'));
+
+    const rejection = await caller
+      .getSessionMessagesPage({ organizationId: ORGANIZATION_ID, sessionId, limit: 25 })
+      .catch(error => error);
+    expect(rejection).toBeInstanceOf(TRPCError);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as TRPCError).cause).toBe(setupError);
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'GitHub',
+      'listGitHubRepositories',
+      mockFetchGitHubRepositoriesForOrganization,
+      {
+        repositories: [
+          { id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true },
+          { id: 2, name: 'repo-b', fullName: 'acme/repo-b', private: false },
+        ],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
+      'github',
+    ],
+    [
+      'GitLab',
+      'listGitLabRepositories',
+      mockFetchGitLabRepositoriesForOrganization,
+      {
+        repositories: [
+          { id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true },
+          { id: 2, name: 'repo-b', fullName: 'acme/repo-b', private: false },
+        ],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
+      'gitlab',
+    ],
+  ] as const)(
+    'loads organization %s repository usage only after an available multi-repository listing',
+    async (_, method, fetchRepositories, providerResult, platform) => {
+      const pendingMembership = deferred<string>();
+      const pendingProvider = deferred<unknown>();
+      const pendingUsage = deferred<Map<string, { count: number; latestUsedAt: string }> | null>();
+      mockEnsureOrganizationAccess.mockReturnValueOnce(pendingMembership.promise);
+      fetchRepositories.mockReturnValueOnce(pendingProvider.promise);
+      mockFetchRepositoryUsageByKey.mockReturnValueOnce(pendingUsage.promise);
+      const caller = createCaller({ user, headersList: new Headers() });
+
+      const result = settle(
+        caller[method]({ organizationId: ORGANIZATION_ID, forceRefresh: false })
+      );
+      await flush();
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+      expect(fetchRepositories).not.toHaveBeenCalled();
+
+      pendingMembership.resolve('member');
+      await flush();
+      expect(fetchRepositories).toHaveBeenCalledTimes(1);
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+      expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+      pendingProvider.resolve(providerResult);
+      await flush();
+      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledTimes(1);
+      expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+      pendingUsage.resolve(null);
+      await expect(result).resolves.toMatchObject({ ok: true });
+      expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ platform })
+      );
+    }
+  );
+
+  it.each([
+    [
+      'GitHub',
+      'listGitHubRepositories',
+      mockFetchGitHubRepositoriesForOrganization,
+      {
+        repositories: [{ id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true }],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
+    ],
+    [
+      'GitLab',
+      'listGitLabRepositories',
+      mockFetchGitLabRepositoriesForOrganization,
+      {
+        repositories: [{ id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true }],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
+    ],
+  ] as const)(
+    'skips organization %s repository usage for a single-repository listing',
+    async (_, method, fetchRepositories, providerResult) => {
+      fetchRepositories.mockReturnValueOnce(Promise.resolve(providerResult));
+      const caller = createCaller({ user, headersList: new Headers() });
+
+      await expect(
+        caller[method]({ organizationId: ORGANIZATION_ID, forceRefresh: false })
+      ).resolves.toMatchObject({ repositories: providerResult.repositories });
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+      expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ repositories: providerResult.repositories, usageByKey: null })
+      );
+    }
+  );
 
   it('runs getSandboxStatus membership before ownership and token, leaving token failures unmasked', async () => {
     const order: string[] = [];

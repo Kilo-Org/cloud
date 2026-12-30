@@ -30,7 +30,13 @@ jest.mock('@/lib/trpc/utils', () => {
             options: { enabled?: boolean; trpc?: unknown }
           ) => ({ queryKey: ['trialStatus', input], ...options }),
         },
+        list: proc(['organizations', 'list']),
+        listSidebar: proc(['organizations', 'listSidebar']),
         withMembers: proc(['organizations', 'withMembers']),
+        members: {
+          listPublic: proc(['organizations', 'members', 'listPublic']),
+          update: proc(['organizations', 'members', 'update']),
+        },
         getSummary: proc(['organizations', 'getSummary']),
         getPaymentSummary: proc(['organizations', 'getPaymentSummary']),
         settings: {
@@ -61,9 +67,8 @@ import {
   OrganizationTrialStatusHydrationProvider,
 } from '@/components/organizations/organization-trial-status-hydration';
 
-const { useOrganizationTrial, useUpdateOrganizationDataCollection } = createRequire(__filename)(
-  './hooks'
-) as typeof HooksModule;
+const { useOrganizationTrial, useUpdateMemberRole, useUpdateOrganizationDataCollection } =
+  createRequire(__filename)('./hooks') as typeof HooksModule;
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 
@@ -164,6 +169,42 @@ describe('organization summary cache invalidation', () => {
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: [
         ['organizations', 'getPaymentSummary'],
+        { input: { organizationId: 'org-1' }, type: 'query' },
+      ],
+    });
+  });
+});
+
+describe('organization member cache invalidation', () => {
+  const mockInvalidateQueries = jest.fn((_options: unknown) => Promise.resolve());
+
+  beforeEach(() => {
+    mockUseMutation.mockReset();
+    mockUseMutation.mockImplementation((options: unknown) => options);
+    mockInvalidateQueries.mockClear();
+    mockUseQueryClient.mockReturnValue({ invalidateQueries: mockInvalidateQueries });
+  });
+
+  it('invalidates the organization lists alongside member details', () => {
+    const mutation = readMutationOptions(() => useUpdateMemberRole());
+
+    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
+
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        ['organizations', 'withMembers'],
+        { input: { organizationId: 'org-1' }, type: 'query' },
+      ],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'list'], { type: 'query' }],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'listSidebar'], { type: 'query' }],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        ['organizations', 'members', 'listPublic'],
         { input: { organizationId: 'org-1' }, type: 'query' },
       ],
     });

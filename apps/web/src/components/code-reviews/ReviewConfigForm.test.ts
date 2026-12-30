@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import { GATE_THRESHOLDS } from '@kilocode/app-shared/code-review';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import React, { act, createElement } from 'react';
 import type { Root, createRoot as CreateRoot } from 'react-dom/client';
@@ -34,6 +35,7 @@ const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve({ data: undefined }));
+const mockQueryOptions: Array<{ __query?: QueryRoute; enabled?: boolean }> = [];
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
 const organizationConfig = {
@@ -128,7 +130,8 @@ const mockTrpc = {
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __query?: QueryRoute }) => {
+  useQuery: (options: { __query?: QueryRoute; enabled?: boolean }) => {
+    mockQueryOptions.push(options);
     const state = routeQuery(options);
     return {
       data: state.data,
@@ -282,8 +285,8 @@ jest.mock('@/components/ui/select', () => ({
     mockElement('div', { ...props, 'data-testid': 'select-trigger' }, children),
   SelectValue: () => null,
   SelectContent: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
-  SelectItem: ({ children, value: _value, ...props }: MockElementProps) =>
-    mockElement('div', props, children),
+  SelectItem: ({ children, value, ...props }: MockElementProps) =>
+    mockElement('div', { ...props, 'data-select-item-value': String(value) }, children),
 }));
 jest.mock('@/components/ui/alert', () => {
   const actual = jest.requireActual<typeof AlertModule>('@/components/ui/alert');
@@ -355,6 +358,7 @@ async function flush(rounds = 4) {
 }
 
 let ReviewConfigForm: typeof ReviewConfigFormComponent;
+let gateThresholdOptions: { value: string; label: string }[];
 let resolveCoverageState: typeof resolveReviewCoverageState;
 let normalizeSavedConfig: typeof NormalizeSavedReviewConfig;
 let createRoot: typeof CreateRoot;
@@ -368,6 +372,7 @@ beforeAll(async () => {
     createRoot = reactDom.createRoot;
     const mod = await import('./ReviewConfigForm');
     ReviewConfigForm = mod.ReviewConfigForm;
+    gateThresholdOptions = mod.GATE_THRESHOLD_OPTIONS;
     resolveCoverageState = mod.resolveReviewCoverageState;
     normalizeSavedConfig = mod.normalizeSavedReviewConfig;
   } finally {
@@ -382,6 +387,7 @@ describe('ReviewConfigForm', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockQueryOptions.length = 0;
     mockModelOptions = [
       { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
     ];
@@ -398,6 +404,13 @@ describe('ReviewConfigForm', () => {
     cleanup?.();
     cleanup = undefined;
   });
+
+  function unmountForm() {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  }
 
   async function renderForm(
     props: Partial<React.ComponentProps<typeof ReviewConfigFormComponent>> = {}
@@ -468,6 +481,31 @@ describe('ReviewConfigForm', () => {
     }
     return false;
   }
+
+  it('derives PR Gate Threshold options from the shared enum and renders them in order', async () => {
+    expect(gateThresholdOptions.map(option => option.value)).toEqual([...GATE_THRESHOLDS]);
+    expect(gateThresholdOptions).toEqual([
+      { value: 'off', label: 'Off' },
+      { value: 'all', label: 'All findings' },
+      { value: 'warning', label: 'Warnings and above' },
+      { value: 'critical', label: 'Critical issues only' },
+    ]);
+
+    await renderForm({ platform: 'github' });
+
+    const gateLabel = Array.from(container.querySelectorAll('label')).find(
+      element => element.textContent?.trim() === 'PR Gate Threshold'
+    );
+    const items = Array.from(
+      gateLabel?.parentElement?.querySelectorAll<HTMLElement>('[data-select-item-value]') ?? []
+    );
+    expect(
+      items.map(item => ({
+        value: item.getAttribute('data-select-item-value'),
+        label: item.textContent?.trim(),
+      }))
+    ).toEqual(gateThresholdOptions);
+  });
 
   it('disables mutations and shows a permission notice without billing permission', async () => {
     await renderForm({ canManage: false });
@@ -1106,6 +1144,47 @@ describe('ReviewConfigForm', () => {
       expect(radio.className).toContain('border-border-strong');
       expect(radio.className).not.toContain('border-primary');
     }
+  });
+
+  it('disables the repository-list query only when explicitly disconnected without local development', async () => {
+    await renderForm({ platform: 'github', integrationConnected: false });
+    const disconnectedRepoQueries = mockQueryOptions.filter(option => option.__query === 'repos');
+    expect(disconnectedRepoQueries.length).toBeGreaterThan(0);
+    expect(disconnectedRepoQueries.every(option => option.enabled === false)).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({ platform: 'github' });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
+
+    unmountForm();
+    mockQueryOptions.length = 0;
+
+    await renderForm({
+      platform: 'gitlab',
+      integrationConnected: false,
+      localCodeReviewDevelopmentEnabled: true,
+    });
+    expect(
+      mockQueryOptions
+        .filter(option => option.__query === 'repos')
+        .every(option => option.enabled === true)
+    ).toBe(true);
   });
 
   it('reports disconnected coverage and overrides cached repository data for the status and picker', async () => {

@@ -23,8 +23,8 @@ jobs:
   trufflehog:
     # Pull requests scan only the commit diff using the pinned native
     # TruffleHog binary (no Docker/dissociate overhead). The daily full-history
-    # scan is non-blocking and runs on the smallest x64 runner.
-    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404' || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    # scan is non-blocking and runs on GitHub-hosted Ubuntu x64.
+    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 30
     permissions:
       contents: read

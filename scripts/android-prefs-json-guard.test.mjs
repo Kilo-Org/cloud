@@ -693,5 +693,16 @@ test('tracked Android Kotlin modules match the exact baseline inventory', () => 
     paths.includes(SESSION_NOTIFICATIONS),
     'trackedSources must include SessionNotifications.kt'
   );
-  assert.deepEqual(violations(files), []);
+  const unwaived = violations(files, []);
+  for (const line of [64, 142, 500, 513]) {
+    assert.ok(
+      unwaived.includes(`Unwaived unguarded-prefs-json ${SESSION_NOTIFICATIONS}:${line}`),
+      `SessionNotifications.kt:${line} must be reported as an unguarded parse`
+    );
+  }
+  assert.deepEqual(
+    violations(files),
+    [],
+    'the baseline must waive every current occurrence without any stale line entries'
+  );
 });

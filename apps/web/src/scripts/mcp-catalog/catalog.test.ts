@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { rootRouter } from '@/routers/root-router';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import {
   CATALOG_JSON_DISPLAY_PATH,
   CATALOG_JSON_PATH,
@@ -729,7 +730,7 @@ describe('mcp-catalog catalog', () => {
       expect(catalog['activeSessions.list']?.inputSchema?.properties?.['sessionId']).toMatchObject({
         type: 'string',
         minLength: 1,
-        maxLength: 200,
+        maxLength: STORED_SESSION_ID_MAX_LENGTH,
       });
     });
 

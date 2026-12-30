@@ -341,7 +341,7 @@ async function main() {
     path.join(outputDir, `expire-internal-free-credits-${timestamp}.errors.jsonl`)
   );
   const mutationLog = createWriteStream(
-    path.join(outputDir, `expire-internal-free-credits-${timestamp}.mutations.jsonl`)
+    path.join(outputDir, `expire-internal-free-credits-${timestamp}.internal-mutations.jsonl`)
   );
   console.log(`Output:    ${output.path}`);
   console.log(`Mutations: ${mutationLog.path}`);

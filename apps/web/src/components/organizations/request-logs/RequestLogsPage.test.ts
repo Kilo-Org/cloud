@@ -181,6 +181,37 @@ describe('RequestLogsPage filters', () => {
     );
   });
 
+  it('syncs the model input from external URL changes without writing the stale value back', async () => {
+    mockSearchParams = new URLSearchParams({ model: 'anthropic/' });
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = () =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId: 'org-1', enkryptEnabled: false },
+      });
+    const input = () => container.querySelector<HTMLInputElement>('#request-logs-model');
+
+    jest.useFakeTimers();
+    try {
+      act(() => root.render(page()));
+      expect(input()?.value).toBe('anthropic/');
+
+      mockSearchParams = new URLSearchParams({ model: 'openai/' });
+      act(() => root.render(page()));
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      expect(input()?.value).toBe('openai/');
+      expect(mockReplaceState).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      jest.useRealTimers();
+    }
+  });
+
   it('combines an exact project ID with URL filters and preserves a clear across a tab switch', async () => {
     mockSearchParams = new URLSearchParams('task=implementation');
     const container = testDocument.getElementById('root');

@@ -43,6 +43,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 const mockUpdateProfileMutate = jest.fn();
 const mockUploadAvatarMutate = jest.fn();
 const mockRemoveAvatarMutate = jest.fn();
+const mockOnProfileUpdated = jest.fn<(fields: unknown) => void>();
 const mutationOptionsByKey: Record<string, MockMutationOptions | undefined> = {};
 const mutationPendingByKey: Record<string, boolean> = {
   updateProfile: false,
@@ -118,6 +119,7 @@ type EditProfileDialogProps = {
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubLinkedViaOAuth: boolean;
+  onProfileUpdated?: (fields: unknown) => void;
 };
 
 const { EditProfileDialog } = require('./EditProfileDialog') as {
@@ -206,6 +208,7 @@ describe('EditProfileDialog validation', () => {
     mockUpdateProfileMutate.mockClear();
     mockUploadAvatarMutate.mockClear();
     mockRemoveAvatarMutate.mockClear();
+    mockOnProfileUpdated.mockClear();
     mockCropAndEncodeAvatar.mockReset();
     mockRefresh.mockClear();
     mutationPendingByKey.updateProfile = false;
@@ -255,6 +258,7 @@ describe('EditProfileDialog validation', () => {
           linkedinUrl,
           githubUrl,
           githubLinkedViaOAuth,
+          onProfileUpdated: mockOnProfileUpdated,
         })
       );
     });
@@ -440,6 +444,36 @@ describe('EditProfileDialog validation', () => {
     expect(ids).toEqual([...new Set(ids)]);
   });
 
+  it('reports persisted profile fields to the parent without refreshing on save', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, {
+      displayName: 'Ada Lovelace',
+      linkedinUrl: 'https://linkedin.com/in/ada',
+      githubUrl: 'https://github.com/ada',
+    });
+
+    pressSave(dom);
+    expect(mockUpdateProfileMutate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      mutationOptionsByKey.updateProfile?.onSuccess?.({
+        success: true,
+        display_name: 'Grace Hopper',
+        linkedin_url: 'https://linkedin.com/in/grace',
+        github_url: null,
+      });
+    });
+
+    expect(mockOnProfileUpdated).toHaveBeenCalledWith({
+      display_name: 'Grace Hopper',
+      linkedin_url: 'https://linkedin.com/in/grace',
+      github_url: null,
+    });
+    expect(mockOnProfileUpdated).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
   it('validates edited display names and sends display_name only when changed', () => {
     const dom = installDom();
     cleanup = dom.cleanup;
@@ -531,7 +565,11 @@ describe('EditProfileDialog validation', () => {
     expect(img?.getAttribute('src')).toBe(
       'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc'
     );
-    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockOnProfileUpdated).toHaveBeenCalledWith({
+      image_url: 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc',
+    });
+    expect(mockOnProfileUpdated).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).not.toHaveBeenCalled();
   });
 
   it('shows an accessible alert when avatar processing fails', async () => {
@@ -636,7 +674,7 @@ describe('EditProfileDialog validation', () => {
     );
 
     act(() => {
-      mutationOptionsByKey.removeAvatar?.onSuccess?.();
+      mutationOptionsByKey.removeAvatar?.onSuccess?.({ image_url: null });
     });
     act(() => {
       root?.render(
@@ -778,7 +816,7 @@ describe('EditProfileDialog validation', () => {
     expect(mockRemoveAvatarMutate).toHaveBeenCalledTimes(1);
 
     act(() => {
-      mutationOptionsByKey.removeAvatar?.onSuccess?.();
+      mutationOptionsByKey.removeAvatar?.onSuccess?.({ image_url: null });
     });
 
     expect(dom.container.querySelector('img')).toBeNull();
@@ -787,7 +825,9 @@ describe('EditProfileDialog validation', () => {
         button => button.textContent?.trim() === 'Remove'
       )
     ).toBeUndefined();
-    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockOnProfileUpdated).toHaveBeenCalledWith({ image_url: null });
+    expect(mockOnProfileUpdated).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).not.toHaveBeenCalled();
   });
 
   it('syncs updated server imageUrl after close/reopen before router.refresh completes without clobbering text edits', () => {

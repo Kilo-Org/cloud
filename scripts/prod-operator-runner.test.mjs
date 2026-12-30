@@ -173,6 +173,25 @@ test('the workflow choices are the registry ids, in order', () => {
   );
 });
 
+test('only the 72-hour manual HTTP operator lanes stay on Blacksmith runners', () => {
+  for (const jobName of ['run-http-read', 'run-http-write']) {
+    assert.equal(workflow.jobs[jobName]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404', jobName);
+    assert.equal(workflow.jobs[jobName]['timeout-minutes'], 4320, jobName);
+  }
+  for (const [jobName, timeout] of [
+    ['run-read-only', 30],
+    ['run-write', 30],
+    ['reject-unsupported-http-apply', 5],
+  ]) {
+    assert.equal(
+      workflow.jobs[jobName]['runs-on'],
+      "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}",
+      jobName
+    );
+    assert.equal(workflow.jobs[jobName]['timeout-minutes'], timeout, jobName);
+  }
+});
+
 test('the workflow records the deadline first, preflights before the lease, and uploads strictly', () => {
   assert.deepEqual(workflow.permissions, {});
   assert.doesNotMatch(JSON.stringify(workflow), /\$\{\{\s*secrets\./);

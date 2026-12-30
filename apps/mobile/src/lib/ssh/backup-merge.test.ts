@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 
 import { mergeSshBackup } from './backup-merge';
-import { readSshBackup } from './backup-payload';
+import { readSshBackup, type SshBackup } from './backup-payload';
+import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, listForwards } from './forwards';
 import { createHost, listHosts } from './hosts';
@@ -11,6 +12,124 @@ import { createSnippet, listSnippets } from './snippets';
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 
 const targetPattern = '[target.test]:2222';
+
+function recordStatements(source: SshDatabase) {
+  const statements: { kind: 'select' | 'write'; source: string; params: SqlValue[] }[] = [];
+  const recorded: SshDatabase = {
+    ...source,
+    getAllSync: <T>(sql: string, params: SqlValue[]) => {
+      statements.push({ kind: 'select', source: sql, params: [...params] });
+      return source.getAllSync<T>(sql, params);
+    },
+    runSync: (sql: string, params: SqlValue[]) => {
+      statements.push({ kind: 'write', source: sql, params: [...params] });
+      source.runSync(sql, params);
+    },
+  };
+  return { db: recorded, statements };
+}
+
+function multiChunkBackup(): SshBackup {
+  const keys: SshBackup['keys'] = Array.from(
+    { length: 110 },
+    (_, index): SshBackup['keys'][number] => ({
+      id: `key-${index}`,
+      label: `key-${index}`,
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: `private-${index}`,
+      publicKeyOpenssh: `public-${index}`,
+      fingerprintSha256: `SHA256:key-${index}`,
+      passphrase: null,
+      createdAt: 1000 + index,
+    })
+  );
+  const hosts: SshBackup['hosts'] = Array.from(
+    { length: 150 },
+    (_, index): SshBackup['hosts'][number] => ({
+      id: `host-${index}`,
+      label: `host-${index}`,
+      hostname: `host-${index}.test`,
+      port: 22,
+      username: 'test',
+      authMethod: index < 110 ? 'key' : 'password',
+      password: null,
+      keyId: index < 110 ? (keys[index]?.id ?? null) : null,
+      jumpHostId: null,
+      tmuxAttach: index % 2 === 0,
+      tmuxSessionName: null,
+      sortOrder: index,
+      lastConnectedAt: null,
+      createdAt: 2000 + index,
+      updatedAt: 3000 + index,
+    })
+  );
+  const knownHosts: SshBackup['knownHosts'] = Array.from(
+    { length: 300 },
+    (_, index): SshBackup['knownHosts'][number] => {
+      const host = hosts[index % hosts.length];
+      if (host === undefined) {
+        throw new Error('Missing fixture host');
+      }
+      return {
+        id: `known-${index}`,
+        hostPattern: host.hostname,
+        keyAlgorithm: index < 150 ? 'ssh-ed25519' : 'ssh-rsa',
+        publicKeyBase64: `known-public-${index}`,
+        fingerprintSha256: `SHA256:known-${index}`,
+        addedAt: 4000 + index,
+      };
+    }
+  );
+  const snippets: SshBackup['snippets'] = Array.from(
+    { length: 120 },
+    (_, index): SshBackup['snippets'][number] => {
+      const host = hosts[index % hosts.length];
+      if (host === undefined) {
+        throw new Error('Missing fixture host');
+      }
+      return {
+        id: `snippet-${index}`,
+        label: `snippet-${index}`,
+        command: `echo ${index}`,
+        appendNewline: index % 2 === 0,
+        hostId: host.id,
+        sortOrder: index,
+        createdAt: 5000 + index,
+        updatedAt: 6000 + index,
+      };
+    }
+  );
+  const forwards: SshBackup['forwards'] = Array.from(
+    { length: 110 },
+    (_, index): SshBackup['forwards'][number] => {
+      const host = hosts[index % hosts.length];
+      if (host === undefined) {
+        throw new Error('Missing fixture host');
+      }
+      return {
+        id: `forward-${index}`,
+        hostId: host.id,
+        direction: 'local',
+        bindHost: '127.0.0.1',
+        bindPort: 20_000 + index,
+        destinationHost: 'localhost',
+        destinationPort: 80,
+        autoStart: false,
+        label: null,
+      };
+    }
+  );
+  return {
+    format: 'kilo-ssh',
+    version: 1,
+    keys,
+    hosts,
+    knownHosts,
+    snippets,
+    forwards,
+  };
+}
 
 it('imports every key algorithm for a newly added host and skips other known host patterns', () => {
   const source = createSshTestDatabase();
@@ -286,4 +405,80 @@ it('does not attach a skipped host children to the host with the same identity',
   );
   expect(listForwards(destination).filter(forward => forward.hostId === decoy.id)).toEqual([]);
   expect(listHosts(destination)).toHaveLength(2);
+});
+
+it('imports every collection in bounded multi-row chunks', () => {
+  const destination = createSshTestDatabase();
+  const { db: recorded, statements } = recordStatements(destination);
+
+  const plan = mergeSshBackup(recorded, multiChunkBackup());
+
+  expect(plan.additions.hosts).toHaveLength(150);
+  const inserts = statements.filter(
+    statement => statement.kind === 'write' && statement.source.startsWith('insert into ')
+  );
+  expect(inserts).toHaveLength(12);
+  expect(inserts.map(statement => statement.params.length)).toEqual([
+    990, 110, 992, 992, 416, 994, 994, 112, 999, 81, 990, 110,
+  ]);
+  expect(inserts.every(statement => statement.params.length <= 999)).toBe(true);
+  expect(inserts.map(statement => /^insert into (\w+)/.exec(statement.source)?.[1])).toEqual([
+    'ssh_keys',
+    'ssh_keys',
+    'ssh_hosts',
+    'ssh_hosts',
+    'ssh_hosts',
+    'ssh_known_hosts',
+    'ssh_known_hosts',
+    'ssh_known_hosts',
+    'ssh_snippets',
+    'ssh_snippets',
+    'ssh_forwards',
+    'ssh_forwards',
+  ]);
+  expect(statements.filter(statement => statement.kind === 'select')).toHaveLength(5);
+  expect(statements.filter(statement => statement.kind === 'write')).toHaveLength(12);
+
+  const restored = readSshBackup(destination);
+  expect(restored.keys).toHaveLength(110);
+  expect(restored.hosts).toHaveLength(150);
+  expect(restored.knownHosts).toHaveLength(300);
+  expect(restored.snippets).toHaveLength(120);
+  expect(restored.forwards).toHaveLength(110);
+  const host = restored.hosts.find(row => row.label === 'host-0');
+  expect(host).toMatchObject({
+    createdAt: 2000,
+    updatedAt: 3000,
+    tmuxAttach: true,
+    keyId: restored.keys.find(key => key.fingerprintSha256 === 'SHA256:key-0')?.id,
+  });
+  expect(restored.snippets.find(row => row.label === 'snippet-0')).toMatchObject({
+    hostId: host?.id,
+    createdAt: 5000,
+    updatedAt: 6000,
+  });
+  expect(restored.forwards.find(row => row.bindPort === 20_000)?.hostId).toBe(host?.id);
+});
+
+it('validates accepted rows before writing any collection', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    { label: 'valid', hostname: 'valid.test', username: 'test', authMethod: 'password' },
+    10
+  );
+  createSnippet(source, { label: 'one', command: 'id' }, 11);
+  const backup = readSshBackup(source);
+  const invalidHosts = structuredClone(backup.hosts);
+  for (const host of invalidHosts) {
+    host.port = 70_000;
+  }
+  const invalid: SshBackup = { ...backup, hosts: invalidHosts };
+  const destination = createSshTestDatabase();
+  const { db: recorded, statements } = recordStatements(destination);
+
+  expect(() => mergeSshBackup(recorded, invalid)).toThrow();
+  expect(statements.filter(statement => statement.kind === 'write')).toEqual([]);
+  expect(listHosts(destination)).toEqual([]);
+  expect(listSnippets(destination)).toEqual([]);
 });

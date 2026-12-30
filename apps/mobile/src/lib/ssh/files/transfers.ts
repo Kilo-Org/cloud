@@ -7,15 +7,23 @@ import { nativeErrorCode, sshPackage } from '../native';
 import { SSH_FILES_CACHE_DIRECTORY } from './cache-cleanup';
 import {
   publishTransfers,
+  sessionTransfersSnapshot,
   setClearTransfersHook,
   type SshTransfer,
+  subscribeSessionTransfers,
   subscribeTransfers,
   transfers,
   transfersSnapshot,
   type TransferTarget,
 } from './transfers-state';
 
-export { type SshTransfer, subscribeTransfers, transfersSnapshot };
+export {
+  type SshTransfer,
+  sessionTransfersSnapshot,
+  subscribeSessionTransfers,
+  subscribeTransfers,
+  transfersSnapshot,
+};
 
 const MAX_FINISHED = 20;
 /** Leading+trailing window for coalescing native SFTP progress callbacks. */
@@ -113,7 +121,10 @@ async function perform(
     if (transfer.kind === 'upload') {
       await ssh.upload(sftpId, localUri, transfer.remotePath, options);
     } else {
-      removeStale(localUri);
+      const file = new File(localUri);
+      if (file.exists) {
+        file.delete();
+      }
       await ssh.download(sftpId, transfer.remotePath, localUri, options);
     }
     update(id, { status: 'done' });
@@ -130,12 +141,13 @@ async function perform(
   }
 }
 
-/** A retried download writes a file the failed attempt may have left partial. */
-function removeStale(localUri: string): void {
-  const file = new File(localUri);
-  if (file.exists) {
-    file.delete();
-  }
+function armProgressTimer(id: string): void {
+  progressTimers.set(
+    id,
+    setTimeout(() => {
+      flushProgress(id);
+    }, PROGRESS_COALESCE_MS)
+  );
 }
 
 function updateProgress(id: string, patch: TransferPatch): void {
@@ -152,12 +164,7 @@ function updateProgress(id: string, patch: TransferPatch): void {
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
-  progressTimers.set(
-    id,
-    setTimeout(() => {
-      flushProgress(id);
-    }, PROGRESS_COALESCE_MS)
-  );
+  armProgressTimer(id);
 }
 
 function progressChanged(transfer: SshTransfer, patch: TransferPatch): boolean {
@@ -187,6 +194,7 @@ function flushProgress(id: string): void {
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
+  armProgressTimer(id);
 }
 
 function takePendingProgress(id: string): TransferPatch | undefined {
@@ -268,14 +276,6 @@ export function clearFinishedTransfers(): void {
   if (changed) {
     publishTransfers();
   }
-}
-
-/** The transfers one session's browser shows, newest first. */
-export function transfersForSession(
-  all: readonly SshTransfer[],
-  sessionId: string
-): readonly SshTransfer[] {
-  return all.filter(transfer => transfer.sessionId === sessionId);
 }
 
 /**

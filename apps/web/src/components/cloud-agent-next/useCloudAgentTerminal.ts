@@ -2,10 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { useMutation } from '@tanstack/react-query';
 import type { FitAddon, Terminal } from 'ghostty-web';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   type SandboxLifecycleStatus,
@@ -202,7 +201,7 @@ export function useCloudAgentTerminal({
   restoredPtyId?: string;
   onPtyIdChange?: (ptyId: string | null) => void;
 }): CloudAgentTerminalResult {
-  const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
   const [status, setStatus] = useState<TerminalStatus>('disconnected');
   const [statusText, setStatusText] = useState('Disconnected');
   // The status subscription ends on a refused ticket. A user recovery restarts it,
@@ -233,82 +232,61 @@ export function useCloudAgentTerminal({
   restoredPtyIdRef.current = restoredPtyId;
   onPtyIdChangeRef.current = onPtyIdChange;
 
-  const personalCreate = useMutation(trpc.cloudAgentNext.createTerminal.mutationOptions());
-  const orgCreate = useMutation(trpc.organizations.cloudAgentNext.createTerminal.mutationOptions());
-  const personalRefreshTicket = useMutation(
-    trpc.cloudAgentNext.refreshTerminalTicket.mutationOptions()
-  );
-  const orgRefreshTicket = useMutation(
-    trpc.organizations.cloudAgentNext.refreshTerminalTicket.mutationOptions()
-  );
-  const personalResize = useMutation(trpc.cloudAgentNext.resizeTerminal.mutationOptions());
-  const orgResize = useMutation(trpc.organizations.cloudAgentNext.resizeTerminal.mutationOptions());
-  const personalClose = useMutation(trpc.cloudAgentNext.closeTerminal.mutationOptions());
-  const orgClose = useMutation(trpc.organizations.cloudAgentNext.closeTerminal.mutationOptions());
-  const reportFailure = useMutation(
-    trpc.cloudAgentNext.reportTerminalClientFailure.mutationOptions({ retry: false })
-  );
-
-  const personalCreateRef = useRef(personalCreate.mutateAsync);
-  const orgCreateRef = useRef(orgCreate.mutateAsync);
-  const personalRefreshTicketRef = useRef(personalRefreshTicket.mutateAsync);
-  const orgRefreshTicketRef = useRef(orgRefreshTicket.mutateAsync);
-  const personalResizeRef = useRef(personalResize.mutate);
-  const orgResizeRef = useRef(orgResize.mutate);
-  const personalCloseRef = useRef(personalClose.mutate);
-  const orgCloseRef = useRef(orgClose.mutate);
-  const reportFailureRef = useRef(reportFailure.mutate);
-
-  personalCreateRef.current = personalCreate.mutateAsync;
-  orgCreateRef.current = orgCreate.mutateAsync;
-  personalRefreshTicketRef.current = personalRefreshTicket.mutateAsync;
-  orgRefreshTicketRef.current = orgRefreshTicket.mutateAsync;
-  personalResizeRef.current = personalResize.mutate;
-  orgResizeRef.current = orgResize.mutate;
-  personalCloseRef.current = personalClose.mutate;
-  orgCloseRef.current = orgClose.mutate;
-  reportFailureRef.current = reportFailure.mutate;
+  const reportFailureRef = useRef<(input: { code: TerminalClientFailureCode }) => void>(() => {});
+  reportFailureRef.current = input => {
+    void trpcClient.cloudAgentNext.reportTerminalClientFailure.mutate(input).catch(() => {});
+  };
 
   const createTerminal = useCallback(
     (input: { cloudAgentSessionId: string; cols?: number; rows?: number }) => {
       if (organizationId) {
-        return orgCreateRef.current({ ...input, organizationId });
+        return trpcClient.organizations.cloudAgentNext.createTerminal.mutate({
+          ...input,
+          organizationId,
+        });
       }
-      return personalCreateRef.current(input);
+      return trpcClient.cloudAgentNext.createTerminal.mutate(input);
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const refreshTerminalTicket = useCallback(
     (input: { cloudAgentSessionId: string; ptyId: string }) => {
       if (organizationId) {
-        return orgRefreshTicketRef.current({ ...input, organizationId });
+        return trpcClient.organizations.cloudAgentNext.refreshTerminalTicket.mutate({
+          ...input,
+          organizationId,
+        });
       }
-      return personalRefreshTicketRef.current(input);
+      return trpcClient.cloudAgentNext.refreshTerminalTicket.mutate(input);
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const resizeTerminal = useCallback(
     (input: { cloudAgentSessionId: string; ptyId: string; cols: number; rows: number }) => {
-      if (organizationId) {
-        orgResizeRef.current({ ...input, organizationId });
-        return;
-      }
-      personalResizeRef.current(input);
+      const request = organizationId
+        ? trpcClient.organizations.cloudAgentNext.resizeTerminal.mutate({
+            ...input,
+            organizationId,
+          })
+        : trpcClient.cloudAgentNext.resizeTerminal.mutate(input);
+      void request.catch(() => {});
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const closeTerminal = useCallback(
     (input: { cloudAgentSessionId: string; ptyId: string }) => {
-      if (organizationId) {
-        orgCloseRef.current({ ...input, organizationId });
-        return;
-      }
-      personalCloseRef.current(input);
+      const request = organizationId
+        ? trpcClient.organizations.cloudAgentNext.closeTerminal.mutate({
+            ...input,
+            organizationId,
+          })
+        : trpcClient.cloudAgentNext.closeTerminal.mutate(input);
+      void request.catch(() => {});
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const reconnect = useCallback(() => {

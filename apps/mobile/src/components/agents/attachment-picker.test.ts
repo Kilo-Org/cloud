@@ -25,8 +25,9 @@ vi.mock('react-native', () => ({
 
 const expoFileSystemMock = vi.hoisted(() => {
   const files = new Map<string, string>();
-  const writeSync = vi.fn((uri: string, content: string) => {
+  const write = vi.fn((uri: string, content: string) => {
     files.set(uri, content);
+    return Promise.resolve();
   });
   const File = vi.fn(function FileMock(_base: unknown, ...rest: unknown[]) {
     const uri =
@@ -36,8 +37,8 @@ const expoFileSystemMock = vi.hoisted(() => {
       get exists() {
         return files.has(uri);
       },
-      writeSync(content: string) {
-        writeSync(uri, content);
+      write(content: string) {
+        return write(uri, content);
       },
       textSync() {
         return files.get(uri) ?? '';
@@ -49,7 +50,7 @@ const expoFileSystemMock = vi.hoisted(() => {
   });
   return {
     File,
-    writeSync,
+    write,
     Paths: { cache: { uri: 'file:///cache' } },
   };
 });
@@ -295,16 +296,17 @@ describe('agent attachment picker', () => {
       ],
     };
     vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
-    const writesBefore = expoFileSystemMock.writeSync.mock.calls.length;
+    const writesBefore = expoFileSystemMock.write.mock.calls.length;
 
     const candidates = await pickWithSheetSelection(1);
+    await settle();
 
     expect(candidates.map(candidate => candidate.uri)).toEqual([
       'file:///cache/one.jpg',
       'file:///cache/two.jpg',
       'file:///cache/three.jpg',
     ]);
-    expect(expoFileSystemMock.writeSync.mock.calls.length - writesBefore).toBe(1);
+    expect(expoFileSystemMock.write.mock.calls.length - writesBefore).toBe(1);
   });
 
   it('launches the picker when the launch context write fails', async () => {

@@ -1,7 +1,5 @@
 'use no memo';
 
-import { type ReactNode } from 'react';
-
 import { actionsStart, canCreate, roundActions } from './active-agents-widget-actions';
 import { lock, logo } from './active-agents-widget-glyphs';
 import { lockedStatusBlock } from './active-agents-widget-locked';
@@ -17,6 +15,8 @@ import {
   label,
   lineBox,
   PAD,
+  type SceneChild,
+  type SceneNode,
   textRow,
 } from './active-agents-widget-parts';
 import { approveFailed } from './active-agents-widget-row';
@@ -95,7 +95,7 @@ function narrowFirst(f: Frame): Block {
   };
 }
 
-export function narrow(f: Frame): ReactNode[] {
+export function narrow(f: Frame): SceneChild[] {
   const { width: W, height: H, copy } = f;
   const phase = phaseOf(copy);
   const brand = [logo(f, { x: PAD, y: NARROW_HEADER.cy - 8, size: 16 })];
@@ -147,7 +147,7 @@ const LANDSCAPE_LOGO_GAP = 6;
 const LANDSCAPE_GAP = 12;
 
 /** The line's lead: what it draws and the width it needs at most. */
-type Lead = { width: number; draw: (x: number, width: number) => ReactNode[] };
+type Lead = { width: number; draw: (x: number, width: number) => SceneNode[] };
 
 function landscapeLead(f: Frame, cy: number): Lead {
   const { copy } = f;
@@ -253,7 +253,7 @@ function landscapeLocked(f: Frame, x: number, cy: number) {
   ];
 }
 
-export function landscape(f: Frame): ReactNode[] {
+export function landscape(f: Frame): SceneChild[] {
   const { width: W, height: H, copy } = f;
   const phase = phaseOf(copy);
   const cy = H / 2;

@@ -188,6 +188,10 @@ function renderedLinks() {
   }));
 }
 
+function rendersRoleStatusRow() {
+  return mounted!.container.textContent?.includes('Role:') ?? false;
+}
+
 beforeAll(async () => {
   ({ AdminOmnibox } = await import('./AdminOmnibox'));
 });
@@ -247,7 +251,7 @@ describe('AdminOmnibox admin links', () => {
     ]);
   });
 
-  it('does not render organization UI on /admin/organizations/trials', async () => {
+  it('omits the org admin link and role row on /admin/organizations/trials', async () => {
     mockPathname = '/admin/organizations/trials';
     await mount();
 
@@ -255,25 +259,25 @@ describe('AdminOmnibox admin links', () => {
       { label: 'Admin Panel', href: '/admin/users' },
       { label: 'Deletion queue', href: '/admin/deletion-queue' },
     ]);
-    expect(mounted!.container.textContent).not.toContain('Role:');
+    expect(rendersRoleStatusRow()).toBe(false);
   });
 
-  it('renders role testing status only for UUID organization routes', async () => {
-    mockPathname = '/organizations/00000000-0000-4000-8000-000000000001';
-    await mount();
-
-    expect(mounted!.container.textContent).toContain('Role:');
-  });
-
-  it('does not render organization UI for a non-UUID organization segment', async () => {
-    mockPathname = '/organizations/not-a-uuid';
+  it('does not treat a non-UUID /organizations segment as an organization route', async () => {
+    mockPathname = '/organizations/new';
     await mount();
 
     expect(renderedLinks()).toEqual([
       { label: 'Admin Panel', href: '/admin/users' },
       { label: 'Deletion queue', href: '/admin/deletion-queue' },
     ]);
-    expect(mounted!.container.textContent).not.toContain('Role:');
+    expect(rendersRoleStatusRow()).toBe(false);
+  });
+
+  it('renders the role status row on valid organization routes', async () => {
+    mockPathname = '/organizations/00000000-0000-4000-8000-000000000001';
+    await mount();
+
+    expect(rendersRoleStatusRow()).toBe(true);
   });
 
   it('closes the dialog when an admin link is selected', async () => {

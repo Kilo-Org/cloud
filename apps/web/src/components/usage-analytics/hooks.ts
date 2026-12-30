@@ -188,6 +188,11 @@ export function useUsageTimeseries(
   args: CommonArgs & {
     metric: MetricKey;
     splitBy?: Dimension;
+    /**
+     * Resolve user labels on the server. The dashboard resolves labels from
+     * getDashboard and the member preload, so it opts out by default.
+     */
+    includeUserLabels?: boolean;
     enabled?: boolean;
   }
 ) {
@@ -198,6 +203,7 @@ export function useUsageTimeseries(
         ...commonFilters(args),
         metric: args.metric,
         splitBy: args.splitBy,
+        includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),
@@ -259,6 +265,11 @@ export function useUsageTable(
   args: CommonArgs & {
     groupBy: Dimension[];
     limit?: number;
+    /**
+     * Resolve user labels on the server. The dashboard resolves labels from
+     * getDashboard and the member preload, so it opts out by default.
+     */
+    includeUserLabels?: boolean;
     enabled?: boolean;
   }
 ) {
@@ -269,6 +280,7 @@ export function useUsageTable(
         ...commonFilters(args),
         groupBy: args.groupBy,
         limit: args.limit ?? 1000,
+        includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),
@@ -282,7 +294,7 @@ const MAX_EXPORT_USER_LOOKUPS = 1_000;
 
 /**
  * Loads the rows of a CSV export, up to `USAGE_TABLE_EXPORT_ROWS`, and the users
- * they name that `isKnownUser` does not already cover.
+ * they name that neither `isKnownUser` nor the inline table labels cover.
  */
 export function useLoadUsageExport(
   args: CommonArgs & {
@@ -294,7 +306,7 @@ export function useLoadUsageExport(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   return useCallback(async () => {
-    const { rows } = await queryClient.query({
+    const { rows, users: tableUsers } = await queryClient.query({
       ...trpc.usageAnalytics.getTable.queryOptions(
         { ...commonFilters(args), groupBy: args.groupBy, limit: USAGE_TABLE_EXPORT_ROWS },
         USAGE_QUERY_TRPC_OPTIONS
@@ -302,10 +314,14 @@ export function useLoadUsageExport(
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
+    const inlineUsers = tableUsers ?? [];
+    const inlineUserIds = new Set(inlineUsers.map(user => user.id));
     const userIds = [...new Set(rows.flatMap(row => row.dimensions.user || []))]
-      .filter(id => !args.isKnownUser(id))
+      .filter(id => !args.isKnownUser(id) && !inlineUserIds.has(id))
       .slice(0, MAX_EXPORT_USER_LOOKUPS);
-    if (userIds.length === 0 || args.userOrganizationIds.length === 0) return { rows, users: [] };
+    if (userIds.length === 0 || args.userOrganizationIds.length === 0) {
+      return { rows, users: inlineUsers };
+    }
     const { users } = await queryClient.query({
       ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(
         { organizationIds: args.userOrganizationIds, userIds },
@@ -314,7 +330,7 @@ export function useLoadUsageExport(
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
-    return { rows, users };
+    return { rows, users: [...inlineUsers, ...users] };
   }, [trpc, queryClient, args]);
 }
 

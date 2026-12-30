@@ -5,7 +5,7 @@ import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import type { KFactoryBlobStore } from './blob-store';
 import {
   discardPendingKFactoryContent,
-  publishKFactoryContent,
+  publishKFactoryContentBatch,
   readKFactoryContents,
   stageKFactoryContentBatch,
 } from './content';
@@ -35,6 +35,7 @@ import {
   type KFactoryImplementationRef,
 } from './handoff-schema';
 import {
+  kfactoryTaskRevisionContainsUnits,
   loadKFactoryTaskContext,
   loadKFactoryTaskRevisionContext,
   lockKFactoryTaskContext,
@@ -611,8 +612,7 @@ export async function publishKFactoryHandoff(
         const revisionId = randomUUID();
         const handoffId = current?.id ?? randomUUID();
         const version = input.input.expectedVersion + 1;
-        await publishKFactoryContent(tx, input.ownerId, summaryContentId);
-        await publishKFactoryContent(tx, input.ownerId, notesContentId);
+        await publishKFactoryContentBatch(tx, input.ownerId, [summaryContentId, notesContentId]);
         if (!current) {
           await tx.insert(handoffs).values({
             id: handoffId,
@@ -653,18 +653,22 @@ export async function publishKFactoryHandoff(
           createdBy: actorUserId,
           createdAt: now,
         });
-        for (const [position, publicationId] of outputPublicationIds.entries()) {
-          const publication = publicationById.get(publicationId);
-          if (!publication) throw new KFactoryHandoffNotFoundError();
-          await tx.insert(handoffRevisionOutputs).values({
-            revisionId,
-            taskId: input.taskId,
-            producerUnitId: input.input.unitId,
-            position,
-            publicationId,
-            documentId: publication.documentId,
-            documentRevisionId: publication.documentRevisionId,
-          });
+        if (outputPublicationIds.length > 0) {
+          await tx.insert(handoffRevisionOutputs).values(
+            outputPublicationIds.map((publicationId, position) => {
+              const publication = publicationById.get(publicationId);
+              if (!publication) throw new KFactoryHandoffNotFoundError();
+              return {
+                revisionId,
+                taskId: input.taskId,
+                producerUnitId: input.input.unitId,
+                position,
+                publicationId,
+                documentId: publication.documentId,
+                documentRevisionId: publication.documentRevisionId,
+              };
+            })
+          );
         }
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
@@ -753,9 +757,12 @@ export async function listKFactoryHandoffs(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.unitId !== undefined && !context.unitIds.has(input.unitId)) {
+  if (
+    input.unitId !== undefined &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [input.unitId]))
+  ) {
     return { status: 'not_found' };
   }
 

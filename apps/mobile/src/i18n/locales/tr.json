@@ -1149,6 +1149,23 @@
         "disabled": "İşlem seçimi bu kuruluş için etkinleştirilmedi.",
         "notOffered": "Bu işlem tahsisi artık sunulmuyor."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilen işlem kaynağı kullanılamıyor",
+      "fallbackDefaultReason": "Seçilen işlem kaynağı tahsisi kullanılamıyor.",
+      "fallbackRunsOnDefault": "Kod incelemeleri Kilo varsayılan işlem kaynağında çalışır.",
+      "byocTitle": "Kod incelemeleri bulut işlem kaynağınızı kullanır",
+      "byocDescription": "Her kod incelemesi {{compute}} üzerinde çalışır. Bulut sağlayıcınız bu işlem kaynağını hesabınıza faturalandırır; Kilo kredileri yalnızca model kullanımını kapsar.",
+      "errorTitle": "Cloud Agent fiyatlandırması kullanılamıyor",
+      "errorDescription": "Kod incelemeleri Cloud Agents kullanır. Bu hesap için işlem kaynağı faturalandırması doğrulanamadı.",
+      "policyTitle": "Kod incelemesi işlem kaynağı",
+      "policyIncluded": "Dahil",
+      "policyRollout": "Ücret yok (kullanıma sunma)",
+      "policyUnavailable": "Kod incelemeleri için kullanılamıyor",
+      "paidTitle": "Kod incelemeleri ücretli Cloud Agents kullanır",
+      "paidDescription": "Her kod incelemesi, ücretli bir kaynak olan Cloud Agent işlem kaynağını kullanır.",
+      "paidUsage": "İşlem kaynağı kullanımı: {{rate}}. İşlem kaynağı maliyetleri, model kullanımından ayrı olarak Kilo kredilerinizden tahsil edilir.",
+      "priceUnavailable": "Fiyat mevcut değil"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "sağlayıcı hatası",
     "metadataFailureTool": "araç hatası",
     "metadataStopped": "Son tur durduruldu",
-    "metadataFailureOther": "belirtilmemiş hata"
+    "metadataFailureOther": "belirtilmemiş hata",
+    "capped": "En son raporlar gösteriliyor."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu arama sonucu açılamadı"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Tetikleyiciler ve web kancaları",
       "subtitle": "Cloud Agent çalıştırmalarını web kancası çağrısıyla veya zamanlamayla otomatikleştirin.",
+      "capped": "En son tetikleyiciler gösteriliyor.",
       "new": "Yeni tetikleyici",
       "create": "Tetikleyici oluştur",
       "emptyTitle": "Henüz tetikleyici yok",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Yeni modelleri varsayılan olarak etkinleştir",
     "enableNewModelsNote": "Üyeler, etkin bir sağlayıcı bunları sunduğunda yeni modelleri hemen kullanabilir.",
     "disableNewModelsNote": "Yeni modeller, bir yönetici bunları Modeller sekmesinde etkinleştirene kadar devre dışı kalır. Her yeni model denetim günlüğünde listelenir.",
-    "newModelsAutoTierRefusal": "Yeni modelleri varsayılan olarak devre dışı bırakmadan önce rota veya yedek olarak kullanılan tüm Kuruluş Otomatik katmanlarını değiştirin."
+    "newModelsAutoTierRefusal": "Yeni modelleri varsayılan olarak devre dışı bırakmadan önce rota veya yedek olarak kullanılan tüm Kuruluş Otomatik katmanlarını değiştirin.",
+    "providersFilteredEmpty": "Bu filtrelerle eşleşen sağlayıcı yok.",
+    "providerFiltersTitle": "Sağlayıcı filtreleri",
+    "providerFiltersOpen": "Filtreler",
+    "providerFilterNoTraining": "Eğitim yok",
+    "providerFilterZdr": "Sıfır veri saklama (ZDR)",
+    "providerFilterReported": "Bildirildi",
+    "providerFilterNotGuaranteed": "Garanti edilmiyor",
+    "providerFilterLocation": "Genel merkez",
+    "providerFilterLocationEmpty": "Genel merkez bilgisi yok.",
+    "providerFilterChipNoTraining": "Eğitim yok: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Konum: {{value}}",
+    "providerFilterRemove": "{{filter}} öğesini kaldır",
+    "providerMetadataError": "Sağlayıcı ayrıntıları yüklenemedi.",
+    "providerMetadataErrorDescription": "İlke rozetlerini ve genel merkez filtrelerini görmek için yeniden deneyin.",
+    "providerBadgeSafetyOnly": "Yalnızca güvenlik",
+    "providerBadgeByokRequired": "BYOK gerekli"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

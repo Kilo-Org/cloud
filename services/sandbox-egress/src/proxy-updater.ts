@@ -217,18 +217,12 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await rm(pendingFile, { force: true });
     await syncDirectory(deps.stateDir);
   };
-  const rollbackToTarget = async (rollbackTarget: string | null) => {
-    if (rollbackTarget) {
-      await atomicSymlink(currentLink, rollbackTarget);
+  const rollbackActivation = async (pending: PendingActivation): Promise<ProxyUpdateResult> => {
+    if (pending.rollbackTarget) {
+      await atomicSymlink(currentLink, pending.rollbackTarget);
     } else {
       await rm(currentLink, { force: true });
     }
-  };
-
-  // Complete any activation that was interrupted before readiness or rollback finished.
-  const pending = await readPendingActivation(pendingFile);
-  if (pending) {
-    await rollbackToTarget(pending.rollbackTarget);
     if (pending.kind === 'release') {
       await atomicWriteFile(failedFile, `${pending.sha256}\n`);
     }
@@ -239,6 +233,12 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       throw new Error('Baked proxy did not become ready; restored previous release');
     }
     return { status: 'rolled_back', version: pending.version, sha256: pending.sha256 };
+  };
+
+  // Complete any activation that was interrupted before readiness or rollback finished.
+  const pending = await readPendingActivation(pendingFile);
+  if (pending) {
+    return await rollbackActivation(pending);
   }
 
   const raw = (await deps.readReleaseParameter())?.trim();
@@ -263,7 +263,11 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   if (!raw || raw === 'baked') {
     const existingTarget = await readSymlinkTarget(currentLink);
     if (!existingTarget) return { status: 'baked' };
-    await writePendingActivation({ kind: 'baked', rollbackTarget: existingTarget });
+    const pendingForBaked: PendingActivation = {
+      kind: 'baked',
+      rollbackTarget: existingTarget,
+    };
+    await writePendingActivation(pendingForBaked);
     await rm(currentLink, { force: true });
     if (await restartAndConfirmReady()) {
       // Retire the journal as soon as readiness is confirmed so a crash during
@@ -273,11 +277,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       await rm(previousLink, { force: true });
       return { status: 'reverted_to_baked' };
     }
-    await atomicSymlink(currentLink, existingTarget);
-    await rm(deps.readyFile, { force: true });
-    await deps.restartProxy();
-    await removePendingActivation();
-    throw new Error('Baked proxy did not become ready; restored previous release');
+    return await rollbackActivation(pendingForBaked);
   }
 
   let parsedJson: unknown;
@@ -380,12 +380,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   }
 
   // Automatic rollback to previous release (or baked image if there was no previous override).
-  await rollbackToTarget(rollbackTarget ?? null);
-  await atomicWriteFile(failedFile, `${manifest.sha256}\n`);
-  await rm(deps.readyFile, { force: true });
-  await deps.restartProxy();
-  await removePendingActivation();
-  return { status: 'rolled_back', version: manifest.version, sha256: manifest.sha256 };
+  return await rollbackActivation(pendingForRelease);
 }
 
 async function boundedDownload(url: string): Promise<Uint8Array> {

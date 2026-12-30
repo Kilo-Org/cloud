@@ -31,8 +31,8 @@ internal object HomeWidgetStore {
   private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
   private const val CONFIG_CACHE_TTL_MS = 30_000L
   private const val WIDGET_PRESENCE_CACHE_TTL_MS = 5_000L
-  /** Mutable snapshot and timing live only in dedicated preferences, never in the protected config. */
-  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay")
+  /** Mutable snapshot, timing, and iOS-only presentation fields live only in the refresh response or dedicated preferences, never in the protected config. */
+  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay", "home", "presentationTimeline")
   private data class CachedConfigEntry(
     val packageName: String,
     val ciphertext: String,

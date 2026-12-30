@@ -1,5 +1,5 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
+import { kilo_pass_org_agreements, type Organization } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
@@ -25,7 +25,6 @@ import { OrganizationKiloPassCheckoutScheduleError } from '@/lib/kilo-pass-org/c
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   ipCountryFromHeaders,
   ja4FromHeaders,
@@ -168,16 +167,8 @@ const RetryRunOutputSchema = z.object({
 });
 
 /** Billing access applies only to the parent agreement owner, never a child org. */
-async function requireParentOrganization(organizationId: string): Promise<void> {
-  const [organization] = await db
-    .select({ parentOrganizationId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId));
-
-  if (!organization) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  if (organization.parentOrganizationId !== null) {
+function assertParentOrganization(organization: Organization): void {
+  if (organization.parent_organization_id !== null) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
       message: 'Kilo Pass for Organizations can only be managed from the parent organization',
@@ -186,8 +177,8 @@ async function requireParentOrganization(organizationId: string): Promise<void> 
 }
 
 const organizationParentBillingProcedure = organizationBillingProcedure.use(
-  async ({ input, next }) => {
-    await requireParentOrganization(input.organizationId);
+  async ({ ctx, next }) => {
+    assertParentOrganization(ctx.organization);
     return next();
   }
 );
@@ -195,8 +186,8 @@ const organizationParentBillingProcedure = organizationBillingProcedure.use(
 // Checkout and cancellation are payments on the support never-list: only a real
 // owner or billing_manager membership passes.
 const organizationParentBillingMemberProcedure = organizationBillingMemberProcedure.use(
-  async ({ input, next }) => {
-    await requireParentOrganization(input.organizationId);
+  async ({ ctx, next }) => {
+    assertParentOrganization(ctx.organization);
     return next();
   }
 );
@@ -253,7 +244,6 @@ export const organizationKiloPassRouter = createTRPCRouter({
     )
     .output(CheckoutOutputSchema)
     .mutation(async ({ input, ctx }) => {
-      const organization = await getOrganizationById(input.organizationId);
       await assertChargeAllowed({
         userId: ctx.user.id,
         organizationId: input.organizationId,
@@ -267,15 +257,13 @@ export const organizationKiloPassRouter = createTRPCRouter({
           params =>
             createOrganizationKiloPassCheckout({
               ...params,
-              attempt: organization
-                ? {
-                    accountCreatedAt: organization.created_at,
-                    accountUsedMicrodollars: organization.microdollars_used,
-                    ip: ctx.ip,
-                    ipCountry: ipCountryFromHeaders(ctx.headersList),
-                    ja4: ja4FromHeaders(ctx.headersList),
-                  }
-                : undefined,
+              attempt: {
+                accountCreatedAt: ctx.organization.created_at,
+                accountUsedMicrodollars: ctx.organization.microdollars_used,
+                ip: ctx.ip,
+                ipCountry: ipCountryFromHeaders(ctx.headersList),
+                ja4: ja4FromHeaders(ctx.headersList),
+              },
             })
         );
       } catch (error) {
@@ -306,7 +294,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
   billingHistory: organizationParentBillingProcedure
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const agreements = await db
         .select({
           itemId: kilo_pass_org_agreements.provider_seat_add_on_item_id,
@@ -334,7 +322,11 @@ export const organizationKiloPassRouter = createTRPCRouter({
         ? billedAgreements.map(agreement => agreement.subscriptionId as string)
         : undefined;
 
-      const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
+      const customerId = await getOrCreateStripeCustomerIdForOrganization(
+        input.organizationId,
+        undefined,
+        { organization: ctx.organization }
+      );
       const stripe = await getStripeClient();
       const history = await listKiloPassOrganizationInvoices({
         customerId,

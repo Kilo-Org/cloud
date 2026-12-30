@@ -31,6 +31,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
+  GATE_THRESHOLDS,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
   supportsAutoResolveFixedThreads,
@@ -172,6 +173,18 @@ const REVIEW_STYLE_COPY: Record<ReviewStyle, { label: string; description: strin
 export const REVIEW_STYLES = REVIEW_STYLE_VALUES.map(value => ({
   value,
   ...REVIEW_STYLE_COPY[value],
+}));
+
+const GATE_THRESHOLD_COPY: Record<GateThreshold, string> = {
+  off: 'Off',
+  all: 'All findings',
+  warning: 'Warnings and above',
+  critical: 'Critical issues only',
+};
+
+export const GATE_THRESHOLD_OPTIONS = GATE_THRESHOLDS.map(value => ({
+  value,
+  label: GATE_THRESHOLD_COPY[value],
 }));
 
 function queryErrorMessage(error: unknown, fallback: string): string {
@@ -452,8 +465,8 @@ export function ReviewConfigForm({
     isFetching: isFetchingRepositories,
     error: repositoriesError,
     refetch: refetchRepositories,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? isGitLab
         ? trpc.organizations.reviewAgent.listGitLabRepositories.queryOptions({
             organizationId,
@@ -469,8 +482,9 @@ export function ReviewConfigForm({
           })
         : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({
             forceRefresh: false,
-          })
-  );
+          })),
+    enabled: localCodeReviewDevelopmentEnabled || integrationConnected !== false,
+  });
 
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({
     getRefreshQueryOptions: useCallback(
@@ -2407,17 +2421,21 @@ export function ReviewConfigForm({
               <Label>PR Gate Threshold</Label>
               <Select
                 value={gateThreshold}
-                onValueChange={v => setGateThreshold(v as GateThreshold)}
+                onValueChange={v => {
+                  const option = GATE_THRESHOLD_OPTIONS.find(option => option.value === v);
+                  if (option) setGateThreshold(option.value);
+                }}
                 disabled={!canManage}
               >
                 <SelectTrigger className="min-h-11 w-full sm:min-h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="off">Off</SelectItem>
-                  <SelectItem value="all">All findings</SelectItem>
-                  <SelectItem value="warning">Warnings and above</SelectItem>
-                  <SelectItem value="critical">Critical issues only</SelectItem>
+                  {GATE_THRESHOLD_OPTIONS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
               <p className="text-muted-foreground text-sm">

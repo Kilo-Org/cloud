@@ -68,7 +68,10 @@ export {
 } from './security-agent-command-repository';
 export {
   activeCanonicalGitHubInstallation,
+  canonicalOrLegacyGitHubInstallationSql,
+  healthyCanonicalGitHubInstallationSql,
   organizationWorkflowGitHubConnectionEligibility,
+  type CanonicalGitHubInstallationOptions,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';

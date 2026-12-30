@@ -586,15 +586,16 @@ function reportObservePatDomainSsoTimeout(connection: string | null, timeoutMs: 
 }
 
 async function lookupPrimaryEmailWithinDeadline(
-  lookup: Promise<string | null>,
+  lookup: () => Promise<string | null>,
   deadlineAt: number
 ): Promise<string | null | typeof PRIMARY_EMAIL_LOOKUP_TIMED_OUT> {
   const remainingMs = deadlineAt - Date.now();
   if (remainingMs <= 0) return PRIMARY_EMAIL_LOOKUP_TIMED_OUT;
+  const started = lookup();
   const timedOut = Promise.withResolvers<typeof PRIMARY_EMAIL_LOOKUP_TIMED_OUT>();
   const timer = setTimeout(() => timedOut.resolve(PRIMARY_EMAIL_LOOKUP_TIMED_OUT), remainingMs);
   try {
-    return await Promise.race([lookup, timedOut.promise]);
+    return await Promise.race([started, timedOut.promise]);
   } finally {
     clearTimeout(timer);
   }
@@ -617,16 +618,16 @@ async function probeObserveDomainSso(
     clientKind: 'first_party' as const,
     grantId: row.patId,
   };
-  if (timeoutMs <= 0) {
-    reportObservePatDomainSsoTimeout(connection, timeoutMs);
-    return;
-  }
   let primaryEmail: string | null | undefined = row.primaryEmail;
   if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+    if (timeoutMs <= 0) {
+      reportObservePatDomainSsoTimeout(connection, timeoutMs);
+      return;
+    }
     const emailLookup = options.primaryEmailLookup;
     try {
       const resolved = await lookupPrimaryEmailWithinDeadline(
-        Promise.resolve().then(() => emailLookup(row.accountId, timeoutMs)),
+        () => emailLookup(row.accountId, timeoutMs),
         deadlineAt
       );
       if (resolved === PRIMARY_EMAIL_LOOKUP_TIMED_OUT) {

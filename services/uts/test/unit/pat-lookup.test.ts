@@ -1579,6 +1579,31 @@ describe('the credential hash lookup', () => {
     }
   });
 
+  it('emits no observe timeout when there is no email or domain lookup to run', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const row = { ...patRow('pat-observe-no-work'), primaryEmail: null };
+      const sso = vi.fn(async () => liveSso());
+      const collector = waitUntilCollector();
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', waitUntil: collector.context, observeTimeoutMs: 0 }
+      );
+      expect(observed.status).toBe('found');
+      await Promise.all(collector.promises);
+      expect(sso).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('classifies an authority TimeoutError as a timeout and skips email lookup past the deadline', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

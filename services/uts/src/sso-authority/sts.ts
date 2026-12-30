@@ -264,21 +264,29 @@ async function lookupCachedSsoDomainSet(
   // refresh with waitUntil so it keeps warming the cache even after the caller stops waiting.
   const refresh = fetchSsoDomainSet(binding, config, context, brokerProof);
   context.waitUntil(refresh.catch(() => null));
-  if (options?.signal === undefined) return refresh;
-  const signal = options.signal;
-  if (signal.aborted) return null;
+  const signal = options?.signal;
+  const timeoutMs = options?.timeoutMs;
+  if (signal === undefined && timeoutMs === undefined) return refresh;
+  if (signal?.aborted === true) return null;
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs <= 0) return null;
   return new Promise(resolve => {
-    const onAbort = () => resolve(null);
-    signal.addEventListener('abort', onAbort, { once: true });
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => finish(null);
+    const finish = (domains: ReadonlySet<string> | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+      resolve(domains);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+      timer = setTimeout(() => finish(null), Math.max(0, timeoutMs));
+    }
     void refresh.then(
-      domains => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(domains);
-      },
-      () => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(null);
-      }
+      domains => finish(domains),
+      () => finish(null)
     );
   });
 }

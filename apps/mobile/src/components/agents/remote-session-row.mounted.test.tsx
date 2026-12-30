@@ -401,7 +401,7 @@ describe('RemoteSessionRow long-press preview', () => {
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
-  it('prefetches the transcript query options on a confirmed press before navigation', async () => {
+  it('does not prefetch the transcript on press because navigation loads its own copy', async () => {
     const onPress = vi.fn<() => void>();
     await act(async () => {
       renderer = TestRenderer.create(
@@ -416,15 +416,8 @@ describe('RemoteSessionRow long-press preview', () => {
     act(() => {
       pressableProps().onPress?.();
     });
-    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
-    expect(prefetchSessionTranscript).toHaveBeenCalledWith(client, {
-      queryKey: ['session-transcript-page', 'a1'],
-      queryFn: expect.any(Function),
-    });
     expect(onPress).toHaveBeenCalledTimes(1);
-    expect(
-      vi.mocked(prefetchSessionTranscript).mock.invocationCallOrder[0] ?? Infinity
-    ).toBeLessThan(onPress.mock.invocationCallOrder[0] ?? Infinity);
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
   it('prefetches the transcript query options on a confirmed long-press', async () => {

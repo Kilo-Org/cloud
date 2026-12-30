@@ -290,17 +290,12 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
     }
   };
 
-  const handlePress = () => {
-    if (canManage) {
-      void prefetchSessionTranscript(queryClient, sessionTranscriptQueryOptions(session.id));
-    }
-    onPress(session);
-  };
-
   return (
     <Pressable
       ref={rowRef}
-      onPress={handlePress}
+      onPress={() => {
+        onPress(session);
+      }}
       onLongPress={canManage ? handleLongPress : undefined}
       accessibilityRole="button"
       accessibilityLabel={sessionRowAccessibilityLabel({

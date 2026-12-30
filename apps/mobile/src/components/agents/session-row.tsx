@@ -273,20 +273,10 @@ export function StoredSessionRow({
       </View>
     ) : undefined;
 
-  const handlePress = () => {
-    if (canManage) {
-      void prefetchSessionTranscript(
-        queryClient,
-        sessionTranscriptQueryOptions(session.session_id)
-      );
-    }
-    onPress();
-  };
-
   return (
     <Pressable
       ref={rowRef}
-      onPress={handlePress}
+      onPress={onPress}
       onLongPress={canManage ? handleLongPress : undefined}
       accessibilityRole="button"
       accessibilityLabel={sessionRowAccessibilityLabel({

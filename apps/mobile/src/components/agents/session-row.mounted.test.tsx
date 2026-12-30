@@ -731,21 +731,14 @@ describe('StoredSessionRow long-press preview', () => {
     expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
-  it('prefetches the transcript query options on a confirmed press before navigation', () => {
+  it('does not prefetch the transcript on press because navigation loads its own copy', () => {
     const onPress = vi.fn<() => void>();
     const renderer = mount(managedRow({ onPress }));
     act(() => {
       pressableProps(renderer)?.onPress?.();
     });
-    expect(prefetchSessionTranscript).toHaveBeenCalledTimes(1);
-    expect(prefetchSessionTranscript).toHaveBeenCalledWith(previewQueryClient, {
-      queryKey: ['session-transcript-page', 'stored-1'],
-      queryFn: expect.any(Function),
-    });
     expect(onPress).toHaveBeenCalledTimes(1);
-    expect(
-      vi.mocked(prefetchSessionTranscript).mock.invocationCallOrder[0] ?? Infinity
-    ).toBeLessThan(onPress.mock.invocationCallOrder[0] ?? Infinity);
+    expect(prefetchSessionTranscript).not.toHaveBeenCalled();
   });
 
   it('prefetches the transcript query options on a confirmed long-press', () => {

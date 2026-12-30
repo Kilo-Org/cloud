@@ -37,6 +37,7 @@ import {
 import {
   _setGlanceableSinksLoaderForTests,
   applyGlanceablePushData,
+  type runBackgroundNotificationTask,
   runGlanceableBackgroundRefresh,
   setupNotificationBackgroundHandler,
 } from './notifications';
@@ -2488,6 +2489,38 @@ describe('setupNotificationBackgroundHandler', () => {
 });
 
 describe('runBackgroundNotificationTask', () => {
+  type TaskBody = Parameters<typeof runBackgroundNotificationTask>[0];
+
+  function responseBody(
+    actionIdentifier: string,
+    data?: Record<string, unknown>,
+    userText?: string
+  ) {
+    const payload = data ?? {
+      type: 'cloud_agent_session',
+      cliSessionId: 'ses_1',
+      category: 'attention',
+      attentionKind: 'permission',
+    };
+    return {
+      data: {
+        actionIdentifier,
+        ...(userText === undefined ? {} : { userText }),
+        notification: {
+          request: {
+            identifier: 'fcm-remote-action',
+            content: { data: payload },
+          },
+        },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-action',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    } as unknown as TaskBody;
+  }
+
   it('loads the platform sinks in the headless runner', async () => {
     // Only the headless runner registers the iOS widget/Live Activity sink; a
     // foreground start leaves it to the root layout's mount effect.
@@ -2632,6 +2665,103 @@ describe('runBackgroundNotificationTask', () => {
 
     expect(getNotificationPermissionGranted()).toBe(true);
   });
+
+  it('skips glanceable setup for a body tap while stashing its destination', async () => {
+    mocks.languageResolved = 'de';
+    const loaded = await loadNotifications();
+    const platformLoader = vi.fn<() => void>();
+    loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+    const result = await loaded.runBackgroundNotificationTask(
+      responseBody('expo.modules.notifications.actions.DEFAULT')
+    );
+
+    expect(result).toBe(1);
+    expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe('/(app)/agent-chat/ses_1?via=push');
+    expect(platformLoader).not.toHaveBeenCalled();
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.whenLanguagePreferenceLoaded).not.toHaveBeenCalled();
+  });
+
+  it('skips glanceable setup for an unknown action identifier', async () => {
+    mocks.languageResolved = 'de';
+    const loaded = await loadNotifications();
+    const platformLoader = vi.fn<() => void>();
+    loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+    const result = await loaded.runBackgroundNotificationTask(responseBody('kilo:not-an-action'));
+
+    expect(result).toBe(1);
+    expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe('/(app)/agent-chat/ses_1?via=push');
+    expect(platformLoader).not.toHaveBeenCalled();
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.whenLanguagePreferenceLoaded).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'kilo:open-pr',
+      { prUrl: 'https://github.com/org/repo/pull/7' },
+      '/(app)/pr-review/org/repo/7?via=push',
+    ],
+    ['kilo:open-session', {}, '/(app)/agent-chat/ses_1?via=push'],
+  ])(
+    'skips glanceable setup for %s while stashing its destination',
+    async (actionIdentifier, extraData, expectedDestination) => {
+      mocks.languageResolved = 'de';
+      const loaded = await loadNotifications();
+      const platformLoader = vi.fn<() => void>();
+      loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+      const result = await loaded.runBackgroundNotificationTask(
+        responseBody(actionIdentifier, {
+          type: 'cloud_agent_session',
+          cliSessionId: 'ses_1',
+          category: 'attention',
+          attentionKind: 'permission',
+          ...extraData,
+        })
+      );
+
+      expect(result).toBe(0);
+      expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe(expectedDestination);
+      expect(platformLoader).not.toHaveBeenCalled();
+      expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+      expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+      expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+      expect(mocks.whenLanguagePreferenceLoaded).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['kilo:approve', 'kilo:reply'])(
+    'prepares the glanceable runtime before dispatching %s',
+    async actionIdentifier => {
+      mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+      const loaded = await loadNotifications();
+      const platformLoader = vi.fn<() => void>();
+      loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+      const result = await loaded.runBackgroundNotificationTask(
+        responseBody(
+          actionIdentifier,
+          undefined,
+          actionIdentifier === 'kilo:reply' ? 'ship it' : undefined
+        )
+      );
+
+      expect(result).toBe(0);
+      expect(platformLoader).toHaveBeenCalledTimes(1);
+      expect(mocks.setNotificationChannelAsync.mock.calls.map(call => call[0])).toContain(
+        'needs-input'
+      );
+      expect(mocks.getPermissionsAsync).toHaveBeenCalled();
+      expect(mocks.whenLanguagePreferenceLoaded).toHaveBeenCalled();
+    }
+  );
 });
 
 describe('a headless session_live_update push', () => {

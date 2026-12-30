@@ -78,6 +78,7 @@ import { BACKGROUND_NOTIFICATION_TASK } from './notification-background-task';
 import {
   handleNeedsInputNotificationResponse,
   isNeedsInputActionIdentifier,
+  isNeedsInputAnswerActionIdentifier,
   type NeedsInputActionDeps,
   pendingDeepLinkOptionsForData,
   restoreReplyDraftFromData,
@@ -598,7 +599,14 @@ export async function runBackgroundNotificationTask(
   if (body.error) {
     return Notifications.BackgroundNotificationTaskResult.Failed;
   }
-  if (!('actionIdentifier' in body.data)) {
+  if ('actionIdentifier' in body.data) {
+    // Only answering actions need the glanceable runtime: they post a result
+    // notification and republish surfaces. Body taps and open actions only
+    // stash a pending deep link, so run them without the setup.
+    if (!isNeedsInputAnswerActionIdentifier(body.data.actionIdentifier)) {
+      return handleBackgroundNotificationTask(body);
+    }
+  } else {
     const pushData = parseHeadlessPushData(body.data.data);
     if (pushData?.type !== 'active_agents_glanceable' && pushData?.type !== 'session_live_update') {
       return Notifications.BackgroundNotificationTaskResult.NoData;

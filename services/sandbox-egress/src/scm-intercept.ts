@@ -85,7 +85,7 @@ export function acceptAuthorizedTls(
     busy = true;
     let policy: EgressPolicy;
     try {
-      policy = await lease.refresh();
+      policy = lease.policy();
     } catch (error) {
       if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
       throw error;
@@ -94,12 +94,6 @@ export function acceptAuthorizedTls(
       return null;
     const target = new URL(request.url, `https://${hostname}`);
     if (target.hostname !== hostname) return null;
-    try {
-      lease.policy();
-    } catch (error) {
-      if (diagnostics) recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
-      throw error;
-    }
     return { target, policy };
   }
   const inner = createHttpServer(

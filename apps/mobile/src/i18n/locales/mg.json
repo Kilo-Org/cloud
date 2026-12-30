@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Natsahatra tsy miasa ny Code Reviewer tao amin'ny Bitbucket, ka natsahatra ity fandinihana ity. Ataovy miasa indray izy, avy eo alefaso indray ilay fandinihana.",
       "cancelReasonBitbucketPullRequestChanged": "Niova ny pull request Bitbucket, ka nosoloina ity fandinihana ity.",
       "cancelReasonCancelled": "Natsahatra ity fandinihana ity.",
-      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity."
+      "cancelReasonInterrupted": "Nisy nanakana ity fandinihana ity.",
+      "gitlabCredentialRejected": "Nolavin'i GitLab ny fahazoan-dalana nifandraisina teo am-panomanana ity fanamarinana ity."
     },
     "reviewMemory": {
       "title": "Fitadidiana ny fandinihana",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Fanentanana sy fiantsoana",
       "subtitle": "Ataovy ho azy ny fanatanterahana Cloud Agent avy amin'ny fiantsoana na fandaharam-potoana.",
+      "capped": "Aseho ny fanentanana farany indrindra.",
       "new": "Fanentanana vaovao",
       "create": "Mamorona fanentanana",
       "emptyTitle": "Mbola tsy misy fanentanana",

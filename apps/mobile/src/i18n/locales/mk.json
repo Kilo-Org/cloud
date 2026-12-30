@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer беше исклучен за Bitbucket, па овој преглед беше откажан. Овозможи го повторно, а потоа повтори го прегледот.",
       "cancelReasonBitbucketPullRequestChanged": "Барањето за повлекување во Bitbucket беше променето, па овој преглед беше заменет.",
       "cancelReasonCancelled": "Овој преглед беше откажан.",
-      "cancelReasonInterrupted": "Овој преглед беше прекинат."
+      "cancelReasonInterrupted": "Овој преглед беше прекинат.",
+      "gitlabCredentialRejected": "GitLab ги одби поврзаните акредитиви додека го подготвуваше овој преглед."
     },
     "reviewMemory": {
       "title": "Меморија од прегледи",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Активатори и вебхуци",
       "subtitle": "Автоматизирајте извршувања на Cloud Agent од повик на вебхук или распоред.",
+      "capped": "Се прикажуваат најновите активатори.",
       "new": "Нов активатор",
       "create": "Создај активатор",
       "emptyTitle": "Сè уште нема активатори",

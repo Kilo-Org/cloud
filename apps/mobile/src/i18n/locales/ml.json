@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket-ന് ഓഫ് ചെയ്തതിനാൽ ഈ അവലോകനം റദ്ദാക്കപ്പെട്ടു. അത് വീണ്ടും പ്രവർത്തനക്ഷമമാക്കിയതിനുശേഷം അവലോകനം വീണ്ടും നടത്തുക.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket പുൾ റിക്വസ്റ്റ് മാറിയതിനാൽ ഈ അവലോകനം മാറ്റിസ്ഥാപിക്കപ്പെട്ടു.",
       "cancelReasonCancelled": "ഈ അവലോകനം റദ്ദാക്കപ്പെട്ടു.",
-      "cancelReasonInterrupted": "ഈ അവലോകനം തടസ്സപ്പെട്ടു."
+      "cancelReasonInterrupted": "ഈ അവലോകനം തടസ്സപ്പെട്ടു.",
+      "gitlabCredentialRejected": "ഈ അവലോകനം തയ്യാറാക്കുന്നതിനിടയിൽ കണക്റ്റ് ചെയ്ത ക്രെഡൻഷ്യൽ GitLab നിരസിച്ചു."
     },
     "reviewMemory": {
       "title": "പരിശോധനാ മെമ്മറി",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "ട്രിഗറുകളും വെബ്ഹുക്കുകളും",
       "subtitle": "വെബ്ഹുക്ക് കോളിൽ നിന്നോ ഷെഡ്യൂളിൽ നിന്നോ Cloud Agent റൺസ് ഓട്ടോമേറ്റ് ചെയ്യുക.",
+      "capped": "ഏറ്റവും പുതിയ ട്രിഗറുകൾ കാണിക്കുന്നു.",
       "new": "പുതിയ ട്രിഗർ",
       "create": "ട്രിഗർ സൃഷ്ടിക്കുക",
       "emptyTitle": "ഇതുവരെ ട്രിഗറുകളൊന്നുമില്ല",

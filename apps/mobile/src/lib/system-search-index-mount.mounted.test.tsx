@@ -317,6 +317,28 @@ describe('the App Intents catalog and the privacy lock', () => {
     mounted.unmount();
   });
 
+  it('skips scanning and republishing on an unchanged foreground resume', async () => {
+    seedSession('Fix login bug');
+    const mounted = await mountSync();
+    expect(nativeSearch.indexedSystemSearchFingerprints).toHaveBeenCalledOnce();
+    expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledOnce();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeBridge.replaceNativeSessionCatalog.mockClear();
+
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
   it('hands the native catalog the lock switch and the interval it allows', async () => {
     const mounted = await mountSync();
 

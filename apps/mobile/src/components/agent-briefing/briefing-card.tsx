@@ -10,7 +10,7 @@ import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
 import {
   BRIEFING_PATH,
-  type BriefingReport,
+  type BriefingListItem,
   useBriefingDismissals,
   useBriefings,
 } from '@/lib/agent-briefing';
@@ -30,7 +30,7 @@ import { formatCalendarDate, formatNumber } from '@/lib/format';
 import { useBriefingLocale } from './briefing-locale';
 
 /** One source of truth for the scorecard counts, in announced order. */
-const briefingScorecardRows = (report: BriefingReport) =>
+const briefingScorecardRows = (report: BriefingListItem) =>
   [
     {
       labelKey: 'agentBriefing.selectedSessions',
@@ -46,7 +46,7 @@ const briefingScorecardRows = (report: BriefingReport) =>
     },
   ] as const;
 
-export function BriefingScorecard({ report }: { readonly report: BriefingReport }) {
+export function BriefingScorecard({ report }: { readonly report: BriefingListItem }) {
   const { t } = useTranslation();
   const locale = useBriefingLocale();
   const rows = briefingScorecardRows(report);
@@ -105,7 +105,7 @@ export function BriefingCard({
   report,
   embedded = false,
 }: {
-  readonly report: BriefingReport;
+  readonly report: BriefingListItem;
   readonly embedded?: boolean;
 }) {
   const { t } = useTranslation();

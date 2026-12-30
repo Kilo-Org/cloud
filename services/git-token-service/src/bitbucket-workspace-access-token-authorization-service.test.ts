@@ -24,6 +24,7 @@ import {
   buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery,
   buildBitbucketWorkspaceAccessTokenInvalidationQuery,
   buildBitbucketWorkspaceAccessTokenMarkUsedQuery,
+  toBitbucketWorkspaceAccessTokenAuthorizationCandidate,
   withBitbucketWorkspaceAccessTokenOrganizationLock,
   type BitbucketWorkspaceAccessTokenAuthorizationCandidate,
   type BitbucketWorkspaceAccessTokenAuthorizationFence,
@@ -89,6 +90,7 @@ function candidate(
     workflowGrantId: null,
     workflowGrantSubjectId: null,
     hasWorkflowGrantMetadata: false,
+    isDisconnectFenced: false,
     tokenEncrypted,
     providerCredentialType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
     providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
@@ -568,6 +570,127 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     await expect(
       service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toMatchObject({ status: 'available', integrationId });
+  });
+
+  it.each([
+    ['disconnecting or malformed', { hasWorkflowGrantMetadata: true }],
+    ['tombstoned', { hasWorkflowGrantMetadata: true, workflowGrantSubjectId: null }],
+    ['partial', { hasWorkflowGrantMetadata: true, workflowGrantSubjectId: 'member-2' }],
+    [
+      'disconnect-fenced without cleanup permission',
+      { hasWorkflowGrantMetadata: true, isDisconnectFenced: true },
+    ],
+  ])(
+    'refuses %s grant metadata on non-workflow calls before decrypting or marking used',
+    async (_case, overrides) => {
+      const store = new StatefulAuthorizationStore(candidate(overrides));
+
+      await expect(
+        service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+      ).resolves.toEqual({ status: 'reconnect_required' });
+      expect(store.used).toEqual([]);
+      expect(store.invalidations).toEqual([]);
+      expect(store.verifyCount).toBe(0);
+    }
+  );
+
+  it('allows only the exact disconnect fence for webhook cleanup', async () => {
+    const fenced = candidate({ hasWorkflowGrantMetadata: true, isDisconnectFenced: true });
+
+    await expect(
+      service(new StatefulAuthorizationStore(fenced)).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        allowDisconnectingWebhookCleanup: true,
+      })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+
+    for (const input of [
+      {
+        userId: 'member-1',
+        orgId: organizationId,
+        allowDisconnectingWebhookCleanup: true,
+        requireUnenrolled: true,
+      },
+      {
+        userId: 'member-1',
+        orgId: organizationId,
+        allowDisconnectingWebhookCleanup: true,
+        workflow: {
+          grantId: null,
+          integrationId,
+          workspaceUuid,
+          workspaceSlug: 'acme',
+        },
+      },
+    ]) {
+      const store = new StatefulAuthorizationStore(fenced);
+      await expect(service(store).getAuthorization(input)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(store.used).toEqual([]);
+    }
+
+    const tombstoneStore = new StatefulAuthorizationStore(
+      candidate({ hasWorkflowGrantMetadata: true })
+    );
+    await expect(
+      service(tombstoneStore).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        allowDisconnectingWebhookCleanup: true,
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(tombstoneStore.used).toEqual([]);
+  });
+
+  it.each([
+    ['exact disconnect fence', { disconnecting: true, workflowGrantSubjectId: null }, true],
+    [
+      'fence with a grant id',
+      { disconnecting: true, workflowGrantId: randomUUID(), workflowGrantSubjectId: null },
+      false,
+    ],
+    ['fence with a subject', { disconnecting: true, workflowGrantSubjectId: 'member-1' }, false],
+    ['tombstone without disconnecting', { workflowGrantSubjectId: null }, false],
+  ])('derives disconnect-fence metadata state for %s', (_case, metadata, expected) => {
+    const parsed = toBitbucketWorkspaceAccessTokenAuthorizationCandidate({
+      integrationId,
+      organizationId,
+      ownedByUserId: null,
+      platform: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+      integrationType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
+      integrationStatus: 'active',
+      installationId: null,
+      accountId: workspaceUuid,
+      accountLogin: 'acme',
+      authInvalidAt: null,
+      suspendedAt: null,
+      createdByUserId: 'member-1',
+      metadata,
+      credential: {
+        id: credentialId,
+        platform_integration_id: integrationId,
+        owned_by_organization_id: organizationId,
+        platform: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+        integration_type: BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
+        token_encrypted: 'ciphertext',
+        expires_at: null,
+        provider_credential_type: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
+        provider_resource_id: null,
+        provider_base_url: null,
+        authorized_by_user_id: null,
+        provider_metadata: null,
+        provider_scopes: ['account'],
+        provider_verified_at: '2026-06-24T09:00:00.000Z',
+        credential_version: 3,
+        last_validated_at: '2026-06-24T09:00:00.000Z',
+        last_used_at: null,
+        created_at: '2026-06-24T09:00:00.000Z',
+        updated_at: '2026-06-24T09:00:00.000Z',
+      },
+    });
+    expect(parsed?.isDisconnectFenced).toBe(expected);
   });
 
   it('releases a never-enrolled row to the HTTP fallback caller', async () => {

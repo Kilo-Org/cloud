@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket కోసం Code Reviewer ఆఫ్ చేయబడింది, కాబట్టి ఈ సమీక్ష రద్దు చేయబడింది. దాన్ని మళ్లీ ప్రారంభించి, సమీక్షను మళ్లీ నడపండి.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket పుల్ రిక్వెస్ట్ మారింది, కాబట్టి ఈ సమీక్ష భర్తీ చేయబడింది.",
       "cancelReasonCancelled": "ఈ సమీక్ష రద్దు చేయబడింది.",
-      "cancelReasonInterrupted": "ఈ సమీక్ష మధ్యలో ఆగిపోయింది."
+      "cancelReasonInterrupted": "ఈ సమీక్ష మధ్యలో ఆగిపోయింది.",
+      "gitlabCredentialRejected": "ఈ సమీక్షను సిద్ధం చేస్తున్నప్పుడు GitLab కనెక్ట్ చేసిన క్రెడెన్షియల్‌ను తిరస్కరించింది."
     },
     "reviewMemory": {
       "title": "సమీక్ష మెమరీ",
@@ -5291,6 +5292,7 @@
     "triggers": {
       "title": "ట్రిగ్గర్లు & వెబ్హుక్లు",
       "subtitle": "వెబ్హుక్ కాల్ లేదా షెడ్యూల్ నుండి Cloud Agent రన్లను ఆటోమేట్ చేయండి.",
+      "capped": "ఇటీవలి ట్రిగ్గర్‌లు చూపబడుతున్నాయి.",
       "new": "కొత్త ట్రిగ్గర్",
       "create": "ట్రిగ్గర్ సృష్టించండి",
       "emptyTitle": "ఇంకా ట్రిగ్గర్లు లేవు",

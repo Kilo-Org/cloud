@@ -1,7 +1,20 @@
 import { type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { type SQL, and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import {
+  type SQL,
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -11,6 +24,7 @@ import {
 } from '@kilocode/notifications/schemas';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
+import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import { homeWidgetJson, homeWidgetRequest } from '@/lib/home-widget-http';
 import {
   canonicalizeLoadedActivityTokens,
@@ -39,6 +53,49 @@ type LockedTokenPrincipal = {
   grantId: string | null;
   grantRevision: number | null;
 };
+
+// Kept unexported: Next.js App Router route files only allow route exports.
+const MAX_WIDGET_TOKENS_PER_USER = 50;
+const MAX_WIDGET_TOMBSTONES_PER_USER = 200;
+
+async function evictExcessWidgetRows(tx: DrizzleTransaction, userId: string): Promise<void> {
+  await tx.delete(user_activity_tokens).where(
+    inArray(
+      user_activity_tokens.id,
+      tx
+        .select({ id: user_activity_tokens.id })
+        .from(user_activity_tokens)
+        .where(
+          and(
+            eq(user_activity_tokens.user_id, userId),
+            eq(user_activity_tokens.kind, 'ios_widget'),
+            isNull(user_activity_tokens.retired_at)
+          )
+        )
+        .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+        .offset(MAX_WIDGET_TOKENS_PER_USER)
+        .for('update', { skipLocked: true })
+    )
+  );
+  await tx.delete(user_activity_tokens).where(
+    inArray(
+      user_activity_tokens.id,
+      tx
+        .select({ id: user_activity_tokens.id })
+        .from(user_activity_tokens)
+        .where(
+          and(
+            eq(user_activity_tokens.user_id, userId),
+            eq(user_activity_tokens.kind, 'ios_widget'),
+            isNotNull(user_activity_tokens.retired_at)
+          )
+        )
+        .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+        .offset(MAX_WIDGET_TOMBSTONES_PER_USER)
+        .for('update', { skipLocked: true })
+    )
+  );
+}
 
 async function foreignNonWidgetAccessExists(
   tx: DrizzleTransaction,
@@ -166,6 +223,13 @@ function buildWidgetOwnershipPredicate(
 export async function POST(request: NextRequest) {
   return homeWidgetRequest(async signal => {
     const principal = await authenticateHomeWidget(request.headers);
+    const rateLimit = await consumeFixedWindowRateLimit({
+      name: 'mobile-widget-push-token',
+      subject: principal.userId,
+      limit: 30,
+      windowSeconds: 60,
+    });
+    if (rateLimit === 'limited') throw new TRPCError({ code: 'TOO_MANY_REQUESTS' });
     const text = await request.text();
     if (text.length > 2048) throw new TRPCError({ code: 'BAD_REQUEST' });
     let raw: unknown;
@@ -258,6 +322,7 @@ export async function POST(request: NextRequest) {
             })
             .returning({ id: user_activity_tokens.id });
           if (registered.length === 0) throw new TRPCError({ code: 'CONFLICT' });
+          await evictExcessWidgetRows(tx, principal.userId);
         });
       }
       return homeWidgetJson({ success: true, scopeKey: buildOpaqueScopeKey(principal) });
@@ -285,7 +350,7 @@ export async function POST(request: NextRequest) {
           });
           signal.throwIfAborted();
           if (folded > 0) {
-            await tx
+            const updated = await tx
               .update(user_activity_tokens)
               .set({
                 organization_id: principal.organizationId,
@@ -293,6 +358,7 @@ export async function POST(request: NextRequest) {
                 grant_revision: grantRevision,
                 grant_expires_at: grantExpiresAt,
                 retired_at: sql`now()`,
+                updated_at: sql`now()`,
                 operation_sequence: sequence,
                 uts_sid: null,
               })
@@ -305,6 +371,7 @@ export async function POST(request: NextRequest) {
                 )
               )
               .returning({ id: user_activity_tokens.id });
+            if (updated.length > 0) await evictExcessWidgetRows(tx, principal.userId);
             return;
           }
           // No principal widget row exists yet: record this retirement sequence so a
@@ -324,6 +391,7 @@ export async function POST(request: NextRequest) {
             retired_at: sql`now()`,
             uts_sid: null,
           });
+          await evictExcessWidgetRows(tx, principal.userId);
           return;
         }
         const { survivors } = await canonicalizeLockedRows(tx, token, loaded, {
@@ -369,6 +437,7 @@ export async function POST(request: NextRequest) {
               grant_revision: grantRevision,
               grant_expires_at: grantExpiresAt,
               retired_at: sql`now()`,
+              updated_at: sql`now()`,
               operation_sequence: sequence,
               uts_sid: null,
             },
@@ -381,6 +450,7 @@ export async function POST(request: NextRequest) {
           grant_revision: grantRevision,
           grant_expires_at: grantExpiresAt,
           retired_at: sql`now()`,
+          updated_at: sql`now()`,
           operation_sequence: sequence,
           uts_sid: null,
         };
@@ -390,10 +460,11 @@ export async function POST(request: NextRequest) {
               .delete(user_activity_tokens)
               .where(eq(user_activity_tokens.id, scopedTombstone.id));
           }
+          await evictExcessWidgetRows(tx, principal.userId);
           return;
         }
         if (scopedTombstone !== undefined) {
-          await tx
+          const updated = await tx
             .update(user_activity_tokens)
             .set(retirement)
             .where(
@@ -402,7 +473,9 @@ export async function POST(request: NextRequest) {
                 eq(user_activity_tokens.kind, 'ios_widget'),
                 canRetire
               )
-            );
+            )
+            .returning({ id: user_activity_tokens.id });
+          if (updated.length > 0) await evictExcessWidgetRows(tx, principal.userId);
           return;
         }
         if (loaded.complete) {
@@ -432,6 +505,7 @@ export async function POST(request: NextRequest) {
           retired_at: sql`now()`,
           uts_sid: null,
         });
+        await evictExcessWidgetRows(tx, principal.userId);
       });
     } else {
       const canClaim = buildWidgetOwnershipPredicate(grantId, grantRevision, sequence, 'claim');
@@ -503,6 +577,7 @@ export async function POST(request: NextRequest) {
             .delete(user_activity_tokens)
             .where(eq(user_activity_tokens.id, scopedTombstone.id));
         }
+        if (claimed.length > 0) await evictExcessWidgetRows(tx, principal.userId);
         if (claimed.length > 0 && grantId !== null) {
           // The installation token binds to the account that currently holds
           // this device's widget credential. Only a claimed registration

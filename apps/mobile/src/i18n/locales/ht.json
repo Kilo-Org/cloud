@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer te fèmen pou Bitbucket, se pou sa revizyon sa a te anile. Aktive l ankò, apre sa relanse revizyon an.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket la te chanje, se pou sa revizyon sa a te ranplase.",
       "cancelReasonCancelled": "Revizyon sa a te anile.",
-      "cancelReasonInterrupted": "Revizyon sa a te entèwonp."
+      "cancelReasonInterrupted": "Revizyon sa a te entèwonp.",
+      "gitlabCredentialRejected": "GitLab te rejte kredansyèl ki konekte a pandan l ap prepare revizyon sa a."
     },
     "reviewMemory": {
       "title": "Memwa revizyon",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Deklanchè ak wèbhuk",
       "subtitle": "Otomatize egzekisyon Cloud Agent soti nan yon apèl wèbhuk oswa yon pwogramasyon.",
+      "capped": "Sa yo montre deklanchè ki pi resan yo.",
       "new": "Nouvo deklanchè",
       "create": "Kreye deklanchè",
       "emptyTitle": "Pa gen deklanchè ankò",

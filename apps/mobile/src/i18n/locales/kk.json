@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket үшін өшірілгендіктен, бұл тексеру тоқтатылды. Оны қайта қосып, тексеруді қайта өткізіңіз.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request өзгергендіктен, бұл тексеру алмастырылды.",
       "cancelReasonCancelled": "Бұл тексеру тоқтатылды.",
-      "cancelReasonInterrupted": "Бұл тексеру үзілді."
+      "cancelReasonInterrupted": "Бұл тексеру үзілді.",
+      "gitlabCredentialRejected": "Осы тексеруді дайындау барысында GitLab қосылған тіркелгі деректерін қабылдамады."
     },
     "reviewMemory": {
       "title": "Тексеру жады",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Триггерлер және вебхуктер",
       "subtitle": "Cloud Agent іске қосуларын вебхук шақыруынан немесе кесте бойынша автоматтандырыңыз.",
+      "capped": "Ең соңғы триггерлер көрсетілуде.",
       "new": "Жаңа триггер",
       "create": "Триггер жасаңыз",
       "emptyTitle": "Әзірге триггерлер жоқ",

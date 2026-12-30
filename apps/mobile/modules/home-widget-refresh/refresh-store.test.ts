@@ -46,6 +46,27 @@ const ANDROID_STORE_SOURCE = readFileSync(
   ),
   'utf8'
 );
+const ANDROID_WORKER_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetRefreshWorker.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
+const ANDROID_JSON_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetJson.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
+const ANDROID_MODULE_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetRefreshModule.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -64,6 +85,32 @@ function swiftBlock(source: string, declaration: string): string {
     }
   }
   throw new Error(`${declaration} is never closed`);
+}
+
+function uiThreadBlocks(source: string): string[] {
+  const blocks: string[] = [];
+  let remaining = source;
+  let index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  while (index >= 0) {
+    const open = remaining.indexOf('{', index);
+    const block = swiftBlock(remaining.slice(index), 'UiThreadUtil.runOnUiThread');
+    blocks.push(block);
+    remaining = remaining.slice(0, index) + remaining.slice(open + block.length);
+    index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  }
+  return blocks;
+}
+
+function withoutUiThreadBlocks(source: string): string {
+  let remaining = source;
+  let index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  while (index >= 0) {
+    const open = remaining.indexOf('{', index);
+    const block = swiftBlock(remaining.slice(index), 'UiThreadUtil.runOnUiThread');
+    remaining = remaining.slice(0, index) + remaining.slice(open + block.length);
+    index = remaining.indexOf('UiThreadUtil.runOnUiThread');
+  }
+  return remaining;
 }
 
 const refreshBody = swiftBlock(STORE_SOURCE, 'static func refresh() async {');
@@ -107,24 +154,27 @@ it('speaks stale status in the native label without changing the visual status l
   expect(refreshSnapshotBody).toContain('labelInput["statusLine"] = props["statusLine"]');
 });
 
-it('awaits the bounded revocation batch before refresh returns on every path', () => {
-  // No unstructured fire-and-forget task: WidgetKit may suspend the extension
-  // as soon as refresh() returns, cutting an unawaited revocation short.
+it('keeps revocation drains off the widget timeline critical path', () => {
+  // No unstructured task or revocation drain: the timeline refresh awaits only
+  // the snapshot fetch so slow grant revocations cannot delay rendering.
   expect(refreshBody).not.toMatch(/\bTask(?:\s*<[^>]*>)?(?:\s*\.\s*detached)?\s*[({]/);
-
-  // The snapshot fetch and the bounded revocation batch run concurrently under
-  // structured concurrency, and the batch is awaited before refresh() finishes.
-  const startsRevocations = refreshBody.search(
-    /\basync\s+let\s+revocations\s*:\s*Void\s*=\s*revokeRetired\s*\(\s*limit\s*:\s*2\s*\)/
-  );
-  const refreshSnapshot = refreshBody.indexOf('await refreshSnapshot()');
-  const awaitsRevocations = refreshBody.search(/\bawait\s+revocations\b/);
-  expect(startsRevocations).toBeGreaterThanOrEqual(0);
-  expect(refreshSnapshot).toBeGreaterThan(startsRevocations);
-  expect(awaitsRevocations).toBeGreaterThan(refreshSnapshot);
-
-  // Every early exit belongs in refreshSnapshot so no return can skip the await.
+  expect(refreshBody).not.toContain('revokeRetired');
+  expect(refreshBody).not.toMatch(/\basync\s+let\b/);
+  const refreshes = [...refreshBody.matchAll(/\bawait\s+([A-Za-z_]\w*)/g)].map(match => match[1]);
+  expect(refreshes).toEqual(['refreshSnapshot']);
   expect(refreshBody).not.toMatch(/\breturn\b/);
+
+  const terminalBody = swiftBlock(
+    STORE_SOURCE,
+    'static func terminal(_ config: [String: Any], _ generation: String) async {'
+  );
+  expect(terminalBody).not.toContain('revokeRetired');
+  expect(terminalBody).not.toMatch(/\bawait\b/);
+  expect(terminalBody).toContain('try? retireLocked(defaults, config)');
+  expect(terminalBody.indexOf('try? retireLocked(defaults, config)')).toBeLessThan(
+    terminalBody.indexOf('defaults.set([["timestamp"')
+  );
+  expect(terminalBody).toContain('defaults.synchronize()');
 });
 
 it('keeps the snapshot early exits inside refreshSnapshot', () => {
@@ -136,16 +186,66 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
 });
 
+it('reuses captured refresh state without duplicate lock or keychain reads', () => {
+  const tokenBody = swiftBlock(STORE_SOURCE, 'static func widgetToken(');
+
+  // refreshSnapshot takes only its initial capture lock and its final write lock,
+  // reading Keychain context once itself; the stale pre-request lock is gone.
+  expect(refreshSnapshotBody.match(/\blocked\b/g) ?? []).toHaveLength(2);
+  expect(refreshSnapshotBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(refreshSnapshotBody).not.toMatch(/\blocked\s*\(\s*\{\s*current\s*\(/);
+
+  // The final timeline write still validates fixture mode, generation, scope and
+  // account epoch under the same lock that persists the snapshot.
+  const finalWrite = refreshSnapshotBody.lastIndexOf('locked {');
+  const lastCapture = refreshSnapshotBody.indexOf('let captured = locked');
+  expect(finalWrite).toBeGreaterThan(lastCapture);
+  expect(refreshSnapshotBody.slice(finalWrite)).toContain(
+    'guard current(defaults, config, generation) else { return }'
+  );
+
+  // widgetToken validates a renewed grant and writes it from one locked context
+  // snapshot instead of reading Keychain context twice.
+  expect(tokenBody.match(/\blocked\b/g) ?? []).toHaveLength(1);
+  expect(tokenBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(tokenBody).toContain('guard !defaults.bool(forKey: "homeWidgetFixture")');
+  expect(tokenBody).toContain('defaults.string(forKey: "homeWidgetGeneration") == generation');
+  expect(tokenBody).toContain('latest["scopeKey"] as? String == config["scopeKey"] as? String');
+  expect(tokenBody).toContain('latest["accountEpoch"] as? Int == config["accountEpoch"] as? Int');
+  const validateIndex = tokenBody.indexOf('var latest = context()');
+  const updateIndex = tokenBody.indexOf('latest["uts"] = renewed');
+  expect(validateIndex).toBeGreaterThanOrEqual(0);
+  expect(updateIndex).toBeGreaterThan(validateIndex);
+
+  // Structural work across both refresh helpers: two locks/reads on the fresh
+  // path and three on the renewal path, rather than the prior duplicate checks.
+  const refreshLocks =
+    (refreshSnapshotBody.match(/\blocked\b/g) ?? []).length +
+    (tokenBody.match(/\blocked\b/g) ?? []).length;
+  const refreshContextReads =
+    (refreshSnapshotBody.match(/\bcontext\s*\(\s*\)/g) ?? []).length +
+    (tokenBody.match(/\bcontext\s*\(\s*\)/g) ?? []).length;
+  const refreshCurrentChecks = refreshSnapshotBody.match(/\bcurrent\s*\(/g) ?? [];
+  expect(refreshLocks).toBe(3);
+  expect(refreshContextReads).toBe(2);
+  expect(refreshCurrentChecks).toHaveLength(1);
+});
+
 it('evaluates the timeline policy from one lock and one keychain read', () => {
   const policyBody = swiftBlock(STORE_SOURCE, 'static func timelinePolicy(');
   const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');
 
   // One cross-process lock acquisition and at most one keychain context read per
-  // timeline evaluation; pending revocations reuse that same locked snapshot.
+  // timeline evaluation.
   expect(policyBody.match(/\blocked\s*[({]/g) ?? []).toHaveLength(1);
   expect(policyBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
-  expect(policyBody).toContain('hasPendingRevocationsLocked()');
+
+  // Queued revocations are drained by app flows, never by timeline wakes: a
+  // widget-initiated terminal leaves no context, so waking for the queue would
+  // reschedule every 15 minutes indefinitely without draining anything.
+  expect(policyBody).not.toContain('hasPendingRevocationsLocked');
   expect(policyBody).not.toContain('hasPendingRevocations()');
+  expect(policyBody).not.toMatch(/addingTimeInterval\(900\)/);
 
   // The timeline provider delegates entirely to timelinePolicy and never takes
   // its own lock or reads Keychain state directly.
@@ -159,6 +259,7 @@ it('evaluates the timeline policy from one lock and one keychain read', () => {
 it('removes the superseded timeline policy helpers', () => {
   expect(STORE_SOURCE).not.toContain('static func refreshable()');
   expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
+  expect(STORE_SOURCE).not.toContain('static func hasPendingRevocationsLocked()');
   expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
 });
 
@@ -258,7 +359,7 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   );
 
   // The hold is persisted in the shared revocation queue with a bounded TTL and
-  // skipped by any drain (app configure or widget refresh) while still active.
+  // skipped by any drain while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
   const holdIndex = revokeBody.indexOf('heldUntil');
@@ -312,6 +413,9 @@ it('revokes queued grants concurrently and rewrites the queue once per batch', (
 
   // The batch runs under structured concurrency with a fixed concurrency bound.
   expect(revokeBody).toContain('withTaskGroup');
+  expect(STORE_SOURCE).toContain('static func revokeRetired() async');
+  expect(STORE_SOURCE).not.toContain('static func revokeRetired(limit:');
+  expect(revokeBody).not.toContain('limit');
   expect(revokeBody).toContain('revocationConcurrency');
   expect(STORE_SOURCE).toMatch(/static let revocationConcurrency = [0-9]+/);
 
@@ -368,6 +472,193 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     'putString("protectedContext", protectConfig(latest.put("uts", renewed)))'
   );
   expect(tokenBody).not.toMatch(/\bprotect\s*\(/);
+});
+
+it('bounds Android widget config, fence and presence caches with monotonic TTLs', () => {
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val CONFIG_CACHE_TTL_MS = 30_000L\b/);
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val WIDGET_PRESENCE_CACHE_TTL_MS = 5_000L\b/);
+  // Each cache holds at most one entry, never a growing map.
+  expect(ANDROID_STORE_SOURCE).toContain('private var cachedConfig: CachedConfigEntry? = null');
+  expect(ANDROID_STORE_SOURCE).toContain('private var cachedFence: CachedFenceEntry? = null');
+  expect(ANDROID_STORE_SOURCE).toContain(
+    'private var cachedWidgetPresence: CachedWidgetPresenceEntry? = null'
+  );
+
+  const configCacheBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun cachedConfigEntry(');
+  expect(configCacheBody).toContain('SystemClock.elapsedRealtime()');
+  expect(configCacheBody).toContain('existing.packageName == context.packageName');
+  expect(configCacheBody).toContain('existing.ciphertext == ciphertext');
+  expect(configCacheBody).toContain('now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS');
+  expect(configCacheBody).toContain('runCatching { value.number("accountEpoch") }.getOrNull()');
+  // Missing ciphertext and transient decryption failures are never cached.
+  expect(configCacheBody).toContain('if (ciphertext == null)');
+  expect(configCacheBody).toContain('if (value == null)');
+  // Legacy migration re-reads the committed ciphertext after readProtected returns.
+  expect(configCacheBody).toContain('store.getString("protectedContext", null) ?: ciphertext');
+
+  const fenceCacheBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun cachedFenceEntry(');
+  expect(fenceCacheBody).toContain('SystemClock.elapsedRealtime()');
+  expect(fenceCacheBody).toContain('existing.packageName == context.packageName');
+  expect(fenceCacheBody).toContain('existing.fence == fence');
+  expect(fenceCacheBody).toContain('now - existing.cachedAtMs in 0L until CONFIG_CACHE_TTL_MS');
+  expect(fenceCacheBody).toContain('runCatching { parsed.number("accountEpoch") }.getOrNull()');
+
+  const hasWidgetsBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun hasWidgets(');
+  expect(hasWidgetsBody).toContain('cachedWidgetPresence');
+  expect(hasWidgetsBody).toContain('existing.packageName == context.packageName');
+  expect(hasWidgetsBody).toContain(
+    'now - existing.cachedAtMs in 0L until WIDGET_PRESENCE_CACHE_TTL_MS'
+  );
+  expect(hasWidgetsBody).toContain('BuildConfig.ANDROID_WIDGET_NAME');
+});
+
+it('reads Android current from cached entries and returns a fresh config copy', () => {
+  const currentBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun current(context');
+  expect(currentBody).toContain('cachedConfigEntry(context)');
+  expect(currentBody).toContain('cachedFenceEntry(context)');
+  expect(currentBody).toContain('entry.scopeKey == scope && entry.accountEpoch == epoch');
+  expect(currentBody).toContain('fence.scopeKey == scope && fence.accountEpoch == epoch');
+  expect(currentBody).not.toContain('config(context)');
+
+  const configBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun config(context');
+  expect(configBody).toContain('cachedConfigEntry(context)');
+  expect(configBody).toContain('JSONObject(it.sanitizedJson)');
+});
+
+it('invalidates Android config and widget-presence caches on every mutation', () => {
+  for (const declaration of [
+    'fun configure(',
+    'fun clear(',
+    'fun disableBackground(',
+    'private fun widgetToken(',
+    'private fun terminal(',
+  ]) {
+    const body = swiftBlock(ANDROID_STORE_SOURCE, declaration);
+    expect(body, `${declaration} must invalidate the config cache`).toContain(
+      'invalidateConfigCache()'
+    );
+  }
+
+  const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
+  expect(readBody).toContain('if (name == "protectedContext") invalidateConfigCache()');
+
+  const changedBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun widgetsChanged(');
+  expect(changedBody).toContain('invalidateWidgetPresence()');
+  expect(changedBody.indexOf('invalidateWidgetPresence()')).toBeGreaterThanOrEqual(0);
+  expect(changedBody.indexOf('invalidateWidgetPresence()')).toBeLessThan(
+    changedBody.indexOf('schedule(context, replace = true)')
+  );
+  expect(ANDROID_MODULE_SOURCE).toContain(
+    'AsyncFunction("widgetsChanged") { HomeWidgetStore.widgetsChanged(context) }'
+  );
+  expect(ANDROID_MODULE_SOURCE).not.toContain(
+    'AsyncFunction("widgetsChanged") { HomeWidgetStore.schedule(context, replace = true) }'
+  );
+});
+
+it('validates and converts the widget payload off the Android UI thread', () => {
+  const renderBody = swiftBlock(ANDROID_WORKER_SOURCE, 'private fun render(');
+  const startTaskBody = swiftBlock(ANDROID_WORKER_SOURCE, 'private fun startTask(');
+  const cleanupBody = swiftBlock(ANDROID_WORKER_SOURCE, 'private fun cleanup()');
+  const onWorkerThread = withoutUiThreadBlocks(renderBody);
+  const uiBlocks = uiThreadBlocks(renderBody).join('\n');
+
+  // Validation and bridge conversion happen on the WorkManager thread after
+  // the ReactContext is available, before any UI-thread task start.
+  expect(onWorkerThread.match(/HomeWidgetStore\.current\(/g) ?? []).toHaveLength(1);
+  expect(onWorkerThread.match(/writableMap\(payload\)/g) ?? []).toHaveLength(1);
+  expect(onWorkerThread.indexOf('ready.await(readyRemaining, TimeUnit.NANOSECONDS)')).toBeLessThan(
+    onWorkerThread.indexOf('writableMap(payload)')
+  );
+  expect(onWorkerThread.indexOf('ready.await(readyRemaining, TimeUnit.NANOSECONDS)')).toBeLessThan(
+    onWorkerThread.indexOf('HomeWidgetStore.current(')
+  );
+  expect(onWorkerThread).toContain('val map = writableMap(payload)');
+  expect(uiBlocks).toContain('startTask(tasks, events, map)');
+
+  // No store, crypto, IPC or JSON conversion runs inside the UI-thread hops.
+  expect(uiBlocks).not.toContain('HomeWidgetStore.current(');
+  expect(uiBlocks).not.toContain('writableMap(');
+  expect(uiBlocks).not.toContain('jsonMap(');
+  expect(uiBlocks).not.toContain('Arguments.makeNativeMap');
+  expect(ANDROID_WORKER_SOURCE).not.toContain('Arguments.makeNativeMap');
+  expect(ANDROID_WORKER_SOURCE).not.toContain('jsonMap(');
+
+  // startTask receives the prebuilt WritableMap and only starts the headless task.
+  expect(ANDROID_WORKER_SOURCE).toContain(
+    'private fun startTask(tasks: HeadlessJsTaskContext, events: HeadlessJsTaskEventListener, payload: WritableMap)'
+  );
+  expect(startTaskBody).toContain(
+    'HeadlessJsTaskConfig("HomeWidgetRefresh", payload, 45_000, true)'
+  );
+  expect(startTaskBody).not.toContain('HomeWidgetStore.current');
+  expect(startTaskBody).not.toContain('writableMap');
+  expect(startTaskBody).not.toContain('jsonMap');
+  expect(startTaskBody).not.toContain('Arguments.makeNativeMap');
+  expect(startTaskBody).not.toContain('JSONObject');
+
+  // One deadline bounds the whole render across the context and task waits.
+  expect(renderBody).toContain('val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)');
+  expect(renderBody).toContain('ready.await(readyRemaining, TimeUnit.NANOSECONDS)');
+  expect(renderBody).toContain('finished.await(taskRemaining, TimeUnit.NANOSECONDS)');
+  expect(renderBody).toContain('if (id == taskId) finished.countDown()');
+  expect(renderBody).toContain('payload.getString("scopeKey")');
+  expect(renderBody).toContain('payload.getLong("accountEpoch")');
+  expect(renderBody).toContain('payload.getString("generation")');
+  expect(cleanupBody).toContain('listener?.let { host?.removeReactInstanceEventListener(it) }');
+  expect(cleanupBody).toContain('taskListener?.let { taskContext?.removeTaskEventListener(it) }');
+  expect(cleanupBody).toContain('contextReady?.countDown()');
+});
+
+it('builds Android writable maps in one direct JSON traversal', () => {
+  const mapBody = swiftBlock(ANDROID_JSON_SOURCE, 'internal fun writableMap(');
+  const arrayBody = swiftBlock(ANDROID_JSON_SOURCE, 'internal fun writableArray(');
+  const objectBody = swiftBlock(ANDROID_JSON_SOURCE, 'private fun writeJsonObject(');
+  const arrayWriterBody = swiftBlock(ANDROID_JSON_SOURCE, 'private fun writeJsonArray(');
+  const conversionSource = [mapBody, arrayBody, objectBody, arrayWriterBody].join('\n');
+
+  // Direct construction from JSONObject/JSONArray without an intermediate
+  // Kotlin Map/List tree or a second traversal.
+  expect(mapBody).toContain('Arguments.createMap()');
+  expect(mapBody).toContain('writeJsonObject(value, map)');
+  expect(arrayBody).toContain('Arguments.createArray()');
+  expect(arrayBody).toContain('writeJsonArray(value, array)');
+  expect(conversionSource).not.toContain('jsonMap');
+  expect(conversionSource).not.toContain('jsonValue');
+  expect(conversionSource).not.toContain('Arguments.makeNativeMap');
+  expect(conversionSource).not.toContain('associateWith');
+  expect(conversionSource).not.toContain('.map {');
+  expect(conversionSource).not.toContain('toMutableList');
+
+  // Every JSON scalar and container maps straight onto a bridge writer call.
+  for (const call of [
+    'target.putNull(key)',
+    'target.putBoolean(key, item)',
+    'target.putInt(key, item)',
+    'target.putDouble(key, item.toDouble())',
+    'target.putString(key, item)',
+    'target.putMap(key, writableMap(item))',
+    'target.putArray(key, writableArray(item))',
+  ]) {
+    expect(objectBody).toContain(call);
+  }
+  for (const call of [
+    'target.pushNull()',
+    'target.pushBoolean(item)',
+    'target.pushInt(item)',
+    'target.pushDouble(item.toDouble())',
+    'target.pushString(item)',
+    'target.pushMap(writableMap(item))',
+    'target.pushArray(writableArray(item))',
+  ]) {
+    expect(arrayWriterBody).toContain(call);
+  }
+
+  // The Expo module keeps using jsonMap so its return type stays unchanged.
+  expect(ANDROID_MODULE_SOURCE).toContain('HomeWidgetStore.data(context)?.let { jsonMap(it) }');
+  expect(ANDROID_JSON_SOURCE).toContain(
+    'internal fun jsonMap(value: JSONObject): Map<String, Any?>'
+  );
 });
 
 it('keeps iOS mutable widget state only in App Group defaults', () => {

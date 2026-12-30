@@ -950,6 +950,10 @@ export const CustomRouterListEntrySchema = z.object({
   variants: z.array(CustomRouterVariantStatusSchema),
   // The saved serving pin, echoed for the editor; the same value is on `entry.servingPin`.
   servingPin: CustomRouterServingPinSchema.nullable().optional(),
+  // The concrete gateway alias target resolved by the status service. Present only for gateway
+  // alias entries: explicit null when unresolved, omitted for non-alias/client entries and older
+  // Worker responses.
+  aliasTarget: z.string().nullable().optional(),
   // The first permanently failed pair of this entry, when one exists.
   blocker: CustomRouterEntryBlockerSchema.nullable().optional(),
 });
@@ -1197,6 +1201,9 @@ export const CustomRouterStatusResponseSchema = z.object({
     z.object({
       key: EntryKeySchema,
       variants: z.array(CustomRouterVariantStatusSchema),
+      // The concrete gateway alias target resolved from the live catalog, or explicit null when
+      // unresolved. Present only for gateway alias entries.
+      aliasTarget: z.string().nullable().optional(),
       /**
        * Informational only. The concrete target the owner's pre-feature serving data
        * (`benchmark_subscriptions`) recorded for this alias. It is never adopted as a pin: that

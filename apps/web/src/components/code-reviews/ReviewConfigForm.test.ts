@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import { GATE_THRESHOLDS } from '@kilocode/app-shared/code-review';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import React, { act, createElement } from 'react';
 import type { Root, createRoot as CreateRoot } from 'react-dom/client';
@@ -284,8 +285,8 @@ jest.mock('@/components/ui/select', () => ({
     mockElement('div', { ...props, 'data-testid': 'select-trigger' }, children),
   SelectValue: () => null,
   SelectContent: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
-  SelectItem: ({ children, value: _value, ...props }: MockElementProps) =>
-    mockElement('div', props, children),
+  SelectItem: ({ children, value, ...props }: MockElementProps) =>
+    mockElement('div', { ...props, 'data-select-item-value': String(value) }, children),
 }));
 jest.mock('@/components/ui/alert', () => {
   const actual = jest.requireActual<typeof AlertModule>('@/components/ui/alert');
@@ -357,6 +358,7 @@ async function flush(rounds = 4) {
 }
 
 let ReviewConfigForm: typeof ReviewConfigFormComponent;
+let gateThresholdOptions: { value: string; label: string }[];
 let resolveCoverageState: typeof resolveReviewCoverageState;
 let normalizeSavedConfig: typeof NormalizeSavedReviewConfig;
 let createRoot: typeof CreateRoot;
@@ -370,6 +372,7 @@ beforeAll(async () => {
     createRoot = reactDom.createRoot;
     const mod = await import('./ReviewConfigForm');
     ReviewConfigForm = mod.ReviewConfigForm;
+    gateThresholdOptions = mod.GATE_THRESHOLD_OPTIONS;
     resolveCoverageState = mod.resolveReviewCoverageState;
     normalizeSavedConfig = mod.normalizeSavedReviewConfig;
   } finally {
@@ -478,6 +481,31 @@ describe('ReviewConfigForm', () => {
     }
     return false;
   }
+
+  it('derives PR Gate Threshold options from the shared enum and renders them in order', async () => {
+    expect(gateThresholdOptions.map(option => option.value)).toEqual([...GATE_THRESHOLDS]);
+    expect(gateThresholdOptions).toEqual([
+      { value: 'off', label: 'Off' },
+      { value: 'all', label: 'All findings' },
+      { value: 'warning', label: 'Warnings and above' },
+      { value: 'critical', label: 'Critical issues only' },
+    ]);
+
+    await renderForm({ platform: 'github' });
+
+    const gateLabel = Array.from(container.querySelectorAll('label')).find(
+      element => element.textContent?.trim() === 'PR Gate Threshold'
+    );
+    const items = Array.from(
+      gateLabel?.parentElement?.querySelectorAll<HTMLElement>('[data-select-item-value]') ?? []
+    );
+    expect(
+      items.map(item => ({
+        value: item.getAttribute('data-select-item-value'),
+        label: item.textContent?.trim(),
+      }))
+    ).toEqual(gateThresholdOptions);
+  });
 
   it('disables mutations and shows a permission notice without billing permission', async () => {
     await renderForm({ canManage: false });

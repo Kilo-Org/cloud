@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer poistettiin käytöstä Bitbucketissa, joten tämä katselmointi peruttiin. Ota se uudelleen käyttöön ja suorita katselmointi uudelleen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketin vetopyyntö muuttui, joten tämä katselmointi korvattiin.",
       "cancelReasonCancelled": "Tämä katselmointi peruttiin.",
-      "cancelReasonInterrupted": "Tämä katselmointi keskeytyi."
+      "cancelReasonInterrupted": "Tämä katselmointi keskeytyi.",
+      "gitlabCredentialRejected": "GitLab hylkäsi yhdistetyn tunnistetiedon tätä katselmointia valmisteltaessa."
     },
     "reviewMemory": {
       "title": "Katselmointimuisti",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Liipaisimet ja verkkokoukut",
       "subtitle": "Automatisoi Cloud Agent -ajot verkkokoukun kutsusta tai aikataulusta.",
+      "capped": "Näytetään uusimmat liipaisimet.",
       "new": "Uusi liipaisin",
       "create": "Luo liipaisin",
       "emptyTitle": "Ei liipaisimia vielä",

@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer is uitgeschakeld voor Bitbucket, dus deze review is geannuleerd. Schakel het opnieuw in en voer de review opnieuw uit.",
       "cancelReasonBitbucketPullRequestChanged": "De Bitbucket pull request is gewijzigd, dus deze review is vervangen.",
       "cancelReasonCancelled": "Deze review is geannuleerd.",
-      "cancelReasonInterrupted": "Deze review is onderbroken."
+      "cancelReasonInterrupted": "Deze review is onderbroken.",
+      "gitlabCredentialRejected": "GitLab heeft de gekoppelde inloggegevens geweigerd bij het voorbereiden van deze review."
     },
     "reviewList": {
       "configureProvider": "Platform instellen",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Triggers en webhooks",
       "subtitle": "Automatiseer Cloud Agent-uitvoeringen via een webhookaanroep of een planning.",
+      "capped": "De meest recente triggers worden weergegeven.",
       "new": "Nieuwe trigger",
       "create": "Trigger aanmaken",
       "emptyTitle": "Nog geen triggers",

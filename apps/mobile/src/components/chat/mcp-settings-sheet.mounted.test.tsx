@@ -165,6 +165,7 @@ vi.mock('@/lib/chat/kilo-mcp', () => ({
 vi.mock('@/lib/chat/state', () => ({
   snapshotOf: () => h.chat.value,
   watch: h.watchChat,
+  watchSettled: h.watchChat,
 }));
 
 vi.mock('@/lib/chat/registry', () => ({

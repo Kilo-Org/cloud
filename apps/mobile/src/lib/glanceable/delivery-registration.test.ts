@@ -136,7 +136,10 @@ import {
   rememberSessionTokenIdentity,
 } from './session-token-identity';
 import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
-import { registerSessionActivityToken } from './session-activity-tokens';
+import {
+  registerSessionActivityToken,
+  unregisterSessionActivityToken,
+} from './session-activity-tokens';
 import {
   _setDevicePushTokenReaderForTests,
   isAndroidSessionTokenPending,
@@ -1921,6 +1924,127 @@ describe('delivery session card tokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalledWith({
       registrations: [{ id: 'reg:session-token-b:', updatedAt: '1' }],
     });
+  });
+
+  it('reuses the observed registration when a session card token is unregistered', async () => {
+    trpcMock.registerActivityToken.mutate.mockResolvedValueOnce({
+      success: true,
+      registration: { id: 'reg:session-token-observed:session-1', updatedAt: '7' },
+    });
+    const card = sessionCard('session-token-observed');
+    registerSessionActivityToken('session-activity-1', card, SCOPE);
+    await settle();
+    trpcMock.lookupDeliveryRegistrations.query.mockClear();
+
+    const result = await getGlanceableDelivery().unregisterTokens(
+      'session',
+      Promise.resolve('session-token-observed')
+    );
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [{ id: 'reg:session-token-observed:session-1', updatedAt: '7' }],
+    });
+  });
+
+  it('starts distinct session card registrations concurrently', async () => {
+    const pending: (() => void)[] = [];
+    trpcMock.registerActivityToken.mutate.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          pending.push(() => {
+            resolve({ success: true });
+          });
+        })
+    );
+    try {
+      registerSessionActivityToken('session-activity-1', sessionCard('token-1'), SCOPE);
+      registerSessionActivityToken('session-activity-2', sessionCard('token-2'), SCOPE);
+      await settle();
+
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(2);
+    } finally {
+      for (let index = 0; index < 2; index += 1) {
+        for (const resolve of pending.splice(0)) {
+          resolve();
+        }
+        // eslint-disable-next-line no-await-in-loop -- let queued mutations settle between drains
+        await settle();
+      }
+    }
+  });
+
+  it('keeps token rotations for one card in FIFO order', async () => {
+    const card = sessionCard('session-token-a');
+    const pending: (() => void)[] = [];
+    trpcMock.registerActivityToken.mutate.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          pending.push(() => {
+            resolve({ success: true });
+          });
+        })
+    );
+    try {
+      registerSessionActivityToken('session-activity-1', card, SCOPE);
+      await settle();
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+      card.rotate('session-token-b');
+      await settle();
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+      pending.shift()?.();
+      await settle();
+      expect(trpcMock.registerActivityToken.mutate.mock.calls.map(([input]) => input)).toEqual([
+        expect.objectContaining({ token: 'session-token-a' }),
+        expect.objectContaining({ token: 'session-token-b' }),
+      ]);
+
+      for (const resolve of pending.splice(0)) {
+        resolve();
+      }
+      await settle();
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+        registrations: [{ id: 'reg:session-token-a:session-1', updatedAt: '1' }],
+      });
+    } finally {
+      for (const resolve of pending.splice(0)) {
+        resolve();
+      }
+    }
+  });
+
+  it('keeps an unkeyed session delete behind an in-flight card registration', async () => {
+    const pending: (() => void)[] = [];
+    trpcMock.registerActivityToken.mutate.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          pending.push(() => {
+            resolve({ success: true });
+          });
+        })
+    );
+    try {
+      registerSessionActivityToken('session-activity-1', sessionCard('session-token-a'), SCOPE);
+      await settle();
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+      const unregister = unregisterSessionActivityToken(Promise.resolve('session-token-a'));
+      await settle();
+      expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+
+      for (const resolve of pending.splice(0)) {
+        resolve();
+      }
+      await unregister;
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalled();
+    } finally {
+      for (const resolve of pending.splice(0)) {
+        resolve();
+      }
+    }
   });
 
   it('scope cleanup deletes every session card token, the cards a previous process started included', async () => {

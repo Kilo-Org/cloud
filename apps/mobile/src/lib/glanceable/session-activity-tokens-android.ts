@@ -130,10 +130,31 @@ function isCurrent(scope: PendingRegistration): boolean {
 /** A suite's device-token reader: a lazy `require` is not reachable by `vi.mock`. */
 let deviceTokenReaderForTests: (() => Promise<string | null>) | null = null;
 
+type DeviceTokenInFlight = {
+  authEpoch: number;
+  promise: Promise<string | null>;
+};
+
+type ReconciliationCheckInFlight = {
+  authEpoch: number;
+  promise: Promise<boolean>;
+};
+
+/**
+ * The one in-flight registration device-token read, with the auth epoch it
+ * started in. Concurrent registration attempts share it; a sign-in or sign-out
+ * replaces it instead of joining a read from the previous epoch.
+ */
+let deviceTokenInFlight: DeviceTokenInFlight | null = null;
+
+/** One in-flight logout reconciliation and tombstone check for a user. */
+const reconciliationChecksInFlight = new Map<string, ReconciliationCheckInFlight>();
+
 export function _setDevicePushTokenReaderForTests(
   reader: (() => Promise<string | null>) | null
 ): void {
   deviceTokenReaderForTests = reader;
+  deviceTokenInFlight = null;
 }
 
 /** The device's Expo push token, loaded lazily so pure tests never load the native module. */
@@ -152,12 +173,65 @@ async function getDevicePushToken(): Promise<string | null> {
   }
 }
 
+/** The shared registration device-token read: one in-flight lookup per auth epoch. */
+function getDevicePushTokenSingleFlight(): Promise<string | null> {
+  const authEpoch = currentAuthEpoch();
+  if (deviceTokenInFlight?.authEpoch === authEpoch) {
+    return deviceTokenInFlight.promise;
+  }
+  const entry: DeviceTokenInFlight = { authEpoch, promise: Promise.resolve(null) };
+  const promise = (async () => {
+    try {
+      return await getDevicePushToken();
+    } finally {
+      if (deviceTokenInFlight === entry) {
+        deviceTokenInFlight = null;
+      }
+    }
+  })();
+  entry.promise = promise;
+  deviceTokenInFlight = entry;
+  return promise;
+}
+
+/**
+ * The shared logout reconciliation and tombstone SecureStore check for one
+ * user in one auth epoch. Concurrent registration attempts await the same
+ * check; a rejection reaches every waiter and frees the slot for the next
+ * retry, and an auth-epoch change during settlement skips the store read.
+ */
+function checkPendingActivityUnregister(userId: string): Promise<boolean> {
+  const authEpoch = currentAuthEpoch();
+  const activeCheck = reconciliationChecksInFlight.get(userId);
+  if (activeCheck?.authEpoch === authEpoch) {
+    return activeCheck.promise;
+  }
+  const entry: ReconciliationCheckInFlight = { authEpoch, promise: Promise.resolve(false) };
+  const promise = (async () => {
+    try {
+      void attemptLogoutReconciliation(userId);
+      await awaitLogoutReconciliationSettled();
+      if (!isCurrentAuthEpoch(authEpoch)) {
+        return false;
+      }
+      return await hasPendingActivityUnregister(userId);
+    } finally {
+      if (reconciliationChecksInFlight.get(userId) === entry) {
+        reconciliationChecksInFlight.delete(userId);
+      }
+    }
+  })();
+  entry.promise = promise;
+  reconciliationChecksInFlight.set(userId, entry);
+  return promise;
+}
+
 /** One registration attempt. Resolves true when the server holds the row. */
 async function attemptRegistration(
   scope: PendingRegistration,
   batch?: RetryBatch
 ): Promise<boolean> {
-  const token = batch !== undefined ? batch.token : await getDevicePushToken();
+  const token = batch !== undefined ? batch.token : await getDevicePushTokenSingleFlight();
   if (token === null || token.length === 0 || !isCurrent(scope)) {
     return false;
   }
@@ -169,9 +243,8 @@ async function attemptRegistration(
       return false;
     }
   } else {
-    void attemptLogoutReconciliation(scope.userId);
-    await awaitLogoutReconciliationSettled();
-    if (!isCurrent(scope) || (await hasPendingActivityUnregister(scope.userId))) {
+    const pendingUnregister = await checkPendingActivityUnregister(scope.userId);
+    if (!isCurrent(scope) || pendingUnregister) {
       return false;
     }
   }
@@ -305,7 +378,7 @@ export async function retryAndroidSessionTokens(): Promise<void> {
   let reconciledUserId: string | null = null;
   let hasPendingUnregister = false;
   try {
-    token = await getDevicePushToken();
+    token = await getDevicePushTokenSingleFlight();
     // A follow can leave the scope or land while the token is read: only one
     // that still needs an upsert decides whether reconciliation runs.
     const firstScope =
@@ -314,9 +387,7 @@ export async function retryAndroidSessionTokens(): Promise<void> {
         : undefined;
     reconciledUserId = firstScope?.userId ?? null;
     if (reconciledUserId !== null) {
-      void attemptLogoutReconciliation(reconciledUserId);
-      await awaitLogoutReconciliationSettled();
-      hasPendingUnregister = await hasPendingActivityUnregister(reconciledUserId);
+      hasPendingUnregister = await checkPendingActivityUnregister(reconciledUserId);
     }
   } catch {
     // The follows stay pending; the next foreground or publish retries them.
@@ -465,4 +536,6 @@ export function _resetAndroidSessionTokensForTests(): void {
   generations.clear();
   releasesInFlight.clear();
   androidSessionActivityTokens.clear();
+  deviceTokenInFlight = null;
+  reconciliationChecksInFlight.clear();
 }

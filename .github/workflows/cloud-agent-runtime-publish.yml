@@ -22,11 +22,11 @@ jobs:
   admit:
     # Failed or cancelled CI never publishes; the scripts verify the source again.
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
-    # Match publish-sts's x86_64 architecture so both jobs share the same Blacksmith cache partition
-    # for cloud-agent-runtime-published-v1-* markers (ARM64 and x86_64 caches are isolated).
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # admit runs on allowlisted x86_64 KWF fast runners and publish-sts runs on GitHub-hosted x86_64,
+    # sharing the same x86_64 GitHub Actions cache partition for cloud-agent-runtime-published-v1-* markers.
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     outputs:
       source_sha: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
@@ -40,6 +40,10 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           ref: refs/heads/main
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            services/cloud-agent-next/scripts
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
       - name: Verify trusted successful CI run
@@ -82,7 +86,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
-          path: ${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
+          path: /tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
           key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
           lookup-only: true
       # The catalog at the source SHA owns enablement: only downloaded targets need a release.
@@ -114,9 +118,8 @@ jobs:
       cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation, so this job must run on an x86_64 runner even when
-    # org-level RUNNER_LARGE_LABEL points to an ARM64 Blacksmith pool.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # linux/amd64`) without QEMU emulation; temporary allowlisted x86_64 Blacksmith runner until switched to KWF.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     permissions:
       actions: read
@@ -145,6 +148,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -196,7 +205,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
-          path: ${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
+          path: /tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
           key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
           lookup-only: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -250,7 +259,7 @@ jobs:
           RUNTIME_SOURCE_SHA: ${{ steps.runtime_source.outputs.sha }}
         run: |
           set -euo pipefail
-          marker_dir="$RUNNER_TEMP/cloud-agent-runtime-published"
+          marker_dir="/tmp/cloud-agent-runtime-published"
           mkdir -p "$marker_dir"
           printf '1' > "$marker_dir/$RUNTIME_SOURCE_SHA"
       - name: Save runtime publication marker
@@ -258,7 +267,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
-          path: ${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
+          path: /tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
           key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
       # Also after a failed or cancelled publication, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.

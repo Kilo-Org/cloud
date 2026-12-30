@@ -30,12 +30,10 @@ import {
   SPEND_ALERT_WINDOW_HOURS,
   WINDOW_LABELS,
   derivePanelView,
-  draftAfterSave,
   panelControlsVisible,
   pushChannelNote,
   pushControlDisabled,
   scopeLine,
-  toDraft,
   toSaveInput,
   type SpendAlertFieldErrors,
   type SpendAlertRuleDraft,
@@ -100,7 +98,8 @@ export type SpendAlertsPanelProps = {
 export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPanelProps) {
   const trpc = useTRPC();
   const fieldId = useId();
-  const [draft, setDraft] = useState<SpendAlertsDraft | null>(null);
+  const scopeKey = organizationId ?? '';
+  const [edit, setEdit] = useState<{ scope: string; draft: SpendAlertsDraft } | null>(null);
   const queryClient = useQueryClient();
   const saveRequestId = useRef(0);
 
@@ -113,12 +112,11 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
 
   const saveMutation = useMutation(trpc.spendAlerts.save.mutationOptions({}));
 
-  // Seed the editable draft once; a background refetch must not discard edits.
+  // A local edit belongs to the scope that made it; switching scopes drops it so
+  // returning to the old scope cannot restore a stale draft.
   useEffect(() => {
-    const data = query.data;
-    if (data === undefined) return;
-    setDraft(current => current ?? toDraft(data));
-  }, [query.data]);
+    setEdit(null);
+  }, [scopeKey]);
 
   const view = derivePanelView(
     { isLoading: query.isLoading, isError: query.isError, data: query.data },
@@ -186,7 +184,10 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
     );
   }
 
-  const currentDraft = draft ?? view.draft;
+  // Derive untouched fields from the latest query data; only an edit made in
+  // the active scope overrides the server draft.
+  const activeEdit = edit !== null && edit.scope === scopeKey ? edit.draft : null;
+  const currentDraft = activeEdit ?? view.draft;
   const validation = toSaveInput(currentDraft);
   const masterOff = !currentDraft.enabled;
   // Off with a saved row is not the empty state: its switch, its rules and Save
@@ -205,7 +206,7 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
   const updateDraft = (next: SpendAlertsDraft) => {
     // An edit invalidates a save failure the caller has not retried yet.
     saveMutation.reset();
-    setDraft(next);
+    setEdit({ scope: scopeKey, draft: next });
   };
 
   const updateRule = (kind: SpendAlertRuleKind, patch: Partial<SpendAlertRuleDraft>) => {
@@ -237,7 +238,11 @@ export function SpendAlertsPanel({ organizationId, callerRole }: SpendAlertsPane
           // push category, so seed the active scope's cache directly instead of
           // refetching the rolling spend rollup.
           queryClient.setQueryData(trpc.spendAlerts.get.queryKey(queryInput), saved);
-          setDraft(current => draftAfterSave(current, submitted, saved));
+          setEdit(current => {
+            if (current === null) return null;
+            if (current.scope !== scopeKey) return current;
+            return current.draft === submitted ? null : current;
+          });
         },
       }
     );

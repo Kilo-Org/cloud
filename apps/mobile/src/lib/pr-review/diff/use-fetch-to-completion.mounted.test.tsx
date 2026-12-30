@@ -59,9 +59,10 @@ async function mountProbe(overrides: Record<string, unknown>) {
   const holder: { current: FetchToCompletionResult | null } = { current: null };
   const queryRef = { current: stubQuery(overrides) };
   const rerender: { current: () => void } = { current: () => undefined };
-  await renderWithProviders(createElement(Probe, { queryRef, holder, rerender }));
+  const rendered = await renderWithProviders(createElement(Probe, { queryRef, holder, rerender }));
   return {
     holder,
+    unmount: rendered.unmount,
     update: (parts: Record<string, unknown>): void => {
       queryRef.current = stubQuery({ ...overrides, ...parts });
       act(() => {
@@ -157,6 +158,141 @@ describe('useFetchToCompletion failure phase', () => {
     // pages; the surface's admission covers its own attempts, not the query's.
     expect(fetchNextPage).not.toHaveBeenCalled();
     expect(current(holder).feedback.status).toBe('idle');
+  });
+
+  it('stops issuing pages after the signal aborts and abandons pending feedback to idle', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const fetchNextPage = vi.fn(async () => {
+      await gate.promise;
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+    });
+    const { holder } = await mountProbe({ fetchNextPage });
+    const controller = new AbortController();
+    let running: Promise<void> = Promise.resolve();
+    act(() => {
+      running = current(holder).run(controller.signal);
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('pending');
+
+    controller.abort();
+    expect(current(holder).feedback.status).toBe('pending');
+
+    gate.resolve(undefined);
+    await act(async () => {
+      await running;
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('idle');
+    expect(current(holder).failure).toBeNull();
+  });
+
+  it('stops between pages when the signal aborts mid-run', async () => {
+    const controller = new AbortController();
+    const fetchNextPage = vi.fn(() => {
+      controller.abort();
+      return Promise.resolve({ data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 });
+    });
+    const { holder } = await mountProbe({ fetchNextPage });
+
+    await act(async () => {
+      await current(holder).run(controller.signal);
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('idle');
+    expect(current(holder).failure).toBeNull();
+  });
+
+  it('abandons pending feedback to idle when a page rejects after abort', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const fetchNextPage = vi.fn(async () => {
+      await gate.promise;
+      throw new Error('page request failed');
+    });
+    const { holder } = await mountProbe({ fetchNextPage });
+    const controller = new AbortController();
+    let running: Promise<void> = Promise.resolve();
+    act(() => {
+      running = current(holder).run(controller.signal);
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    gate.resolve(undefined);
+    await act(async () => {
+      await running;
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('idle');
+    expect(current(holder).failure).toBeNull();
+  });
+
+  it('does not start when the signal is already aborted', async () => {
+    const fetchNextPage = vi.fn();
+    const { holder } = await mountProbe({ fetchNextPage });
+    const controller = new AbortController();
+    controller.abort();
+
+    await act(async () => {
+      await current(holder).run(controller.signal);
+    });
+
+    expect(fetchNextPage).not.toHaveBeenCalled();
+    expect(current(holder).feedback.status).toBe('idle');
+  });
+
+  it('stops after the in-flight page when the surface unmounts mid-run', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const fetchNextPage = vi.fn(async () => {
+      await gate.promise;
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+    });
+    const { holder, unmount } = await mountProbe({ fetchNextPage });
+    let running: Promise<void> = Promise.resolve();
+    act(() => {
+      running = current(holder).run();
+    });
+
+    unmount();
+    gate.resolve(undefined);
+    await act(async () => {
+      await running;
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops at the page ceiling even while hasNextPage stays true', async () => {
+    const fetchNextPage = vi.fn(async () => {
+      await Promise.resolve();
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+    });
+    const pages = Array.from({ length: 59 }, () => ({ files: [{ path: 'a.ts' }] }));
+    const { holder } = await mountProbe({ fetchNextPage, data: { pages } });
+
+    await act(async () => {
+      await current(holder).run();
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('succeeded');
+    expect(current(holder).failure).toBeNull();
+  });
+
+  it('does not fetch when the page ceiling is already reached', async () => {
+    const fetchNextPage = vi.fn();
+    const pages = Array.from({ length: 60 }, () => ({ files: [{ path: 'a.ts' }] }));
+    const { holder } = await mountProbe({ fetchNextPage, data: { pages } });
+
+    await act(async () => {
+      await current(holder).run();
+    });
+
+    expect(fetchNextPage).not.toHaveBeenCalled();
+    expect(current(holder).failure).toBeNull();
   });
 
   it('admits one run at a time: a second run while the first is pending issues one request', async () => {

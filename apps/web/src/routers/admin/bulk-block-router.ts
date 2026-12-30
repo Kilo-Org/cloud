@@ -3,9 +3,15 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import {
+  addAdminAuditMetadata,
   recordAdminActions,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete';
+import { TRPCError } from '@trpc/server';
 import { sql, count, isNotNull, desc, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
@@ -66,12 +72,6 @@ export const adminBulkBlockRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['user.unblock'] } })
     .input(BulkBlockRowSchema)
     .mutation(async ({ input, ctx }) => {
-      const { updatedCount, unblockedUserIds } = await unblockBulkBlockedUsers(
-        input.blocked_reason,
-        input.date,
-        input.blocked_by_kilo_user_id
-      );
-
       // Unblocking clears the block attribution columns, so record one audit row
       // per user with the block group that was lifted, or one summary row when
       // the group matched nobody.
@@ -81,6 +81,33 @@ export const adminBulkBlockRouter = createTRPCRouter({
         previousBlockedDate: input.date,
         previousBlockedByKiloUserId: input.blocked_by_kilo_user_id,
       };
+      addAdminAuditMetadata(metadata);
+
+      const trimmedReason = input.blocked_reason.trim();
+      if (isGoneOrDeletingBlockedReason(trimmedReason)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Cannot unblock a user that is being deleted or already deleted',
+        });
+      }
+      if (isRetiredInternalBotBlockedReason(trimmedReason)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Cannot unblock a retired internal bot user',
+        });
+      }
+      if (trimmedReason === 'service-account-deleted') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Cannot unblock a deleted service account',
+        });
+      }
+
+      const { updatedCount, unblockedUserIds } = await unblockBulkBlockedUsers(
+        input.blocked_reason,
+        input.date,
+        input.blocked_by_kilo_user_id
+      );
       await recordAdminActions(
         ctx,
         unblockedUserIds.length > 0

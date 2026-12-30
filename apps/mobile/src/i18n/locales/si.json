@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket සඳහා Code Reviewer අක්‍රීය කරන ලදී, එබැවින් මෙම සමාලෝචනය අවලංගු කරන ලදී. එය නැවත සක්‍රීය කර, ඉන්පසු සමාලෝචනය නැවත ධාවනය කරන්න.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request එක වෙනස් වූ බැවින් මෙම සමාලෝචනය ප්‍රතිස්ථාපනය විය.",
       "cancelReasonCancelled": "මෙම සමාලෝචනය අවලංගු කරන ලදී.",
-      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය."
+      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය.",
+      "gitlabCredentialRejected": "මෙම සමාලෝචනය සූදානම් කරන අතරතුර GitLab සම්බන්ධ කළ ප්‍රවේශ තොරතුරු ප්‍රතික්ෂේප කළේය."
     },
     "reviewMemory": {
       "title": "සමාලෝචන මතකය",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "ට්රිගර් සහ වෙබ්හුක්",
       "subtitle": "වෙබ්හුක් ඇමතුමකින් හෝ කාලසටහනකින් Cloud Agent ධාවන ස්වයංක්‍රීය කරන්න෴",
+      "capped": "නවතම ට්‍රිගර් පෙන්වයි.",
       "new": "නව ට්‍රිගර්",
       "create": "ට්‍රිගර් සාදන්න",
       "emptyTitle": "තවම ට්‍රිගර් නැත",

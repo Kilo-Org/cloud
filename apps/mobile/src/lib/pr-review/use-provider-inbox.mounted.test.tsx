@@ -599,3 +599,203 @@ it('reuses merged items across fetch-state changes without re-sorting or parsing
   nextPage.resolve({ items: [gitlabItem], nextCursor: null });
   await waitFor(() => !mounted.inbox().isFetchingNextPage);
 });
+
+type ProviderPageContext = {
+  pageParam: unknown;
+  queryKey: readonly unknown[];
+};
+
+function providerPagePlatform(context: ProviderPageContext): string | undefined {
+  return (context.queryKey[1] as { platform?: string } | undefined)?.platform;
+}
+
+function providerPageCall(index = 0): ProviderPageContext {
+  const call = mocks.providerPage.mock.calls[index];
+  if (call === undefined) {
+    throw new Error('providerPage was not called');
+  }
+  return call[0] as ProviderPageContext;
+}
+
+function gitlabItemFor(mrIid: number, title: string) {
+  return {
+    ...gitlabItem,
+    ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid },
+    title,
+    updatedAt: new Date(Date.UTC(2026, 0, mrIid)).toISOString(),
+  };
+}
+
+describe('failed refresh retry reconciliation', () => {
+  it('retries only page one for a failed refresh over retained pages and replaces them', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    const first = gitlabItemFor(1, 'GitLab MR 1');
+    const second = gitlabItemFor(2, 'GitLab MR 2');
+    mocks.providerPage.mockImplementation((context: ProviderPageContext) => {
+      if (context.pageParam === undefined) {
+        return Promise.resolve({ items: [first], nextCursor: 'page-2' });
+      }
+      if (context.pageParam === 'page-2') {
+        return Promise.resolve({ items: [second], nextCursor: null });
+      }
+      return Promise.reject(new Error('unexpected page'));
+    });
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.inbox().items.length === 1);
+    act(() => {
+      mounted.inbox().fetchNextPage();
+    });
+    await waitFor(() => mounted.inbox().items.length === 2);
+    const queryKey = ['provider-inbox', { platform: 'gitlab' }];
+
+    mocks.providerPage.mockRejectedValue(new Error('refresh failed'));
+    await act(async () => {
+      await mounted.queryClient.refetchQueries({ queryKey });
+    });
+    await waitFor(() => mounted.inbox().laterPageError);
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR 2', 'GitLab MR 1']);
+
+    const retry = Promise.withResolvers<{ items: unknown[]; nextCursor: null }>();
+    mocks.providerPage.mockClear();
+    mocks.providerPage.mockReturnValue(retry.promise);
+    act(() => {
+      mounted.inbox().retryFailedPages();
+    });
+    await waitFor(() => mocks.providerPage.mock.calls.length === 1);
+    expect(providerPagePlatform(providerPageCall())).toBe('gitlab');
+    expect(providerPageCall().pageParam).toBeUndefined();
+    // Retained rows stay visible while the page-one retry is in flight.
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR 2', 'GitLab MR 1']);
+
+    retry.reject(new Error('retry failed'));
+    await waitFor(
+      () =>
+        mounted.queryClient.getQueryState(queryKey)?.error?.message === 'retry failed' &&
+        mounted.queryClient.getQueryState(queryKey)?.fetchStatus === 'idle'
+    );
+    // A failed retry keeps the cached pages instead of blanking the list.
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR 2', 'GitLab MR 1']);
+    expect(mocks.providerPage).toHaveBeenCalledTimes(1);
+
+    const fresh = gitlabItemFor(3, 'GitLab MR fresh');
+    const settled = Promise.withResolvers<{ items: unknown[]; nextCursor: null }>();
+    mocks.providerPage.mockClear();
+    mocks.providerPage.mockReturnValue(settled.promise);
+    act(() => {
+      mounted.inbox().retryFailedPages();
+    });
+    await waitFor(() => mocks.providerPage.mock.calls.length === 1);
+    expect(providerPageCall().pageParam).toBeUndefined();
+    settled.resolve({ items: [fresh], nextCursor: null });
+    await waitFor(
+      () =>
+        mounted.inbox().items.length === 1 && mounted.inbox().items[0]?.title === 'GitLab MR fresh'
+    );
+    expect(mocks.providerPage).toHaveBeenCalledTimes(1);
+    expect(mounted.inbox().laterPageError).toBe(false);
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'retries only the failed %s provider page one without touching healthy or sibling queries',
+    async failing => {
+      mocks.organizationId = 'org-1';
+      mocks.authorization.mockResolvedValue({ connected: false });
+      mocks.gitlabConnected = true;
+      mocks.bitbucketStatus = { data: { connected: true } };
+      const gitlabFirst = gitlabItemFor(1, 'GitLab MR 1');
+      const gitlabSecond = gitlabItemFor(2, 'GitLab MR 2');
+      const bitbucketFirst = gitlabItemFor(3, 'Bitbucket MR 1');
+      const bitbucketSecond = gitlabItemFor(4, 'Bitbucket MR 2');
+      const pageFor = (platform: string, pageParam: unknown) => {
+        if (platform === 'gitlab') {
+          return pageParam === undefined
+            ? { items: [gitlabFirst], nextCursor: 'gitlab-page-2' }
+            : { items: [gitlabSecond], nextCursor: null };
+        }
+        return pageParam === undefined
+          ? { items: [bitbucketFirst], nextCursor: 'bitbucket-page-2' }
+          : { items: [bitbucketSecond], nextCursor: null };
+      };
+      mocks.providerPage.mockImplementation((context: ProviderPageContext) =>
+        Promise.resolve(pageFor(providerPagePlatform(context) ?? '', context.pageParam))
+      );
+      const mounted = await mountInbox();
+      await waitFor(() => mounted.inbox().items.length === 2);
+      act(() => {
+        mounted.inbox().fetchNextPage();
+      });
+      await waitFor(() => mounted.inbox().items.length === 4);
+
+      const failingPlatformKey =
+        failing === 'gitlab'
+          ? ['provider-inbox', { platform: 'gitlab', organizationId: 'org-1' }]
+          : ['provider-inbox', { platform: 'bitbucket', organizationId: 'org-1' }];
+      const siblingKey =
+        failing === 'gitlab'
+          ? ['provider-inbox', { platform: 'gitlab' }]
+          : ['provider-inbox', { platform: 'bitbucket', organizationId: 'other-org' }];
+      const siblingData = {
+        pages: [{ items: [gitlabFirst], nextCursor: null }],
+        pageParams: [undefined],
+      };
+      mounted.queryClient.setQueryData(siblingKey, siblingData);
+
+      mocks.providerPage.mockImplementation((context: ProviderPageContext) => {
+        if (providerPagePlatform(context) === failing) {
+          return Promise.reject(new Error('refresh failed'));
+        }
+        return Promise.resolve(pageFor(providerPagePlatform(context) ?? '', context.pageParam));
+      });
+      await act(async () => {
+        await mounted.queryClient.refetchQueries({ queryKey: failingPlatformKey });
+      });
+      await waitFor(() => mounted.inbox().laterPageError);
+      expect(mounted.inbox().items).toHaveLength(4);
+
+      const fresh = gitlabItemFor(9, `${failing} fresh`);
+      mocks.providerPage.mockClear();
+      mocks.providerPage.mockImplementation((context: ProviderPageContext) => {
+        if (providerPagePlatform(context) === failing) {
+          return Promise.resolve({ items: [fresh], nextCursor: null });
+        }
+        return Promise.reject(new Error('unexpected provider'));
+      });
+      act(() => {
+        mounted.inbox().retryFailedPages();
+      });
+      await waitFor(() => mounted.inbox().items.some(row => row.title === `${failing} fresh`));
+      expect(mocks.providerPage).toHaveBeenCalledTimes(1);
+      const context = providerPageCall();
+      expect(providerPagePlatform(context)).toBe(failing);
+      expect(context.queryKey).toEqual(failingPlatformKey);
+      expect(context.pageParam).toBeUndefined();
+      expect(mounted.inbox().items).toHaveLength(3);
+      expect(mounted.queryClient.getQueryData(siblingKey)).toEqual(siblingData);
+    }
+  );
+
+  it('advances the cursor with fetchNextPage when a later page fails', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    const first = gitlabItemFor(1, 'GitLab MR 1');
+    const second = gitlabItemFor(2, 'GitLab MR 2');
+    mocks.providerPage
+      .mockResolvedValueOnce({ items: [first], nextCursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('page 2 failed'));
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.inbox().items.length === 1);
+    act(() => {
+      mounted.inbox().fetchNextPage();
+    });
+    await waitFor(() => mounted.inbox().laterPageError);
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR 1']);
+
+    mocks.providerPage.mockClear();
+    mocks.providerPage.mockResolvedValueOnce({ items: [second], nextCursor: null });
+    act(() => {
+      mounted.inbox().retryFailedPages();
+    });
+    await waitFor(() => mounted.inbox().items.length === 2);
+    expect(mocks.providerPage).toHaveBeenCalledTimes(1);
+    expect(providerPageCall().pageParam).toBe('page-2');
+  });
+});

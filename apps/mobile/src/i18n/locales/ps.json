@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "د Bitbucket لپاره Code Reviewer بند شو، نو دا بیاکتنه لغوه شوه. دا بیا فعال کړئ، بیا بیاکتنه بیا پیل کړئ.",
       "cancelReasonBitbucketPullRequestChanged": "د Bitbucket د پولې غوښتنه بدله شوه، نو دا بیاکتنه بدله شوه.",
       "cancelReasonCancelled": "دا بیاکتنه لغوه شوه.",
-      "cancelReasonInterrupted": "دا بیاکتنه وخته پریښودل شوه."
+      "cancelReasonInterrupted": "دا بیاکتنه وخته پریښودل شوه.",
+      "gitlabCredentialRejected": "GitLab د دې بیاکتنې د چمتو کولو پر مهال نښلول شوې اعتبارنامه رد کړه."
     },
     "reviewMemory": {
       "title": "د بیاکتنې حافظه",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "ټرېګرونه او ویب‌هوکونه",
       "subtitle": "د ویب‌هوک غوښتنې یا مهالویش څخه د Cloud Agent چلېدل اتومات کړئ.",
+      "capped": "تر ټولو وروستي ټرېګرونه ښودل کېږي.",
       "new": "نوی ټرېګر",
       "create": "ټرېګر جوړ کړئ",
       "emptyTitle": "تر اوسه هېڅ ټرېګر نشته",

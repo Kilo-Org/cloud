@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket 的 Code Reviewer 已被关闭，因此此审查已被取消。请重新启用，然后重新运行审查。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 拉取请求已更改，因此此审查已被替换。",
       "cancelReasonCancelled": "此审查已被取消。",
-      "cancelReasonInterrupted": "此审查已被中断。"
+      "cancelReasonInterrupted": "此审查已被中断。",
+      "gitlabCredentialRejected": "GitLab 在准备此次审查时拒绝了已连接的凭据。"
     },
     "reviewList": {
       "configureProvider": "配置代码托管平台",
@@ -5196,6 +5197,7 @@
     "triggers": {
       "title": "触发器和 Webhook",
       "subtitle": "通过 Webhook 调用或计划自动运行 Cloud Agent。",
+      "capped": "仅显示最近的触发器。",
       "new": "新建触发器",
       "create": "创建触发器",
       "emptyTitle": "还没有触发器",

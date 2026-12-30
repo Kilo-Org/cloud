@@ -83,6 +83,10 @@ type RowLookup = (column: number) => number;
 
 type WideLookup = (column: number) => boolean;
 
+type CellWidthLookup = (column: number) => number;
+
+type NonOneWidthLookup = () => boolean;
+
 const COLUMNS = 160;
 const WIDE = 0x4e00;
 
@@ -112,6 +116,10 @@ function buildLookups() {
   const findBody = translateJavaBody(extractMethodBody(rowSource, 'findStartOfColumn'));
   const wideBody = translateJavaBody(
     extractMethodBody(rowSource, 'wideDisplayCharacterStartingAt')
+  );
+  const cellWidthBody = translateJavaBody(extractMethodBody(rowSource, 'getCellWidth'));
+  const nonOneWidthBody = translateJavaBody(
+    extractMethodBody(rowSource, 'hasNonOneWidthOrSurrogateChars')
   );
 
   let widthCalls = 0;
@@ -173,9 +181,17 @@ function buildLookups() {
     const wide = new Function(...params, `'use strict';\n${wideBody}`) as (
       ...values: unknown[]
     ) => boolean;
+    const cellWidth = new Function(...params, `'use strict';\n${cellWidthBody}`) as (
+      ...values: unknown[]
+    ) => number;
+    const nonOneWidth = new Function(...params, `'use strict';\n${nonOneWidthBody}`) as (
+      ...values: unknown[]
+    ) => boolean;
     return {
       findStartOfColumn: ((column: number) => find(...args, column)) as RowLookup,
       wideStartingAt: ((column: number) => wide(...args, column)) as WideLookup,
+      cellWidthAt: ((column: number) => cellWidth(...args, column)) as CellWidthLookup,
+      hasNonOneWidthOrSurrogateChars: (() => nonOneWidth(...args)) as NonOneWidthLookup,
     };
   }
   return { createRunner, getWidthCalls: () => widthCalls, resetWidthCalls: () => (widthCalls = 0) };
@@ -189,6 +205,8 @@ describe('TerminalRow wide-character column metadata', () => {
 
     expect(row.findStartOfColumn(120)).toBe(120);
     expect(row.wideStartingAt(120)).toBe(false);
+    expect(row.hasNonOneWidthOrSurrogateChars()).toBe(false);
+    expect(row.cellWidthAt(120)).toBe(1);
     expect(getWidthCalls()).toBe(0);
   });
 
@@ -212,6 +230,10 @@ describe('TerminalRow wide-character column metadata', () => {
     expect(row.wideStartingAt(0)).toBe(true);
     expect(row.findStartOfColumn(1)).toBe(0);
     expect(row.findStartOfColumn(COLUMNS)).toBe(fixture.spaceUsed);
+    expect(row.hasNonOneWidthOrSurrogateChars()).toBe(true);
+    expect(row.cellWidthAt(0)).toBe(2);
+    expect(row.cellWidthAt(1)).toBe(0);
+    expect(row.cellWidthAt(2)).toBe(1);
     // Metadata lookups perform no WcWidth scans; linear rescans would perform O(N^2) width calls.
     expect(getWidthCalls()).toBeLessThanOrEqual(2);
   });
@@ -598,5 +620,171 @@ describe('TerminalRow.copyInterval interval copying', () => {
     expect(stats.widthCalls).toBe(8);
     expect(row.mText.slice(0, 7)).toEqual([WIDE, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46]);
     expect(row.mText.slice(7, 15)).toEqual([0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a]);
+  });
+});
+
+type ClearFillCall = {
+  array: number[];
+  start: number;
+  end: number;
+  value: number;
+};
+
+type ClearStats = {
+  fillCalls: ClearFillCall[];
+  spareCapacityWrites: number;
+};
+
+function translateClearBody(): string {
+  let body = extractMethodBody(rowSource, 'clear');
+  body = body
+    .replaceAll(/\bfinal\s+/g, '')
+    .replaceAll(/\bfor\s*\(\s*(?:int|char|long|boolean)\s+/g, 'for (let ')
+    .replaceAll(/\b(?:int|char|long|boolean)\s+(\w+)\s*=/g, 'let $1 =')
+    .replaceAll(/'([^'\\])'/g, (_, char: string) => String(char.codePointAt(0)));
+  for (const field of [
+    'mText',
+    'mStyle',
+    'mColumns',
+    'mSpaceUsed',
+    'mHasNonOneWidthOrSurrogateChars',
+    'mCellWidth',
+    'mColumnStart',
+  ]) {
+    body = replaceBareIdentifier(body, field, `state.${field}`);
+  }
+  return body;
+}
+
+type ClearRowState = {
+  mText: number[];
+  mStyle: number[];
+  mColumns: number;
+  mSpaceUsed: number;
+  mHasNonOneWidthOrSurrogateChars: boolean;
+  mCellWidth: number[] | null;
+  mColumnStart: number[] | null;
+};
+
+function runClear(state: ClearRowState, style: number, stats: ClearStats): void {
+  const Arrays = {
+    fill(array: number[], ...values: number[]): void {
+      let start = 0;
+      let end = 0;
+      let value = 0;
+      if (values.length === 1) {
+        start = 0;
+        end = array.length;
+        value = values[0] ?? 0;
+      } else if (values.length === 3) {
+        start = values[0] ?? 0;
+        end = values[1] ?? 0;
+        value = values[2] ?? 0;
+      } else {
+        throw new Error('Unexpected Arrays.fill overload');
+      }
+      if (array === state.mText && end > state.mColumns) {
+        stats.spareCapacityWrites += end - Math.max(start, state.mColumns);
+      }
+      stats.fillCalls.push({ array, start, end, value });
+      for (let index = start; index < end; index++) array[index] = value;
+    },
+  };
+  const clear = new Function(
+    'state',
+    'Arrays',
+    'style',
+    `'use strict';\n${translateClearBody()}`
+  ) as (stateValue: ClearRowState, arrays: typeof Arrays, styleValue: number) => void;
+  clear(state, Arrays, style);
+}
+
+describe('TerminalRow.clear active-column work', () => {
+  it('clears only active columns and reuses metadata arrays without reallocating', () => {
+    const columns = 8;
+    const text = Array.from({ length: columns + 3 }, () => 0x20);
+    text[columns] = 0x78;
+    text[columns + 1] = 0x79;
+    text[columns + 2] = 0x7a;
+    const style = Array.from({ length: columns }, () => 99);
+    const cellWidth = [2, 0, 1, 1, 1, 1, 1, 1];
+    const columnStart = [0, 0, 2, 3, 4, 5, 6, 7];
+    const state: ClearRowState = {
+      mText: text,
+      mStyle: style,
+      mColumns: columns,
+      mSpaceUsed: 5,
+      mHasNonOneWidthOrSurrogateChars: true,
+      mCellWidth: cellWidth,
+      mColumnStart: columnStart,
+    };
+    const stats: ClearStats = { fillCalls: [], spareCapacityWrites: 0 };
+
+    runClear(state, 42, stats);
+
+    expect(state.mText.slice(0, columns)).toEqual(Array.from({ length: columns }, () => 0x20));
+    expect(state.mText.slice(columns)).toEqual([0x78, 0x79, 0x7a]);
+    expect(stats.spareCapacityWrites).toBe(0);
+    expect(state.mStyle).toEqual(Array.from({ length: columns }, () => 42));
+    expect(state.mSpaceUsed).toBe(columns);
+    expect(state.mHasNonOneWidthOrSurrogateChars).toBe(false);
+    expect(state.mCellWidth).toBe(cellWidth);
+    expect(state.mColumnStart).toBe(columnStart);
+    expect(cellWidth).toEqual(Array.from({ length: columns }, () => 1));
+    expect(columnStart).toEqual(Array.from({ length: columns }, (_, column) => column));
+    expect(stats.fillCalls).toEqual([
+      { array: text, start: 0, end: columns, value: 0x20 },
+      { array: style, start: 0, end: columns, value: 42 },
+      { array: cellWidth, start: 0, end: columns, value: 1 },
+    ]);
+
+    // A recycled row cleared while metadata exists must not allocate replacements on the next wide write.
+    let ensureMetadataAllocations = 0;
+    const ensureMetadata = () => {
+      if (state.mCellWidth !== null) return;
+      ensureMetadataAllocations++;
+      state.mCellWidth = Array.from({ length: columns }, () => 1);
+      state.mColumnStart = Array.from({ length: columns }, (_, column) => column);
+    };
+    state.mHasNonOneWidthOrSurrogateChars = true;
+    ensureMetadata();
+    expect(ensureMetadataAllocations).toBe(0);
+    expect(state.mCellWidth).toBe(cellWidth);
+    expect(state.mColumnStart).toBe(columnStart);
+
+    const reusedCellWidth = state.mCellWidth;
+    const reusedColumnStart = state.mColumnStart;
+    if (!reusedCellWidth || !reusedColumnStart) {
+      throw new Error('Expected clear to retain existing metadata arrays');
+    }
+    cellWidth[0] = 2;
+    cellWidth[1] = 0;
+    columnStart[1] = 0;
+    state.mSpaceUsed = columns - 1;
+    expect(reusedCellWidth[0]).toBe(2);
+    expect(reusedCellWidth[1]).toBe(0);
+    expect(reusedColumnStart[1]).toBe(0);
+    expect(state.mSpaceUsed).toBe(columns - 1);
+  });
+
+  it('keeps metadata arrays null when clearing rows that never allocated them', () => {
+    const columns = 4;
+    const state: ClearRowState = {
+      mText: Array.from({ length: 6 }, () => 0x61),
+      mStyle: Array.from({ length: columns }, () => 5),
+      mColumns: columns,
+      mSpaceUsed: columns,
+      mHasNonOneWidthOrSurrogateChars: false,
+      mCellWidth: null,
+      mColumnStart: null,
+    };
+    const stats: ClearStats = { fillCalls: [], spareCapacityWrites: 0 };
+
+    runClear(state, 0, stats);
+
+    expect(state.mCellWidth).toBeNull();
+    expect(state.mColumnStart).toBeNull();
+    expect(stats.fillCalls).toHaveLength(2);
+    expect(stats.spareCapacityWrites).toBe(0);
   });
 });

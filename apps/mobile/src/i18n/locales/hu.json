@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "A Code Reviewer ki volt kapcsolva a Bitbucketnél, ezért ez a kódellenőrzés megszakadt. Kapcsold be újra, majd futtasd újra a kódellenőrzést.",
       "cancelReasonBitbucketPullRequestChanged": "A Bitbucket pull request megváltozott, ezért ez a kódellenőrzés lecserélésre került.",
       "cancelReasonCancelled": "Ez a kódellenőrzés megszakadt.",
-      "cancelReasonInterrupted": "Ez a kódellenőrzés félbeszakadt."
+      "cancelReasonInterrupted": "Ez a kódellenőrzés félbeszakadt.",
+      "gitlabCredentialRejected": "A GitLab elutasította a csatlakoztatott hitelesítő adatokat a kódellenőrzés előkészítése közben."
     },
     "reviewMemory": {
       "title": "Kódellenőrzési memória",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Triggerek és webhookok",
       "subtitle": "Automatizálja a Cloud Agent futtatásait webhookhívásból vagy ütemezésből.",
+      "capped": "A legutóbbi triggerek láthatók.",
       "new": "Új trigger",
       "create": "Hozzon létre triggert",
       "emptyTitle": "Még nincsenek triggerek",

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { calendarDayRelativeLabel } from './calendar-day-label';
 
@@ -75,5 +75,53 @@ describe('calendarDayRelativeLabel', () => {
   it('omits an unparseable timestamp', () => {
     expect(calendarDayRelativeLabel('not-a-timestamp', { nowMs: now, timeZone: zone })).toBe('');
     expect(calendarDayRelativeLabel(null, { nowMs: now, timeZone: zone })).toBe('');
+  });
+
+  it('formats a day-bucket label once instead of formatting a discarded rolling day label', () => {
+    const iso = new Date('2031-04-10T09:00:00.000Z').toISOString();
+    const nowMs = new Date('2031-04-12T10:00:00.000Z').getTime();
+    const format = vi.spyOn(Intl.RelativeTimeFormat.prototype, 'format');
+    try {
+      expect(calendarDayRelativeLabel(iso, { nowMs, timeZone: zone })).toBe('2 days ago');
+      expect(format).toHaveBeenCalledTimes(1);
+    } finally {
+      format.mockRestore();
+    }
+  });
+
+  it('resolves only each row day when the shared current-day index is supplied', () => {
+    const dayMs = 24 * HOUR_MS;
+    const nowMs = Date.UTC(2041, 5, 15, 12, 0, 0);
+    const todayIndex = Date.UTC(2041, 5, 15) / dayMs;
+    const rows = [2, 3, 4, 5, 6].map(days =>
+      new Date(nowMs - days * dayMs - HOUR_MS).toISOString()
+    );
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    try {
+      const labels = rows.map(iso =>
+        calendarDayRelativeLabel(iso, { nowMs, timeZone: zone, todayIndex })
+      );
+      expect(labels).toEqual([
+        '2 days ago',
+        '3 days ago',
+        '4 days ago',
+        '5 days ago',
+        '6 days ago',
+      ]);
+      expect(formatToParts).toHaveBeenCalledTimes(rows.length);
+    } finally {
+      formatToParts.mockRestore();
+    }
+  });
+
+  it('falls back to the calendar-day range when the shared index is non-finite', () => {
+    const iso = new Date(now - 2 * DAY_MS - HOUR_MS).toISOString();
+    expect(
+      calendarDayRelativeLabel(iso, {
+        nowMs: now,
+        timeZone: zone,
+        todayIndex: Number.NaN,
+      })
+    ).toBe('2 days ago');
   });
 });

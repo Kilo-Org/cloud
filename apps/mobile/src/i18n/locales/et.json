@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Koodiülevaataja oli Bitbucketi jaoks välja lülitatud, seega see ülevaatus tühistati. Lülita see uuesti sisse ja seejärel käivita ülevaatus uuesti.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketi tõmbetaotlus muutus, seega see ülevaatus asendati.",
       "cancelReasonCancelled": "See ülevaatus tühistati.",
-      "cancelReasonInterrupted": "See ülevaatus katkestati."
+      "cancelReasonInterrupted": "See ülevaatus katkestati.",
+      "gitlabCredentialRejected": "GitLab lükkas ülevaatuse ettevalmistamisel ühendatud mandaadi tagasi."
     },
     "reviewMemory": {
       "title": "Ülevaatuste mälu",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Päästikud ja veebihaagid",
       "subtitle": "Automatiseeri Cloud Agent käivitused veebihaagi kutse või ajakava kaudu.",
+      "capped": "Kuvatakse kõige hiljutisemad päästikud.",
       "new": "Uus päästik",
       "create": "Loo päästik",
       "emptyTitle": "Päästikuid veel pole",

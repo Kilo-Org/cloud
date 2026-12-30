@@ -1,3 +1,4 @@
+import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import {
@@ -5,8 +6,13 @@ import {
   SshBackupConflicts,
   SshBackupOutcome,
 } from '@/components/ssh/backup-summary';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+
+function untrusted(text: string): string {
+  return isolateLtrBidiText(displaySafeText(text));
+}
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -145,9 +151,8 @@ it('bounds mounted conflict labels while each collection header keeps its full t
       plan={{ incoming: plan().incoming, additions: plan().additions, conflicts }}
     />
   );
-  const expectedKnown = Array.from(
-    { length: MAX_VISIBLE_CONFLICTS_PER_COLLECTION },
-    (_, index) => `known-${index}`
+  const expectedKnown = Array.from({ length: MAX_VISIBLE_CONFLICTS_PER_COLLECTION }, (_, index) =>
+    untrusted(`known-${index}`)
   );
   expect(renderedTexts(renderer)).toEqual([
     'ssh.backup.mergeStrategy',
@@ -158,8 +163,26 @@ it('bounds mounted conflict labels while each collection header keeps its full t
     ...expectedKnown,
     'ssh.backup.counts.snippets',
     '3',
-    'snippet-0',
-    'snippet-1',
-    'snippet-2',
+    untrusted('snippet-0'),
+    untrusted('snippet-1'),
+    untrusted('snippet-2'),
   ]);
+});
+
+it('escapes control and bidi characters in untrusted conflict text', () => {
+  const malicious = '\u202Ehidden\nrow';
+  const renderer = render(
+    <SshBackupConflicts
+      plan={{
+        incoming: plan().incoming,
+        additions: plan().additions,
+        conflicts: [{ collection: 'snippets', label: malicious }],
+      }}
+    />
+  );
+  const texts = renderedTexts(renderer);
+  expect(texts).toContain(untrusted(malicious));
+  expect(texts.join('\n')).not.toContain('\u202E');
+  expect(texts.join('\n')).not.toContain('hidden\nrow');
+  expect(texts.join('\n')).toContain('\\u202e');
 });

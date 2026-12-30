@@ -1361,7 +1361,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer telah dimatikan untuk Bitbucket, jadi semakan ini telah dibatalkan. Aktifkannya semula, kemudian jalankan semula semakan.",
       "cancelReasonBitbucketPullRequestChanged": "Permintaan tarik Bitbucket telah berubah, jadi semakan ini telah diganti.",
       "cancelReasonCancelled": "Semakan ini telah dibatalkan.",
-      "cancelReasonInterrupted": "Semakan ini telah terganggu."
+      "cancelReasonInterrupted": "Semakan ini telah terganggu.",
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang disambungkan semasa menyediakan semakan ini."
     },
     "reviewMemory": {
       "title": "Memori semakan",
@@ -5198,6 +5199,7 @@
     "triggers": {
       "title": "Pencetus & webhook",
       "subtitle": "Automatkan larian Cloud Agent daripada panggilan webhook atau jadual.",
+      "capped": "Memaparkan pencetus terkini.",
       "new": "Pencetus baharu",
       "create": "Cipta pencetus",
       "emptyTitle": "Belum ada pencetus",

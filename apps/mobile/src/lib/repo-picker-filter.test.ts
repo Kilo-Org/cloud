@@ -1,19 +1,29 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { foldForSearch } from '@/i18n/fold-for-search';
 
 import { type RepoOption } from './picker-bridge';
 import { filterRepoPickerOptions, prefoldRepoPickerOptions } from './repo-picker-filter';
 
+const workCount = vi.hoisted(() => ({ fold: 0 }));
+
 vi.mock('@/i18n/fold-for-search', async importOriginal => {
   const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
   return {
     ...actual,
-    foldForSearch: vi.fn(actual.foldForSearch),
+    foldForSearch: vi.fn((value: string) => {
+      workCount.fold += 1;
+      return actual.foldForSearch(value);
+    }),
   };
 });
 
 const foldForSearchSpy = vi.mocked(foldForSearch);
+
+beforeEach(() => {
+  workCount.fold = 0;
+  foldForSearchSpy.mockClear();
+});
 
 const repositories: RepoOption[] = [
   { fullName: 'Kilo-Org/cloud', isPrivate: true, platform: 'github' },
@@ -114,5 +124,54 @@ describe('filterRepoPickerOptions', () => {
 
   it('matches nothing when no full name contains the query', () => {
     expect(filterRepoPickerOptions({ repositories, search: 'missing' })).toEqual([]);
+  });
+});
+
+describe('prepared repository search', () => {
+  const catalog: RepoOption[] = Array.from({ length: 40 }, (_, index) => ({
+    fullName: `Kilo-Org/rëpo-${index}`,
+    isPrivate: index % 2 === 0,
+    platform: 'github',
+  }));
+
+  it('folds each repository name once and only folds each query while searching', () => {
+    workCount.fold = 0;
+    const prepared = prefoldRepoPickerOptions(catalog);
+    expect(workCount.fold).toBe(catalog.length);
+
+    workCount.fold = 0;
+    expect(
+      filterRepoPickerOptions({ repositories: prepared, search: 'rëpo-7' }).map(
+        repo => repo.fullName
+      )
+    ).toEqual(['Kilo-Org/rëpo-7']);
+    filterRepoPickerOptions({ repositories: prepared, search: 'kilo-org' });
+    filterRepoPickerOptions({ repositories: prepared, search: 'missing' });
+    expect(workCount.fold).toBe(3);
+  });
+
+  it('skips folding entirely for blank queries and preserves the prepared rows', () => {
+    const prepared = prefoldRepoPickerOptions(catalog);
+    workCount.fold = 0;
+    expect(filterRepoPickerOptions({ repositories: prepared, search: '' })).toBe(prepared);
+    expect(filterRepoPickerOptions({ repositories: prepared, search: '   ' })).toBe(prepared);
+    expect(workCount.fold).toBe(0);
+  });
+
+  it('preserves duplicate occurrences, order, and Unicode folding from prepared rows', () => {
+    const duplicate: RepoOption = {
+      fullName: 'acme/Café',
+      isPrivate: false,
+      platform: 'github',
+    };
+    const prepared = prefoldRepoPickerOptions([duplicate, catalog[0] ?? duplicate, duplicate]);
+    expect(filterRepoPickerOptions({ repositories: prepared, search: 'cafe' })).toEqual([
+      prepared[0],
+      prepared[2],
+    ]);
+    expect(filterRepoPickerOptions({ repositories: prepared, search: 'CAFÉ' })).toEqual([
+      prepared[0],
+      prepared[2],
+    ]);
   });
 });

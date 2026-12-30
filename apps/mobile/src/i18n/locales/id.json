@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer dimatikan untuk Bitbucket, sehingga tinjauan ini dibatalkan. Aktifkan kembali, lalu jalankan tinjauan lagi.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket berubah, sehingga tinjauan ini digantikan.",
       "cancelReasonCancelled": "Tinjauan ini dibatalkan.",
-      "cancelReasonInterrupted": "Tinjauan ini terputus."
+      "cancelReasonInterrupted": "Tinjauan ini terputus.",
+      "gitlabCredentialRejected": "GitLab menolak kredensial yang terhubung saat menyiapkan tinjauan ini."
     },
     "reviewList": {
       "configureProvider": "Atur penyedia",
@@ -5200,6 +5201,7 @@
     "triggers": {
       "title": "Pemicu & webhook",
       "subtitle": "Otomatiskan eksekusi Cloud Agent dari panggilan webhook atau jadwal.",
+      "capped": "Menampilkan pemicu terbaru.",
       "new": "Pemicu baru",
       "create": "Buat pemicu",
       "emptyTitle": "Belum ada pemicu",

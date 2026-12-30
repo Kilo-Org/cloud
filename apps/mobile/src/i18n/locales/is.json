@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Slökkt var á Code Reviewer fyrir Bitbucket, svo þessari yfirferð var hætt. Kveiktu á Code Reviewer aftur og keyrðu yfirferðina aftur.",
       "cancelReasonBitbucketPullRequestChanged": "Dráttarbeiðnin í Bitbucket breyttist, svo þessari yfirferð var skipt út.",
       "cancelReasonCancelled": "Þessari yfirferð var hætt.",
-      "cancelReasonInterrupted": "Þessi yfirferð var trufluð."
+      "cancelReasonInterrupted": "Þessi yfirferð var trufluð.",
+      "gitlabCredentialRejected": "GitLab hafnaði tengdum skilríkjum við undirbúning þessarar yfirferðar."
     },
     "reviewMemory": {
       "title": "Rýniminni",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Kveikjur og vefkrókar",
       "subtitle": "Gera keyrslur Cloud Agent sjálfvirkar úr vefkrókarkalli eða á áætlun.",
+      "capped": "Nýjustu kveikjurnar eru sýndar.",
       "new": "Ný kveikja",
       "create": "Búðu til kveikju",
       "emptyTitle": "Engar kveikjur ennþá",

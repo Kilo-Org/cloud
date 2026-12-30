@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "بازبین کد برای Bitbucket خاموش شد، بنابراین این بازبینی لغو شد. آن را دوباره فعال کنید، سپس بازبینی را دوباره انجام دهید.",
       "cancelReasonBitbucketPullRequestChanged": "درخواست ادغام Bitbucket تغییر کرد، بنابراین این بازبینی جایگزین شد.",
       "cancelReasonCancelled": "این بازبینی لغو شد.",
-      "cancelReasonInterrupted": "این بازبینی متوقف شد."
+      "cancelReasonInterrupted": "این بازبینی متوقف شد.",
+      "gitlabCredentialRejected": "GitLab هنگام آماده‌سازی این بازبینی، اعتبارنامهٔ متصل را رد کرد."
     },
     "reviewMemory": {
       "title": "حافظه بازبینی",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "تریگرها و وب‌هوک‌ها",
       "subtitle": "اجراهای Cloud Agent را از طریق فراخوانی وب‌هوک یا زمان‌بندی خودکار کنید.",
+      "capped": "جدیدترین تریگرها نمایش داده می‌شوند.",
       "new": "تریگر جدید",
       "create": "ساخت تریگر",
       "emptyTitle": "هنوز تریگری وجود ندارد",

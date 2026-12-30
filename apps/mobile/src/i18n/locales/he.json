@@ -888,7 +888,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer כובה עבור Bitbucket, ולכן הסקירה הזו בוטלה. יש להפעיל אותו מחדש ואז להריץ את הסקירה שוב.",
       "cancelReasonBitbucketPullRequestChanged": "בקשת המשיכה של Bitbucket השתנתה, ולכן הסקירה הזו הוחלפה.",
       "cancelReasonCancelled": "הסקירה הזו בוטלה.",
-      "cancelReasonInterrupted": "הסקירה הזו הופסקה."
+      "cancelReasonInterrupted": "הסקירה הזו הופסקה.",
+      "gitlabCredentialRejected": "GitLab דחה את פרטי ההזדהות המחוברים בזמן הכנת הסקירה."
     },
     "reviewList": {
       "configureProvider": "הגדרת ספק",
@@ -5388,6 +5389,7 @@
     "triggers": {
       "title": "טריגרים ווובהוקים",
       "subtitle": "אוטומציה של הרצות Cloud Agent מקריאת וובהוק או מלוח זמנים.",
+      "capped": "מוצגים הטריגרים העדכניים ביותר.",
       "new": "טריגר חדש",
       "create": "צור טריגר",
       "emptyTitle": "אין טריגרים עדיין",

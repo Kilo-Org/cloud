@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kode-berrikuslea desgaitu da Bitbucket-erako, beraz berrikuspen hau bertan behera utzi da. Gaitu berriro, eta exekutatu berrikuspena berriro.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-eko bateratze-eskaera aldatu da, beraz berrikuspen hau ordeztu da.",
       "cancelReasonCancelled": "Berrikuspen hau bertan behera utzi da.",
-      "cancelReasonInterrupted": "Berrikuspen hau eten da."
+      "cancelReasonInterrupted": "Berrikuspen hau eten da.",
+      "gitlabCredentialRejected": "GitLab-ek baztertu egin zuen konektatutako kredentziala berrikuspen hau prestatzen ari zenean."
     },
     "reviewMemory": {
       "title": "Berrikuspen-memoria",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Abiarazleak eta webhookak",
       "subtitle": "Automatizatu Cloud Agent exekuzioak webhook dei batetik edo ordutegi baten arabera.",
+      "capped": "Azken abiarazleak erakusten dira.",
       "new": "Abiarazle berria",
       "create": "Sortu abiarazlea",
       "emptyTitle": "Oraindik ez dago abiarazlerik",

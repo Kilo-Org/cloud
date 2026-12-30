@@ -228,4 +228,21 @@ describe('scanMarkdownCode', () => {
       { start: 7, end: 8, unclosed: true },
     ]);
   });
+
+  it('does not index paragraph breaks when there are no code spans', () => {
+    const value = 'plain text without any code spans\n\n'.repeat(2_000);
+    scanMarkdownCode('plain');
+    const work = countMarkdownWork(() => void scanMarkdownCode(value)).readUnits;
+    expect(work).toBeLessThan(value.length * 1.5);
+  });
+
+  it('keeps inline-run limits for spans after separators and blocks', () => {
+    const fence = '```\ncode\n```';
+    const value = `${fence}\n\n\`a\`b\n\n\`\`x`;
+    expect(scanMarkdownCode(value)).toEqual([
+      { start: 0, end: fence.length, block: true },
+      { start: fence.length + 2, end: fence.length + 5 },
+      { start: value.length - 3, end: value.length, unclosed: true },
+    ]);
+  });
 });

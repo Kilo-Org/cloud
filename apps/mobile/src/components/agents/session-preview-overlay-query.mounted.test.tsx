@@ -26,6 +26,9 @@ type TestMessage = { info: { id: string }; parts: readonly never[] };
 const transcriptRequests = vi.hoisted(() => ({
   fetchPage: vi.fn<(sessionId: string, options?: unknown) => Promise<unknown>>(),
 }));
+const rowRequests = vi.hoisted(() => ({
+  fetchStatus: vi.fn<() => Promise<unknown>>(),
+}));
 const animation = vi.hoisted(() => ({
   holdClose: false,
   callbacks: [] as (() => void)[],
@@ -38,10 +41,10 @@ vi.mock('@/components/agents/mobile-session-page-adapter', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getPreviewStatus: {
         queryOptions: (input: { session_id: string }) => ({
           queryKey: ['session-row', input.session_id],
-          queryFn: () => new Promise<never>(() => undefined),
+          queryFn: () => rowRequests.fetchStatus(),
           staleTime: Infinity,
         }),
       },
@@ -282,6 +285,8 @@ function queueTranscriptRequests() {
 
 beforeEach(() => {
   transcriptRequests.fetchPage.mockReset();
+  rowRequests.fetchStatus.mockReset();
+  rowRequests.fetchStatus.mockImplementation(() => new Promise<never>(() => undefined));
   animation.holdClose = false;
   animation.callbacks.length = 0;
   client = new QueryClient({
@@ -422,6 +427,32 @@ describe('SessionPreviewOverlay transcript serialization', () => {
       client.setQueryData(ROW_QUERY_KEY, RUNNING_ROW);
     });
     await flushQueries();
+    expect(pending).toHaveLength(1);
+  });
+
+  it('does not retry the live row query after a failed status poll', async () => {
+    const pending = queueTranscriptRequests();
+    const rowRequest = deferred<unknown>();
+    rowRequests.fetchStatus.mockImplementation(() => rowRequest.promise);
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: 1, gcTime: Infinity } },
+    });
+
+    mountOverlay();
+    openPreview();
+    await flushQueries();
+    expect(rowRequests.fetchStatus).toHaveBeenCalledTimes(1);
+
+    await act(() => {
+      rowRequest.reject(new Error('status failed'));
+    });
+    await flushQueries();
+
+    // With the inherited default retry policy, the query would remain pending
+    // while a retry was scheduled; `retry: false` moves it straight to error.
+    expect(rowRequests.fetchStatus).toHaveBeenCalledTimes(1);
+    const rowQuery = client.getQueryCache().find({ queryKey: ROW_QUERY_KEY });
+    expect(rowQuery?.state.status).toBe('error');
     expect(pending).toHaveLength(1);
   });
 

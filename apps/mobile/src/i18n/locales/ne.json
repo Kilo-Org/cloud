@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket का लागि Code Reviewer बन्धाइएकाले यो समीक्षा रद्द गरियो। यसलाई फेरि सक्षम बनाउनुहोस्, त्यसपछि समीक्षा फेरि चलाउनुहोस्।",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल रिक्वेस्ट परिवर्तन भएकाले यो समीक्षा प्रतिस्थापन गरियो।",
       "cancelReasonCancelled": "यो समीक्षा रद्द गरियो।",
-      "cancelReasonInterrupted": "यो समीक्षा अवरुद्ध भयो।"
+      "cancelReasonInterrupted": "यो समीक्षा अवरुद्ध भयो।",
+      "gitlabCredentialRejected": "यो समीक्षा तयार पार्दा GitLab ले जडान गरिएको प्रमाण अस्वीकार गर्‍यो।"
     },
     "reviewMemory": {
       "title": "समीक्षा मेमोरी",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "ट्रिगर र वेबहुकहरू",
       "subtitle": "वेबहुक कल वा अनुसूचीबाट Cloud Agent रनहरू स्वचालित गर्नुहोस्।",
+      "capped": "सबैभन्दा पछिल्ला ट्रिगरहरू देखाइँदै छ।",
       "new": "नयाँ ट्रिगर",
       "create": "ट्रिगर सिर्जना गर्नुहोस्",
       "emptyTitle": "अहिलेसम्म कुनै ट्रिगर छैन",

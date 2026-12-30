@@ -37,6 +37,7 @@ const WIDGET_GRANT_STATUS_CHUNK = 200;
  */
 const SCOPED_ACTIVITY_READ_CACHE_TTL_MS = 5_000;
 const SCOPED_ACTIVITY_READ_CACHE_MAX_ENTRIES = 8;
+const SCOPED_ACTIVITY_TOKEN_LIMIT = 500;
 
 type UserActivityTokenKind = (typeof user_activity_tokens.$inferSelect)['kind'];
 
@@ -222,6 +223,7 @@ export function glanceableDeliveryDeps(
       // Newest registration first, so `apnsSendsForTokens` can pick one live
       // target deterministically and never thrash between two candidates.
       .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+      .limit(SCOPED_ACTIVITY_TOKEN_LIMIT)
       .then(rows => rows);
     const entry = { loadedAt: now, rows };
     scopedActivityReads.set(key, entry);

@@ -23,7 +23,11 @@ const viewedHookState = vi.hoisted(() => ({
   paths: new Set<string>(),
   version: 0,
 }));
-const builderCalls = vi.hoisted(() => ({ fileItems: 0 }));
+const builderCalls = vi.hoisted(() => ({
+  fileItems: 0,
+  lastResult: null as unknown[] | null,
+  lastTrailing: null as unknown,
+}));
 // Records the args the list passes to the selection hook and the scroll
 // hook, so the bridge identity wiring (rule 17) is proven at the call site
 // too.
@@ -103,9 +107,12 @@ vi.mock('@/components/pr-review/diff/pr-diff-rows', () => ({
   TabStateMessage: 'TabStateMessage',
 }));
 vi.mock('@/lib/pr-review/diff/pr-diff-list-builder', () => ({
-  buildFileItems: () => {
+  buildFileItems: (_args: unknown, trailing: unknown[] = []) => {
     builderCalls.fileItems += 1;
-    return [];
+    builderCalls.lastTrailing = trailing;
+    const result = [...trailing];
+    builderCalls.lastResult = result;
+    return result;
   },
   buildPaginationItem: () => ({ key: 'pagination' }),
 }));
@@ -265,6 +272,8 @@ beforeEach(() => {
   viewedHookState.paths.clear();
   viewedHookState.version = 0;
   builderCalls.fileItems = 0;
+  builderCalls.lastResult = null;
+  builderCalls.lastTrailing = null;
   resetState();
 });
 
@@ -614,6 +623,20 @@ describe('PrReviewFileList pagination gate', () => {
 describe('PrReviewFileList viewed state scope', () => {
   beforeEach(() => {
     listQueryState.files = [{ path: 'src/file.ts' }];
+  });
+
+  it('passes the pagination row as builder trailing data and keeps the builder result', () => {
+    const renderer = mountList();
+    try {
+      const data = flashListProps(renderer).data;
+      expect(data).toBe(builderCalls.lastResult);
+      expect(builderCalls.lastTrailing).toEqual([{ key: 'pagination' }]);
+      expect(data).toEqual([{ key: 'pagination' }]);
+    } finally {
+      act(() => {
+        renderer.unmount();
+      });
+    }
   });
 
   it('updates the header count without rebuilding list data or renderItem on a toggle', () => {

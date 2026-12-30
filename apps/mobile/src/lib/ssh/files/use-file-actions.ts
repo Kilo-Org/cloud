@@ -1,11 +1,12 @@
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 import { File } from 'expo-file-system';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { type ConfirmDialogRequest } from '@/components/ui/dialog';
 import { shareLocalFile } from '@/lib/share-remote-file';
+import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
@@ -15,11 +16,12 @@ import { joinRemotePath, pickerFileName, previewByteLimit, previewKindOf } from 
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
+  sessionTransfersSnapshot,
   type SshTransfer,
   startDownload,
   startUpload,
+  subscribeSessionTransfers,
   subscribeTransfers,
-  transfersForSession,
   transfersSnapshot,
 } from './transfers';
 import { pickDocuments, pickPhotos } from './uploads';
@@ -119,6 +121,7 @@ export function useFileActions({
       }
       void (async () => {
         try {
+          registerTempFile(uri);
           await shareLocalFile(uri);
         } catch {
           toast.error(t('ssh.files.shareFailed'));
@@ -370,6 +373,10 @@ export function useFileActions({
 
 /** The transfers of this session, newest first. */
 export function useSessionTransfers(sessionId: string): readonly SshTransfer[] {
-  const all = useSyncExternalStore(subscribeTransfers, transfersSnapshot, transfersSnapshot);
-  return transfersForSession(all, sessionId);
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
+    [sessionId]
+  );
+  const getSnapshot = useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

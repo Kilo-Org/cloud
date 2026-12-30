@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer быў адключаны для Bitbucket, таму гэтая праверка была адменена. Уключыце яго зноў і паўтарыце праверку.",
       "cancelReasonBitbucketPullRequestChanged": "Запыт на аб'яднанне ў Bitbucket змяніўся, таму гэтая праверка была заменена.",
       "cancelReasonCancelled": "Гэтая праверка была адменена.",
-      "cancelReasonInterrupted": "Гэтая праверка была перарвана."
+      "cancelReasonInterrupted": "Гэтая праверка была перарвана.",
+      "gitlabCredentialRejected": "GitLab адхіліў падключаныя ўліковыя даныя падчас падрыхтоўкі гэтай праверкі."
     },
     "reviewMemory": {
       "title": "Памяць праверак",
@@ -5487,6 +5488,7 @@
     "triggers": {
       "title": "Трыгеры і вэбхукі",
       "subtitle": "Аўтаматызуйце запускі Cloud Agent па выкліку вэбхука або па раскладзе.",
+      "capped": "Паказваюцца самыя апошнія трыгеры.",
       "new": "Новы трыгер",
       "create": "Стварыце трыгер",
       "emptyTitle": "Трыгераў пакуль няма",

@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer tika izslēgts Bitbucket, tāpēc šī pārskatīšana tika atcelta. Ieslēdziet to atkārtoti un pēc tam atkārtojiet pārskatīšanu.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket izmaiņu pieprasījums tika mainīts, tāpēc šī pārskatīšana tika aizstāta.",
       "cancelReasonCancelled": "Šī pārskatīšana tika atcelta.",
-      "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta."
+      "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta.",
+      "gitlabCredentialRejected": "GitLab noraidīja pievienotos akreditācijas datus, gatavojot šo pārskatīšanu."
     },
     "reviewMemory": {
       "title": "Pārskatīšanas atmiņa",
@@ -5388,6 +5389,7 @@
     "triggers": {
       "title": "Trigeri un tīmekļa āķi",
       "subtitle": "Automatizējiet Cloud Agent palaišanu ar tīmekļa āķa izsaukumu vai pēc grafika.",
+      "capped": "Tiek rādīti jaunākie trigeri.",
       "new": "Jauns trigeris",
       "create": "Izveidot trigeri",
       "emptyTitle": "Vēl nav trigeru",

@@ -888,7 +888,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer se desactivó para Bitbucket, así que esta revisión fue cancelada. Actívalo de nuevo y vuelve a ejecutar la revisión.",
       "cancelReasonBitbucketPullRequestChanged": "El pull request de Bitbucket cambió, así que esta revisión fue reemplazada.",
       "cancelReasonCancelled": "Esta revisión fue cancelada.",
-      "cancelReasonInterrupted": "Esta revisión fue interrumpida."
+      "cancelReasonInterrupted": "Esta revisión fue interrumpida.",
+      "gitlabCredentialRejected": "GitLab rechazó la credencial conectada al preparar esta revisión."
     },
     "reviewList": {
       "configureProvider": "Configurar proveedor",
@@ -5388,6 +5389,7 @@
     "triggers": {
       "title": "Disparadores y webhooks",
       "subtitle": "Automatiza ejecuciones de Cloud Agent desde una llamada de webhook o una programación.",
+      "capped": "Mostrando los disparadores más recientes.",
       "new": "Nuevo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aún no hay disparadores",

@@ -10,12 +10,16 @@ import {
 } from '../src/sandbox-control/runtime-artifact-keys.js';
 import { serializeRuntimeRelease } from '../src/sandbox-control/runtime-release.js';
 import {
+  RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
+  RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
   defaultRuntimeStateRoot,
   defaultRuntimeVarsPath,
   expectedSandboxRuntimeVersions,
   exportRuntimeLocalBundle,
   importRuntimeLocalBundle,
   parseRuntimeLocalBundleManifest,
+  parseRuntimeLocalBundleStateMetadata,
+  readRuntimeLocalBundleStateMetadata,
   readRuntimeLocalStateVars,
   runtimeStateRootMetadataPath,
   runtimeStateRootVarsPath,
@@ -146,6 +150,7 @@ describe('local runtime bundles', () => {
       RUNTIME_RELEASE_DESCRIPTOR_KILO2: bundle.descriptors.kilo2,
     });
     expect(importedFirst.descriptorHashes).toEqual(bundle.descriptors);
+    expect(importedFirst.declaredDeviation).toEqual(RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION);
     expect(first.objects.size).toBe(5);
     expect([...first.objects.keys()].sort()).toEqual([...second.objects.keys()].sort());
     for (const [key, bytes] of second.objects) expect(first.objects.get(key)).toEqual(bytes);
@@ -330,9 +335,28 @@ describe('local runtime bundles', () => {
     expect(JSON.parse(await fs.readFile(runtimeStateRootVarsPath(stateRoot), 'utf8'))).toEqual(
       imported.vars
     );
+    const expectedMetadata = {
+      metadataFormat: RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
+      manifest: imported.manifest,
+      declaredDeviation: RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
+    };
     expect(JSON.parse(await fs.readFile(runtimeStateRootMetadataPath(stateRoot), 'utf8'))).toEqual(
-      imported.manifest
+      expectedMetadata
     );
+    await expect(readRuntimeLocalBundleStateMetadata(stateRoot)).resolves.toEqual(expectedMetadata);
+    expect(
+      parseRuntimeLocalBundleStateMetadata(
+        await fs.readFile(runtimeStateRootMetadataPath(stateRoot), 'utf8')
+      )
+    ).toEqual(expectedMetadata);
+    expect(() =>
+      parseRuntimeLocalBundleStateMetadata(
+        JSON.stringify({
+          metadataFormat: RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
+          manifest: imported.manifest,
+        })
+      )
+    ).toThrow(/declaredDeviation/);
     await expect(
       readRuntimeLocalStateVars({ packageRoot: await tempDir('unused-'), stateRoot })
     ).resolves.toEqual(imported.vars);
@@ -523,9 +547,11 @@ describe('local runtime bundles', () => {
     expect(JSON.parse(await fs.readFile(runtimeStateRootVarsPath(stateRoot), 'utf8'))).toEqual(
       oldVars
     );
-    expect(JSON.parse(await fs.readFile(runtimeStateRootMetadataPath(stateRoot), 'utf8'))).toEqual(
-      manifest
-    );
+    expect(JSON.parse(await fs.readFile(runtimeStateRootMetadataPath(stateRoot), 'utf8'))).toEqual({
+      metadataFormat: RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
+      manifest,
+      declaredDeviation: RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
+    });
     expect((await fs.readdir(stateRoot)).filter(name => name.includes('.tmp-'))).toEqual([]);
     expect(
       (await fs.readdir(path.join(packageRoot, '.wrangler'))).filter(name => name.includes('.tmp-'))

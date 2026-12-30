@@ -884,7 +884,8 @@
       "cancelReasonBitbucketReviewerDisabled": "BitbucketでCode Reviewerがオフになったため、このレビューはキャンセルされました。再度有効にしてから、レビューを再実行してください。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketのプルリクエストが変更されたため、このレビューは置き換えられました。",
       "cancelReasonCancelled": "このレビューはキャンセルされました。",
-      "cancelReasonInterrupted": "このレビューは中断されました。"
+      "cancelReasonInterrupted": "このレビューは中断されました。",
+      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。"
     },
     "reviewList": {
       "configureProvider": "プロバイダーを設定",
@@ -5197,6 +5198,7 @@
     "triggers": {
       "title": "トリガーとウェブフック",
       "subtitle": "ウェブフック呼び出しまたはスケジュールからCloud Agentの実行を自動化します。",
+      "capped": "最新のトリガーを表示しています。",
       "new": "新規トリガー",
       "create": "トリガーを作成",
       "emptyTitle": "トリガーはまだありません",

@@ -1469,7 +1469,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Díchumasaíodh Code Reviewer do Bitbucket, mar sin cuireadh an athbhreithniú seo ar ceal. Cumasaigh é arís, ansin rith an athbhreithniú arís.",
       "cancelReasonBitbucketPullRequestChanged": "Athraíodh iarratas tarraingthe Bitbucket, mar sin cuireadh athbhreithniú nua in ionad an athbhreithnithe seo.",
       "cancelReasonCancelled": "Cuireadh an athbhreithniú seo ar ceal.",
-      "cancelReasonInterrupted": "Cuireadh isteach ar an athbhreithniú seo."
+      "cancelReasonInterrupted": "Cuireadh isteach ar an athbhreithniú seo.",
+      "gitlabCredentialRejected": "Dhiúltaigh GitLab don dintiúir nasctha agus an t-athbhreithniú seo á ullmhú."
     },
     "reviewMemory": {
       "title": "Cuimhne athbhreithnithe",
@@ -5586,6 +5587,7 @@
     "triggers": {
       "title": "Truicir agus crúcaí gréasáin",
       "subtitle": "Uathoibrigh ritheanna Cloud Agent ó ghlao crúca gréasáin nó ó sceideal.",
+      "capped": "Taispeántar na truicir is déanaí.",
       "new": "Truicear nua",
       "create": "Cruthaigh truicear",
       "emptyTitle": "Níl truicir ar bith ann fós",

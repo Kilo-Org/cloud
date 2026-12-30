@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer stängdes av för Bitbucket, så denna granskning avbröts. Aktivera den igen och kör sedan om granskningen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten ändrades, så denna granskning ersattes.",
       "cancelReasonCancelled": "Denna granskning avbröts.",
-      "cancelReasonInterrupted": "Denna granskning avbröts."
+      "cancelReasonInterrupted": "Denna granskning avbröts.",
+      "gitlabCredentialRejected": "GitLab avvisade den anslutna autentiseringsuppgiften när granskningen förbereddes."
     },
     "reviewMemory": {
       "title": "Granskningsminne",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Utlösare och webhooks",
       "subtitle": "Automatisera Cloud Agent-körningar från ett webhookanrop eller enligt ett schema.",
+      "capped": "Visar de senaste utlösarna.",
       "new": "Ny utlösare",
       "create": "Skapa utlösare",
       "emptyTitle": "Inga utlösare än",

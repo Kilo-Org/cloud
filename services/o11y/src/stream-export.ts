@@ -39,7 +39,21 @@ export function scheduleStreamSend<RecordType>(
   record: RecordType,
   waitUntil: (promise: Promise<unknown>) => void
 ): void {
-  waitUntil(sendBatch(pipeline, stream, [record]));
+  scheduleStreamSendBatch(pipeline, stream, [record], waitUntil);
+}
+
+/**
+ * Schedule one Pipelines send of already-bounded records in the invocation context. Each call
+ * owns its send promise, timer and I/O through the originating invocation's `waitUntil`, so a
+ * stalled send cannot hold up another batch's waitUntil lifecycle.
+ */
+export function scheduleStreamSendBatch<RecordType>(
+  pipeline: { send(records: RecordType[]): Promise<unknown> },
+  stream: MetricsStream,
+  records: RecordType[],
+  waitUntil: (promise: Promise<unknown>) => void
+): void {
+  waitUntil(sendBatch(pipeline, stream, records));
 }
 
 async function sendBatch<RecordType>(

@@ -188,7 +188,8 @@ export const WEB_DISJOINT_PREFIXES = [
   'services/security-sync/',
   'services/session-ingest/',
   'services/session-sync/',
-  'services/sts/',
+  // Exclude services/sts/sql/restrict-usage-view.sql, which apps/web/src/lib/usage-partitions.test.ts reads.
+  'services/sts/src/',
   'services/user-data-export/',
   'services/uts/',
   'services/web-health-check/',

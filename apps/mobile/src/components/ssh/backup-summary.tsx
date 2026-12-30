@@ -3,6 +3,7 @@ import { View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
+import { untrustedBackupText as untrusted } from '@/lib/ssh/backup-display';
 import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 
@@ -84,7 +85,7 @@ export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
                 </View>
                 {conflicts.slice(0, MAX_VISIBLE_CONFLICTS_PER_COLLECTION).map((conflict, index) => (
                   <Text key={`${collection}-${index}`} className="text-sm" numberOfLines={2}>
-                    {conflict.label}
+                    {untrusted(conflict.label)}
                   </Text>
                 ))}
               </View>

@@ -98,9 +98,9 @@ export default function RepoPickerScreen() {
   );
 
   // Search flattens the same canonical sections the grouped view renders, so a
-  // row visible in the grouped list is searchable once and vice versa.
-  // The flattened bridge snapshot is folded once per bridge identity; a query
-  // update then only folds the query and checks substrings.
+  // row visible in the grouped list is searchable once and vice versa. The
+  // catalog and its folded search text are built once per active bridge, not
+  // rebuilt for every keystroke.
   const foldedRepositories = useMemo(
     () => prefoldRepoPickerOptions(bridge?.sections.flatMap(section => section.repos) ?? []),
     [bridge]

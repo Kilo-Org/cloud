@@ -6,6 +6,7 @@ import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
+import { rememberRequestSecurityAgentConfigPromise } from '@/lib/security-agent/server-prefetch-cache';
 
 type PrefetchedSecurityAgentProviderProps = {
   organizationId?: string;
@@ -38,27 +39,29 @@ export async function PrefetchedSecurityAgentProvider({
       if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const queryOptions = { trpc: { abortOnUnmount: true } };
-      const queries: Promise<unknown>[] = organizationId
-        ? [
-            queryClient.query(
-              trpc.organizations.securityAgent.getPermissionStatus.queryOptions(
-                { organizationId },
-                queryOptions
-              )
-            ),
-            queryClient.query(
-              trpc.organizations.securityAgent.getConfig.queryOptions(
-                { organizationId },
-                queryOptions
-              )
-            ),
-          ]
-        : [
-            queryClient.query(
-              trpc.securityAgent.getPermissionStatus.queryOptions(undefined, queryOptions)
-            ),
-            queryClient.query(trpc.securityAgent.getConfig.queryOptions(undefined, queryOptions)),
-          ];
+      let queries: Promise<unknown>[];
+      if (organizationId) {
+        const configQuery = queryClient.query(
+          trpc.organizations.securityAgent.getConfig.queryOptions({ organizationId }, queryOptions)
+        );
+        rememberRequestSecurityAgentConfigPromise(organizationId, configQuery);
+        queries = [
+          queryClient.query(
+            trpc.organizations.securityAgent.getPermissionStatus.queryOptions(
+              { organizationId },
+              queryOptions
+            )
+          ),
+          configQuery,
+        ];
+      } else {
+        queries = [
+          queryClient.query(
+            trpc.securityAgent.getPermissionStatus.queryOptions(undefined, queryOptions)
+          ),
+          queryClient.query(trpc.securityAgent.getConfig.queryOptions(undefined, queryOptions)),
+        ];
+      }
       const results = await Promise.allSettled(queries);
       for (const result of results) {
         if (result.status === 'rejected') reportServerPrefetchError(result.reason);

@@ -113,6 +113,7 @@ vi.mock('@/lib/voice-input/use-voice-input', () => ({
 
 vi.mock('@/lib/voice-input/voice-input-draft', () => ({
   applyVoiceDraftAtSelection: vi.fn(),
+  prepareVoiceInsertion: vi.fn(),
 }));
 
 vi.mock('@/lib/agent-attachments/use-clipboard-paste', () => ({

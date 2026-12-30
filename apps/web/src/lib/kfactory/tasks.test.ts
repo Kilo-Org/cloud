@@ -1,12 +1,16 @@
 // @jest-own-postgres
 import { randomUUID } from 'node:crypto';
-import { and, count, eq } from 'drizzle-orm';
+import { and, count, eq, sql } from 'drizzle-orm';
 import type pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
 import { KFACTORY_CONTENT_READ_CONCURRENCY } from './content';
 import { KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
-import { KFactoryJournalCursorError, readKFactoryJournalPage } from './journal';
+import {
+  KFactoryJournalCursorError,
+  readKFactoryJournalPage,
+  readKFactoryTaskJournalPage,
+} from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import {
   contentVersions,
@@ -21,6 +25,8 @@ import { quickFixWorkflow } from './workflows.fixture';
 import {
   createKFactoryTask,
   createKFactoryTaskInputSchema,
+  DEFAULT_KFACTORY_TASK_LIST_LIMIT,
+  KFactoryTaskCursorError,
   KFACTORY_BUILTIN_MACHINE_VERSION,
   KFACTORY_WORK_ITEM_STATE_CONDITION,
   getKFactoryTask,
@@ -95,9 +101,13 @@ const SNAPSHOT_TABLES = new Set<unknown>([
   taskRevisionUnitChecklist,
 ]);
 
+type SelectDbExecute = (...args: unknown[]) => Promise<unknown>;
+
 function instrumentedSelectDb(base: KFactoryDatabase) {
   const stats = {
     selects: 0,
+    executes: 0,
+    statements: 0,
     active: 0,
     maxActive: 0,
     snapshotActive: 0,
@@ -147,8 +157,17 @@ function instrumentedSelectDb(base: KFactoryDatabase) {
       if (prop === 'select') {
         return (...args: unknown[]) => {
           stats.selects += 1;
+          stats.statements += 1;
           const select = (target as { select: (...selectArgs: unknown[]) => object }).select;
           return wrapBuilder(select.apply(target, args));
+        };
+      }
+      if (prop === 'execute') {
+        return (...args: unknown[]) => {
+          stats.executes += 1;
+          stats.statements += 1;
+          const execute = (target as { execute: SelectDbExecute }).execute;
+          return execute.apply(target, args);
         };
       }
       const value = Reflect.get(target, prop, target);
@@ -448,9 +467,10 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     });
 
     const listed = await listKFactoryTasks(db, ownerId);
-    expect(listed.map(task => task.id).sort()).toEqual(
+    expect(listed.tasks.map(task => task.id).sort()).toEqual(
       [promptOnly.id, direct.id, branching.id].sort()
     );
+    expect(listed.nextCursor).toBeNull();
     expect(await getKFactoryTaskSummary(db, ownerId, branching.id)).toEqual(branching);
     const expectedTree = [
       { ...branching, milestoneIds: branchingRead.milestones.map(milestone => milestone.id) },
@@ -1777,6 +1797,72 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     );
   });
 
+  it('reads and validates a task journal page in a single SQL statement', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const task = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Journal prompt.',
+    });
+    await appliedTaskEdit(db, store, ownerId, task.id, {
+      expectedVersion: 1,
+      prompt: 'Edited journal prompt.',
+    });
+
+    const { db: countedDb, stats } = instrumentedSelectDb(db);
+    const firstPage = await readKFactoryTaskJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+    });
+    expect(firstPage).toMatchObject({ status: 'ok', nextCursor: expect.any(String) });
+    expect(stats.statements).toBe(1);
+    if (firstPage.status !== 'ok') throw new Error('Expected journal page');
+
+    stats.statements = 0;
+    const secondPage = await readKFactoryTaskJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+      cursor: firstPage.nextCursor,
+    });
+    expect(secondPage).toMatchObject({ status: 'ok', nextCursor: null });
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    await expect(
+      readKFactoryTaskJournalPage(countedDb, {
+        ownerId,
+        taskId: task.id,
+        limit: 1,
+        cursor: 'not-a-cursor',
+      })
+    ).rejects.toBeInstanceOf(KFactoryJournalCursorError);
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    await expect(
+      readKFactoryTaskJournalPage(countedDb, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        cursor: 'not-a-cursor',
+      })
+    ).resolves.toEqual({ status: 'not_found' });
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    const legacyPage = await readKFactoryJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+      cursor: firstPage.nextCursor,
+    });
+    expect(legacyPage.entries).toHaveLength(1);
+    expect(stats.statements).toBe(1);
+  });
+
   it('chunks large condition and checklist inserts below the PostgreSQL bind-parameter limit', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
@@ -1821,6 +1907,69 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       MAX_KFACTORY_TASK_CHECKLIST_ITEMS
     );
   }, 180000);
+
+  it('paginates task listings by keyset cursor with same-timestamp tie-breaking', async () => {
+    const { store } = memoryStore();
+    const ownerId = 'owner-task-pagination';
+    const otherOwnerId = 'owner-task-pagination-other';
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const otherPin = await createConfigurationPin(db, store, otherOwnerId);
+    const created: KFactoryTaskSummary[] = [];
+    for (const prompt of ['First task.', 'Second task.', 'Third task.']) {
+      created.push(
+        await appliedTaskCreate(db, store, ownerId, {
+          ...pin,
+          prompt,
+        })
+      );
+    }
+    const otherTask = await appliedTaskCreate(db, store, otherOwnerId, {
+      ...otherPin,
+      prompt: 'Other owner task.',
+    });
+    await db.execute(
+      sql`update factory.tasks set created_at = '2026-01-01T00:00:00.123456Z' where owner_id = ${ownerId}`
+    );
+
+    const expectedIds = created.map(task => task.id).sort();
+    const traversed: string[] = [];
+    let cursor: string | null | undefined;
+    for (let pageIndex = 0; pageIndex <= expectedIds.length; pageIndex += 1) {
+      const page = await listKFactoryTasks(db, ownerId, {
+        limit: 1,
+        ...(cursor ? { cursor } : {}),
+      });
+      expect(page.tasks).toHaveLength(1);
+      traversed.push(page.tasks[0]!.id);
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+    expect(traversed).toEqual(expectedIds);
+    expect(new Set(traversed).size).toBe(3);
+
+    const exact = await listKFactoryTasks(db, ownerId, { limit: 3 });
+    expect(exact.tasks.map(task => task.id)).toEqual(expectedIds);
+    expect(exact.nextCursor).toBeNull();
+
+    const defaultPage = await listKFactoryTasks(db, ownerId);
+    expect(defaultPage.tasks.map(task => task.id)).toEqual(expectedIds);
+    expect(defaultPage.nextCursor).toBeNull();
+
+    await expect(listKFactoryTasks(db, ownerId, { cursor: otherTask.id })).rejects.toBeInstanceOf(
+      KFactoryTaskCursorError
+    );
+    await expect(
+      listKFactoryTasks(db, ownerId, {
+        cursor: '00000000-0000-4000-8000-000000000099',
+      })
+    ).rejects.toBeInstanceOf(KFactoryTaskCursorError);
+    await expect(listKFactoryTasks(db, ownerId, { cursor: 'not-a-uuid' })).rejects.toBeInstanceOf(
+      KFactoryTaskCursorError
+    );
+    await expect(listKFactoryTasks(db, ownerId, { limit: 0 })).rejects.toThrow(
+      'KFactory task list input is invalid'
+    );
+  }, 60000);
 
   it('reuses warm cached content text and bounds uncached blob read concurrency', async () => {
     const { store, gets, maxInFlight } = memoryStore({
@@ -1925,5 +2074,101 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       )
       .catch(error => error);
     expect(constraintMessage(badCondition)).toContain('factory_task_unit_condition_key');
+  });
+});
+
+describe('KFactory task list work bounds', () => {
+  function deterministicTaskRow(index: number) {
+    const suffix = index.toString(16).padStart(12, '0');
+    return {
+      id: `00000000-0000-4000-8000-${suffix}`,
+      version: 1,
+      currentRevisionId: `00000000-0000-4000-9000-${suffix}`,
+      configurationId: `00000000-0000-4000-a000-${suffix}`,
+      configurationRevisionId: `00000000-0000-4000-b000-${suffix}`,
+      machineVersion: 1,
+      createdAt: new Date(1_000_000 + index),
+      updatedAt: new Date(1_000_000 + index),
+    };
+  }
+
+  it('requests only one bounded page of limit + 1 rows from storage', async () => {
+    const rows = Array.from({ length: 10_000 }, (_, index) => deterministicTaskRow(index));
+    let scanned = 0;
+    let requestedLimit: number | undefined;
+    type StubQuery = {
+      select(): StubQuery;
+      from(): StubQuery;
+      innerJoin(): StubQuery;
+      where(): StubQuery;
+      orderBy(): StubQuery;
+      limit(value: number): StubQuery;
+      then(
+        onFulfilled: (value: typeof rows) => unknown,
+        onRejected?: (reason: unknown) => unknown
+      ): Promise<unknown>;
+    };
+    const query: StubQuery = {
+      select: () => query,
+      from: () => query,
+      innerJoin: () => query,
+      where: () => query,
+      orderBy: () => query,
+      limit(value) {
+        requestedLimit = value;
+        return query;
+      },
+      then(onFulfilled, onRejected) {
+        const available = requestedLimit === undefined ? rows : rows.slice(0, requestedLimit);
+        scanned += available.length;
+        return Promise.resolve(available).then(onFulfilled, onRejected);
+      },
+    };
+    const stubDb = { select: () => query } as unknown as KFactoryDatabase;
+
+    const result = await listKFactoryTasks(stubDb, 'owner-bounded', { limit: 25 });
+    expect(requestedLimit).toBe(26);
+    expect(scanned).toBe(26);
+    expect(result.tasks).toHaveLength(25);
+    expect(result.nextCursor).toBe(rows[24]!.id);
+  });
+
+  it('keeps complete-list compatibility when no pagination parameters are supplied', async () => {
+    const rows = Array.from({ length: DEFAULT_KFACTORY_TASK_LIST_LIMIT + 5 }, (_, index) =>
+      deterministicTaskRow(index)
+    );
+    let requestedLimit: number | undefined;
+    type StubQuery = {
+      select(): StubQuery;
+      from(): StubQuery;
+      innerJoin(): StubQuery;
+      where(): StubQuery;
+      orderBy(): StubQuery;
+      limit(value: number): StubQuery;
+      then(
+        onFulfilled: (value: typeof rows) => unknown,
+        onRejected?: (reason: unknown) => unknown
+      ): Promise<unknown>;
+    };
+    const query: StubQuery = {
+      select: () => query,
+      from: () => query,
+      innerJoin: () => query,
+      where: () => query,
+      orderBy: () => query,
+      limit(value) {
+        requestedLimit = value;
+        return query;
+      },
+      then(onFulfilled, onRejected) {
+        return Promise.resolve(rows).then(onFulfilled, onRejected);
+      },
+    };
+    const stubDb = { select: () => query } as unknown as KFactoryDatabase;
+
+    const result = await listKFactoryTasks(stubDb, 'owner-legacy');
+    expect(requestedLimit).toBeUndefined();
+    expect(result.tasks).toHaveLength(rows.length);
+    expect(result.nextCursor).toBeNull();
   });
 });

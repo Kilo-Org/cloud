@@ -1,6 +1,8 @@
 // @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { and, count, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 import {
   acceptKFactoryArtifact,
   acknowledgeKFactoryArtifactConsumption,
@@ -9,7 +11,7 @@ import {
 } from './artifacts';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration } from './configurations';
-import type { KFactoryDatabase } from './database';
+import { kfactoryPgConfig, type KFactoryDatabase } from './database';
 import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { publishKFactoryHandoff } from './handoffs';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
@@ -98,6 +100,18 @@ async function transitionsOrThrow(db: KFactoryDatabase, ownerId: string, taskId:
   const read = await getKFactoryTaskTransitions(db, { ownerId, taskId });
   if (!read) throw new Error('Expected task transitions read');
   return read;
+}
+
+function measuredDatabase(pool: pg.Pool) {
+  const counter = { queries: 0 };
+  const db = drizzle(pool, {
+    logger: {
+      logQuery() {
+        counter.queries += 1;
+      },
+    },
+  });
+  return { db, counter };
 }
 
 function assertInput(input: unknown): KFactoryAssertionInput {
@@ -344,6 +358,64 @@ function driftWorkflow(
   };
 }
 
+const batchedConditionsWorkflow: KFactoryWorkflowDefinition = {
+  schemaVersion: 1,
+  decompositionStrategy: 'parallel_branches',
+  consumerChangePolicy: 'acknowledge',
+  documentRoles: ['contract', 'note'],
+  contextSelectors: [],
+  taskMachine: {
+    name: 'batch-task',
+    version: 1,
+    states: ['open', 'done'],
+    initial: 'open',
+    terminal: ['done'],
+    conditions: [
+      { id: 'task-manual', implementation: 'manual:assertion', bindings: {} },
+      { id: 'task-note', implementation: 'builtin:document_role', bindings: { role: 'note' } },
+    ],
+    transitions: [
+      {
+        id: 'finish-task',
+        from: 'open',
+        to: 'done',
+        conditions: ['task-manual', 'task-note'],
+        priority: 1,
+      },
+    ],
+  },
+  unitMachine: {
+    name: 'batch-unit',
+    version: 1,
+    states: ['pending', 'done'],
+    initial: 'pending',
+    terminal: ['done'],
+    conditions: [
+      { id: 'manual-gate', implementation: 'manual:assertion', bindings: {} },
+      { id: 'unit-note', implementation: 'builtin:document_role', bindings: { role: 'note' } },
+      {
+        id: 'unit-handoff',
+        implementation: 'builtin:handoff_present',
+        bindings: { kind: 'intermediate' },
+      },
+      {
+        id: 'contract-accepted',
+        implementation: 'builtin:artifact_accepted',
+        bindings: { role: 'contract' },
+      },
+    ],
+    transitions: [
+      {
+        id: 'finish',
+        from: 'pending',
+        to: 'done',
+        conditions: ['manual-gate', 'unit-note', 'unit-handoff', 'contract-accepted'],
+        priority: 1,
+      },
+    ],
+  },
+};
+
 const manualWorkflow: KFactoryWorkflowDefinition = {
   schemaVersion: 1,
   decompositionStrategy: 'single_unit',
@@ -374,10 +446,12 @@ const manualWorkflow: KFactoryWorkflowDefinition = {
 
 describe('KFactory transitions and assertions with real PostgreSQL', () => {
   let testDatabase: KFactoryTestDatabase | undefined;
+  let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
 
   beforeAll(async () => {
     testDatabase = await createKFactoryTestDatabase('factory_transitions_test');
+    pool = testDatabase.pool;
     db = testDatabase.db;
   });
 
@@ -2369,5 +2443,576 @@ describe('KFactory transitions and assertions with real PostgreSQL', () => {
       expectedUnitVersion: 1,
     });
     expect(fired).toMatchObject({ fired: true, state: 'done' });
+  });
+
+  it('batches multi-unit condition reads and conditional writes with bounded round trips', async () => {
+    const measuredPool = pool;
+    if (!measuredPool) throw new Error('Expected PostgreSQL pool');
+    const { store } = memoryStore();
+    const ownerId = `batched-owner-${randomUUID()}`;
+    const unitIds = ['U1', 'U2', 'U3', 'U4', 'U5', 'U6'];
+    const { task } = await createTask(db, store, ownerId, batchedConditionsWorkflow, {
+      units: unitIds.map(id => ({ id, description: `Unit ${id} description.` })),
+    });
+    await createDocument(db, store, ownerId, task.id, {
+      name: 'note.md',
+      unitId: null,
+      role: 'note',
+      content: '# Shared note',
+    });
+    const consumptions: Array<{ consumptionId: string; latestPublicationId: string }> = [];
+    for (const unitId of unitIds) {
+      const document = await createDocument(db, store, ownerId, task.id, {
+        name: `contract-${unitId}.yaml`,
+        unitId,
+        role: 'contract',
+        content: `contract: ${unitId}:v1`,
+      });
+      const publicationV1 = await publishArtifact(
+        db,
+        ownerId,
+        task.id,
+        unitId,
+        document.currentRevision.id
+      );
+      const consumption = await consumeArtifact(db, ownerId, task.id, publicationV1.id, unitId, 0);
+      const revised = await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: document.id,
+        idempotencyKey: `revise-${unitId}-${randomUUID()}`,
+        input: { expectedVersion: 1, content: `contract: ${unitId}:v2`, role: 'contract' },
+      });
+      if (revised.status !== 'applied') throw new Error('Expected revised contract document');
+      const publicationV2 = await publishArtifact(
+        db,
+        ownerId,
+        task.id,
+        unitId,
+        revised.response.currentRevision.id
+      );
+      consumptions.push({
+        consumptionId: consumption.id,
+        latestPublicationId: publicationV2.id,
+      });
+      const handoff = await publishKFactoryHandoff(db, store, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `handoff-${unitId}-${randomUUID()}`,
+        input: {
+          unitId,
+          expectedVersion: 0,
+          kind: 'intermediate',
+          summary: `Summary ${unitId}`,
+          notes: `Notes ${unitId}`,
+        },
+      });
+      if (handoff.status !== 'applied') throw new Error('Expected applied handoff');
+      await appliedAssertion(db, ownerId, task.id, {
+        target: { kind: 'unit', unitId },
+        conditionId: 'manual-gate',
+        asserted: true,
+        expectedVersion: 1,
+        expectedAssertionVersion: 0,
+      });
+    }
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'U6' },
+      conditionId: 'manual-gate',
+      asserted: false,
+      expectedVersion: 1,
+      expectedAssertionVersion: 1,
+    });
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      conditionId: 'task-manual',
+      asserted: true,
+      expectedVersion: 1,
+      expectedAssertionVersion: 0,
+    });
+    const acknowledged = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: consumptions[0]!.consumptionId,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: consumptions[0]!.latestPublicationId,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(acknowledged.status).toBe('applied');
+    await acceptArtifact(db, ownerId, task.id, consumptions[0]!.latestPublicationId, 0);
+
+    const { db: countedDb, counter } = measuredDatabase(measuredPool);
+    counter.queries = 0;
+    const read = await getKFactoryTaskTransitions(countedDb, { ownerId, taskId: task.id });
+    const getQueries = counter.queries;
+    if (!read) throw new Error('Expected task transitions read');
+    expect(read.units).toHaveLength(unitIds.length);
+    expect(read.readyUnits).toEqual(['U1']);
+    expect(read.task.assertions.map(assertion => assertion.conditionId)).toEqual(['task-manual']);
+    expect(read.task.readyTransitions).toEqual(['finish-task']);
+    for (const [index, unitId] of unitIds.entries()) {
+      const unitRead = read.units.find(
+        unit => unit.target.kind === 'unit' && unit.target.unitId === unitId
+      );
+      if (!unitRead) throw new Error(`Expected unit read for ${unitId}`);
+      expect(unitRead.assertions).toHaveLength(1);
+      expect(unitRead.assertions[0]).toMatchObject({
+        conditionId: 'manual-gate',
+        asserted: unitId !== 'U6',
+        version: unitId === 'U6' ? 2 : 1,
+      });
+      expect(unitRead.drift).toHaveLength(1);
+      expect(unitRead.drift[0]).toMatchObject({
+        consumptionId: consumptions[index]!.consumptionId,
+        latestPublicationId: consumptions[index]!.latestPublicationId,
+        acknowledged: index === 0,
+        blocking: index !== 0,
+      });
+      expect(unitRead.evidence.find(item => item.conditionId === 'manual-gate')).toMatchObject({
+        satisfied: unitId !== 'U6',
+        reason: unitId === 'U6' ? 'manual_assertion_withdrawn' : null,
+      });
+      expect(unitRead.evidence.find(item => item.conditionId === 'unit-note')?.satisfied).toBe(
+        true
+      );
+      expect(unitRead.evidence.find(item => item.conditionId === 'unit-handoff')?.satisfied).toBe(
+        true
+      );
+      expect(
+        unitRead.evidence.find(item => item.conditionId === 'contract-accepted')?.satisfied
+      ).toBe(true);
+      expect(unitRead.readyTransitions).toEqual(unitId === 'U1' ? ['finish'] : []);
+    }
+    expect(getQueries).toBeLessThanOrEqual(20);
+
+    counter.queries = 0;
+    const blocked = await advanceKFactoryTransition(countedDb, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `blocked-post-${randomUUID()}`,
+      input: transitionInput({
+        target: { kind: 'unit', unitId: 'U2' },
+        transitionId: 'finish',
+        expectedVersion: 1,
+        expectedUnitVersion: 1,
+      }),
+    });
+    const postQueries = counter.queries;
+    expect(blocked).toEqual({
+      status: 'applied',
+      response: expect.objectContaining({
+        fired: false,
+        reason: 'blocked',
+        state: 'pending',
+        pendingEdges: [
+          expect.objectContaining({
+            id: 'finish',
+            driftBlocking: true,
+            conditions: expect.arrayContaining([
+              expect.objectContaining({ conditionId: 'manual-gate', satisfied: true }),
+              expect.objectContaining({ conditionId: 'contract-accepted', satisfied: true }),
+            ]),
+          }),
+        ],
+      }),
+    });
+    expect(postQueries).toBeLessThanOrEqual(25);
+
+    const { task: emptyTask } = await createTask(db, store, ownerId, batchedConditionsWorkflow, {});
+    counter.queries = 0;
+    const emptyRead = await getKFactoryTaskTransitions(countedDb, {
+      ownerId,
+      taskId: emptyTask.id,
+    });
+    const emptyQueries = counter.queries;
+    if (!emptyRead) throw new Error('Expected empty-unit transitions read');
+    expect(emptyRead.units).toEqual([]);
+    expect(emptyRead.task.pendingEdges[0]?.conditions).toEqual([
+      expect.objectContaining({
+        conditionId: 'task-manual',
+        satisfied: false,
+        reason: 'manual_assertion_unsatisfied',
+      }),
+      expect.objectContaining({
+        conditionId: 'task-note',
+        satisfied: false,
+        reason: 'document_role_missing',
+      }),
+    ]);
+    expect(emptyQueries).toBeLessThanOrEqual(15);
+  });
+
+  it('optimized assertion writes isolate owners and units with bounded locked reads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `assert-opt-${randomUUID()}`;
+    const otherOwnerId = `assert-other-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, manualWorkflow, {
+      units: [
+        { id: 'A', description: 'Owned unit A.' },
+        { id: 'B', description: 'Owned unit B.' },
+      ],
+    });
+    const assertionInput = assertInput({
+      target: { kind: 'unit', unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 1,
+      expectedAssertionVersion: 0,
+    });
+
+    const queries: string[] = [];
+    const loggedDb = drizzle(pool!, {
+      logger: {
+        logQuery(query) {
+          queries.push(query);
+        },
+      },
+    });
+    const assertionKey = `assert-opt-${randomUUID()}`;
+    const applied = await assertKFactoryCondition(loggedDb, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: assertionKey,
+      input: assertionInput,
+    });
+    expect(applied.status).toBe('applied');
+    if (applied.status !== 'applied') throw new Error('Expected applied assertion');
+    expect(applied.response).toMatchObject({
+      taskId: task.id,
+      taskVersion: 1,
+      target: { kind: 'unit', unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      version: 1,
+      namespace: 'planning',
+      createdBy: ownerId,
+    });
+
+    const unitQueries = queries.filter(query => query.includes('task_revision_units'));
+    expect(unitQueries).toHaveLength(1);
+    expect(unitQueries[0]).toMatch(/unit_id/);
+    expect(unitQueries[0]).toMatch(/limit/i);
+    expect(queries.some(query => query.includes('task_revision_milestones'))).toBe(false);
+    expect(queries.some(query => query.includes('task_revision_unit_conditions'))).toBe(false);
+    expect(queries.some(query => query.includes('task_revision_unit_checklist'))).toBe(false);
+    expect(queries.length).toBeLessThanOrEqual(13);
+
+    const [journal] = await db
+      .select({
+        action: kfactoryJournal.action,
+        taskRevisionId: kfactoryJournal.taskRevisionId,
+        conditionId: kfactoryJournal.conditionId,
+        version: kfactoryJournal.version,
+      })
+      .from(kfactoryJournal)
+      .where(
+        and(eq(kfactoryJournal.taskId, task.id), eq(kfactoryJournal.action, 'assert_condition'))
+      );
+    expect(journal).toEqual({
+      action: 'assert_condition',
+      taskRevisionId: task.currentRevisionId,
+      conditionId: 'manual-gate',
+      version: 1,
+    });
+
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        idempotencyKey: `assert-foreign-${randomUUID()}`,
+        input: assertionInput,
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `assert-missing-unit-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'Z' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 999,
+          expectedAssertionVersion: 0,
+        }),
+      })
+    ).toEqual({ status: 'not_found' });
+
+    const removedUnit = await reviseKFactoryTask(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `assert-remove-b-${randomUUID()}`,
+      input: {
+        expectedVersion: 1,
+        units: [{ id: 'A', description: 'Owned unit A.' }],
+      },
+    });
+    expect(removedUnit.status).toBe('applied');
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `assert-removed-unit-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'B' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 1,
+          expectedAssertionVersion: 0,
+        }),
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `assert-stale-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'A' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 1,
+          expectedAssertionVersion: 1,
+        }),
+      })
+    ).toEqual({ status: 'stale_version' });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `assert-invalid-condition-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'A' },
+          conditionId: 'missing-condition',
+          asserted: true,
+          expectedVersion: 2,
+          expectedAssertionVersion: 1,
+        }),
+      })
+    ).toEqual({ status: 'invalid_request' });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `assert-stale-assertion-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'A' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 2,
+          expectedAssertionVersion: 0,
+        }),
+      })
+    ).toEqual({ status: 'stale_assertion_version' });
+
+    const replay = await assertKFactoryCondition(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: assertionKey,
+      input: assertionInput,
+    });
+    expect(replay).toEqual({ status: 'replayed', response: applied.response });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: assertionKey,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'A' },
+          conditionId: 'manual-gate',
+          asserted: false,
+          expectedVersion: 1,
+          expectedAssertionVersion: 0,
+        }),
+      })
+    ).toEqual({ status: 'conflict' });
+  });
+
+  it('optimized assertion writes serialize concurrent duplicate and stale commands', async () => {
+    const { store } = memoryStore();
+    const ownerId = `assert-concurrent-${randomUUID()}`;
+    const { task: duplicateTask } = await createTask(db, store, ownerId, manualWorkflow, {
+      units: [{ id: 'A', description: 'Concurrent unit A.' }],
+    });
+    const duplicateInput = assertInput({
+      target: { kind: 'unit', unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 1,
+      expectedAssertionVersion: 0,
+    });
+    const duplicateKey = `assert-concurrent-key-${randomUUID()}`;
+    const duplicate = await Promise.all([
+      assertKFactoryCondition(db, {
+        ownerId,
+        taskId: duplicateTask.id,
+        idempotencyKey: duplicateKey,
+        input: duplicateInput,
+      }),
+      assertKFactoryCondition(db, {
+        ownerId,
+        taskId: duplicateTask.id,
+        idempotencyKey: duplicateKey,
+        input: duplicateInput,
+      }),
+    ]);
+    expect(duplicate.map(result => result.status).sort()).toEqual(['applied', 'replayed']);
+    const appliedDuplicate = duplicate.find(result => result.status === 'applied');
+    const replayedDuplicate = duplicate.find(result => result.status === 'replayed');
+    if (appliedDuplicate?.status !== 'applied' || replayedDuplicate?.status !== 'replayed') {
+      throw new Error('Expected applied and replayed concurrent assertions');
+    }
+    expect(replayedDuplicate.response).toEqual(appliedDuplicate.response);
+
+    const { task: staleTask } = await createTask(db, store, ownerId, manualWorkflow, {
+      units: [{ id: 'A', description: 'Concurrent stale unit A.' }],
+    });
+    const staleInput = {
+      target: { kind: 'unit' as const, unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 1,
+      expectedAssertionVersion: 0,
+    };
+    const stale = await Promise.all([
+      assertKFactoryCondition(db, {
+        ownerId,
+        taskId: staleTask.id,
+        idempotencyKey: `assert-concurrent-a-${randomUUID()}`,
+        input: assertInput(staleInput),
+      }),
+      assertKFactoryCondition(db, {
+        ownerId,
+        taskId: staleTask.id,
+        idempotencyKey: `assert-concurrent-b-${randomUUID()}`,
+        input: assertInput(staleInput),
+      }),
+    ]);
+    expect(stale.map(result => result.status).sort()).toEqual([
+      'applied',
+      'stale_assertion_version',
+    ]);
+  });
+
+  it('evaluates transitions from the locked revision after a concurrent withdrawal', async () => {
+    const testPool = pool;
+    if (!testPool || !testDatabase) throw new Error('Expected PostgreSQL test connections');
+    const { store } = memoryStore();
+    const ownerId = `locked-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, manualWorkflow, {
+      units: [{ id: 'A', description: 'Locked evaluation unit.' }],
+    });
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 1,
+      expectedAssertionVersion: 0,
+    });
+    const input = transitionInput({
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'gate',
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    const key = `locked-${randomUUID()}`;
+    const observerUrl = new URL(process.env.POSTGRES_URL ?? '');
+    observerUrl.pathname = '/factory';
+    const observer = new pg.Client({
+      ...kfactoryPgConfig(observerUrl.toString()),
+      database: testDatabase.databaseName,
+      query_timeout: 0,
+    });
+    await observer.connect();
+    const locker = await testPool.connect();
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM factory.tasks WHERE id = $1 FOR UPDATE', [task.id]);
+      const pending = advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: key,
+        input,
+      });
+      let observedWait = false;
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const result = await observer.query(
+          `SELECT count(*)::int AS count
+           FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND wait_event_type = 'Lock'
+             AND query ILIKE '%from "factory"."tasks"%'`
+        );
+        if (Number(result.rows[0]?.count ?? 0) > 0) {
+          observedWait = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(observedWait).toBe(true);
+      await locker.query(
+        `INSERT INTO factory.manual_assertions
+          (id, owner_id, task_id, target_kind, unit_id, condition_id, asserted, version, namespace, actor)
+         VALUES ($1, $2, $3, 'unit', 'A', 'manual-gate', false, 2, 'planning', $2)`,
+        [randomUUID(), ownerId, task.id]
+      );
+      await locker.query('COMMIT');
+      const result = await pending;
+      expect(result).toEqual({
+        status: 'applied',
+        response: expect.objectContaining({
+          fired: false,
+          reason: 'waiting',
+          state: 'pending',
+          pendingEdges: [
+            expect.objectContaining({
+              id: 'gate',
+              conditions: [
+                expect.objectContaining({
+                  conditionId: 'manual-gate',
+                  satisfied: false,
+                  reason: 'manual_assertion_withdrawn',
+                }),
+              ],
+            }),
+          ],
+        }),
+      });
+      expect(await tableCounts(db, ownerId, task.id)).toEqual({
+        revisions: 1,
+        journal: 2,
+        assertions: 2,
+      });
+      const replay = await advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: key,
+        input,
+      });
+      expect(replay.status).toBe('replayed');
+      const stale = await advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `stale-${randomUUID()}`,
+        input: { ...input, expectedVersion: 2 },
+      });
+      expect(stale).toEqual({ status: 'stale_version' });
+      expect(await tableCounts(db, ownerId, task.id)).toEqual({
+        revisions: 1,
+        journal: 2,
+        assertions: 2,
+      });
+    } finally {
+      try {
+        await locker.query('ROLLBACK');
+      } catch {
+        // Transaction already committed.
+      }
+      locker.release();
+      await observer.end();
+    }
   });
 });

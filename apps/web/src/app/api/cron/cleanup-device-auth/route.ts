@@ -8,7 +8,6 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
 import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
-import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
@@ -54,7 +53,6 @@ export async function GET(request: Request) {
   try {
     let deletedCount = 0;
     let refreshTokensDeleted = 0;
-    let challengesDeleted = 0;
     let pendingAuthLinksDeleted = 0;
     let passkeyRowsDeleted = { challenges: 0, tickets: 0, managementAuthorizations: 0 };
     let accessCodesDeleted = 0;
@@ -71,9 +69,6 @@ export async function GET(request: Request) {
         },
         async () => {
           refreshTokensDeleted = await cleanupExpiredDeviceRefreshTokens();
-        },
-        async () => {
-          challengesDeleted = await cleanupExpiredAdmissionChallenges();
         },
         async () => {
           pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
@@ -122,7 +117,6 @@ export async function GET(request: Request) {
 
     sentryLogger('cron', 'info')(`Cleaned up ${deletedCount} expired device auth requests`);
     sentryLogger('cron', 'info')(`Cleaned up ${refreshTokensDeleted} expired refresh tokens`);
-    sentryLogger('cron', 'info')(`Cleaned up ${challengesDeleted} expired admission challenges`);
     sentryLogger(
       'cron',
       'info'
@@ -166,7 +160,6 @@ export async function GET(request: Request) {
       buildScheduledJobSuccessEvent(run, {
         deleted_device_auth_request_count: deletedCount,
         deleted_refresh_token_count: refreshTokensDeleted,
-        deleted_admission_challenge_count: challengesDeleted,
         deleted_pending_auth_link_count: pendingAuthLinksDeleted,
         deleted_passkey_challenge_count: passkeyRowsDeleted.challenges,
         deleted_passkey_sign_in_ticket_count: passkeyRowsDeleted.tickets,
@@ -185,7 +178,6 @@ export async function GET(request: Request) {
       success: true,
       deletedCount,
       refreshTokensDeleted,
-      challengesDeleted,
       pendingAuthLinksDeleted,
       passkeyChallengesDeleted: passkeyRowsDeleted.challenges,
       passkeySignInTicketsDeleted: passkeyRowsDeleted.tickets,

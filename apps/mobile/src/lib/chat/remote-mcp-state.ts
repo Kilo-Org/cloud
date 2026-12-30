@@ -116,7 +116,7 @@ export function remoteServerStates(
 }
 
 /** The same server, drawn as one whose discovery is running now. */
-export function connectingOf(state: RemoteMcpServerState): RemoteMcpServerState {
+function connectingOf(state: RemoteMcpServerState): RemoteMcpServerState {
   return stateOf(state, { status: 'connecting', toolCount: 0, retryable: false });
 }
 
@@ -231,4 +231,158 @@ export function remoteServerViewsFor(
     }
   }
   return views;
+}
+
+/** The inputs a publication is derived from, with a revision for in-place discovery and attempt changes. */
+export type RemoteMcpPublicationInputs = {
+  readonly servers: readonly StoredRemoteMcpServer[];
+  readonly discovered: ReadonlyMap<string, RemoteMcpDiscovery>;
+  readonly attempts: { readonly has: (id: string) => boolean };
+  readonly revision: number;
+};
+
+/** Everything a screen and a session read from the current publication. */
+type RemoteMcpPublication = {
+  readonly states: readonly RemoteMcpServerState[];
+  readonly tools: readonly Tool[];
+  readonly toolNames: readonly string[];
+  readonly views: ReadonlyMap<string, RemoteMcpToolView>;
+};
+
+/** The publication together with the exact inputs it was derived from. */
+export type RemoteMcpPublicationSnapshot = RemoteMcpPublication & {
+  readonly inputs: RemoteMcpPublicationInputs;
+};
+
+/** The next publication and whether any observable part of it changed. */
+type RemoteMcpPublicationUpdate = {
+  readonly snapshot: RemoteMcpPublicationSnapshot;
+  readonly changed: boolean;
+};
+
+function sameState(left: RemoteMcpServerState, right: RemoteMcpServerState): boolean {
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.url === right.url &&
+    left.enabled === right.enabled &&
+    left.status === right.status &&
+    left.toolCount === right.toolCount &&
+    left.retryable === right.retryable
+  );
+}
+
+function sameStates(
+  left: readonly RemoteMcpServerState[],
+  right: readonly RemoteMcpServerState[]
+): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  return left.every((state, index) => {
+    const other = right[index];
+    return other !== undefined && sameState(state, other);
+  });
+}
+
+function sameTools(left: readonly Tool[], right: readonly Tool[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  return left.every((tool, index) => tool === right[index]);
+}
+
+function sameNames(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  return left.every((name, index) => name === right[index]);
+}
+
+function sameViews(
+  left: ReadonlyMap<string, RemoteMcpToolView>,
+  right: ReadonlyMap<string, RemoteMcpToolView>
+): boolean {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const [name, view] of left) {
+    if (right.get(name) !== view) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Derives the publication for the current inputs, reusing every unchanged
+ * snapshot, tool, name and view identity from the previous one.
+ *
+ * When the exact inputs (including the discovery/attempt revision) are the same
+ * as the previous snapshot, nothing is derived at all. A changed server list
+ * that leaves the visible publication untouched — such as a token-only edit —
+ * still reuses the previous references and reports no change, so subscribers
+ * are not notified and React sees stable snapshots. A real change keeps every
+ * unchanged part by reference and replaces only what actually changed.
+ */
+export function updateRemoteMcpPublication(
+  previous: RemoteMcpPublicationSnapshot | undefined,
+  inputs: RemoteMcpPublicationInputs
+): RemoteMcpPublicationUpdate {
+  if (
+    previous !== undefined &&
+    previous.inputs.revision === inputs.revision &&
+    previous.inputs.servers === inputs.servers &&
+    previous.inputs.discovered === inputs.discovered &&
+    previous.inputs.attempts === inputs.attempts
+  ) {
+    return { snapshot: previous, changed: false };
+  }
+
+  const candidateStates = remoteServerStates(inputs.servers, inputs.discovered).map(state =>
+    inputs.attempts.has(state.id) && state.status === 'idle' ? connectingOf(state) : state
+  );
+  const candidateTools = remoteServerToolsFor(inputs.servers, inputs.discovered);
+  const candidateNames = candidateTools.map(tool => tool.definition.name);
+  const candidateViews = remoteServerViewsFor(inputs.servers, inputs.discovered);
+
+  const states =
+    previous !== undefined && sameStates(previous.states, candidateStates)
+      ? previous.states
+      : candidateStates;
+  const tools =
+    previous !== undefined && sameTools(previous.tools, candidateTools)
+      ? previous.tools
+      : candidateTools;
+  const toolNames =
+    previous !== undefined && sameNames(previous.toolNames, candidateNames)
+      ? previous.toolNames
+      : candidateNames;
+  const views =
+    previous !== undefined && sameViews(previous.views, candidateViews)
+      ? previous.views
+      : candidateViews;
+
+  const changed =
+    previous === undefined ||
+    states !== previous.states ||
+    tools !== previous.tools ||
+    toolNames !== previous.toolNames ||
+    views !== previous.views;
+
+  return {
+    snapshot: {
+      states,
+      tools,
+      toolNames,
+      views,
+      inputs: {
+        servers: inputs.servers,
+        discovered: inputs.discovered,
+        attempts: inputs.attempts,
+        revision: inputs.revision,
+      },
+    },
+    changed,
+  };
 }

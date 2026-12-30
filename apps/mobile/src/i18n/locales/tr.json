@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket için Code Reviewer kapatıldı, bu yüzden bu inceleme iptal edildi. Yeniden etkinleştir, sonra incelemeyi tekrar çalıştır.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket çekme isteği değişti, bu yüzden bu inceleme değiştirildi.",
       "cancelReasonCancelled": "Bu inceleme iptal edildi.",
-      "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı."
+      "cancelReasonInterrupted": "Bu inceleme kesintiye uğradı.",
+      "gitlabCredentialRejected": "GitLab, bu incelemeyi hazırlarken bağlı kimlik bilgisini reddetti."
     },
     "reviewList": {
       "configureProvider": "Sağlayıcıyı yapılandır",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Tetikleyiciler ve web kancaları",
       "subtitle": "Cloud Agent çalıştırmalarını web kancası çağrısıyla veya zamanlamayla otomatikleştirin.",
+      "capped": "En son tetikleyiciler gösteriliyor.",
       "new": "Yeni tetikleyici",
       "create": "Tetikleyici oluştur",
       "emptyTitle": "Henüz tetikleyici yok",

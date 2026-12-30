@@ -198,6 +198,41 @@ function mount(props: Parameters<typeof SpendAlertsPanelComponent>[0]) {
   mounted = { ...dom, root, props };
 }
 
+function rerender(props: Parameters<typeof SpendAlertsPanelComponent>[0]) {
+  act(() => {
+    mounted!.props = props;
+    mounted!.root.render(createElement(SpendAlertsPanel, props));
+  });
+}
+
+function thresholdData(threshold: number, overrides: Partial<SpendAlertsQueryData> = {}) {
+  return queryData({
+    ...overrides,
+    rules: [
+      {
+        kind: 'threshold',
+        enabled: true,
+        threshold,
+        windowHours: 24,
+        multiplierBasisPoints: null,
+        emailEnabled: true,
+        pushEnabled: false,
+        firing: false,
+      },
+      {
+        kind: 'anomaly',
+        enabled: true,
+        threshold: null,
+        windowHours: null,
+        multiplierBasisPoints: 300,
+        emailEnabled: true,
+        pushEnabled: false,
+        firing: false,
+      },
+    ],
+  });
+}
+
 function reactProps(element: Element): Record<string, any> {
   const key = Object.keys(element).find(name => name.startsWith('__reactProps$'));
   if (!key) throw new Error('not a React element');
@@ -367,6 +402,54 @@ describe('SpendAlertsPanel save cache update', () => {
     expect(mockSetQueryData).toHaveBeenCalledTimes(1);
     expect(mockSetQueryData).toHaveBeenCalledWith(['spendAlerts', 'get', {}], latest);
     expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('adopts fresh query data into untouched fields on a refetch', () => {
+    mount({});
+    const limitInput = () =>
+      mounted!.container.querySelector('input[type="number"]') as HTMLInputElement;
+    expect(limitInput().value).toBe('50');
+
+    mockQueryData = thresholdData(80);
+    rerender({});
+
+    expect(limitInput().value).toBe('80');
+  });
+
+  it('keeps a local edit across a refetch while status indicators update', () => {
+    mount({});
+    const limitInput = () =>
+      mounted!.container.querySelector('input[type="number"]') as HTMLInputElement;
+    act(() => {
+      reactProps(limitInput()).onChange({ target: { value: '75' } });
+    });
+
+    mockQueryData = thresholdData(80, { pushChannelBlocked: true });
+    rerender({});
+
+    expect(limitInput().value).toBe('75');
+    expect(mounted!.container.textContent).toContain('Get the mobile app');
+  });
+
+  it('drops the previous scope edit when organizationId changes and switching back', () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mount({});
+    const limitInput = () =>
+      mounted!.container.querySelector('input[type="number"]') as HTMLInputElement;
+    act(() => {
+      reactProps(limitInput()).onChange({ target: { value: '75' } });
+    });
+
+    mockQueryData = thresholdData(80, {
+      scope: 'organization',
+      scopeName: 'Acme',
+    });
+    rerender({ organizationId, callerRole: 'owner' });
+    expect(limitInput().value).toBe('80');
+
+    mockQueryData = thresholdData(50);
+    rerender({});
+    expect(limitInput().value).toBe('50');
   });
 
   it('skips the query and renders no save controls for a non-billing caller', () => {

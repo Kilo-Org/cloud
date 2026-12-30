@@ -1,0 +1,1516 @@
+#!/usr/bin/env node
+// Fixed sandbox task dispatcher for NativePlan tasks. The plan may only name
+// an allowlisted task kind and validated scalar fields; every command is built
+// here as an explicit argv array and spawned with shell: false.
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { relative, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+
+import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
+import { isMainModule } from '../validate.mjs';
+import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
+import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
+import { DB_SUITES } from './full-inventory.mjs';
+import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor } from './pack-selected-tests.mjs';
+
+export const MAX_RESULT_BYTES = 64 * 1024;
+export const MAX_ANNOTATIONS = 50;
+export const MAX_AFFECTED_INPUT_BYTES = 16 * 1024;
+const MAX_CAPTURE_BYTES = 256 * 1024;
+const SUITE_NAMES = new Set(['ci', 'kilo-app-ci', 'extension-ci', 'kilo-mcp-catalog']);
+const PROFILES = new Set(['fast', 'normal', 'postgres', 'isolated', 'hosted']);
+const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
+const POSTGRES_BASE_URL = 'postgresql://postgres:postgres@localhost:5432/postgres';
+const POSTGRES_LABEL_URL =
+  'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
+const TIMEOUT_GRACE_MS = 5000;
+const FORCE_SETTLE_MS = 250;
+const EXIT_CLOSE_GRACE_MS = 250;
+const SIGNAL_GRACE_MS = 250;
+let externalTerminationSignal = null;
+const AFFECTED_STRING_FIELDS = [
+  'reasons',
+  'full_checks',
+  'dirs',
+  'deploy_dirs',
+  'packages',
+  'test_only_dirs',
+  'test_only_packages',
+  'test_only_files',
+  'own_test_only_dirs',
+  'config_test_dirs',
+];
+const AFFECTED_KEYS = new Set(['base', 'base_valid', 'full', ...AFFECTED_STRING_FIELDS]);
+
+const KIND_REASONS = Object.freeze({
+  'browser-acl': 'requires a Docker-backed privileged PostgreSQL proof',
+  'vercel-firewall-rules': 'requires a hosted reusable workflow and OIDC credentials',
+  'mobile-ssh-rust': 'requires a hosted Rust toolchain',
+  'mobile-ssh-rust-integration': 'requires Docker networks and a privileged hosted runner',
+  'mobile-diagram-host': 'requires a hosted Chromium runner',
+  'sts-db-lease-postgres': 'requires sudo and a Docker PostgreSQL wrapper',
+  'extension-e2e-shard': 'requires a hosted Chromium/xvfb runner',
+  'catalog-main': 'requires production catalog and Vectorize credentials',
+});
+
+const TYPE_CHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECHECK_GROUPS]);
+const LINT_GROUP_SET = new Set(LINT_GROUPS);
+
+function fail(message) {
+  throw new TypeError(`kwf task: ${message}`);
+}
+
+function requireObject(value, name) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    fail(`${name} must be an object`);
+  }
+  return value;
+}
+
+function requireString(value, name) {
+  if (typeof value !== 'string' || value === '') fail(`${name} must be a non-empty string`);
+  return value;
+}
+
+function requireTaskKey(value, name) {
+  if (typeof value !== 'string' || !TASK_KEY_RE.test(value)) {
+    fail(`${name} must match ${TASK_KEY_RE}`);
+  }
+  return value;
+}
+
+function requireStringArray(value, name) {
+  if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string')) {
+    fail(`${name} must be an array of strings`);
+  }
+  return value;
+}
+
+function validateAffectedSelection(value) {
+  const affected = requireObject(value, 'affected');
+  for (const key of Object.keys(affected)) {
+    if (!AFFECTED_KEYS.has(key)) fail(`affected has unexpected field ${key}`);
+  }
+  if (typeof affected.base !== 'string') fail('affected.base must be a string');
+  requireBoolean(affected.base_valid, 'affected.base_valid');
+  requireBoolean(affected.full, 'affected.full');
+  for (const field of AFFECTED_STRING_FIELDS) {
+    requireStringArray(affected[field], `affected.${field}`);
+  }
+  if (Buffer.byteLength(JSON.stringify(affected), 'utf8') > MAX_AFFECTED_INPUT_BYTES) {
+    fail(`affected selection exceeds ${MAX_AFFECTED_INPUT_BYTES} bytes`);
+  }
+  return affected;
+}
+
+function requireBoolean(value, name) {
+  if (typeof value !== 'boolean') fail(`${name} must be a boolean`);
+  return value;
+}
+
+function requirePositiveInt(value, name) {
+  if (!Number.isInteger(value) || value < 1) fail(`${name} must be a positive integer`);
+  return value;
+}
+
+function requireSafePath(value, name, { allowAt = false } = {}) {
+  const pattern = allowAt ? /^[A-Za-z0-9._@()[\]/-]+$/ : /^[A-Za-z0-9._()[\]/-]+$/;
+  if (
+    typeof value !== 'string' ||
+    value === '' ||
+    !pattern.test(value) ||
+    value.startsWith('/') ||
+    value.split('/').includes('..')
+  ) {
+    fail(`${name} must be a safe relative path`);
+  }
+  return value;
+}
+
+function isValidPackageName(name) {
+  if (!/^(?:@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]+$/.test(name) || name.startsWith('-')) {
+    return false;
+  }
+  const segments = name.startsWith('@') ? name.slice(1).split('/') : [name];
+  return segments.every(segment => segment !== '.' && segment !== '..' && !segment.startsWith('-'));
+}
+
+function requireMembers(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MEMBERS_PER_BIN) {
+    fail(`members must contain 1..${MAX_MEMBERS_PER_BIN} entries`);
+  }
+  return value.map((raw, index) => {
+    const member = requireObject(raw, `members[${index}]`);
+    for (const key of Object.keys(member)) {
+      if (!['name', 'dir', 'suite'].includes(key)) {
+        fail(`members[${index}] has unexpected field ${key}`);
+      }
+    }
+    const name = requireString(member.name, `members[${index}].name`);
+    if (!isValidPackageName(name)) fail(`members[${index}].name is invalid`);
+    const dir = requireSafePath(member.dir, `members[${index}].dir`, { allowAt: true });
+    const out = { name, dir };
+    if (member.suite !== undefined) {
+      const suite = requireString(member.suite, `members[${index}].suite`);
+      if (!/^[a-z0-9-]+$/.test(suite)) fail(`members[${index}].suite is invalid`);
+      out.suite = suite;
+    }
+    return out;
+  });
+}
+
+function validateInputFields(input, allowed) {
+  const allowedSet = new Set(['kind', ...allowed]);
+  for (const key of Object.keys(input)) {
+    if (!allowedSet.has(key)) fail(`unexpected input field ${key} for ${input.kind}`);
+  }
+}
+
+function step(command, args, extra = {}) {
+  if (typeof command !== 'string' || command === '') fail('step command must be non-empty');
+  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
+    fail('step args must be strings');
+  }
+  return { command, args, ...extra };
+}
+
+function fixedNodeEval(source) {
+  return ['node', ['-e', source]];
+}
+
+function validateShardInput(input, { total, label }) {
+  validateInputFields(input, ['shard', 'total']);
+  const shard = requirePositiveInt(input.shard, 'shard');
+  const actualTotal = requirePositiveInt(input.total, 'total');
+  if (actualTotal !== total) fail(`${label} total must be ${total}`);
+  if (shard > actualTotal) fail(`${label} shard out of range`);
+  return { shard, total: actualTotal };
+}
+
+function buildCommands(kind, input, options = {}) {
+  switch (kind) {
+    case 'format-check':
+      validateInputFields(input, []);
+      return { steps: [step('pnpm', ['run', 'format:check'])] };
+    case 'repo-guards':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('bash', ['scripts/sync-plugin-shared.sh', '--check']),
+          step('bash', ['scripts/check-plugin-openclaw-pin.sh']),
+          step('node', [
+            '--test',
+            '--test-concurrency=3',
+            'scripts/verifier-inventory.test.mjs',
+            'scripts/firewall-rule-inventory.test.mjs',
+            'scripts/vercel-firewall-rules.test.mjs',
+            'scripts/pqc-crypto-guard.test.mjs',
+            'scripts/email-literal-guardrail.test.mjs',
+            'scripts/spend-writer-audit.test.mjs',
+          ]),
+        ],
+      };
+    case 'ci-wiring-shard': {
+      const shard = validateShardInput(input, { total: WIRING_SHARD_COUNT, label: 'ci-wiring' });
+      return {
+        steps: [
+          step('node', [
+            'scripts/ci-wiring-suites.mjs',
+            '--shard',
+            `${shard.shard}/${shard.total}`,
+          ]),
+        ],
+      };
+    }
+    case 'typecheck-group': {
+      validateInputFields(input, ['group', 'affected']);
+      const group = requireString(input.group, 'group');
+      if (!TYPE_CHECK_GROUPS.has(group)) fail(`unknown typecheck group ${group}`);
+      const affected = validateAffectedSelection(input.affected);
+      const affectedEnv = { KILO_AFFECTED: JSON.stringify(affected) };
+      if (group === 'trpc') {
+        return {
+          steps: [
+            step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+            step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+            step('scripts/typecheck-all.sh', ['--group', 'trpc'], {
+              env: { ...affectedEnv, KILO_TYPECHECK_TRPC_BUILT: '1' },
+            }),
+          ],
+        };
+      }
+      return {
+        steps: [step('scripts/typecheck-all.sh', ['--group', group], { env: affectedEnv })],
+      };
+    }
+    case 'lint-group': {
+      validateInputFields(input, ['group', 'affected']);
+      const group = requireString(input.group, 'group');
+      if (!LINT_GROUP_SET.has(group)) fail(`unknown lint group ${group}`);
+      const affected = validateAffectedSelection(input.affected);
+      const affectedEnv = { KILO_AFFECTED: JSON.stringify(affected) };
+      if (group === 'trpc') {
+        return {
+          steps: [
+            step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+            step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+            step('scripts/lint-all.sh', ['--group', 'trpc'], { env: affectedEnv }),
+          ],
+        };
+      }
+      return {
+        steps: [step('scripts/lint-all.sh', ['--group', group], { env: affectedEnv })],
+      };
+    }
+    case 'web-test-shard': {
+      validateInputFields(input, ['mode', 'shard', 'shardTotal', 'files']);
+      const mode = input.mode;
+      if (mode === 'full') {
+        if (input.files !== undefined) fail('full web-test-shard must not carry files');
+        const shard = requirePositiveInt(input.shard, 'shard');
+        const total = requirePositiveInt(input.shardTotal, 'shardTotal');
+        if (total !== 56 || shard > total) fail('full web-test-shard must use 1..56 shards');
+        return {
+          steps: [
+            step('node', [
+              'scripts/ci/run-with-flake-telemetry.mjs',
+              '--runner',
+              'jest',
+              '--root',
+              'apps/web',
+              '--',
+              'pnpm',
+              '--filter',
+              'web',
+              'test',
+              `--shard=${shard}/56`,
+            ]),
+          ],
+        };
+      }
+      if (mode === 'related') {
+        if (!Array.isArray(input.files) || input.files.length === 0 || input.files.length > 128) {
+          fail('related web-test-shard needs 1..128 files');
+        }
+        const files = input.files.map((file, index) => requireSafePath(file, `files[${index}]`));
+        const shard = requirePositiveInt(input.shard ?? 1, 'shard');
+        const total = requirePositiveInt(input.shardTotal ?? 1, 'shardTotal');
+        if (shard > total) fail('web-test-shard shard out of range');
+        const shardArgs = total > 1 ? [`--shard=${shard}/${total}`] : [];
+        return {
+          steps: [
+            step('node', [
+              'scripts/ci/run-with-flake-telemetry.mjs',
+              '--runner',
+              'jest',
+              '--root',
+              'apps/web',
+              '--',
+              'pnpm',
+              '--filter',
+              'web',
+              'test',
+              ...shardArgs,
+              '--findRelatedTests',
+              ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
+              '--passWithNoTests',
+            ]),
+          ],
+        };
+      }
+      fail('web-test-shard mode must be full or related');
+      break;
+    }
+    case 'test-scripts-shard': {
+      const shard = validateShardInput(input, { total: 4, label: 'test-scripts' });
+      return {
+        steps: [
+          step('pnpm', ['run', 'test:scripts', '--', `--shard=${shard.shard}/4`], {
+            env: { NODE_ENV: 'test' },
+          }),
+        ],
+      };
+    }
+    case 'test-scripts-db': {
+      validateInputFields(input, ['suite']);
+      const suite = requireString(input.suite, 'suite');
+      if (!DB_SUITES.includes(suite)) fail(`unknown test-scripts-db suite ${suite}`);
+      const migrate = step('pnpm', ['drizzle', 'migrate'], { env: { NODE_ENV: 'development' } });
+      if (suite === 'container-usage') {
+        return {
+          steps: [migrate, step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'])],
+        };
+      }
+      if (suite === 'session-ingest-do') {
+        return {
+          steps: [
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration']),
+          ],
+        };
+      }
+      if (suite === 'session-ingest-pg') {
+        return {
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres']),
+          ],
+        };
+      }
+      if (suite === 'worker-utils') {
+        return {
+          steps: [migrate, step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'])],
+        };
+      }
+      fail(`unknown test-scripts-db suite ${suite}`);
+      break;
+    }
+    case 'uts-postgres': {
+      validateInputFields(input, ['suite']);
+      const suite = requireString(input.suite, 'suite');
+      if (suite === 'migration-gate') {
+        return {
+          steps: [],
+          reason: 'migration gate installs a sudo symlink and requires privileged host paths',
+        };
+      }
+      const identity = /^identity-store-([1-4])$/.exec(suite);
+      if (identity) {
+        return {
+          steps: [
+            step(
+              'node',
+              ['--import', 'tsx', 'scripts/ci-postgres.ts', `identity-store-${identity[1]}`],
+              { cwd: 'services/uts' }
+            ),
+          ],
+        };
+      }
+      if (suite === 'issuance-receipts') {
+        return {
+          steps: [
+            step('node', ['--import', 'tsx', 'scripts/ci-postgres.ts', 'issuance-receipts'], {
+              cwd: 'services/uts',
+            }),
+          ],
+        };
+      }
+      fail(`unknown uts-postgres suite ${suite}`);
+      break;
+    }
+    case 'cloud-agent-row': {
+      validateInputFields(input, ['row', 'targetedFiles', 'targetedFromTestOnly']);
+      const row = requireString(input.row, 'row');
+      if (!isValidCloudAgentRows([row])) fail(`invalid Cloud Agent row ${row}`);
+      const targetedFiles = input.targetedFiles ?? [];
+      if (!Array.isArray(targetedFiles)) fail('targetedFiles must be an array');
+      const files = targetedFiles.map((file, index) => {
+        const safe = requireSafePath(file, `targetedFiles[${index}]`);
+        if (!CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(safe))) {
+          fail(`targetedFiles[${index}] is not a Cloud Agent test file`);
+        }
+        return safe;
+      });
+      const targetedFromTestOnly = input.targetedFromTestOnly ?? false;
+      requireBoolean(targetedFromTestOnly, 'targetedFromTestOnly');
+      const workspaceRoot = resolve(options.cwd ?? process.cwd());
+      const runnerTemp = options.runnerTemp ?? tmpdir();
+      const env = {
+        ROW: row,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_WORKSPACE: workspaceRoot,
+        POSTGRES_URL: POSTGRES_BASE_URL,
+      };
+      if (files.length > 0) env.TARGETED_FILES = JSON.stringify(files);
+      if (targetedFromTestOnly) env.TARGETED_FROM_TEST_ONLY = 'true';
+      return { steps: [step('bash', ['scripts/ci/run-cloud-agent-parts.sh'], { env })] };
+    }
+    case 'workspace-packed-bin': {
+      validateInputFields(input, ['bin', 'members']);
+      if (input.bin !== null && input.bin !== undefined) {
+        const bin = requirePositiveInt(input.bin, 'bin');
+        if (bin > MAX_BINS) fail(`bin must be <= ${MAX_BINS}`);
+      }
+      const members = requireMembers(input.members);
+      const steps = [];
+      let reason = null;
+      for (const member of members) {
+        if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
+          reason ??= 'auto-routing-benchmark python suite requires a provisioned host Python venv';
+          continue;
+        }
+        if (member.name === 'kilo-extension' && member.suite?.startsWith('shard-')) {
+          const shard = Number(member.suite.slice('shard-'.length));
+          if (!Number.isInteger(shard) || shard < 1 || shard > 2) {
+            fail(`workspace ${member.name} has invalid suite ${member.suite}`);
+          }
+          steps.push(
+            step('pnpm', [
+              '--filter',
+              'kilo-extension',
+              'exec',
+              'vitest',
+              'run',
+              `--shard=${shard}/2`,
+            ])
+          );
+          continue;
+        }
+        let argv;
+        try {
+          argv = commandFor(member);
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error));
+        }
+        if (!Array.isArray(argv) || argv.length < 2 || argv.some(arg => typeof arg !== 'string')) {
+          fail(`workspace ${member.name} produced no argv`);
+        }
+        steps.push(step(argv[0], argv.slice(1)));
+      }
+      return reason ? { steps, reason } : { steps };
+    }
+    case 'mobile-typecheck': {
+      validateInputFields(input, ['trpcOnly']);
+      const trpcOnly = input.trpcOnly ?? false;
+      requireBoolean(trpcOnly, 'trpcOnly');
+      const steps = [
+        step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+        step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+        step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'customize', 'tsconfig.json']),
+        step(
+          ...fixedNodeEval(
+            "const fs=require('node:fs');const t=fs.readFileSync('apps/mobile/.expo/types/router.d.ts','utf8');if(!t.includes('}/login`'))process.exit(1);"
+          )
+        ),
+        step('pnpm', ['--filter', 'kilo-app', 'run', 'typecheck']),
+      ];
+      if (trpcOnly) {
+        steps.push(
+          step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'config', '--type', 'public'])
+        );
+      }
+      return { steps };
+    }
+    case 'mobile-lint':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+          step('./node_modules/.bin/oxlint', [
+            '--config',
+            'apps/mobile/.oxlintrc.json',
+            'apps/mobile/src',
+            'apps/mobile/modules',
+          ]),
+        ],
+      };
+    case 'mobile-test-shard': {
+      const shard = validateShardInput(input, { total: 16, label: 'mobile-test' });
+      const steps = [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'])];
+      if (shard.shard === 1) {
+        steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all']));
+      }
+      steps.push(
+        step('node', [
+          'scripts/ci/run-with-flake-telemetry.mjs',
+          '--runner',
+          'vitest',
+          '--root',
+          'apps/mobile',
+          '--',
+          'pnpm',
+          '--filter',
+          'kilo-app',
+          'run',
+          'test:vitest',
+          `--shard=${shard.shard}/16`,
+        ])
+      );
+      return { steps };
+    }
+    case 'mobile-i18n-leftover':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['--filter', 'kilo-app', 'run', 'check:i18n']),
+          step('pnpm', ['--filter', 'kilo-app', 'run', 'check:classes']),
+          step('node', ['--test', 'tools/nativewind/check-classes.test.mjs']),
+          step('node', ['--test', 'tools/i18n/check-catalogs.test.mjs']),
+          step('node', ['--test', 'tools/i18n/check-plurals.test.mjs']),
+          step('node', ['--test', 'tools/lib/source-files.test.mjs']),
+        ],
+      };
+    case 'mobile-i18n-catalogs':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('node', ['tools/i18n/check-catalogs.mjs']),
+          step('node', ['--test', 'tools/i18n/check-catalogs.test.mjs']),
+          step('node', ['--test', 'tools/i18n/check-plurals.test.mjs']),
+        ],
+      };
+    case 'mobile-check-unused':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+          step('pnpm', ['--filter', 'kilo-app', 'run', 'check:unused']),
+        ],
+      };
+    case 'extension-verify':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['--filter', 'kilo-extension', 'build:firefox']),
+          step('pnpm', ['--filter', 'kilo-extension', 'verify']),
+        ],
+      };
+    case 'extension-e2e-shard': {
+      validateShardInput(input, { total: 4, label: 'extension-e2e' });
+      return { steps: [] };
+    }
+    case 'catalog-pr': {
+      validateInputFields(input, ['catalog', 'tooling']);
+      const catalog = requireBoolean(input.catalog, 'catalog');
+      const tooling = requireBoolean(input.tooling, 'tooling');
+      if (!catalog && !tooling) fail('catalog-pr requires catalog or tooling work');
+      const steps = [];
+      if (catalog) {
+        steps.push(
+          step('pnpm', [
+            'install',
+            '--frozen-lockfile',
+            '--filter',
+            'web...',
+            '--filter',
+            'cloud-agent-next',
+            '--filter',
+            'kilocode-monorepo',
+          ])
+        );
+        steps.push(
+          step('node', ['--test', 'scripts/kilo-mcp-catalog.test.mjs'], {
+            env: { CATALOG_TOOLING: String(tooling) },
+          })
+        );
+      }
+      if (tooling) {
+        steps.push(step('python3', ['scripts/catalog-pr-publish_test.py']));
+        steps.push(step('node', ['--test', 'scripts/kilo-mcp-catalog-runtime.test.mjs']));
+      }
+      if (catalog) {
+        steps.push(step('cp', ['apps/web/.env.test', 'apps/web/.env']));
+        steps.push(
+          step('pnpm', [
+            '--filter',
+            'web',
+            'script',
+            'src/scripts/mcp-catalog/dump.ts',
+            '--',
+            '--require-committed-summaries',
+          ])
+        );
+        steps.push(step('pnpm', ['--filter', 'web', 'script', 'src/scripts/mcp-catalog/skill.ts']));
+        steps.push(
+          step('git', [
+            'diff',
+            '--exit-code',
+            '--',
+            'services/kilo-mcp/catalog.json',
+            '.kilo/skills/kilo-mcp/SKILL.md',
+          ])
+        );
+      }
+      return { steps };
+    }
+    case 'catalog-main': {
+      validateInputFields(input, ['catalog', 'tooling']);
+      requireBoolean(input.catalog, 'catalog');
+      requireBoolean(input.tooling, 'tooling');
+      return { steps: [] };
+    }
+    case 'browser-acl':
+      validateInputFields(input, []);
+      return {
+        steps: [step('bash', ['services/sts/sql/browser-acl/check-browser-acl.sh'])],
+      };
+    case 'vercel-firewall-rules':
+      validateInputFields(input, []);
+      return { steps: [] };
+    case 'harness-sdk':
+      validateInputFields(input, []);
+      return { steps: [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'check:ci'])] };
+    case 'mobile-diagram-host':
+      validateInputFields(input, []);
+      return { steps: [] };
+    case 'session-sync-postgres': {
+      validateInputFields(input, ['sessionSync', 'autoRoutingPostgres']);
+      const sessionSync = requireBoolean(input.sessionSync, 'sessionSync');
+      const autoRoutingPostgres = requireBoolean(input.autoRoutingPostgres, 'autoRoutingPostgres');
+      if (!sessionSync && !autoRoutingPostgres) {
+        fail('session-sync-postgres requires sessionSync or autoRoutingPostgres');
+      }
+      const steps = [];
+      const baseEnv = { POSTGRES_URL: POSTGRES_BASE_URL };
+      const labelEnv = { POSTGRES_URL: POSTGRES_LABEL_URL };
+      if (sessionSync) {
+        steps.push(
+          step('node', ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'postgres'], {
+            env: baseEnv,
+          })
+        );
+        steps.push(
+          step('pnpm', ['drizzle', 'migrate'], {
+            env: { ...baseEnv, NODE_ENV: 'development' },
+          })
+        );
+        if (autoRoutingPostgres) {
+          steps.push(
+            step(
+              'node',
+              [
+                'scripts/ci/prepare-postgres-test-db.mjs',
+                'clone',
+                'postgres',
+                'manual_request_labels_test',
+              ],
+              { env: baseEnv }
+            )
+          );
+        }
+        steps.push(
+          step('pnpm', ['--filter', 'cloudflare-session-sync', 'test:postgres'], {
+            env: baseEnv,
+          })
+        );
+      }
+      if (autoRoutingPostgres) {
+        if (!sessionSync) {
+          steps.push(
+            step(
+              'node',
+              ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'manual_request_labels_test'],
+              { env: baseEnv }
+            )
+          );
+          steps.push(
+            step('pnpm', ['drizzle', 'migrate'], {
+              env: { ...labelEnv, NODE_ENV: 'development' },
+            })
+          );
+        }
+        steps.push(step('pnpm', ['--filter', 'auto-routing', 'test:postgres'], { env: labelEnv }));
+      }
+      return { steps };
+    }
+    case 'mobile-ssh-rust':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('cargo', ['fmt', '--check']),
+          step('cargo', ['clippy', '--all-targets', '--', '-D', 'warnings']),
+          step('cargo', ['test']),
+        ],
+      };
+    case 'mobile-ssh-rust-integration':
+      validateInputFields(input, []);
+      return { steps: [] };
+    case 'sts-db-lease-postgres':
+      validateInputFields(input, []);
+      return { steps: [] };
+    case 'webhook-execution-callbacks':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step(
+            'timeout',
+            [
+              '--signal=TERM',
+              '--kill-after=15s',
+              '300s',
+              './node_modules/.bin/vitest',
+              'run',
+              '--config',
+              'vitest.workers.config.ts',
+              'test/integration/execution-callback-settlement.test.ts',
+            ],
+            {
+              cwd: 'services/webhook-agent-ingest',
+              env: { WRANGLER_SEND_METRICS: 'false' },
+            }
+          ),
+        ],
+      };
+    case 'web-build':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step(
+            'pnpm',
+            ['--filter', 'web', 'script', 'src/scripts/check-admin-allowed-networks.ts'],
+            {
+              env: {
+                NODE_ENV: 'production',
+                VERCEL: '1',
+                VERCEL_ENV: 'production',
+                ADMIN_ALLOWED_NETWORKS: '10.0.0.0/8',
+              },
+            }
+          ),
+          step(
+            ...fixedNodeEval(
+              "const fs=require('node:fs');const p='apps/web/public/kilo-anim.mp4';const st=fs.statSync(p);if(st.size<1024){const m=fs.readFileSync(p,'utf8').match(/^version https:\\/\\/git-lfs\\.github\\.com\\/spec\\/v1\\noid sha256:[0-9a-f]{64}\\nsize (\\d+)\\s*$/);if(!m||Number(m[1])<1024)throw new Error(p+' is not a valid Git LFS pointer');}"
+            )
+          ),
+        ],
+      };
+    case 'dependency-cycle-check':
+      validateInputFields(input, []);
+      return { steps: [step('node', ['scripts/check-web-dependency-cycles.mjs'])] };
+    case 'build-ai-gateway': {
+      validateInputFields(input, []);
+      const baseEnv = {
+        CI_SKIP_NEXT_TYPECHECK: '1',
+        CI_SKIP_SENTRY: '1',
+      };
+      return {
+        steps: [
+          step('cp', ['../web/.env', '.env'], { cwd: 'apps/ai-gateway' }),
+          step('cp', ['../web/.env.test', '.env.production.local'], { cwd: 'apps/ai-gateway' }),
+          step('pnpm', ['--filter', 'ai-gateway', 'run', 'test:vercel-config'], {
+            env: baseEnv,
+          }),
+          step('pnpm', ['--filter', 'ai-gateway', 'run', 'build'], {
+            env: {
+              ...baseEnv,
+              NODE_ENV: 'production',
+              VERCEL_ENV: 'production',
+              NEXTAUTH_URL: 'https://ci-build.invalid',
+              POSTGRES_URL: 'postgres://unused:unused@localhost:5432/unused',
+              UPSTASH_REDIS_REST_URL: 'https://redis.test.invalid',
+              UPSTASH_REDIS_REST_TOKEN: 'dummy-test-redis-token',
+              SENTRY_AUTH_TOKEN: '',
+            },
+          }),
+        ],
+      };
+    }
+    case 'build-ai-gateway-secure-proxy':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['--filter', 'ai-gateway-secure-proxy', 'run', 'test:next-config'], {
+            env: { CI_SKIP_NEXT_TYPECHECK: '1' },
+          }),
+          step('pnpm', ['--filter', 'ai-gateway-secure-proxy', 'run', 'build'], {
+            env: { CI_SKIP_NEXT_TYPECHECK: '1', NODE_ENV: 'production' },
+          }),
+        ],
+      };
+    case 'drizzle-check':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['drizzle', 'check'], {
+            env: { POSTGRES_URL: 'postgresql://unused:unused@localhost:5432/unused' },
+          }),
+        ],
+      };
+    default:
+      fail(`unknown task kind ${kind}`);
+  }
+}
+
+export const TASK_INPUT_KINDS = Object.freeze([
+  'format-check',
+  'repo-guards',
+  'ci-wiring-shard',
+  'typecheck-group',
+  'lint-group',
+  'web-test-shard',
+  'test-scripts-shard',
+  'test-scripts-db',
+  'uts-postgres',
+  'cloud-agent-row',
+  'workspace-packed-bin',
+  'mobile-typecheck',
+  'mobile-lint',
+  'mobile-test-shard',
+  'mobile-i18n-leftover',
+  'mobile-i18n-catalogs',
+  'mobile-check-unused',
+  'extension-verify',
+  'extension-e2e-shard',
+  'catalog-pr',
+  'catalog-main',
+  'browser-acl',
+  'vercel-firewall-rules',
+  'harness-sdk',
+  'mobile-diagram-host',
+  'session-sync-postgres',
+  'mobile-ssh-rust',
+  'mobile-ssh-rust-integration',
+  'sts-db-lease-postgres',
+  'webhook-execution-callbacks',
+  'web-build',
+  'dependency-cycle-check',
+  'build-ai-gateway',
+  'build-ai-gateway-secure-proxy',
+  'drizzle-check',
+]);
+
+const TASK_KINDS = new Set(TASK_INPUT_KINDS);
+
+export function resolveTaskCommand(task, options = {}) {
+  requireObject(task, 'task');
+  if (task.version !== undefined && task.version !== 1) fail('version must be 1');
+  const taskKey = requireTaskKey(task.taskKey ?? task.key, 'taskKey');
+  const suite = requireString(task.suite, 'suite');
+  if (!SUITE_NAMES.has(suite)) fail(`unknown suite ${suite}`);
+  const profile = requireString(task.profile, 'profile');
+  if (!PROFILES.has(profile)) fail(`unknown profile ${profile}`);
+  const input = requireObject(task.input, 'input');
+  const kind = requireString(input.kind, 'input.kind');
+  if (!TASK_KINDS.has(kind)) fail(`unknown task kind ${kind}`);
+  const profileReason =
+    profile === 'isolated' || profile === 'hosted'
+      ? `profile ${profile} requires a capability unavailable to the native shadow sandbox`
+      : null;
+  if (profileReason) {
+    return {
+      taskKey,
+      suite,
+      profile,
+      kind,
+      supported: false,
+      unsupportedReason: profileReason,
+      steps: [],
+    };
+  }
+  const built = buildCommands(kind, input, options);
+  const unsupportedReason = built.reason ?? KIND_REASONS[kind] ?? null;
+  return {
+    taskKey,
+    suite,
+    profile,
+    kind,
+    supported: unsupportedReason === null,
+    unsupportedReason,
+    steps: built.steps,
+  };
+}
+
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
+
+function stripAnsi(text) {
+  return text.replace(ANSI_RE, '');
+}
+
+function normalizeAnnotationPath(path, stepCwd, repoRoot) {
+  const candidate = path.trim().replace(/^file:\/\//, '');
+  if (!candidate || candidate.includes('\0')) return null;
+  const root = resolve(repoRoot);
+  const absolutePath = candidate.startsWith('/') ? resolve(candidate) : resolve(stepCwd, candidate);
+  if (absolutePath !== root && !absolutePath.startsWith(`${root}/`)) return null;
+  const relativePath = relative(root, absolutePath);
+  if (!relativePath || relativePath.startsWith('..') || relativePath.startsWith('/')) return null;
+  if (!/^[A-Za-z0-9._@()[\] /-]+$/.test(relativePath)) return null;
+  return relativePath;
+}
+
+export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = cwd) {
+  const annotations = [];
+  const seen = new Set();
+  const add = (rawPath, line, column, level, message) => {
+    if (annotations.length >= MAX_ANNOTATIONS) return;
+    const path = normalizeAnnotationPath(rawPath, cwd, repoRoot);
+    if (!path) return;
+    const lineNumber = Number.isInteger(line) && line > 0 ? line : 1;
+    const columnNumber = Number.isInteger(column) && column > 0 ? column : 1;
+    const text = stripAnsi(String(message)).trim().slice(0, 512);
+    if (!text) return;
+    const key = `${path}:${lineNumber}:${columnNumber}:${level}:${text}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    annotations.push({
+      path,
+      line: lineNumber,
+      column: columnNumber,
+      level: level === 'warning' ? 'warning' : 'error',
+      message: text,
+    });
+  };
+  for (const raw of stripAnsi(output).split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
+    if (match) {
+      add(match[1], Number(match[2]), Number(match[3]), match[4], match[5]);
+      continue;
+    }
+    match = /^([A-Za-z0-9_.@()[\]/-]+):(\d+):(\d+):\s*(?:(error|warning):?\s*)?(.+)$/i.exec(line);
+    if (match) {
+      add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
+      continue;
+    }
+    if (/^\s+at\s+/.test(line)) {
+      const trimmed = line.trim();
+      const location = /:(\d+):(\d+)\)?$/.exec(trimmed);
+      if (location) {
+        let framePath = trimmed.slice(0, location.index).replace(/^at\s+(?:async\s+)?/, '');
+        const openParen = framePath.indexOf(' (');
+        if (openParen !== -1) framePath = framePath.slice(openParen + 2);
+        else if (framePath.startsWith('(')) framePath = framePath.slice(1);
+        add(framePath, Number(location[1]), Number(location[2]), 'error', 'test failure');
+      }
+      continue;
+    }
+    match = /^\s*FAIL\s+(.+?)\s*$/.exec(line);
+    if (match) {
+      const path = match[1].split(/\s+/)[0];
+      add(path, 1, 1, 'error', 'test suite failed');
+      continue;
+    }
+    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
+    if (match) {
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
+      if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
+    }
+  }
+  return annotations.slice(0, MAX_ANNOTATIONS);
+}
+
+function summarize(status, exitCode, annotations, unsupportedReason, errorMessage, timeoutSeconds) {
+  if (status === 'unsupported') return unsupportedReason ?? 'task capability is unsupported';
+  if (status === 'success') return 'passed';
+  if (status === 'timed_out') {
+    return `task timed out${timeoutSeconds === undefined ? '' : ` after ${timeoutSeconds}s`}`;
+  }
+  if (status === 'error') return errorMessage ?? 'task execution error';
+  const first = annotations[0];
+  if (first) return `${first.path}:${first.line}:${first.message}`.slice(0, 512);
+  return `task failed with exit code ${exitCode ?? 1}`;
+}
+
+function truncateUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= maxBytes) low = mid;
+    else high = mid - 1;
+  }
+  return text.slice(0, low);
+}
+
+function truncateUtf8Tail(text, maxBytes) {
+  if (maxBytes <= 0) return '';
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= maxBytes) return text;
+  let start = buffer.length - maxBytes;
+  while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) start += 1;
+  return buffer.subarray(start).toString('utf8');
+}
+
+function serializeResult(result) {
+  return `${JSON.stringify(result)}\n`;
+}
+
+function boundResult(result) {
+  const bounded = {
+    ...result,
+    annotations: result.annotations.slice(0, MAX_ANNOTATIONS).map(annotation => ({
+      ...annotation,
+      path: annotation.path.slice(0, 200),
+      message: annotation.message.slice(0, 512),
+    })),
+    summary: result.summary.slice(0, 2048),
+    outputTail: truncateUtf8Tail(result.outputTail ?? '', 8192),
+  };
+  while (Buffer.byteLength(serializeResult(bounded), 'utf8') > MAX_RESULT_BYTES) {
+    if (bounded.annotations.length > 0) {
+      bounded.annotations.pop();
+      continue;
+    }
+    if (bounded.outputTail) {
+      bounded.outputTail = truncateUtf8Tail(
+        bounded.outputTail,
+        Math.max(0, Math.floor(Buffer.byteLength(bounded.outputTail, 'utf8') / 2) - 16)
+      );
+      continue;
+    }
+    if (bounded.summary.length > 0) {
+      bounded.summary = bounded.summary.slice(0, -1);
+      continue;
+    }
+    delete bounded.outputTail;
+    bounded.annotations = [];
+    break;
+  }
+  if (Buffer.byteLength(serializeResult(bounded), 'utf8') > MAX_RESULT_BYTES) {
+    return {
+      version: 1,
+      taskKey: result.taskKey,
+      status: result.status,
+      exitCode: result.exitCode,
+      durationMs: result.durationMs,
+      summary: 'result truncated',
+      annotations: [],
+    };
+  }
+  return bounded;
+}
+
+function validateEnvelope(task) {
+  requireObject(task, 'task');
+  const allowed = new Set(['version', 'taskKey', 'suite', 'profile', 'input', 'timeoutSeconds']);
+  for (const key of Object.keys(task)) {
+    if (!allowed.has(key)) fail(`unexpected task field ${key}`);
+  }
+  if (task.version !== 1) fail('version must be 1');
+  requireTaskKey(task.taskKey, 'taskKey');
+  requireString(task.suite, 'suite');
+  requireString(task.profile, 'profile');
+  requireObject(task.input, 'input');
+  if (task.timeoutSeconds !== undefined) {
+    if (
+      !Number.isInteger(task.timeoutSeconds) ||
+      task.timeoutSeconds < 1 ||
+      task.timeoutSeconds > 3600
+    ) {
+      fail('timeoutSeconds must be an integer between 1 and 3600');
+    }
+  }
+  return task;
+}
+
+function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, timeoutGraceMs }) {
+  return new Promise(resolvePromise => {
+    let settled = false;
+    let child;
+    let termTimer = null;
+    let killTimer = null;
+    let forceTimer = null;
+    let exitTimer = null;
+    let timedOut = false;
+    let groupKillSent = false;
+    let exitResult = null;
+    let decodersEnded = false;
+    let signaled = false;
+    let signalEscalationTimer = null;
+    let cleanupSignals = () => {};
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
+      clearTimeout(forceTimer);
+      clearTimeout(exitTimer);
+      cleanupSignals();
+      resolvePromise(outcome);
+    };
+    if (timeoutMs !== undefined && timeoutMs <= 0) {
+      finish({ code: 124, signal: null, error: null, timedOut: true, output: '' });
+      return;
+    }
+    try {
+      child = spawn(command, args, {
+        cwd,
+        env: { ...process.env, ...env },
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      });
+    } catch (error) {
+      finish({
+        code: 1,
+        signal: null,
+        error: error instanceof Error ? error.message : String(error),
+        timedOut: false,
+        output: '',
+      });
+      return;
+    }
+    const chunks = [];
+    const pausedStreams = new Set();
+    let captured = 0;
+    let overflowTail = '';
+    let overflowed = false;
+    const decoders = {
+      stdout: new StringDecoder('utf8'),
+      stderr: new StringDecoder('utf8'),
+    };
+    const collect = text => {
+      if (!text) return;
+      const remaining = MAX_CAPTURE_BYTES - captured;
+      if (remaining > 0) {
+        const bytes = Buffer.byteLength(text, 'utf8');
+        if (bytes <= remaining) {
+          chunks.push(text);
+          captured += bytes;
+          return;
+        }
+        const piece = truncateUtf8(text, remaining);
+        if (piece) {
+          chunks.push(piece);
+          captured += Buffer.byteLength(piece, 'utf8');
+        }
+        const rest = text.slice(piece.length);
+        if (rest) {
+          overflowed = true;
+          overflowTail = truncateUtf8Tail(`${overflowTail}${rest}`, 8192);
+        }
+        return;
+      }
+      overflowed = true;
+      overflowTail = truncateUtf8Tail(`${overflowTail}${text}`, 8192);
+    };
+    const forward = (source, chunk, target) => {
+      if (!target) return;
+      let written = true;
+      try {
+        written = target.write(chunk);
+      } catch {
+        return;
+      }
+      if (written === false) {
+        pausedStreams.add(source);
+        if (exitTimer) {
+          clearTimeout(exitTimer);
+          exitTimer = null;
+        }
+        source.pause();
+        target.once('drain', () => {
+          pausedStreams.delete(source);
+          source.resume();
+          if (exitResult && pausedStreams.size === 0) armExitTimer();
+        });
+      }
+    };
+    child.stdout.on('data', chunk => {
+      collect(decoders.stdout.write(chunk));
+      forward(child.stdout, chunk, streamOut);
+    });
+    child.stderr.on('data', chunk => {
+      collect(decoders.stderr.write(chunk));
+      forward(child.stderr, chunk, streamErr);
+    });
+    const destroyStreams = () => {
+      if (child?.stdout && !child.stdout.destroyed) child.stdout.destroy();
+      if (child?.stderr && !child.stderr.destroyed) child.stderr.destroy();
+    };
+    const finalizeOutput = () => {
+      if (!decodersEnded) {
+        decodersEnded = true;
+        collect(decoders.stdout.end());
+        collect(decoders.stderr.end());
+      }
+      const tail = overflowed && overflowTail ? `\n${overflowTail}` : '';
+      return `${chunks.join('')}${tail}`;
+    };
+    const killTree = signal => {
+      if (!child?.pid) return;
+      if (process.platform !== 'win32') {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Fall back to the direct child below.
+        }
+      }
+      try {
+        child.kill(signal);
+      } catch {
+        // The child may already be gone.
+      }
+    };
+    const settleExit = (fallbackCode = null) => {
+      const code = exitResult?.code ?? fallbackCode;
+      const signal = exitResult?.signal ?? null;
+      finish({
+        code: code ?? 1,
+        signal,
+        error: null,
+        timedOut,
+        output: finalizeOutput(),
+      });
+    };
+    const armExitTimer = () => {
+      if (settled || exitTimer || !exitResult || pausedStreams.size > 0) return;
+      exitTimer = setTimeout(() => {
+        exitTimer = null;
+        if (settled) return;
+        if (pausedStreams.size > 0) return;
+        clearTimeout(killTimer);
+        killTimer = null;
+        groupKillSent = true;
+        killTree('SIGKILL');
+        destroyStreams();
+        if (timedOut || externalTerminationSignal !== null) {
+          finish({
+            code: timedOut ? 124 : 1,
+            signal: 'SIGKILL',
+            error: null,
+            timedOut,
+            output: finalizeOutput(),
+          });
+          return;
+        }
+        settleExit();
+      }, EXIT_CLOSE_GRACE_MS);
+    };
+    const signalHandlers = [
+      ['SIGTERM', 143],
+      ['SIGINT', 130],
+      ['SIGHUP', 129],
+    ].map(([signal, exitCode]) => {
+      const handler = () => {
+        externalTerminationSignal = signal;
+        if (!signaled) {
+          signaled = true;
+          killTree(signal);
+          signalEscalationTimer = setTimeout(() => {
+            signalEscalationTimer = null;
+            killTree('SIGKILL');
+            process.exit(exitCode);
+          }, SIGNAL_GRACE_MS);
+          return;
+        }
+        if (signalEscalationTimer !== null) {
+          clearTimeout(signalEscalationTimer);
+          signalEscalationTimer = null;
+        }
+        killTree('SIGKILL');
+        process.exit(exitCode);
+      };
+      process.on(signal, handler);
+      return [signal, handler];
+    });
+    cleanupSignals = () => {
+      for (const [signal, handler] of signalHandlers) {
+        process.removeListener(signal, handler);
+      }
+    };
+    const graceMs =
+      Number.isFinite(timeoutGraceMs) && timeoutGraceMs >= 0 ? timeoutGraceMs : TIMEOUT_GRACE_MS;
+    if (timeoutMs !== undefined) {
+      termTimer = setTimeout(() => {
+        termTimer = null;
+        timedOut = true;
+        killTree('SIGTERM');
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          groupKillSent = true;
+          killTree('SIGKILL');
+          destroyStreams();
+          forceTimer = setTimeout(() => {
+            forceTimer = null;
+            finish({
+              code: 124,
+              signal: 'SIGKILL',
+              error: null,
+              timedOut: true,
+              output: finalizeOutput(),
+            });
+          }, FORCE_SETTLE_MS);
+        }, graceMs);
+      }, timeoutMs);
+    }
+    child.on('error', error => {
+      if (settled) return;
+      finish({
+        code: 1,
+        signal: null,
+        error: error.message,
+        timedOut,
+        output: finalizeOutput(),
+      });
+    });
+    child.on('exit', (code, signal) => {
+      if (settled) return;
+      exitResult = { code, signal };
+      if (pausedStreams.size === 0) armExitTimer();
+    });
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      exitResult = {
+        code: code ?? exitResult?.code ?? 1,
+        signal: signal ?? exitResult?.signal ?? null,
+      };
+      if (timedOut || externalTerminationSignal !== null) {
+        if (!groupKillSent) {
+          groupKillSent = true;
+          clearTimeout(killTimer);
+          killTimer = null;
+          killTree('SIGKILL');
+        }
+        finish({
+          code: timedOut ? 124 : 1,
+          signal: 'SIGKILL',
+          error: null,
+          timedOut,
+          output: finalizeOutput(),
+        });
+        return;
+      }
+      settleExit();
+    });
+  });
+}
+
+export async function executeTask(
+  rawTask,
+  {
+    cwd = process.cwd(),
+    stream = true,
+    timeoutGraceMs = TIMEOUT_GRACE_MS,
+    streamOut = process.stdout,
+    streamErr = process.stderr,
+  } = {}
+) {
+  const task = validateEnvelope(rawTask);
+  const started = Date.now();
+  const deadline = task.timeoutSeconds === undefined ? null : started + task.timeoutSeconds * 1000;
+  let resolved;
+  try {
+    resolved = resolveTaskCommand(task, { cwd, runnerTemp: tmpdir() });
+  } catch (error) {
+    return boundResult({
+      version: 1,
+      taskKey: task.taskKey,
+      status: 'error',
+      exitCode: 1,
+      durationMs: Date.now() - started,
+      summary: error instanceof Error ? error.message : String(error),
+      annotations: [],
+      outputTail: '',
+    });
+  }
+  if (!resolved.supported) {
+    return boundResult({
+      version: 1,
+      taskKey: task.taskKey,
+      status: 'unsupported',
+      exitCode: null,
+      durationMs: Date.now() - started,
+      summary: resolved.unsupportedReason ?? 'unsupported task capability',
+      annotations: [],
+      outputTail: '',
+    });
+  }
+  let combined = '';
+  let failureOutput = '';
+  let failureCwd = cwd;
+  let status = 'success';
+  let exitCode = 0;
+  let errorMessage = null;
+  for (const current of resolved.steps) {
+    if (externalTerminationSignal !== null) {
+      status = 'error';
+      exitCode = 1;
+      errorMessage = `terminated by ${externalTerminationSignal}`;
+      break;
+    }
+    const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
+    const remaining = deadline === null ? undefined : deadline - Date.now();
+    if (remaining !== undefined && remaining <= 0) {
+      status = 'timed_out';
+      exitCode = 124;
+      failureCwd = stepCwd;
+      failureOutput = '';
+      break;
+    }
+    const outcome = await runStep(current.command, current.args, {
+      cwd: stepCwd,
+      env: current.env ?? {},
+      streamOut: stream ? streamOut : null,
+      streamErr: stream ? streamErr : null,
+      timeoutMs: remaining,
+      timeoutGraceMs,
+    });
+    combined += outcome.output;
+    if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
+      combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+    }
+    if (externalTerminationSignal !== null) {
+      status = 'error';
+      exitCode = 1;
+      errorMessage = `terminated by ${externalTerminationSignal}`;
+      failureOutput = outcome.output;
+      failureCwd = stepCwd;
+      break;
+    }
+    if (outcome.timedOut || outcome.error || outcome.code !== 0) {
+      failureOutput = outcome.output;
+      failureCwd = stepCwd;
+      if (outcome.timedOut) {
+        status = 'timed_out';
+        exitCode = 124;
+      } else if (outcome.error) {
+        status = 'error';
+        exitCode = outcome.code ?? 1;
+        errorMessage = outcome.error;
+      } else {
+        status = 'failure';
+        exitCode = outcome.code ?? 1;
+      }
+      break;
+    }
+  }
+  const annotations =
+    status === 'success' ? [] : parseFailureAnnotations(failureOutput, failureCwd, cwd);
+  return boundResult({
+    version: 1,
+    taskKey: resolved.taskKey,
+    status,
+    exitCode: status === 'success' ? 0 : exitCode,
+    durationMs: Date.now() - started,
+    summary: summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
+    annotations,
+    outputTail: truncateUtf8Tail(combined, 8192),
+  });
+}
+
+function parseArgs(argv) {
+  let resultOut = null;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === '--result-out') {
+      if (index + 1 >= argv.length) fail('missing value for --result-out');
+      resultOut = argv[++index];
+    } else if (arg.startsWith('--result-out=')) {
+      resultOut = arg.slice('--result-out='.length);
+    } else {
+      fail(`unknown argument ${arg}`);
+    }
+  }
+  if (resultOut === '') fail('--result-out must not be empty');
+  return { resultOut };
+}
+
+function readStdinJson() {
+  const raw = readFileSync(0, 'utf8').trim();
+  if (!raw) throw new Error('stdin JSON must not be empty');
+  const parsed = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('stdin JSON must be an object');
+  }
+  return parsed;
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
+  try {
+    const { resultOut } = parseArgs(process.argv.slice(2));
+    const task = readStdinJson();
+    const result = await executeTask(task, { stream: resultOut !== null });
+    const serialized = serializeResult(result);
+    if (resultOut) writeFileSync(resultOut, serialized);
+    else process.stdout.write(serialized);
+    process.exitCode = result.status === 'success' ? 0 : 1;
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
+}

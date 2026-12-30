@@ -5586,6 +5586,7 @@
     "triggers": {
       "title": "Skattaturi u webhooks",
       "subtitle": "Awtomatizza l-eżekuzzjonijiet tal-Cloud Agent minn sejħa webhook jew skeda.",
+      "capped": "Qed jintwerew l-iskattaturi l-aktar reċenti.",
       "new": "Skattatur ġdid",
       "create": "Oħloq skattatur",
       "emptyTitle": "Għadhom ma hemmx skattaturi",

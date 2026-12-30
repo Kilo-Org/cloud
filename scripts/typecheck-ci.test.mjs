@@ -1485,6 +1485,11 @@ const warmCheckoutJobs = {
     ['verify', 1],
   ],
   'pr-test-flake-gate.yml': [['flake-gate', 2]],
+  'mobile-native-build.yml': [
+    ['gate', 1],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 1],
+  ],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
@@ -2082,6 +2087,165 @@ test('mobile-native-build builds the tRPC declarations once and both platform jo
       "steps.published.outputs.published != 'true'",
       `${name} still skips its whole build when another run published`
     );
+  }
+});
+
+// The Android Gradle build cross-compiles the SSH module's Rust core for every
+// packaged ABI. Its outputs are a pure function of the Rust sources, toolchain,
+// build script, module build.gradle, NDK and ABI list, so the workflow restores
+// them under one exact key (no restore-keys, which could hand back a partial or
+// stale tree) and verifies every requested ABI's library and the generated
+// Kotlin bindings before excluding buildRustCore from Gradle.
+test('mobile-native-build restores the exact Android SSH Rust artifact tree and verifies it before skipping buildRustCore', () => {
+  const job = workflows['mobile-native-build.yml'].jobs.android;
+  const steps = job.steps;
+  const keyStep = steps.find(step => step.id === 'android_rust_key');
+  const cache = steps.find(step => step.id === 'android_rust_cache');
+  const build = steps.find(step => step.name === 'Build');
+  assert.ok(keyStep && cache && build, 'the Android Rust cache steps and Build exist');
+  assert.equal(
+    cache.uses,
+    'actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+    'the cache action is pinned'
+  );
+  assert.equal(cache.with['restore-keys'], undefined, 'exact-hit cache has no restore-keys');
+  assert.deepEqual(
+    cache.with.path.trim().split('\n'),
+    [
+      'apps/mobile/modules/kilo-ssh/android/src/main/jniLibs',
+      'apps/mobile/modules/kilo-ssh/android/src/generated/java',
+    ],
+    'both Rust artifact trees are cached'
+  );
+  assert.equal(
+    cache.with.key,
+    "${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis_key }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust/**/uniffi*.toml', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/*.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}",
+    'the key carries OS, arch, NDK, comma-free ABIs and every Rust/uniffi/build input'
+  );
+  const prebuild = steps.findIndex(step => step.name === 'Expo prebuild');
+  const keyIndex = steps.indexOf(keyStep);
+  const cacheIndex = steps.indexOf(cache);
+  const buildIndex = steps.indexOf(build);
+  assert.ok(
+    prebuild >= 0 && prebuild < keyIndex && keyIndex < cacheIndex && cacheIndex < buildIndex,
+    'prebuild reads the generated properties before the key, then restore, then build'
+  );
+  assert.equal(
+    build.env.RUST_CACHE_HIT,
+    '${{ steps.android_rust_cache.outputs.cache-hit }}',
+    'the build reads the exact-hit result'
+  );
+  assert.equal(build.env.RUST_ABIS, '${{ steps.android_rust_key.outputs.abis }}');
+  assert.equal(build.env.RUST_NDK, '${{ steps.android_rust_key.outputs.ndk }}');
+  assert.match(build.run, /libssh_core\.so/, 'every requested ABI library is checked');
+  assert.match(build.run, /if \[ ! -s "\$library" \]/, 'an empty or missing library fails closed');
+  assert.match(
+    build.run,
+    /find apps\/mobile\/modules\/kilo-ssh\/android\/src\/generated\/java -name '\*\.kt'/,
+    'generated Kotlin bindings are checked'
+  );
+  assert.match(
+    build.run,
+    /if \[ "\$complete" = 'true' \]; then[\s\S]*?gradle_args\+=\(-x buildRustCore\)/,
+    'buildRustCore is excluded only after every check passes'
+  );
+
+  const root = mkdtempSync(join(tmpdir(), 'android-rust-cache-'));
+  try {
+    const androidDir = join(root, 'apps/mobile/android');
+    const moduleDir = join(root, 'apps/mobile/modules/kilo-ssh/android/src');
+    const ndkDir = join(root, 'ndk', '27.1.12297006');
+    const runnerTemp = join(root, 'runner-temp');
+    for (const directory of [androidDir, moduleDir, ndkDir, runnerTemp]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    writeFileSync(
+      join(androidDir, 'gradle.properties'),
+      'reactNativeArchitectures= arm64-v8a,x86 \n'
+    );
+    const output = join(root, 'github-output');
+    writeFileSync(output, '');
+    const env = {
+      ...process.env,
+      ANDROID_NDK_HOME: ndkDir,
+      GITHUB_OUTPUT: output,
+      RUNNER_TEMP: runnerTemp,
+    };
+    const keyed = spawnSync('bash', ['-c', keyStep.run], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(keyed.status, 0, keyed.stderr);
+    assert.equal(
+      readFileSync(output, 'utf8'),
+      'ndk=27.1.12297006\nabis=arm64-v8a,x86\nabis_key=arm64-v8a_x86\n',
+      'the key step reads the NDK version, trims the ABI list and emits a comma-free key segment'
+    );
+
+    rmSync(join(androidDir, 'gradle.properties'));
+    writeFileSync(output, '');
+    const defaulted = spawnSync('bash', ['-c', keyStep.run], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(defaulted.status, 0, defaulted.stderr);
+    const defaultedOutput = readFileSync(output, 'utf8');
+    assert.match(
+      defaultedOutput,
+      /abis=armeabi-v7a,arm64-v8a,x86,x86_64/,
+      'a missing property falls back to the four packaged ABIs'
+    );
+    assert.match(
+      defaultedOutput,
+      /abis_key=armeabi-v7a_arm64-v8a_x86_x86_64/,
+      'the four-ABI cache key segment contains no commas (actions/cache rejects commas)'
+    );
+
+    const gradlew = join(androidDir, 'gradlew');
+    const argsLog = join(androidDir, 'args.log');
+    writeFileSync(
+      gradlew,
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$*" > args.log\nmkdir -p app/build/outputs/apk/debug\n: > app/build/outputs/apk/debug/app-debug.apk\n'
+    );
+    chmodSync(gradlew, 0o755);
+    const jniDir = join(moduleDir, 'main/jniLibs');
+    const generatedDir = join(moduleDir, 'generated/java');
+    mkdirSync(join(jniDir, 'arm64-v8a'), { recursive: true });
+    mkdirSync(generatedDir, { recursive: true });
+    writeFileSync(join(jniDir, 'arm64-v8a/libssh_core.so'), 'so');
+    writeFileSync(join(generatedDir, 'Ssh.kt'), 'class Ssh');
+    const buildEnv = {
+      ...process.env,
+      RUST_CACHE_HIT: 'true',
+      RUST_ABIS: 'arm64-v8a',
+      RUST_NDK: '27.1.12297006',
+      RUNNER_TEMP: runnerTemp,
+    };
+    const runBuild = () =>
+      spawnSync('bash', ['-c', build.run], { cwd: root, env: buildEnv, encoding: 'utf8' });
+
+    const hit = runBuild();
+    assert.equal(hit.status, 0, hit.stderr);
+    assert.equal(
+      readFileSync(argsLog, 'utf8').trim(),
+      '--no-daemon app:assembleDebug -x buildRustCore',
+      'a complete cache hit skips the Rust task'
+    );
+
+    rmSync(join(jniDir, 'arm64-v8a/libssh_core.so'));
+    const missingLibrary = runBuild();
+    assert.equal(missingLibrary.status, 0, missingLibrary.stderr);
+    assert.equal(
+      readFileSync(argsLog, 'utf8').trim(),
+      '--no-daemon app:assembleDebug',
+      'a missing ABI library rebuilds Rust'
+    );
+
+    writeFileSync(join(jniDir, 'arm64-v8a/libssh_core.so'), 'so');
+    rmSync(join(generatedDir, 'Ssh.kt'));
+    const missingBindings = runBuild();
+    assert.equal(missingBindings.status, 0, missingBindings.stderr);
+    assert.equal(
+      readFileSync(argsLog, 'utf8').trim(),
+      '--no-daemon app:assembleDebug',
+      'missing generated Kotlin bindings rebuild Rust'
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -3699,6 +3863,7 @@ const scriptSuiteInputs = [
   'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
+  'packages/web-shared/sentry-next-config.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
   'apps/web/src/lib/load-env.ts',
@@ -4548,7 +4713,8 @@ test('the extension verify job installs the closure its steps read', () => {
 // The Chrome bundle resolves the extension and the workspace packages it
 // imports, so each shard installs that closure and the root project. Four
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/4` command.
+// the `--shard=$SHARD/4` command and PWTEST_SHARD_WEIGHTS must carry one
+// positive integer weight per shard (Playwright fails closed on a mismatch).
 test('the Chrome e2e shards install the extension closure and run four shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
@@ -4561,6 +4727,13 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
+  assert.equal(run.env.PWTEST_SHARD_WEIGHTS, '9:12:9:11');
+  const weights = run.env.PWTEST_SHARD_WEIGHTS.split(':');
+  assert.equal(weights.length, job.strategy.matrix.shard.length, 'one weight per shard');
+  assert.ok(
+    weights.every(weight => /^[1-9]\d*$/.test(weight)),
+    'every shard weight is a positive integer'
+  );
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 

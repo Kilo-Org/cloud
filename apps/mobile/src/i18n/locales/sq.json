@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Shkaktarët dhe webhook-et",
       "subtitle": "Automatizo ekzekutimet e Cloud Agent nga një thirrje webhook ose një planifikim.",
+      "capped": "Po shfaqen shkaktarët më të fundit.",
       "new": "Shkaktar i ri",
       "create": "Krijo shkaktar",
       "emptyTitle": "Nuk ka shkaktarë ende",

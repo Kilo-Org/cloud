@@ -17,7 +17,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { api_request_log_2 } from '@kilocode/db/schema';
-import { and, asc, eq, lt, or } from 'drizzle-orm';
+import { asc, lt, sql } from 'drizzle-orm';
 import { deleteExpiredRequestLoggingOptIns } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import {
   apiRequestLogBlobKey,
@@ -121,11 +121,7 @@ async function deleteExpiredBatch(
     return tx
       .delete(api_request_log_2)
       .where(
-        or(
-          ...batchRows.map(row =>
-            and(eq(api_request_log_2.id, row.id), eq(api_request_log_2.created_at, row.created_at))
-          )
-        )
+        sql`${api_request_log_2.id} = ANY(${sql.param(batchRows.map(row => row.id))}::uuid[])`
       );
   });
 

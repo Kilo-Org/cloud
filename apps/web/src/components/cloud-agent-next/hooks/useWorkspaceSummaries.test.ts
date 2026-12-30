@@ -12,7 +12,10 @@ import {
 import { useWorkspaceChats } from './useWorkspaceChats';
 import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatFixture, workspaceSummaryFixture } from './workspace-summary-test-fixtures';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentWorktreeIdSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 
 const USER_ID = 'synthetic-user-a';
 const OTHER_USER_ID = 'synthetic-user-b';
@@ -739,7 +742,7 @@ it('does not overwrite a seeded current-session entry refreshed after the open f
 
 it.each([
   ['empty', ''],
-  ['oversized', 's'.repeat(201)],
+  ['oversized', 's'.repeat(STORED_SESSION_ID_MAX_LENGTH + 1)],
 ])(
   'does not send an invalid %s currentSessionId as includeSessionId',
   async (_label, currentSessionId) => {
@@ -770,6 +773,35 @@ it.each([
     }
   }
 );
+
+it('sends a currentSessionId at the stored session ID maximum length as includeSessionId', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const currentSessionId = 's'.repeat(STORED_SESSION_ID_MAX_LENGTH);
+  const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  mockChats.mockResolvedValue({ chats: [openChat], nextCursor: null });
+  const cleanup = await mount(client, function Probe() {
+    useWorkspaceChats({
+      organizationId: null,
+      worktreeId,
+      workspace,
+      currentSessionId,
+    });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalled();
+    expect(mockChats).toHaveBeenCalledWith(
+      expect.objectContaining({ includeSessionId: currentSessionId })
+    );
+  } finally {
+    await cleanup();
+  }
+});
 
 it('falls back to the targeted current session lookup when the open page omits includedChat', async () => {
   const client = new QueryClient({

@@ -201,6 +201,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       undefined,
       expect.objectContaining({
         auditRequest: { route: '/api/internal/uts/sign-in/link', ip: '198.51.100.7' },
+        existingUser: USER,
         noticeRequest: expect.objectContaining({
           actor: 'owner',
           ip: '198.51.100.7',
@@ -251,6 +252,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       }),
       undefined,
       expect.objectContaining({
+        existingUser: USER,
         utsImportProof: expect.objectContaining({
           verifiedEmail: null,
         }),
@@ -335,6 +337,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         }),
         undefined,
         expect.objectContaining({
+          existingUser: USER,
           utsImportProof: expect.objectContaining({
             provider: 'claude',
             issuer: CLAUDE_OIDC_ISSUER,
@@ -382,6 +385,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         }),
         undefined,
         expect.objectContaining({
+          existingUser: USER,
           utsImportProof: expect.objectContaining({
             provider: 'openai',
             issuer: OPENAI_ISSUER,

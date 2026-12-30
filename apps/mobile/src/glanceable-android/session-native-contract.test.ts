@@ -125,6 +125,51 @@ describe('SessionNotifications', () => {
     expect(BRIDGE).toContain('finishedUntil: z.number().optional()');
   });
 
+  it('prunes every stale card through one shared editor and one commit', () => {
+    const prune = body(NOTIFICATIONS, 'fun prune(');
+    expect(prune).toContain(
+      'val stale = storedSessionIds(context).filterNot { keepSet.contains(it) }'
+    );
+    const guard = prune.indexOf('if (stale.isEmpty())');
+    const edit = prune.indexOf('val editor = state(context).edit()');
+    expect(guard, 'empty prune must return before writing').toBeGreaterThan(-1);
+    expect(edit, 'prune must open one shared editor').toBeGreaterThan(guard);
+    expect(prune.match(/cancelWithEditor\(context, sessionId, editor\)/g)).toHaveLength(1);
+    expect(prune).not.toMatch(/\bcancel\(context, sessionId\)/);
+    expect(prune.match(/commitOrReport\(/g)).toHaveLength(1);
+    const commit = prune.indexOf('.commitOrReport(');
+    expect(commit).toBeGreaterThan(prune.indexOf('cancelWithEditor(context, sessionId, editor)'));
+    expect(prune.slice(0, guard)).not.toContain('commitOrReport(');
+  });
+
+  it('commits a standalone cancellation once after its teardown', () => {
+    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    const edit = cancel.indexOf('val editor = state(context).edit()');
+    const teardown = cancel.indexOf('cancelWithEditor(context, sessionId, editor)');
+    const commit = cancel.indexOf('.commitOrReport(');
+    expect(edit).toBeGreaterThan(-1);
+    expect(teardown).toBeGreaterThan(edit);
+    expect(commit).toBeGreaterThan(teardown);
+    expect(cancel.match(/commitOrReport\(/g)).toHaveLength(1);
+    const helper = body(NOTIFICATIONS, 'private fun cancelWithEditor(');
+    expect(helper).not.toContain('commitOrReport(');
+    expect(helper).not.toContain('.edit()');
+  });
+
+  it("retires a pruned session's asks through the shared editor without another commit", () => {
+    const sweep = body(NOTIFICATIONS, 'private fun sweepRetiring(');
+    expect(sweep).toContain('editor: SharedPreferences.Editor? = null');
+    expect(sweep).toContain(
+      'updateRetiring(context, sessionId, editor) { keys -> keys - cancelled }'
+    );
+    const update = body(NOTIFICATIONS, 'private fun updateRetiring(');
+    expect(update).toContain('val target = editor ?: state(context).edit()');
+    expect(update.match(/commitOrReport\(/g)).toHaveLength(1);
+    const commit = update.indexOf('.commitOrReport(');
+    expect(commit).toBeGreaterThan(-1);
+    expect(update.slice(0, commit)).toContain('if (editor == null)');
+  });
+
   it('gives each session its own explicit notification group', () => {
     expect(body(NOTIFICATIONS, 'private fun builder(')).toMatch(
       /\.setGroup\("followed-session:\$\{card\.sessionId\}"\)/
@@ -138,7 +183,7 @@ describe('SessionNotifications', () => {
     const gate = kotlin('ApprovalGate.kt');
     const identity = kotlin('SessionNotificationIdentity.kt');
     const post = body(NOTIFICATIONS, 'fun post(');
-    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    const cancel = body(NOTIFICATIONS, 'private fun cancelWithEditor(');
     expect(post).toContain('SessionNotificationIdentity.tag(card.sessionId)');
     expect(post).toContain('SessionNotificationIdentity.NOTIFICATION_ID');
     expect(cancel).toContain('SessionNotificationIdentity.tag(sessionId)');
@@ -199,7 +244,7 @@ describe('SessionNotifications', () => {
     expect(guard).toBeGreaterThan(-1);
     expect(retirement).toBeGreaterThan(guard);
     expect(marker).toBeGreaterThan(retirement);
-    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    const cancel = body(NOTIFICATIONS, 'private fun cancelWithEditor(');
     expect(cancel).toContain('.remove(LEGACY_RETIRED_PREFIX + sessionId)');
     expect(cancel).toContain('cancelLegacy(context, sessionId, card)');
     expect(cancel).not.toContain('getBoolean(LEGACY_RETIRED_PREFIX');
@@ -338,9 +383,13 @@ describe('a post that does not land leaves the card answering the request it sho
     );
     const sweep = body(NOTIFICATIONS, 'private fun sweepRetiring(');
     expect(sweep).toContain('retiring(context, sessionId) - keep');
-    expect(sweep).toContain('updateRetiring(context, sessionId) { keys -> keys - cancelled }');
+    expect(sweep).toContain(
+      'updateRetiring(context, sessionId, editor) { keys -> keys - cancelled }'
+    );
     // The teardown removes the cards themselves, so it keeps nothing.
-    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('sweepRetiring(context, sessionId)');
+    expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
+      'sweepRetiring(context, sessionId, editor = editor)'
+    );
   });
 
   it('keeps the post alive when a stored entry cannot be read', () => {
@@ -357,7 +406,9 @@ describe('a post that does not land leaves the card answering the request it sho
   });
 
   it('retires an ask a crash left recorded from the teardown too', () => {
-    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('sweepRetiring(context, sessionId)');
+    expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
+      'sweepRetiring(context, sessionId, editor = editor)'
+    );
     expect(NOTIFICATIONS).toContain('private const val RETIRING_PREFIX = "retiring:"');
   });
 
@@ -452,7 +503,9 @@ describe('the quiet moment of a Working card', () => {
     expect(quiet).toContain('?: return');
     expect(quiet).toContain('json.has(FINISHED_UNTIL)');
     expect(quiet).toContain('card.quietAtMs.toLong() != quietAtMs');
-    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('quietIntent(context, sessionId, 0)');
+    expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
+      'quietIntent(context, sessionId, 0)'
+    );
   });
 
   it('routes the quiet alarm to the re-post, with no JS', () => {

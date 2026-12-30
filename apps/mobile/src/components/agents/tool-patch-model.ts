@@ -130,11 +130,14 @@ export function listPatchFilePaths(patchText: string): string[] {
  * Returns null when the tool is neither patch name, `patchText` is absent or
  * empty, the patch does not parse, or the patch carries no files.
  */
-export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
+export function buildToolPatchModel(
+  part: ToolPart,
+  patchTextOverride?: string
+): ToolPatchModel | null {
   if (part.tool !== 'patch' && part.tool !== 'apply_patch') {
     return null;
   }
-  const patchText = toolInputFields(part).patchText ?? '';
+  const patchText = patchTextOverride ?? toolInputFields(part).patchText ?? '';
   if (!patchText) {
     return null;
   }

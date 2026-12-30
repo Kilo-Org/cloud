@@ -15308,6 +15308,20 @@ export const external_side_effect_outbox = pgTable(
       .on(table.operation)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Terminal invite-email cleanup and redaction sweeps scan oldest rows
+    // first; these partial indexes match their filters and sort order.
+    index('IDX_external_side_effect_outbox_invite_terminal_cleanup')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed')`
+      )
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_invite_terminal_redact')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed') AND (coalesce(${table.payload}->>'redacted', 'false') <> 'true' OR ${table.last_error} IS NOT NULL)`
+      )
+      .concurrently(),
   ]
 );
 

@@ -5388,6 +5388,7 @@
     "triggers": {
       "title": "Attivatori e webhook",
       "subtitle": "Automatizza le esecuzioni di Cloud Agent da una chiamata webhook o da una pianificazione.",
+      "capped": "Vengono mostrati gli attivatori più recenti.",
       "new": "Nuovo attivatore",
       "create": "Crea attivatore",
       "emptyTitle": "Nessun attivatore per ora",

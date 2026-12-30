@@ -6,6 +6,8 @@ import { i18n } from '@/i18n';
 
 import {
   balanceCodeFences,
+  buildMarkdownBody,
+  buildReadCodeBody,
   invalidateReadDisplayCache,
   isMarkdownPath,
   parseReadFileDisplay,
@@ -14,6 +16,7 @@ import {
   READ_DISPLAY_CACHE_TTL_MS,
   resolveMarkdownBody,
   resolveReadCodeBody,
+  resolveReadFileDisplay,
 } from './read-tool-markdown';
 
 // F1 complete 3-line read (note the trailing space on line 2)
@@ -312,6 +315,44 @@ describe('resolveMarkdownBody', () => {
     expect(body?.text).toBe('# Title\n\n- item');
   });
 
+  it('returns the raw display text unflagged for balancing on the capped visible text', () => {
+    const text = `\`\`\`ts\n${'const x = 1;\n'.repeat(1000)}`;
+    const part = makeCompletedPart({
+      metadata: {
+        display: {
+          type: 'file',
+          path: '/repo/README.md',
+          text,
+          lineStart: 1,
+          lineEnd: 1001,
+          totalLines: 1001,
+        },
+      },
+    });
+    const body = resolveMarkdownBody(part);
+    expect(body?.text).toBe(text);
+    expect(body?.balanceFences).toBe(true);
+    expect(body?.text).not.toBe(balanceCodeFences(text));
+  });
+
+  it('builds markdown and code bodies from one resolved display', () => {
+    const part = makeCompletedPart({ output: COMPLETE, metadata: {} });
+    const display = resolveReadFileDisplay(part);
+    expect(display).toBeDefined();
+    if (!display) {
+      throw new Error('display not found');
+    }
+    expect(buildMarkdownBody(display)).toMatchObject({
+      text: '# Title\n\n- item',
+      balanceFences: true,
+    });
+    expect(buildReadCodeBody(display)).toEqual({
+      text: '# Title\n\n- item',
+      path: '/repo/README.md',
+      footer: undefined,
+    });
+  });
+
   it('returns undefined for a non-completed state', () => {
     const part: ToolPart = {
       id: 'part-1',
@@ -327,6 +368,7 @@ describe('resolveMarkdownBody', () => {
       },
     };
     expect(resolveMarkdownBody(part)).toBeUndefined();
+    expect(resolveReadFileDisplay(part)).toBeUndefined();
   });
 
   it('omits the footer for a complete untruncated read', () => {

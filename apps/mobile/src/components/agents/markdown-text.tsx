@@ -19,6 +19,7 @@ import {
   type MarkdownHtmlIncrementalConverted,
   type MarkdownHtmlIncrementalInput,
   type MarkdownHtmlSegment,
+  markdownSegmentContinuity,
   splitMarkdownHtmlIncremental,
 } from './markdown-html';
 import { getPalette, type MarkdownPalette, type MarkdownVariant } from './markdown-palette';
@@ -351,7 +352,10 @@ export const MarkdownText = memo(function MarkdownText({
     const cached =
       previousRef.current === undefined ? markdownHtmlSplitCache.get(value) : undefined;
     if (cached !== undefined) {
-      return { segments: cached.segments, seed: buildTailRecord(value, cached) };
+      return {
+        segments: cached.segments,
+        seed: buildTailRecord(value, cached),
+      };
     }
     const prior = previousRef.current;
     // The split inherits the previous publish's work only when the value
@@ -372,7 +376,10 @@ export const MarkdownText = memo(function MarkdownText({
       snapshot: result.snapshot,
       conversion: conversion.tail,
     };
-    return { segments: result.segments, seed: buildTailRecord(value, split) };
+    return {
+      segments: result.segments,
+      seed: buildTailRecord(value, split),
+    };
   }, [value]);
 
   // Stable handler props keep the memoized segment and run boundaries from
@@ -439,6 +446,7 @@ export const MarkdownText = memo(function MarkdownText({
           <MarkdownRun
             key={`md-content-${index}`}
             raw={segment.raw}
+            continuity={markdownSegmentContinuity(segment)}
             palette={palette}
             documentDirection={documentDirection}
             selectable={selectable}
@@ -454,6 +462,7 @@ export const MarkdownText = memo(function MarkdownText({
 
 type MarkdownRunProps = {
   raw: string;
+  continuity?: object;
   palette: MarkdownPalette;
   documentDirection?: 'ltr';
   selectable: boolean;
@@ -471,6 +480,7 @@ type MarkdownRunProps = {
  */
 const MarkdownRun = memo(function MarkdownRun({
   raw,
+  continuity,
   palette,
   documentDirection,
   selectable,
@@ -480,19 +490,28 @@ const MarkdownRun = memo(function MarkdownRun({
 }: Readonly<MarkdownRunProps>) {
   // The snapshot is committed in an effect so a render React discards never
   // installs state from a raw value that was never shown. A streaming append
-  // scans only from the previous newline boundary; a replacement starts over
-  // with an undefined snapshot after this exact prefix check.
-  const snapshotRef = useRef<MarkdownFencesSnapshot | undefined>(undefined);
+  // scans only from the previous newline boundary. The splitter hands each
+  // segment a continuity token that changes whenever the segment is rebuilt
+  // outside its previous source span, so reusing the snapshot needs no
+  // full-prefix scan; the fence splitter's bounded fingerprint still rejects a
+  // rewritten tail. A replacement or shifted segment starts over.
+  const snapshotRef = useRef<{ snapshot: MarkdownFencesSnapshot; continuity: object } | undefined>(
+    undefined
+  );
   const fences = useMemo(() => {
     const previous = snapshotRef.current;
-    return splitMarkdownFencesIncremental(
-      raw,
-      previous !== undefined && raw.startsWith(previous.raw) ? previous : undefined
-    );
-  }, [raw]);
+    const continuous =
+      previous !== undefined &&
+      continuity !== undefined &&
+      previous.continuity === continuity &&
+      raw.length >= previous.snapshot.raw.length;
+    return splitMarkdownFencesIncremental(raw, continuous ? previous.snapshot : undefined);
+  }, [continuity, raw]);
   useEffect(() => {
-    snapshotRef.current = fences.snapshot;
-  }, [fences]);
+    if (continuity !== undefined) {
+      snapshotRef.current = { snapshot: fences.snapshot, continuity };
+    }
+  }, [continuity, fences]);
   const runs = fences;
   return (
     <>

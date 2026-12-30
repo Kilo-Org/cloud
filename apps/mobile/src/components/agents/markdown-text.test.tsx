@@ -2233,6 +2233,45 @@ describe('MarkdownText streaming memoization', () => {
     }
   });
 
+  it('reuses the MarkdownRun snapshot without rescanning the growing prefix', async () => {
+    const steps = 20;
+    const originalStartsWith = Reflect.get(String.prototype, 'startsWith') as (
+      this: string,
+      search: string,
+      position?: number
+    ) => boolean;
+    let largePrefixChecks = 0;
+    const spy = vi.spyOn(String.prototype, 'startsWith').mockImplementation(function counted(
+      this: string,
+      search: string,
+      position?: number
+    ): boolean {
+      if (search.length >= 500) {
+        largePrefixChecks += 1;
+      }
+      return originalStartsWith.call(this, search, position);
+    } as never);
+    try {
+      let streaming = 'A plain paragraph line with enough characters.\n'.repeat(40);
+      const renderer = await mount(<MarkdownText value={streaming} />);
+      const renderPublish = (next: string) =>
+        act(async () => {
+          await Promise.resolve();
+          renderer.update(<MarkdownText value={next} />);
+        });
+      for (let index = 0; index < steps; index += 1) {
+        streaming = `${streaming}more`;
+        // eslint-disable-next-line no-await-in-loop -- each step settles one publish before the next arrives
+        await renderPublish(streaming);
+      }
+      // The parent's append guard and the existing image-gate guard each scan
+      // at most one prefix per publish; MarkdownRun adds no third scan.
+      expect(largePrefixChecks).toBeLessThanOrEqual(steps * 2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('bails out the root and every segment when props are unchanged', async () => {
     const value = 'First paragraph\n\n<section>Block</section>\n\nTail paragraph';
     const onPressLink = vi.fn(() => false);

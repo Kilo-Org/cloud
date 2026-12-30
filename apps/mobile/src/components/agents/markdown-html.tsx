@@ -72,6 +72,26 @@ export type MarkdownHtmlSegment = {
   raw: string;
 };
 
+// How a segment connects to the previous publish: `continuity` is inherited
+// only when the segment's raw is produced by appending to the previous
+// segment's raw, and `sourceOffset` is where the segment's token span starts in
+// the segmented source. Kept out of the segment object so the public shape
+// stays unchanged.
+type MarkdownSegmentInfo = {
+  continuity: object;
+  sourceOffset: number | undefined;
+};
+
+const segmentInfo = new WeakMap<MarkdownHtmlSegment, MarkdownSegmentInfo>();
+
+export function markdownSegmentContinuity(segment: MarkdownHtmlSegment): object | undefined {
+  return segmentInfo.get(segment)?.continuity;
+}
+
+function freshContinuity() {
+  return {};
+}
+
 /**
  * The reusable head of a previous `splitMarkdownHtmlIncremental` call: `value`
  * is the exact string it segmented, `headSegments` the segments of the stable
@@ -94,6 +114,11 @@ export type MarkdownHtmlSnapshot = {
   hasLessThan?: boolean;
 };
 
+// The output segments a snapshot renders, kept out of the snapshot shape so
+// the next publish can match a rebuilt tail segment to its previous source span
+// without rescanning either raw string.
+const snapshotOutputs = new WeakMap<MarkdownHtmlSnapshot, readonly MarkdownHtmlSegment[]>();
+
 function pushSegment(segments: MarkdownHtmlSegment[], segment: MarkdownHtmlSegment) {
   if (segment.raw.length === 0) {
     return;
@@ -108,16 +133,41 @@ function pushSegment(segments: MarkdownHtmlSegment[], segment: MarkdownHtmlSegme
 
 // The incremental path shares the snapshot's `headSegments` array with the
 // caller, so it must never mutate the last element in place: replace it.
-function pushSegmentCopyOnWrite(segments: MarkdownHtmlSegment[], segment: MarkdownHtmlSegment) {
+// `inheritContinuity` is true only when the merge extends a frozen head
+// segment: a tail token merged into an output head can be rewritten on the
+// next publish, so it must not claim the frozen head's continuity.
+function pushSegmentCopyOnWrite(
+  segments: MarkdownHtmlSegment[],
+  segment: MarkdownHtmlSegment,
+  inheritContinuity: boolean
+) {
   if (segment.raw.length === 0) {
     return;
   }
   const previous = segments.at(-1);
   if (previous?.type === segment.type) {
-    segments[segments.length - 1] = { ...previous, raw: previous.raw + segment.raw };
+    const previousInfo = segmentInfo.get(previous);
+    const merged = { ...previous, raw: previous.raw + segment.raw };
+    segmentInfo.set(merged, {
+      continuity:
+        inheritContinuity && previousInfo !== undefined
+          ? previousInfo.continuity
+          : freshContinuity(),
+      sourceOffset: previousInfo?.sourceOffset,
+    });
+    segments[segments.length - 1] = merged;
   } else {
+    if (segmentInfo.get(segment) === undefined) {
+      segmentInfo.set(segment, { continuity: freshContinuity(), sourceOffset: undefined });
+    }
     segments.push(segment);
   }
+}
+
+function wholeMarkdownSegment(value: string): MarkdownHtmlSegment {
+  const segment: MarkdownHtmlSegment = { type: 'markdown', raw: value };
+  segmentInfo.set(segment, { continuity: freshContinuity(), sourceOffset: 0 });
+  return segment;
 }
 
 function hasDirectHtml(token: Token): boolean {
@@ -448,21 +498,24 @@ function appendTokens(
   let headSegments: MarkdownHtmlSegment[] | undefined = undefined;
   const tailSegments: MarkdownHtmlSegment[] = [];
   let nextTailStart = tailStart;
+  let sourceOffset = tailStart;
   const groupStarts = detailsGroupStarts(tokens);
   const boundary = tailBoundaryIndex(tokens, groupStarts);
   for (const [index, token] of tokens.entries()) {
     const segment = tokenSegment(token, (groupStarts[index] ?? -1) !== -1);
+    segmentInfo.set(segment, { continuity: freshContinuity(), sourceOffset });
+    sourceOffset += token.raw.length;
     if (index < boundary) {
       const ownedHead = headSegments ?? (headSegments = [...previousHeadSegments]);
-      pushSegmentCopyOnWrite(ownedHead, segment);
-      pushSegmentCopyOnWrite(segments, segment);
+      pushSegmentCopyOnWrite(ownedHead, segment, true);
+      pushSegmentCopyOnWrite(segments, segment, true);
       nextTailStart += token.raw.length;
     } else {
-      pushSegmentCopyOnWrite(tailSegments, segment);
+      pushSegmentCopyOnWrite(tailSegments, segment, true);
     }
   }
   for (const segment of tailSegments) {
-    pushSegmentCopyOnWrite(segments, segment);
+    pushSegmentCopyOnWrite(segments, segment, false);
   }
   return {
     segments,
@@ -579,6 +632,7 @@ function splitFromSnapshot(
   let hasLessThan = false;
   let hasCarriageReturn = false;
   let headMatches = false;
+  let sourceExtendsPrevious = false;
 
   if (extendedFrom !== undefined && previous !== undefined) {
     hasCarriageReturn =
@@ -590,6 +644,7 @@ function splitFromSnapshot(
         ? value.includes('<')
         : previous.hasLessThan || containsFrom(value, '<', extendedFrom);
     headMatches = true;
+    sourceExtendsPrevious = true;
   } else if (previous === undefined) {
     hasCarriageReturn = value.includes('\r');
     hasLessThan = value.includes('<');
@@ -608,6 +663,7 @@ function splitFromSnapshot(
           ? value.includes('<')
           : previous.hasLessThan || containsFrom(value, '<', previous.value.length);
       headMatches = true;
+      sourceExtendsPrevious = true;
     } else {
       const from = previous.tailStart;
       hasCarriageReturn =
@@ -624,18 +680,19 @@ function splitFromSnapshot(
   // the reuse guard rejects, so the first publish that adds HTML re-lexes the
   // whole value once to establish a token boundary; later publishes reuse it.
   if (!hasLessThan) {
-    const segment: MarkdownHtmlSegment = { type: 'markdown', raw: value };
-    return {
-      segments: [segment],
-      snapshot: {
-        value,
-        tailStart: value.length,
-        headSegments: [segment],
-        hasDefinition: false,
-        hasCarriageReturn,
-        hasLessThan: false,
-      },
+    const segment = wholeMarkdownSegment(value);
+    const output = [segment] as const;
+    continueFromPreviousOutput(output, previous, sourceExtendsPrevious);
+    const snapshot: MarkdownHtmlSnapshot = {
+      value,
+      tailStart: value.length,
+      headSegments: output,
+      hasDefinition: false,
+      hasCarriageReturn,
+      hasLessThan: false,
     };
+    snapshotOutputs.set(snapshot, output);
+    return { segments: [...output], snapshot };
   }
 
   // Reuse the head only when the previous value ended at a real token boundary.
@@ -671,45 +728,90 @@ function splitFromSnapshot(
       if (tokens.length === 0 && suffix.length > 0) {
         // The lexer dropped a whitespace-only suffix; keep it on the markdown
         // path and re-lex it together with the next append.
-        pushSegmentCopyOnWrite(appended.segments, { type: 'markdown', raw: suffix });
+        const suffixSegment: MarkdownHtmlSegment = { type: 'markdown', raw: suffix };
+        segmentInfo.set(suffixSegment, {
+          continuity: freshContinuity(),
+          sourceOffset: previous.tailStart,
+        });
+        pushSegmentCopyOnWrite(appended.segments, suffixSegment, false);
       }
       const headHasHtml = appended.headSegments.some(segment => segment.type === 'html');
       const hasHtml = headHasHtml || appended.segments.some(segment => segment.type === 'html');
-      return {
-        segments: hasHtml ? appended.segments : [{ type: 'markdown', raw: value }],
-        snapshot: {
-          value,
-          tailStart: appended.tailStart,
-          headSegments: appended.headSegments,
-          hasDefinition: false,
-          hasCarriageReturn,
-          hasLessThan,
-        },
+      const output = hasHtml ? appended.segments : [wholeMarkdownSegment(value)];
+      continueFromPreviousOutput(output, previous, sourceExtendsPrevious);
+      const snapshot: MarkdownHtmlSnapshot = {
+        value,
+        tailStart: appended.tailStart,
+        headSegments: appended.headSegments,
+        hasDefinition: false,
+        hasCarriageReturn,
+        hasLessThan,
       };
+      snapshotOutputs.set(snapshot, output);
+      return { segments: output, snapshot };
     }
   }
 
   // No reusable prefix: lex the whole value once and keep every token before
   // the boundary as the head, so the next publish starts from a token boundary.
   const tokens = lexMarkdown(value);
+  const definition = hasDefinitionToken(tokens);
   const { segments, tailStart, headSegments } = appendTokens(tokens, [], 0);
-  return {
-    segments: segments.some(segment => segment.type === 'html')
-      ? segments
-      : [{ type: 'markdown', raw: value }],
-    snapshot: {
-      value,
-      // Marked normalizes `\r\n` to `\n` inside token raws, so a raw-length
-      // offset is not a source offset once the value holds a carriage return.
-      // A head that ends at `value.length` is never reused, so the next publish
-      // re-lexes the whole value instead of slicing at the wrong offset.
-      tailStart: hasCarriageReturn ? value.length : tailStart,
-      headSegments,
-      hasDefinition: hasDefinitionToken(tokens),
-      hasCarriageReturn,
-      hasLessThan,
-    },
+  const output = segments.some(segment => segment.type === 'html')
+    ? segments
+    : [wholeMarkdownSegment(value)];
+  continueFromPreviousOutput(output, previous, sourceExtendsPrevious);
+  const snapshot: MarkdownHtmlSnapshot = {
+    value,
+    // Marked normalizes `\r\n` to `\n` inside token raws, so a raw-length
+    // offset is not a source offset once the value holds a carriage return.
+    // A head that ends at `value.length` is never reused, so the next publish
+    // re-lexes the whole value instead of slicing at the wrong offset.
+    tailStart: hasCarriageReturn ? value.length : tailStart,
+    headSegments,
+    hasDefinition: definition,
+    hasCarriageReturn,
+    hasLessThan,
   };
+  snapshotOutputs.set(snapshot, output);
+  return { segments: output, snapshot };
+}
+
+/**
+ * Carry a rebuilt segment's continuity from the previous output's same source
+ * span when the segmented source extends the previous one. The fence splitter's
+ * bounded fingerprint still rejects a rewritten tail (marked normalizes a
+ * trailing space into a newline inside a list token), so returning the previous
+ * continuity token avoids a full-prefix scan without trusting byte equality.
+ */
+function continueFromPreviousOutput(
+  output: readonly MarkdownHtmlSegment[],
+  previous: MarkdownHtmlSnapshot | undefined,
+  sourceExtendsPrevious: boolean
+): void {
+  if (!sourceExtendsPrevious || previous === undefined) {
+    return;
+  }
+  const previousOutput = snapshotOutputs.get(previous);
+  if (previousOutput === undefined) {
+    return;
+  }
+  for (const [index, segment] of output.entries()) {
+    const prior = previousOutput[index];
+    if (prior !== undefined && prior.type === segment.type && segment.type === 'markdown') {
+      const info = segmentInfo.get(segment);
+      const priorInfo = segmentInfo.get(prior);
+      if (
+        info !== undefined &&
+        priorInfo !== undefined &&
+        info.sourceOffset !== undefined &&
+        info.sourceOffset === priorInfo.sourceOffset &&
+        segment.raw.length >= prior.raw.length
+      ) {
+        segmentInfo.set(segment, { ...info, continuity: priorInfo.continuity });
+      }
+    }
+  }
 }
 
 function parentAnchor(tnode: TNode): TNode | null {

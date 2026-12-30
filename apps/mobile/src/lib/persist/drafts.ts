@@ -519,7 +519,13 @@ function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Pro
     // A write replaces whatever could not be read, so the next mismatch on
     // this key is a new value rather than a repeat.
     forgetShapeMismatch(draftScope(userId), entityKey);
-    await evictOldestBeyondCap(draftScope(userId));
+    try {
+      await evictOldestBeyondCap(draftScope(userId));
+    } catch (error) {
+      // The new value is already committed; a failed cap cleanup must not make
+      // the caller treat this write as unverified and retry the same value.
+      reportDraftFailure(error, 'write');
+    }
     return true;
   });
 }

@@ -87,6 +87,7 @@ import {
   draftScope,
   flushAllDrafts,
   flushDraft,
+  flushDraftWithResult,
   isStringDraft,
   loadDraft,
   loadDrafts,
@@ -1095,11 +1096,13 @@ describe('write rejection boundary', () => {
     expect(Object.keys(reported)).not.toContain('params');
   });
 
-  it('flushDraft reports and resolves when eviction fails', async () => {
+  it('confirms the committed draft when post-write eviction fails', async () => {
     kvMock.countEntries.mockRejectedValueOnce(new Error('count down'));
     saveDraft('u1', 'k', 'v');
-    await expect(flushDraft('u1', 'k')).resolves.toBeUndefined();
+    await expect(flushDraftWithResult('u1', 'k')).resolves.toBe(true);
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBe('v');
   });
 
   it('clearDraft reports and returns false when the remove fails', async () => {

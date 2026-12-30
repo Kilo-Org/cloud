@@ -740,6 +740,11 @@ describe('share payload durable persistence', () => {
     putSharePayload({ text: 'x'.repeat(70_000), files: [], failedFiles: [] });
     await persistSharePayloadsNow();
 
+    // The removal-only reconciliation fits under the draft cap and strips the
+    // consumed share from the stored draft before the barrier settles.
+    const persisted = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(persisted?.entries[consumed]).toBeUndefined();
+
     clearAccountStagedSharePayloads();
     await __awaitSharePayloadBoundaryRewritesForTests();
 
@@ -747,6 +752,36 @@ describe('share payload durable persistence', () => {
     setSharePersistUserId('userA');
     await restoreSharePayloads('userA');
     expect(peekSharePayload(consumed)).toBeNull();
+  });
+
+  it('keeps the persist barrier owed until a failed removal reconciliation is retried', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+
+    kvMock.setItem.mockRejectedValueOnce(new Error('kv down'));
+    putSharePayload({ text: 'x'.repeat(70_000), files: [], failedFiles: [] });
+    let settled = false;
+    const barrier = (async () => {
+      await persistSharePayloadsNow();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(kvMock.setItem).toHaveBeenCalledTimes(2);
+    });
+    expect(settled).toBe(false);
+
+    await vi.waitFor(
+      () => {
+        expect(settled).toBe(true);
+      },
+      { timeout: 2000 }
+    );
+    await barrier;
+    const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.entries[consumed]).toBeUndefined();
   });
 
   it('keeps a pending removal when the stored draft cannot be decoded', async () => {

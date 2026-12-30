@@ -123,6 +123,33 @@ trap cleanup EXIT
 
 # 1. Fail closed unless the checked-in stack policy is active on the stack.
 EXPECTED_POLICY="$(jq -cS . "$STACK_POLICY_PATH")"
+# Derive the modifiable resource allow-list from the stack policy so change-set inspection cannot
+# drift from the checked-in policy. Fail closed before calling AWS on malformed or empty Allow rules.
+ALLOWED_MODIFY_IDS="$(
+  printf '%s' "$EXPECTED_POLICY" | jq -ce '
+    if (.Statement | type) != "array" then
+      error("stack policy .Statement must be an array")
+    end
+    | [
+        .Statement[]
+        | select(.Effect == "Allow")
+        | if .Action != "Update:Modify" then
+            error("Allow statement must use Action Update:Modify")
+          else
+            (if (.Resource | type) == "string" then [.Resource]
+             elif (.Resource | type) == "array" then .Resource
+             else error("Allow statement Resource must be a string or array of strings")
+             end)
+            | if length == 0 then error("Allow statement must name at least one resource") else .[] end
+            | if (type != "string") or (test("^LogicalResourceId/[^/]+$") | not) then
+                error("Allow statement Resource must be LogicalResourceId/<id>")
+              else sub("^LogicalResourceId/"; "") end
+          end
+      ]
+    | unique
+    | if length == 0 then error("stack policy allows no modifiable resources") else . end
+  '
+)" || die "failed to derive allowed modify resources from ${STACK_POLICY_PATH}"
 LIVE_POLICY_RAW="$(
   aws cloudformation get-stack-policy \
     --region "$AWS_REGION" \
@@ -275,7 +302,7 @@ create_and_inspect_changeset() {
   # sole conditional recreation cause (stack-policy.json also denies Update:Replace at execution time).
   local violations
   violations="$(
-    printf '%s' "$cs_json" | jq -r '
+    printf '%s' "$cs_json" | jq -r --argjson allowed_modify "$ALLOWED_MODIFY_IDS" '
       def allowed_asg_conditional:
         (.LogicalResourceId == "EgressGroupA" or .LogicalResourceId == "EgressGroupB")
         and (.Replacement == "Conditional")
@@ -288,7 +315,7 @@ create_and_inspect_changeset() {
       .Changes[]?.ResourceChange
       | select(
           (.Action != "Modify")
-          or ((.LogicalResourceId != "LaunchTemplate") and (.LogicalResourceId != "EgressGroupA") and (.LogicalResourceId != "EgressGroupB"))
+          or ((.LogicalResourceId as $id | $allowed_modify | index($id)) == null)
           or (((.Replacement // "False") != "False") and (allowed_asg_conditional | not))
         )
       | "\(.Action) \(.LogicalResourceId) (Replacement=\(.Replacement // "None"))"

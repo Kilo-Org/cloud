@@ -105,6 +105,7 @@
     "services/session-sync/**",
     "packages/db/**",
     "packages/worker-utils/**",
+    "scripts/ci/prepare-postgres-test-db.mjs",
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"
   ],
@@ -172,6 +173,7 @@
     "packages/worker-utils/**",
     ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
+    "scripts/ci/prepare-postgres-test-db.mjs",
     ".github/workflows/ci.yml",
     ".nvmrc",
     "package.json",

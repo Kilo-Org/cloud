@@ -2,19 +2,21 @@ import { mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inArray } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, primaryDatabaseHost } from '@kilocode/web-shared/lib/drizzle';
+import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 export const MICRODOLLARS = 1_000_000; // $1
 
-export const EXPECTED_LOCAL_DB_URL = `${'postgres'}://${'postgres'}:${'postgres'}@localhost:5432/postgres`;
-
 export function assertLocalDatabase() {
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '';
-  if (dbUrl !== EXPECTED_LOCAL_DB_URL) {
-    console.error(`ABORT: Expected local database URL but got: ${dbUrl}`);
-    console.error(`Expected: ${EXPECTED_LOCAL_DB_URL}`);
+  if (process.env.USE_PRODUCTION_DB === 'true') {
+    console.error('ABORT: USE_PRODUCTION_DB=true selects a remote database; refusing to run.');
+    process.exit(1);
+  }
+  const databaseHost = primaryDatabaseHost();
+  if (!isLoopbackHostname(databaseHost)) {
+    console.error(`ABORT: Expected a loopback database host but got: ${databaseHost}`);
     process.exit(1);
   }
 }

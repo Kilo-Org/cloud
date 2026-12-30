@@ -219,6 +219,19 @@ describe('useSandboxStatus', () => {
     dom.cleanup();
   });
 
+  it('clears the snapshot and rerenders when the user socket drops', () => {
+    const scope = `worktree_disconnect_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+    render(scope);
+    act(() => publishSandboxStatusPush({ scopeId: scope, sessionId: scope, snapshot: active }));
+    expect(observed.value).toBe(active);
+
+    act(() => publishSandboxStatusDisconnected());
+
+    expect(getLatestSandboxStatus(scope)).toBeNull();
+    expect(observed.value).toBeNull();
+  });
+
   it('follows live publishes and switches scopes without leaking stale state', () => {
     const suffix = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
     const scopeA = `worktree_hook_a_${suffix}`;

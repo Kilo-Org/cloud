@@ -85,6 +85,8 @@ export type SpendAlertSpend = {
 
 export type SpendAlertSettings = {
   scopeKey: string;
+  /** Whether the scope has a stored `spend_alert_settings` row, even with alerts off. */
+  hasSettings: boolean;
   enabled: boolean;
   rules: SpendAlertRuleView[];
   spend: SpendAlertSpend;
@@ -226,6 +228,7 @@ export async function readSpendAlertSettings(
 
     return {
       scopeKey,
+      hasSettings: settingsRow !== undefined,
       enabled,
       rules,
       spend,

@@ -24,7 +24,7 @@ const mockUseQuery = jest.fn((options: QueryOptions): QueryResult => {
   return mockQueryResults[key ?? ''] ?? { data: undefined, isLoading: false, error: null };
 });
 const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => ({
-  data: { plan: 'enterprise' },
+  data: undefined as { plan: OrganizationPlan } | undefined,
 }));
 const mockImmediateFilters = { fuzzySearch: 'live search', actorEmail: 'live@example.com' };
 const mockDebouncedFilters = {
@@ -103,6 +103,7 @@ describe('AuditLogsPage', () => {
     mockAuditLogsSummaryQueryOptions.mockClear();
     mockUseQuery.mockClear();
     mockUseOrganizationWithMembers.mockClear();
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
     mockAuditLogsTableProps = undefined;
   });
 
@@ -170,7 +171,7 @@ describe('AuditLogsPage', () => {
       })
     );
 
-    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org-1');
     expect(mockAuditLogsListQueryOptions).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1' })
     );
@@ -203,6 +204,65 @@ describe('AuditLogsPage', () => {
       })
     );
     expect(mockAuditLogsTableProps?.filters).toEqual(mockImmediateFilters);
+  });
+
+  it('uses the live organization plan over a stale SSR enterprise prop', async () => {
+    const { AuditLogsPage } = await loadComponents();
+    mockUseOrganizationWithMembers.mockReturnValue({ data: { plan: 'teams' } });
+
+    const html = renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'owner',
+        organizationPlan: 'enterprise',
+      })
+    );
+
+    expect(mockUseQuery.mock.calls.every(([options]) => options.enabled === false)).toBe(true);
+    expect(html).toContain('permission to view audit logs.');
+  });
+
+  it('uses the live organization plan over a stale SSR teams prop', async () => {
+    const { AuditLogsPage } = await loadComponents();
+    mockUseOrganizationWithMembers.mockReturnValue({ data: { plan: 'enterprise' } });
+
+    renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'owner',
+        organizationPlan: 'teams',
+      })
+    );
+
+    const enabledByKey = new Map(
+      mockUseQuery.mock.calls.map(([options]) => [
+        (options.queryKey as string[])[0],
+        options.enabled,
+      ])
+    );
+    expect(enabledByKey.get('auditLogs.list')).toBe(true);
+    expect(enabledByKey.get('auditLogs.getSummary')).toBe(true);
+  });
+
+  it('falls back to the SSR plan while the live organization query is loading', async () => {
+    const { AuditLogsPage } = await loadComponents();
+
+    renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'owner',
+        organizationPlan: 'enterprise',
+      })
+    );
+
+    const enabledByKey = new Map(
+      mockUseQuery.mock.calls.map(([options]) => [
+        (options.queryKey as string[])[0],
+        options.enabled,
+      ])
+    );
+    expect(enabledByKey.get('auditLogs.list')).toBe(true);
+    expect(enabledByKey.get('auditLogs.getSummary')).toBe(true);
   });
 
   it('keeps queries disabled for enterprise non-owners', async () => {

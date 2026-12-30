@@ -11,22 +11,24 @@ import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_CALLER_PATTERN,
   GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+  GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_GIT_AUDIENCE,
   GITHUB_EGRESS_HOSTS,
+  GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REASONS,
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
   GITHUB_EGRESS_REST_AUDIENCE,
+  GITHUB_EGRESS_TIMEOUT_MS,
   GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   isGitHubEgressReason,
   type GitHubEgressLogLine,
 } from '../src/contract';
 import {
-  GITHUB_EGRESS_TIMEOUT_MS,
   createGitHubEgressFetch,
   type GitHubEgressClientOptions,
   type GitHubEgressFetch,
@@ -633,8 +635,13 @@ describe('transport behavior', () => {
     ]);
   });
 
-  it('uses the documented default timeout', () => {
-    expect(GITHUB_EGRESS_TIMEOUT_MS).toBeGreaterThan(25_000);
+  it('keeps the upstream deadline ordered below the client timeout', () => {
+    expect(GITHUB_EGRESS_TIMEOUT_MS).toBe(30_000);
+    expect(GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS).toBe(25_000);
+    expect(GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS).toBeLessThan(
+      GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS
+    );
+    expect(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS).toBe(GITHUB_EGRESS_TIMEOUT_MS - 1);
   });
 
   it('maps a timeout before the response headers to egress_timeout', async () => {

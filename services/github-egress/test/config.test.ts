@@ -1,3 +1,7 @@
+import {
+  GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS,
+  GITHUB_EGRESS_TIMEOUT_MS,
+} from '@kilocode/github-egress-client/contract';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
@@ -87,6 +91,23 @@ describe('readConfig', () => {
     expect(() => readConfig({})).toThrow(ConfigurationError);
     expect(() => readConfig({})).toThrow(/GITHUB_EGRESS_PUBLIC_URL/);
   });
+
+  it('accepts the largest upstream deadline below the client timeout', () => {
+    const config = readConfig({
+      ...BASE,
+      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS),
+    });
+    expect(config.upstreamTimeoutMs).toBe(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS);
+  });
+
+  it.each([String(GITHUB_EGRESS_TIMEOUT_MS), '120000'])(
+    'refuses an upstream deadline at or above the client timeout: %s',
+    value => {
+      expect(() => readConfig({ ...BASE, GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: value })).toThrow(
+        /GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS/
+      );
+    }
+  );
 
   it.each([
     ['GITHUB_EGRESS_PORT', 'not-a-number'],

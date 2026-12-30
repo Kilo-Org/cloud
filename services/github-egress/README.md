@@ -109,7 +109,7 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
 | `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Setup (queueing, connect, TLS) and upload idle bound |
-| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload |
+| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload; `1000`–`29999` ms |
 | `GITHUB_EGRESS_MAX_REQUEST_BYTES` | `8388608` | Streamed and declared request body bound |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 

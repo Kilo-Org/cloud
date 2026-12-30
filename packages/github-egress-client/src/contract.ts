@@ -155,3 +155,15 @@ export type GitHubEgressLogLine =
   | GitHubEgressRequestLog
   | GitHubEgressDeniedLog
   | GitHubEgressClientFailedLog;
+
+/**
+ * Above the egress service's 25 s upstream deadline, so the service's own typed answer wins over
+ * this client's timeout. It bounds the time to the response headers, not a streamed body.
+ */
+export const GITHUB_EGRESS_TIMEOUT_MS = 30_000;
+
+/** The egress service's default upstream deadline, below the client timeout. */
+export const GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS = 25_000;
+
+/** The largest upstream deadline that still lets the service's typed timeout beat the client. */
+export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS = GITHUB_EGRESS_TIMEOUT_MS - 1;

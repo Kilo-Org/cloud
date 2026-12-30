@@ -3,6 +3,7 @@ import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+  ALIAS_MODEL_PREFIX,
   AUTO_ROUTERS,
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
   CreateCustomRouterRequestSchema,
@@ -17,6 +18,7 @@ import {
   customRouterBenchmarkContext,
   customRouterEntryKey,
   customRouterModelId,
+  isConcreteAliasTarget,
   isVirtualAutoModelId,
   requiresClientEval,
   type AutoRouter,
@@ -74,6 +76,11 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterAliasTarget,
+  type GatewayModelMap,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -1384,6 +1391,41 @@ async function saveRouter(
   return toCustomRouterDefinition(row);
 }
 
+/**
+ * Resolves the few `~` alias entries in a router list from the cached OpenRouter metadata.
+ * Failure to read metadata degrades to omission instead of failing the whole list.
+ */
+async function resolveListAliasTargets(
+  routers: readonly CustomRouterDefinition[]
+): Promise<Record<string, string> | undefined> {
+  const aliasIds = new Set<string>();
+  for (const router of routers) {
+    for (const entry of router.entries) {
+      if (entry.kind === 'gateway' && entry.model.startsWith(ALIAS_MODEL_PREFIX)) {
+        aliasIds.add(entry.model);
+      }
+    }
+  }
+  if (aliasIds.size === 0) return undefined;
+  let models: GatewayModelMap;
+  try {
+    models = await getOpenRouterModelsMetadataFromDatabase();
+  } catch (error) {
+    warnExceptInTest(
+      `[listCustomRoutersCore] failed to load OpenRouter metadata for alias targets: ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+    return undefined;
+  }
+  const targets: Record<string, string> = {};
+  for (const aliasId of aliasIds) {
+    const target = getOpenRouterAliasTarget(models, aliasId);
+    if (target !== undefined && isConcreteAliasTarget(target)) targets[aliasId] = target;
+  }
+  return Object.keys(targets).length > 0 ? targets : undefined;
+}
+
 export async function listCustomRoutersCore(
   context: CustomRouterRequestContext
 ): Promise<CustomRouterListResponse> {
@@ -1411,8 +1453,10 @@ export async function listCustomRoutersCore(
           )
         )
       : await Promise.all(routers.map(router => toSummary(router, canEditFor(router))));
+  const aliasTargets = await resolveListAliasTargets(routers);
   return {
     routers: summaries,
+    ...(aliasTargets === undefined ? {} : { aliasTargets }),
     canCreate: organizationBound
       ? orgCanEdit
       : utsTenant

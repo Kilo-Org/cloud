@@ -11,6 +11,8 @@ import {
   getCustomRouterStatusesBatch,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { listCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { listCustomRoutersCore } from '@/lib/auto-routing-custom-routers';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
@@ -28,11 +30,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
   toCustomRouterDefinition: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(),
+}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn(), trpcMiddleware: jest.fn() }));
 
 const mockedListRouters = jest.mocked(listCustomRouters);
 const mockedBatchStatuses = jest.mocked(getCustomRouterStatusesBatch);
 const mockedStatus = jest.mocked(getCustomRouterStatus);
+const mockedGetOpenRouterModels = jest.mocked(getOpenRouterModelsMetadataFromDatabase);
 
 const SONNET = 'anthropic/claude-sonnet-4';
 
@@ -223,6 +229,50 @@ describe('listCustomRoutersCore status batching', () => {
     ]);
     expect(listed.routers[0]?.entries.map(entry => entry.variants)).toEqual([[], []]);
     expect(listed.routers[1]?.entries[0]?.variants[0]?.status).toBe('ready');
+  });
+
+  test('resolves unique alias ids once from cached gateway metadata', async () => {
+    const first = definition('alpha', '~vendor/model-latest');
+    const second = definition('beta', '~vendor/model-latest');
+    mockedListRouters.mockResolvedValue([first, second]);
+    mockedBatchStatuses.mockResolvedValue({
+      status: 200,
+      body: { results: [statusBody(first, 'ready'), statusBody(second, 'ready')] },
+    });
+    mockedGetOpenRouterModels.mockResolvedValue({
+      '~vendor/model-latest': {
+        id: '~vendor/model-latest',
+        alias_target: { slug: 'vendor/model-2' },
+      },
+    } as unknown as GatewayModelMap);
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(mockedGetOpenRouterModels).toHaveBeenCalledTimes(1);
+    expect(listed.aliasTargets).toEqual({ '~vendor/model-latest': 'vendor/model-2' });
+  });
+
+  test('omits aliasTargets without reading gateway metadata when no alias entries exist', async () => {
+    const first = definition('alpha');
+    mockedListRouters.mockResolvedValue([first]);
+    mockedStatus.mockResolvedValue({ status: 200, body: statusBody(first, 'ready') });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(mockedGetOpenRouterModels).not.toHaveBeenCalled();
+    expect(listed).not.toHaveProperty('aliasTargets');
+  });
+
+  test('omits aliasTargets without failing the list when gateway metadata is unavailable', async () => {
+    const first = definition('alpha', '~vendor/model-latest');
+    mockedListRouters.mockResolvedValue([first]);
+    mockedStatus.mockResolvedValue({ status: 200, body: statusBody(first, 'ready') });
+    mockedGetOpenRouterModels.mockRejectedValue(new Error('metadata unavailable'));
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(listed.routers).toHaveLength(1);
+    expect(listed).not.toHaveProperty('aliasTargets');
   });
 
   test('chunks multi-router listings by the batch size bound', async () => {

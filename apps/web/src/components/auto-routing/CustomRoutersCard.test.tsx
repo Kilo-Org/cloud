@@ -1,30 +1,57 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
-import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
+import type {
+  CustomRouterListResponse,
+  CustomRouterSummary,
+} from '@kilocode/auto-routing-contracts';
 
 // Jest compiles JSX with the classic runtime, so component modules loaded after this point need
 // a global React binding even though Next.js compiles them with the automatic runtime.
 globalThis.React = React;
 
-const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
-const mockQueries: Array<{ queryKey?: unknown }> = [];
+const mockListState: {
+  routers: CustomRouterSummary[];
+  aliasTargets?: Record<string, string>;
+} = { routers: [] };
+const mockQueries: Array<{
+  queryKey?: unknown;
+  refetchInterval?: unknown;
+  refetchIntervalInBackground?: boolean;
+}> = [];
 const mockInvalidatedQueryKeys: unknown[] = [];
 const mockMutationState: {
   onSuccess?: (result: unknown, router: CustomRouterSummary) => void;
 } = {};
 const mockDialogState: { onSaved?: (router: CustomRouterSummary) => void } = {};
+const mockSetQueryData: { updater?: (current: unknown) => unknown } = {};
+const mockWarningsProps: { aliasTargets?: ReadonlyMap<string, string> } = {};
+const mockModelSelectorList = jest.fn((..._args: unknown[]) => ({
+  data: { data: [] },
+  isLoading: false,
+  error: null,
+}));
 
 jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey?: unknown }) => {
+  useQuery: (options: {
+    queryKey?: unknown;
+    refetchInterval?: unknown;
+    refetchIntervalInBackground?: boolean;
+  }) => {
     mockQueries.push(options);
     return {
-      data: { routers: mockListState.routers, canCreate: true },
+      data: {
+        routers: mockListState.routers,
+        canCreate: true,
+        ...(mockListState.aliasTargets === undefined
+          ? {}
+          : { aliasTargets: mockListState.aliasTargets }),
+      },
       isLoading: false,
       isError: false,
       isRefetchError: false,
@@ -43,7 +70,9 @@ jest.mock('@tanstack/react-query', () => ({
     };
   },
   useQueryClient: () => ({
-    setQueryData: jest.fn(),
+    setQueryData: jest.fn((_key: unknown, updater: (current: unknown) => unknown) => {
+      mockSetQueryData.updater = updater;
+    }),
     invalidateQueries: jest.fn((filters: { queryKey?: unknown }) => {
       mockInvalidatedQueryKeys.push(filters.queryKey);
       return Promise.resolve();
@@ -68,7 +97,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false, error: null }),
+  useModelSelectorList: (...args: unknown[]) => mockModelSelectorList(...args),
 }));
 
 jest.mock('./PoolBenchmarkButton', () => ({
@@ -76,7 +105,10 @@ jest.mock('./PoolBenchmarkButton', () => ({
 }));
 
 jest.mock('./PoolBenchmarkWarnings', () => ({
-  PoolBenchmarkWarnings: () => null,
+  PoolBenchmarkWarnings: (props: { aliasTargets?: ReadonlyMap<string, string> }) => {
+    mockWarningsProps.aliasTargets = props.aliasTargets;
+    return null;
+  },
 }));
 
 jest.mock('./CustomRouterDialog', () => ({
@@ -140,6 +172,16 @@ function installDom() {
     },
   };
 }
+
+beforeEach(() => {
+  mockListState.routers = [];
+  mockListState.aliasTargets = undefined;
+  mockQueries.length = 0;
+  mockInvalidatedQueryKeys.length = 0;
+  mockSetQueryData.updater = undefined;
+  mockWarningsProps.aliasTargets = undefined;
+  mockModelSelectorList.mockClear();
+});
 
 function routerWith(pausedBenchmark?: CustomRouterSummary['pausedBenchmark']): CustomRouterSummary {
   return {
@@ -219,6 +261,14 @@ describe('CustomRoutersCard paused benchmark status', () => {
         await Promise.resolve();
       });
       expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
+      const next = mockSetQueryData.updater?.({
+        routers: [router],
+        canCreate: true,
+        aliasTargets: { '~vendor/latest': 'vendor/model-2' },
+      }) as CustomRouterListResponse;
+      expect(next.routers).toEqual([]);
+      expect(next.canCreate).toBe(true);
+      expect(next.aliasTargets).toEqual({ '~vendor/latest': 'vendor/model-2' });
 
       const createButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
         button.textContent?.includes('Create router')
@@ -236,6 +286,107 @@ describe('CustomRoutersCard paused benchmark status', () => {
       });
       expect(mockInvalidatedQueryKeys).toContainEqual(['auto-routing-custom-routers', 'personal']);
       expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('polls only actively benchmarking non-paused pools and disables background polling', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      const options = mockQueries[0];
+      expect(options?.refetchIntervalInBackground).toBe(false);
+      const refetchInterval = options?.refetchInterval as (current: {
+        state: { data: CustomRouterListResponse };
+      }) => unknown;
+      const runningRouter = routerWith();
+      runningRouter.entries[0]!.variants = [
+        { variant: null, status: 'running', failureReason: null, linked: false },
+      ];
+      expect(refetchInterval({ state: { data: { routers: [routerWith()] } } })).toBe(false);
+      expect(refetchInterval({ state: { data: { routers: [runningRouter] } } })).toBe(15_000);
+      expect(
+        refetchInterval({
+          state: {
+            data: {
+              routers: [
+                { ...runningRouter, pausedBenchmark: { reason: 'paused', pausedModels: [] } },
+              ],
+            },
+          },
+        })
+      ).toBe(false);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('builds one alias-target map from the list response and avoids catalog queries', async () => {
+    const aliasRouter = (suffix: string): CustomRouterSummary => ({
+      ...routerWith(),
+      id: `00000000-0000-4000-8000-00000000000${suffix}`,
+      slug: `alias-${suffix}`,
+      entries: [
+        {
+          key: `gateway:~vendor/model-${suffix}-latest`,
+          entry: {
+            kind: 'gateway',
+            model: `~vendor/model-${suffix}-latest`,
+            servingPin: { model: 'vendor/old', pinnedAt: '2026-11-19T00:00:00.000Z' },
+          },
+          needsClientEval: false,
+          servingPin: { model: 'vendor/old', pinnedAt: '2026-11-19T00:00:00.000Z' },
+          variants: [
+            {
+              variant: null,
+              status: 'ready',
+              failureReason: null,
+              linked: false,
+              servingModel: 'vendor/old',
+            },
+          ],
+        },
+      ],
+    });
+    mockListState.routers = [aliasRouter('1'), aliasRouter('2')];
+    mockListState.aliasTargets = {
+      '~vendor/model-1-latest': 'vendor/new-1',
+      '~vendor/model-2-latest': 'vendor/new-2',
+    };
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      expect(dom.container.textContent).toContain('vendor/new-1');
+      expect(dom.container.textContent).toContain('vendor/new-2');
+      expect(mockWarningsProps.aliasTargets?.get('~vendor/model-1-latest')).toBe('vendor/new-1');
+      expect(mockWarningsProps.aliasTargets?.get('~vendor/model-2-latest')).toBe('vendor/new-2');
+      expect(mockModelSelectorList).not.toHaveBeenCalled();
+      expect(mockQueries).toHaveLength(1);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();

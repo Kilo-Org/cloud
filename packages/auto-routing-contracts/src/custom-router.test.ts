@@ -19,6 +19,7 @@ import {
   CustomRouterEntriesSchema,
   CustomRouterErrorCodeSchema,
   CustomRouterErrorResponseSchema,
+  CustomRouterListResponseSchema,
   CustomRouterPoolPinsRequestSchema,
   CustomRouterPoolPinsSkippedReasonSchema,
   CustomRouterServingPinSchema,
@@ -1037,6 +1038,28 @@ describe('custom router serving pins', () => {
         aliases: [{ model: ALIAS, target: PINNED }],
       }).success
     ).toBe(true);
+  });
+
+  it('accepts an optional aliasTargets map on list responses', () => {
+    expect(CustomRouterListResponseSchema.safeParse({ routers: [] }).success).toBe(true);
+    expect(
+      CustomRouterListResponseSchema.safeParse({
+        routers: [],
+        aliasTargets: { '~vendor/model-latest': 'vendor/model-2' },
+      }).success
+    ).toBe(true);
+    expect(
+      CustomRouterListResponseSchema.safeParse({
+        routers: [],
+        aliasTargets: { 'vendor/model-latest': 'vendor/model-2' },
+      }).success
+    ).toBe(false);
+    expect(
+      CustomRouterListResponseSchema.safeParse({
+        routers: [],
+        aliasTargets: { '~vendor/model-latest': '~vendor/other-latest' },
+      }).success
+    ).toBe(false);
   });
 
   it('classifies every skipped pin reason as adoption or refusal in the shared contract', () => {

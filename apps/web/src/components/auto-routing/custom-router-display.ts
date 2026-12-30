@@ -323,20 +323,14 @@ export function entryRoutingStatus(
 }
 
 /**
- * True while a row can flip without the owner clicking: not measured yet,
- * queued/measuring, or a status a later global measurement can replace. This is
- * what lets another pool's published result turn this pool's row Active.
+ * True while a non-paused pool is actively queued or measuring. Static, failed,
+ * and unknown rows stay still until a focus refetch or explicit invalidation,
+ * and a paused pool never polls even when stale rows still look pending.
  */
-export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
-  return routers.some(router =>
-    router.entries.some(entry => {
-      const kind = entryRoutingStatus(entry).kind;
-      return (
-        kind === 'not-benchmarked' ||
-        kind === 'benchmarking' ||
-        kind === 'failed' ||
-        kind === 'unknown'
-      );
-    })
+export function hasActiveBenchmarkingEntries(routers: CustomRouterSummary[]): boolean {
+  return routers.some(
+    router =>
+      router.pausedBenchmark == null &&
+      router.entries.some(entry => entryRoutingStatus(entry).kind === 'benchmarking')
   );
 }

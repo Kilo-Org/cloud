@@ -977,9 +977,24 @@ export const CustomRouterSummarySchema = z.object({
 });
 export type CustomRouterSummary = z.infer<typeof CustomRouterSummarySchema>;
 
+/** Live concrete targets keyed by the `~` alias model ids present in a router list. */
+export const CustomRouterListAliasTargetsSchema = z
+  .record(GatewayModelIdSchema, GatewayModelIdSchema)
+  .superRefine((targets, ctx) => {
+    for (const [alias, target] of Object.entries(targets)) {
+      if (!alias.startsWith(ALIAS_MODEL_PREFIX)) {
+        addIssue(ctx, [alias], 'Alias targets are keyed by a ~ alias');
+      }
+      if (!isConcreteAliasTarget(target)) {
+        addIssue(ctx, [alias], `Alias ${alias} target must name a concrete model`);
+      }
+    }
+  });
+
 export const CustomRouterListResponseSchema = z.object({
   routers: z.array(CustomRouterSummarySchema),
   canCreate: z.boolean().optional(),
+  aliasTargets: CustomRouterListAliasTargetsSchema.optional(),
 });
 export type CustomRouterListResponse = z.infer<typeof CustomRouterListResponseSchema>;
 

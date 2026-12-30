@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { CustomRouterListEntry } from '@kilocode/auto-routing-contracts';
-import { entryRoutingStatus, hasUnsettledEntries } from './custom-router-display';
+import { entryRoutingStatus, hasActiveBenchmarkingEntries } from './custom-router-display';
 
 function entry(overrides: Partial<CustomRouterListEntry> = {}): CustomRouterListEntry {
   return {
@@ -305,22 +305,83 @@ describe('entryRoutingStatus paused scope', () => {
   });
 });
 
-describe('hasUnsettledEntries', () => {
-  it('polls while a row can flip after another pool publishes', () => {
-    const router = {
-      entries: [
-        entry({
-          variants: [{ variant: null, status: 'missing', failureReason: null, linked: false }],
-        }),
-      ],
-    } as Parameters<typeof hasUnsettledEntries>[0][number];
-    expect(hasUnsettledEntries([router])).toBe(true);
+describe('hasActiveBenchmarkingEntries', () => {
+  const missing = [
+    { variant: null, status: 'missing' as const, failureReason: null, linked: false },
+  ];
+  const failed = [{ variant: null, status: 'failed' as const, failureReason: null, linked: false }];
+  const pending = [
+    { variant: null, status: 'pending' as const, failureReason: null, linked: false },
+  ];
+  const running = [
+    { variant: null, status: 'running' as const, failureReason: null, linked: false },
+  ];
+  const permanent = [
+    {
+      variant: null,
+      status: 'failed' as const,
+      failureReason: null,
+      linked: false,
+      availability: 'permanent_failure' as const,
+    },
+  ];
+
+  function routerWith(
+    listEntry: CustomRouterListEntry,
+    pausedBenchmark:
+      | { reason: string | null; pausedModels: string[] }
+      | null
+      | undefined = undefined
+  ) {
+    return {
+      entries: [listEntry],
+      ...(pausedBenchmark === undefined ? {} : { pausedBenchmark }),
+    } as Parameters<typeof hasActiveBenchmarkingEntries>[0][number];
+  }
+
+  it('polls a queued or running measurement', () => {
+    expect(hasActiveBenchmarkingEntries([routerWith(entry({ variants: pending }))])).toBe(true);
+    expect(hasActiveBenchmarkingEntries([routerWith(entry({ variants: running }))])).toBe(true);
   });
 
-  it('stops polling once every row has settled', () => {
-    const router = {
-      entries: [entry()],
-    } as Parameters<typeof hasUnsettledEntries>[0][number];
-    expect(hasUnsettledEntries([router])).toBe(false);
+  it('polls an actively measuring pool when the paused summary is explicitly null', () => {
+    const router = routerWith(entry({ variants: running }), null);
+    expect(hasActiveBenchmarkingEntries([router])).toBe(true);
+  });
+
+  it('does not poll not-benchmarked rows', () => {
+    expect(hasActiveBenchmarkingEntries([routerWith(entry({ variants: missing }))])).toBe(false);
+  });
+
+  it('does not poll failed rows', () => {
+    expect(hasActiveBenchmarkingEntries([routerWith(entry({ variants: failed }))])).toBe(false);
+  });
+
+  it('does not poll permanently failed rows', () => {
+    expect(hasActiveBenchmarkingEntries([routerWith(entry({ variants: permanent }))])).toBe(false);
+  });
+
+  it('does not poll needs-client-eval rows', () => {
+    expect(
+      hasActiveBenchmarkingEntries([
+        routerWith(entry({ needsClientEval: true, variants: missing })),
+      ])
+    ).toBe(false);
+  });
+
+  it('does not poll unknown rows', () => {
+    expect(hasActiveBenchmarkingEntries([routerWith(entry({ variants: [] }))])).toBe(false);
+  });
+
+  it('does not poll active rows', () => {
+    expect(hasActiveBenchmarkingEntries([routerWith(entry())])).toBe(false);
+  });
+
+  it('does not poll a paused pool even when stale rows still look running', () => {
+    const router = routerWith(entry({ variants: running }), {
+      reason: 'insufficient funds',
+      pausedModels: ['vendor/a'],
+    });
+    expect(hasActiveBenchmarkingEntries([router])).toBe(false);
   });
 });

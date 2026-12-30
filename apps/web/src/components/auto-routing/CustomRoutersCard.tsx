@@ -16,7 +16,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
 import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
@@ -31,7 +30,7 @@ import {
   entryLabel,
   entryRoutingStatus,
   fetchCustomRouters,
-  hasUnsettledEntries,
+  hasActiveBenchmarkingEntries,
 } from './custom-router-display';
 
 type Props = {
@@ -51,9 +50,12 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
   const query = useQuery({
     queryKey,
     queryFn: () => fetchCustomRouters(organizationId),
+    refetchIntervalInBackground: false,
     refetchInterval: current =>
       current.state.data &&
-      hasUnsettledEntries(current.state.data.routers.filter(router => router.scope === scope))
+      hasActiveBenchmarkingEntries(
+        current.state.data.routers.filter(router => router.scope === scope)
+      )
         ? CUSTOM_ROUTERS_POLL_INTERVAL_MS
         : false,
   });
@@ -62,7 +64,9 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
     mutationFn: (router: CustomRouterSummary) => deleteCustomRouter(router, organizationId),
     onSuccess: (_result, router) => {
       queryClient.setQueryData<CustomRouterListResponse>(queryKey, current =>
-        current ? { routers: current.routers.filter(item => item.id !== router.id) } : current
+        current
+          ? { ...current, routers: current.routers.filter(item => item.id !== router.id) }
+          : current
       );
       toast.success(`Deleted ${router.name}`);
       void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
@@ -73,6 +77,10 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
 
   const routers = (query.data?.routers ?? []).filter(router => router.scope === scope);
   const canCreate = !readonly && query.data?.canCreate !== false;
+  const aliasTargets = useMemo(
+    () => new Map(Object.entries(query.data?.aliasTargets ?? {})),
+    [query.data?.aliasTargets]
+  );
 
   const header = (
     <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -156,6 +164,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
                 organizationId={organizationId}
                 canEdit={!readonly && router.canEdit}
                 deleting={deleteMutation.isPending && deleteMutation.variables?.id === router.id}
+                aliasTargets={aliasTargets}
                 onEdit={() => setEditor({ router })}
                 onDelete={() => deleteMutation.mutateAsync(router)}
               />
@@ -186,6 +195,7 @@ function CustomRouterItem({
   organizationId,
   canEdit,
   deleting,
+  aliasTargets,
   onEdit,
   onDelete,
 }: {
@@ -193,6 +203,7 @@ function CustomRouterItem({
   organizationId: string | undefined;
   canEdit: boolean;
   deleting: boolean;
+  aliasTargets: ReadonlyMap<string, string>;
   onEdit: () => void;
   onDelete: () => Promise<void>;
 }) {
@@ -206,20 +217,6 @@ function CustomRouterItem({
   const pausedRequest = router.pausedBenchmark
     ? { reason: router.pausedBenchmark.reason, models: router.pausedBenchmark.pausedModels }
     : null;
-
-  // The catalog's live alias target is what distinguishes "still serving the
-  // benchmarked target" from "must re-benchmark"; concrete pools never load it.
-  const hasAliasEntry = router.entries.some(
-    entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
-  );
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
 
   return (
     <li className="bg-card space-y-3 rounded-md border p-4">
@@ -249,7 +246,7 @@ function CustomRouterItem({
         ) : null}
       </div>
 
-      <PoolBenchmarkWarnings router={router} />
+      <PoolBenchmarkWarnings router={router} aliasTargets={aliasTargets} />
 
       <ul className="space-y-1.5">
         {router.entries.map(entry => {

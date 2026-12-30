@@ -30,8 +30,10 @@ const STACK_SCREEN_OPTIONS = { headerShown: false } as const;
 
 /**
  * Retained infinite pages, expanded diff context, and the inbox stay in this
- * layout's render-recovery scope but are kept out of foreground refresh so a
- * regain honors their `staleTime` windows.
+ * layout's render-recovery scope but are kept out of the layout's foreground
+ * prefix invalidation so a regain does not refetch every retained page. The
+ * mounted Files and Discussion tabs reconcile their own page one, and the
+ * inbox screen owns its own refresh.
  */
 const GITHUB_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
   [['githubPrReview', 'listFiles']],

@@ -62,6 +62,7 @@
 // Happy-path list lives in discussion/pr-review-discussion-list.tsx
 // (max-lines extraction). Expansion settle bookkeeping stays here.
 
+import { useQueryClient } from '@tanstack/react-query';
 import { type FlashListRef } from '@shopify/flash-list';
 import { FolderOpen, MessageSquarePlus } from '@/components/ui/icons';
 import { type Href, useIsFocused, useRouter } from 'expo-router';
@@ -102,6 +103,8 @@ import {
   toggleThreadExpanded,
 } from '@/lib/pr-review/discussion/thread-expansion';
 import { usePrReviewDiscussionThreads } from '@/lib/pr-review/discussion/use-pr-review-discussion-threads';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useDeletePrCommentMutation } from '@/lib/pr-review/discussion/use-pr-comment-crud-mutations';
 import {
   isProviderRecoveryPlatform,
@@ -171,6 +174,7 @@ export function PrReviewDiscussionTab({
 }: PrReviewDiscussionTabProps) {
   const {
     query,
+    queryKey,
     threads,
     conversation,
     conversationTruncated,
@@ -183,6 +187,18 @@ export function PrReviewDiscussionTab({
     repo,
     number,
   });
+
+  const queryClient = useQueryClient();
+  // The review layout keeps retained pages out of prefix invalidation so a
+  // foreground regain honors their staleTime; the mounted Discussion tab
+  // refreshes page one itself while keeping the retained pages until it arrives.
+  useRouteForegroundRefresh(
+    [[['githubPrReview', 'listReviewThreads']], [['providerReview', 'listDiscussions']]],
+    {
+      recoveryScope: false,
+      onRefresh: () => reconcileFirstPage(queryClient, queryKey, { exact: true }),
+    }
+  );
 
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();

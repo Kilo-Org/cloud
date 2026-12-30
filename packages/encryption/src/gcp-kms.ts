@@ -79,7 +79,20 @@ const cryptoKeyVersionNameSchema = z
   .regex(CRYPTO_KEY_VERSION_NAME_PATTERN, 'must name a canonical Cloud KMS CryptoKeyVersion');
 
 function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(Buffer.from(value, 'base64'));
+  const buffer = Buffer.from(value, 'base64');
+  // Return a plain Uint8Array view so callers keep standard `.slice()` copy
+  // semantics (Buffer#slice returns a view), without copying the decoded bytes.
+  return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+}
+
+/**
+ * Decoded byte length of a canonical padded RFC 4648 base64 string. Callers must
+ * validate the value with `base64Schema` first so length and padding are exact.
+ */
+function base64ByteLength(value: string): number {
+  if (value.length === 0) return 0;
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return (value.length * 3) / 4 - padding;
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -96,10 +109,10 @@ export const gcpKmsEnvelopeSchema = z.strictObject({
   version: z.literal(GCP_KMS_ENVELOPE_VERSION),
   kmsKeyVersionName: cryptoKeyVersionNameSchema,
   wrappedDek: base64Schema.min(1).max(8_192),
-  iv: base64Schema.refine(value => base64Bytes(value).length === GCP_KMS_IV_BYTES, {
+  iv: base64Schema.refine(value => base64ByteLength(value) === GCP_KMS_IV_BYTES, {
     message: `iv must be ${GCP_KMS_IV_BYTES} bytes`,
   }),
-  tag: base64Schema.refine(value => base64Bytes(value).length === GCP_KMS_TAG_BYTES, {
+  tag: base64Schema.refine(value => base64ByteLength(value) === GCP_KMS_TAG_BYTES, {
     message: `tag must be ${GCP_KMS_TAG_BYTES} bytes`,
   }),
   ciphertext: base64Schema,

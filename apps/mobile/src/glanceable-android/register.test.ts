@@ -345,6 +345,33 @@ it('starts language, native, scope, and persisted Home reads before awaiting any
   expect(startedBeforeAnyResolved).toEqual(new Set(['language', 'native', 'scope', 'home']));
 });
 
+it.each(['cleared', 'restored'] as const)(
+  'skips the discarded persisted Home read when the restore fence rejects a %s process',
+  async mode => {
+    const stored = snapshotFor();
+    mocks.native.setWidgetSnapshot(JSON.stringify(stored), Date.parse(stored.expiresAt));
+    const { handleWidgetTask } = await registerAfterRestart(null);
+    const home = await import('@/lib/glanceable/home-widget-data');
+    if (mode === 'cleared') {
+      home.clearHomeWidgetData();
+    } else {
+      store.set(
+        HOME_WIDGET_DATA_KEY,
+        JSON.stringify({ snapshot: stored, details: emptyHomeWidgetDetails() })
+      );
+      await home.restoreHomeWidgetData(stored.scopeKey);
+      expect(home.getLastHomeWidgetData()).not.toBeNull();
+    }
+    const readKeys: string[] = [];
+    secureStore.getItemAsync.mockImplementation(key => {
+      readKeys.push(key);
+      return Promise.resolve(store.get(key) ?? null);
+    });
+    await runWidgetTask(handleWidgetTask, 172);
+    expect(readKeys).not.toContain(HOME_WIDGET_DATA_KEY);
+  }
+);
+
 const WIDGET = {
   widgetName: 'ActiveAgentsWidget',
   widgetId: 1,

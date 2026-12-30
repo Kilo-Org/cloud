@@ -16,6 +16,7 @@ import {
   getHomeWidgetDataForSnapshot,
   getLastHomeWidgetData,
   readHomeWidgetDataForRestore,
+  shouldReadHomeWidgetDataForRestore,
 } from '@/lib/glanceable/home-widget-data';
 import {
   applyHomeWidgetResponse,
@@ -167,7 +168,9 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
       ? getAuthenticatedGlanceableScopeKey()
       : null;
   const homeRestore =
-    beforeRestore !== null && widgetAction !== 'WIDGET_DELETED'
+    beforeRestore !== null &&
+    widgetAction !== 'WIDGET_DELETED' &&
+    shouldReadHomeWidgetDataForRestore()
       ? readHomeWidgetDataForRestore()
       : null;
 

@@ -102,7 +102,12 @@ describe('OrganizationCustomModesPage prefetch', () => {
       queryFn: () => Promise.resolve(MODES_DATA),
     }));
     mockLayoutAuth = {
-      organization: { id: ORG_ID, plan: 'teams', settings: { default_model: 'org-auto' } },
+      organization: {
+        id: ORG_ID,
+        name: 'Acme Org',
+        plan: 'teams',
+        settings: { default_model: 'org-auto' },
+      },
       role: 'owner',
     };
   });
@@ -124,7 +129,12 @@ describe('OrganizationCustomModesPage prefetch', () => {
     expect(rendered?.props).toMatchObject({
       organizationId: ORG_ID,
       role: 'owner',
-      initialOrganization: { plan: 'teams', settings: { default_model: 'org-auto' } },
+      initialOrganization: {
+        id: ORG_ID,
+        name: 'Acme Org',
+        plan: 'teams',
+        settings: { default_model: 'org-auto' },
+      },
     });
   });
 

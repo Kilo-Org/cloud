@@ -18,7 +18,7 @@ async function OrganizationCustomModesPageContent({
 }: {
   organizationId: string;
   role: OrganizationRole;
-  initialOrganization: Pick<Organization, 'plan' | 'settings'>;
+  initialOrganization: Pick<Organization, 'id' | 'name' | 'plan' | 'settings'>;
 }) {
   // Seed the modes query so a deep-link reload paints the mode lists on first
   // render instead of flashing loading or error states. A failed or slow
@@ -70,6 +70,8 @@ export default async function OrganizationCustomModesPage({
             organizationId={organization.id}
             role={role}
             initialOrganization={{
+              id: organization.id,
+              name: organization.name,
               plan: organization.plan,
               settings: toClientOrganizationSettings(organization.plan, organization.settings),
             }}

@@ -451,15 +451,15 @@ describe('OrganizationProvidersAndModelsPage initial render and tab mounting', (
       initialOrganization: { plan: 'enterprise', settings: {} },
     });
 
-    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123');
     expect(html).toContain('data-tab="models"');
     expect(html).not.toContain('data-card="auto-routing"');
   });
 
-  it('keeps withMembers enabled when initialOrganization is omitted', () => {
+  it('keeps withMembers observed when initialOrganization is omitted', () => {
     renderPage('member');
 
-    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: true });
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123');
   });
 
   it('renders the Teams routing view immediately from initialOrganization while withMembers is pending', () => {

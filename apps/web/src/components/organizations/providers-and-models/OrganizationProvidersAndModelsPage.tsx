@@ -98,9 +98,7 @@ export function OrganizationProvidersAndModelsPage({
   role,
   initialOrganization,
 }: Props) {
-  const { data: organizationData } = useOrganizationWithMembers(organizationId, {
-    enabled: !initialOrganization,
-  });
+  const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const organization = organizationData ?? initialOrganization;
   if (!organization) return null;
 

@@ -340,12 +340,15 @@ describe('CustomModesLayout', () => {
       createElement(CustomModesLayout, { organizationId: 'org-1', role: 'owner' })
     );
 
-    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', { enabled: true });
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', {
+      initialData: undefined,
+      initialDataUpdatedAt: undefined,
+    });
     expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
     expect(html).toContain('Built-in Modes');
   });
 
-  it('skips the organization summary query and uses initialOrganization when provided', () => {
+  it('seeds the organization summary query from initialOrganization and keeps it enabled', () => {
     mockOrganizationAutoFeatureEnabled = true;
     mockUseOrganizationModes.mockReturnValue({
       data: { modes: [] },
@@ -353,25 +356,31 @@ describe('CustomModesLayout', () => {
       error: null,
       refetch: mockRefetch,
     });
+    const initialOrganization = {
+      id: 'org-1',
+      name: 'Acme Org',
+      plan: 'teams' as const,
+      settings: {
+        default_model: 'kilo-auto/org',
+        org_auto_model: {
+          routes: { architect: 'anthropic/claude-sonnet-4' },
+          fallback_model: 'anthropic/claude-sonnet-4',
+        },
+      },
+    };
 
     const html = renderToStaticMarkup(
       createElement(CustomModesLayout, {
         organizationId: 'org-1',
         role: 'owner',
-        initialOrganization: {
-          plan: 'teams',
-          settings: {
-            default_model: 'kilo-auto/org',
-            org_auto_model: {
-              routes: { architect: 'anthropic/claude-sonnet-4' },
-              fallback_model: 'anthropic/claude-sonnet-4',
-            },
-          },
-        },
+        initialOrganization,
       })
     );
 
-    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', { enabled: false });
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', {
+      initialData: initialOrganization,
+      initialDataUpdatedAt: expect.any(Number),
+    });
     expect(html).toContain('Saved Organization Auto route (inactive)');
     expect(html).not.toContain('Organization Auto route<');
   });
@@ -396,25 +405,31 @@ describe('CustomModesLayout', () => {
         },
       },
     });
+    const initialOrganization = {
+      id: 'org-1',
+      name: 'Acme Org',
+      plan: 'enterprise' as const,
+      settings: {
+        default_model: 'kilo-auto/org',
+        org_auto_model: {
+          routes: { architect: 'stale/model' },
+          fallback_model: 'stale/model',
+        },
+      },
+    };
 
     const html = renderToStaticMarkup(
       createElement(CustomModesLayout, {
         organizationId: 'org-1',
         role: 'owner',
-        initialOrganization: {
-          plan: 'enterprise',
-          settings: {
-            default_model: 'kilo-auto/org',
-            org_auto_model: {
-              routes: { architect: 'stale/model' },
-              fallback_model: 'stale/model',
-            },
-          },
-        },
+        initialOrganization,
       })
     );
 
-    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', { enabled: false });
+    expect(mockUseOrganizationSummary).toHaveBeenCalledWith('org-1', {
+      initialData: initialOrganization,
+      initialDataUpdatedAt: expect.any(Number),
+    });
     expect(html).toContain('Organization Auto route<');
     expect(html).toContain('fresh/model');
     expect(html).not.toContain('stale/model');

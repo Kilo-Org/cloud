@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
 import {
   useOrganizationModes,
@@ -46,7 +46,8 @@ import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 type CustomModesLayoutProps = {
   organizationId: string;
   role: OrganizationRole;
-  initialOrganization?: Pick<Organization, 'plan' | 'settings'>;
+  initialOrganization?: Pick<Organization, 'plan' | 'settings'> &
+    Partial<Pick<Organization, 'id' | 'name'>>;
 };
 
 type DisplayMode = OrganizationMode & {
@@ -222,8 +223,24 @@ export function CustomModesLayout({
 }: CustomModesLayoutProps) {
   const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data, isLoading, error, refetch } = useOrganizationModes(organizationId);
+  const initialOrganizationUpdatedAt = useRef<number | undefined>(
+    initialOrganization ? Date.now() : undefined
+  ).current;
+  const initialOrganizationSummary = useMemo(
+    () =>
+      initialOrganization
+        ? {
+            id: initialOrganization.id ?? organizationId,
+            name: initialOrganization.name ?? '',
+            plan: initialOrganization.plan,
+            settings: initialOrganization.settings,
+          }
+        : undefined,
+    [initialOrganization, organizationId]
+  );
   const { data: organizationData } = useOrganizationSummary(organizationId, {
-    enabled: !initialOrganization,
+    initialData: initialOrganizationSummary,
+    initialDataUpdatedAt: initialOrganizationUpdatedAt,
   });
   const organization = organizationData ?? initialOrganization;
   const deleteMutation = useDeleteOrganizationMode();

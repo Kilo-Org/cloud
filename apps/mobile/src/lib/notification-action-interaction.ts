@@ -19,9 +19,9 @@
  * carries no identity and keeps the earlier path, including the initial session
  * read that supplies its organization scope and ack identity. With a raise id
  * that initial read is skipped: the manager resolves its own organization
- * scope, and the raise is checked just before answering, or after one poll
- * interval without a request, so a stale notification opens the session before
- * it is reported unavailable and nothing is sent.
+ * scope, and the raise is checked just before answering, or after a deferred
+ * probe delay without a request, so a stale notification opens the session
+ * before it is reported unavailable and nothing is sent.
  *
  * Outcomes:
  * - `ok` — the matching raise was answered and acked; or an approve found the
@@ -180,7 +180,7 @@ export type NeedsInputInteractionDeps = {
   ack?: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
   /** Clock the wait for the raise is bounded by. */
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   waitBudgetMs?: number;
   pollIntervalMs?: number;
   /** Re-poll window for a raise that trails the live snapshot (see the constant). */
@@ -339,13 +339,19 @@ export async function runNeedsInputInteraction({
         waitBudgetMs,
         pollIntervalMs,
         isCurrent: isFenceCurrent,
-        checkStale: presentedRaiseStaleChecker({
-          getSession,
-          kiloSessionId,
-          action,
-          raiseId,
-          ack: fencedAck,
-        }),
+        // Legacy payloads carry no raise identity to probe.
+        ...(raiseId === undefined
+          ? {}
+          : {
+              checkStale: presentedRaiseStaleChecker({
+                getSession,
+                kiloSessionId,
+                action,
+                raiseId,
+                ack: fencedAck,
+              }),
+            }),
+        subscribeAbort: subscribeAuthAbort,
       });
       if (wait.kind === 'aborted') {
         return 'retryable';
@@ -598,10 +604,42 @@ async function defaultGetUserId(): Promise<string | null> {
   return readStoredValue(ACTIVE_USER_ID_KEY);
 }
 
-async function defaultSleep(ms: number): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, ms);
+async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timeout);
+      const error = new Error('Sleep aborted');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/**
+ * Abort a raise wait synchronously when the authenticated owner or sign-out
+ * state changes, without waiting for a timer tick.
+ */
+function subscribeAuthAbort(listener: () => void): () => void {
+  const owner = subscribeAuthenticatedOwner(listener);
+  try {
+    const signOut = subscribeSignOutActive(listener);
+    return () => {
+      owner();
+      signOut();
+    };
+  } catch (error) {
+    owner();
+    throw error;
+  }
 }
 /* eslint-enable require-await */
 

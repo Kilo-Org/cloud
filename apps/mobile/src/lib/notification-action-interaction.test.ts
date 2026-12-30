@@ -209,6 +209,61 @@ function createSteppedClock() {
   };
 }
 
+/**
+ * Clock whose timers stay pending until explicitly advanced and honor the
+ * optional abort signal, so tests can assert deferred scheduling and cleanup
+ * without wall-clock waits.
+ */
+function createTimerClock() {
+  let current = 0;
+  let nextId = 0;
+  type Timer = { at: number; resolve: () => void; cleanup: () => void };
+  const timers = new Map<number, Timer>();
+  return {
+    now: () => current,
+    sleep: (ms: number, signal?: AbortSignal): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          const error = new Error('Sleep aborted');
+          error.name = 'AbortError';
+          reject(error);
+          return;
+        }
+        const id = nextId;
+        nextId += 1;
+        const timer: Timer = {
+          at: current + ms,
+          resolve,
+          cleanup: () => undefined,
+        };
+        const onAbort = (): void => {
+          timers.delete(id);
+          timer.cleanup();
+          const error = new Error('Sleep aborted');
+          error.name = 'AbortError';
+          reject(error);
+        };
+        timer.cleanup = () => {
+          signal?.removeEventListener('abort', onAbort);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        timers.set(id, timer);
+      }),
+    pendingCount: () => timers.size,
+    advanceNext: () => {
+      const next = [...timers.entries()].sort(([, a], [, b]) => a.at - b.at)[0];
+      if (next === undefined) {
+        throw new Error('no pending timer to advance');
+      }
+      const [id, timer] = next;
+      timers.delete(id);
+      timer.cleanup();
+      current = timer.at;
+      timer.resolve();
+    },
+  };
+}
+
 function createDeferred<T>() {
   let resolvePromise: (value: T) => void = () => undefined;
   let rejectPromise: (error: unknown) => void = () => undefined;
@@ -1498,11 +1553,8 @@ describe('runNeedsInputInteraction', () => {
         expect(clock.pendingSleeps()).toBe(1);
 
         fake.store.set(fake.activePermission, { requestId: 'perm-local' });
-        clock.tick();
-        await flushMicrotasks();
-        expect(getSession).toHaveBeenCalledTimes(2);
-
         const outcome = await interaction;
+        expect(getSession).toHaveBeenCalledTimes(2);
         expect(outcome).toBe('ok');
         expect(fake.respondToPermission).toHaveBeenCalledWith('perm-local', 'once');
         expect(ack).toHaveBeenCalledTimes(1);
@@ -1579,11 +1631,9 @@ describe('runNeedsInputInteraction', () => {
 
         clock.tick();
         await flushMicrotasks();
-        expect(clock.pendingSleeps()).toBe(1);
-        clock.tick();
-        await flushMicrotasks();
 
         expect(settledOutcome).toBe('retryable');
+        expect(clock.pendingSleeps()).toBe(0);
         expect(ack).not.toHaveBeenCalled();
 
         probe.resolve({
@@ -1639,11 +1689,6 @@ describe('runNeedsInputInteraction', () => {
         expect(getSession).toHaveBeenCalledTimes(1);
         expect(clock.pendingSleeps()).toBe(1);
 
-        clock.tick();
-        await flushMicrotasks();
-        expect(getSession).toHaveBeenCalledTimes(1);
-        expect(clock.pendingSleeps()).toBe(1);
-
         probe.resolve({
           organization_id: 'org-1',
           status: 'idle',
@@ -1666,7 +1711,7 @@ describe('runNeedsInputInteraction', () => {
       }
     });
 
-    it('returns unavailable for a stale raise after one poll instead of spending the wait budget', async () => {
+    it('returns unavailable for a stale raise at the deferred probe delay instead of spending the wait budget', async () => {
       const fake = createFakeManager({
         onSwitch: seeds => {
           seeds.store.set(seeds.activity, { type: 'idle' });
@@ -1679,9 +1724,9 @@ describe('runNeedsInputInteraction', () => {
       }));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
-      const clock = createFakeClock();
+      const clock = createTimerClock();
 
-      const outcome = await runNeedsInputInteraction({
+      const interaction = runNeedsInputInteraction({
         kiloSessionId: SESSION_ID,
         action: 'approve',
         raiseId: PRESENTED,
@@ -1698,11 +1743,250 @@ describe('runNeedsInputInteraction', () => {
         },
       });
 
+      await flushMicrotasks();
+      expect(clock.pendingCount()).toBe(1);
+      expect(getSession).not.toHaveBeenCalled();
+
+      clock.advanceNext();
+      const outcome = await interaction;
+
       expect(outcome).toBe('unavailable');
       expect(fake.respondToPermission).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
       expect(getSession).toHaveBeenCalledTimes(1);
       expect(clock.now()).toBeLessThan(WAIT_BUDGET_MS);
+    });
+
+    it('uses one deferred probe timer for a cold-start raise that arrives before the probe delay', async () => {
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: PRESENTED,
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createTimerClock();
+      const delays: number[] = [];
+      const interaction = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: (ms, signal) => {
+            delays.push(ms);
+            return clock.sleep(ms, signal);
+          },
+          waitBudgetMs: 8000,
+          pollIntervalMs: 100,
+        },
+      });
+
+      await flushMicrotasks();
+      expect(delays).toEqual([1000]);
+      expect(clock.pendingCount()).toBe(1);
+      expect(getSession).not.toHaveBeenCalled();
+
+      fake.store.set(fake.activePermission, { requestId: 'perm-local' });
+      const outcome = await interaction;
+
+      expect(outcome).toBe('ok');
+      expect(fake.respondToPermission).toHaveBeenCalledWith('perm-local', 'once');
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      expect(delays).toEqual([1000]);
+      expect(clock.pendingCount()).toBe(0);
+    });
+
+    it('schedules only the deadline sleep and no stale probe for a legacy payload', async () => {
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: PRESENTED,
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createTimerClock();
+      const delays: number[] = [];
+      const interaction = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: (ms, signal) => {
+            delays.push(ms);
+            return clock.sleep(ms, signal);
+          },
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          missingRaiseSettleMs: 0,
+        },
+      });
+
+      await flushMicrotasks();
+      expect(delays).toEqual([WAIT_BUDGET_MS]);
+      expect(clock.pendingCount()).toBe(1);
+      expect(getSession).toHaveBeenCalledTimes(1);
+
+      clock.advanceNext();
+      const outcome = await interaction;
+
+      expect(outcome).toBe('retryable');
+      expect(delays).toEqual([WAIT_BUDGET_MS]);
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(ack).not.toHaveBeenCalled();
+    });
+
+    it('ignores updates to the opposite raise atom while waiting', async () => {
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: PRESENTED,
+      }));
+      const clock = createTimerClock();
+      const delays: number[] = [];
+      const subSpy = vi.spyOn(fake.store, 'sub');
+      const interaction = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          now: clock.now,
+          sleep: (ms, signal) => {
+            delays.push(ms);
+            return clock.sleep(ms, signal);
+          },
+          waitBudgetMs: 8000,
+          pollIntervalMs: 100,
+        },
+      });
+
+      try {
+        await flushMicrotasks();
+        expect(subSpy).toHaveBeenCalledTimes(1);
+        expect(subSpy.mock.calls[0]?.[0]).toBe(fake.activePermission);
+        expect(clock.pendingCount()).toBe(1);
+        expect(delays).toEqual([1000]);
+
+        fake.store.set(fake.activeQuestion, { requestId: 'question-other' });
+        await flushMicrotasks();
+        expect(clock.pendingCount()).toBe(1);
+        expect(delays).toEqual([1000]);
+        expect(getSession).not.toHaveBeenCalled();
+
+        fake.store.set(fake.activePermission, { requestId: 'perm-local' });
+        const outcome = await interaction;
+        expect(outcome).toBe('ok');
+        expect(fake.respondToPermission).toHaveBeenCalledWith('perm-local', 'once');
+        expect(getSession).toHaveBeenCalledTimes(1);
+      } finally {
+        subSpy.mockRestore();
+      }
+    });
+
+    it('aborts immediately on sign-out without ticking a timer', async () => {
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: PRESENTED,
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createTimerClock();
+      const delays: number[] = [];
+      const interaction = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: (ms, signal) => {
+            delays.push(ms);
+            return clock.sleep(ms, signal);
+          },
+          waitBudgetMs: 8000,
+          pollIntervalMs: 100,
+        },
+      });
+
+      await flushMicrotasks();
+      expect(clock.pendingCount()).toBe(1);
+      expect(delays).toEqual([1000]);
+
+      setSignOutActive(true);
+      const outcome = await interaction;
+
+      expect(outcome).toBe('retryable');
+      expect(getSession).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(delays).toEqual([1000]);
+      expect(clock.pendingCount()).toBe(0);
+    });
+
+    it('resolves a stale tap unavailable at the deferred probe delay instead of the full budget', async () => {
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'idle',
+        status_updated_at: '2026-09-18T21:05:00.000Z',
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createTimerClock();
+      const delays: number[] = [];
+      const interaction = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: (ms, signal) => {
+            delays.push(ms);
+            return clock.sleep(ms, signal);
+          },
+          waitBudgetMs: 8000,
+          pollIntervalMs: 100,
+        },
+      });
+
+      await flushMicrotasks();
+      expect(delays).toEqual([1000]);
+      expect(getSession).not.toHaveBeenCalled();
+
+      clock.advanceNext();
+      const outcome = await interaction;
+
+      expect(outcome).toBe('unavailable');
+      expect(clock.now()).toBe(1000);
+      expect(clock.now()).toBeLessThan(8000);
+      expect(clock.pendingCount()).toBe(0);
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(delays[0]).toBe(1000);
     });
 
     it('reports a vanished session on a read-only session as unavailable without sending', async () => {

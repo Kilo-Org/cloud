@@ -174,7 +174,7 @@ function columnName(token: Token | undefined): string | undefined {
  */
 function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
   const subscriptOpen = new Uint8Array(tokens.length);
-  const parenStack: Array<{ expectAfterClose: boolean; parentAllowsSelect: boolean }> = [];
+  const parenStack: Array<{ expectAfterClose: boolean }> = [];
   let expectExpression = true;
   let expectStatement = true;
   let expectSelectList = false;
@@ -185,9 +185,6 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
   let afterDot = false;
   let afterAs = false;
   let caseDepth = 0;
-  // Only parentheses that do not follow a completed value can open a subquery. A call like
-  // `func(select['password'])` takes an identifier, not a SELECT keyword.
-  let allowsSelect = true;
 
   const clearExpressionPrefix = (): void => {
     expectStatement = false;
@@ -213,7 +210,6 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
       if (symbol === ')') {
         const paren = parenStack.pop();
         expectExpression = paren?.expectAfterClose ?? false;
-        allowsSelect = paren?.parentAllowsSelect ?? allowsSelect;
       } else {
         expectExpression = false;
       }
@@ -223,19 +219,21 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
       continue;
     }
     if (symbol === '(') {
-      const callParen = !expectExpression;
-      parenStack.push({ expectAfterClose: openDistinctOnParen, parentAllowsSelect: allowsSelect });
-      allowsSelect = !callParen;
+      // Only parentheses that do not follow a completed value can open a subquery. A call like
+      // `func(select['password'])` takes an identifier, not a SELECT keyword.
+      const canStartSubquery = expectExpression;
+      parenStack.push({ expectAfterClose: openDistinctOnParen });
       expectExpression = true;
       clearExpressionPrefix();
+      expectStatement = canStartSubquery;
       afterDot = false;
       afterAs = false;
       continue;
     }
     if (symbol === ',' || symbol === ';') {
       expectExpression = true;
-      expectStatement = symbol === ';';
       clearExpressionPrefix();
+      expectStatement = symbol === ';';
       afterDot = false;
       afterAs = false;
       continue;
@@ -244,6 +242,14 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
       expectExpression = false;
       clearExpressionPrefix();
       afterDot = true;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === '*') {
+      // A bare wildcard is a completed select-list value; otherwise `*` is a binary operator.
+      expectExpression = !(expectExpression || afterDot);
+      clearExpressionPrefix();
+      afterDot = false;
       afterAs = false;
       continue;
     }
@@ -270,12 +276,16 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
       continue;
     }
     if (caseDepth > 0) {
-      if (word === 'WHEN' || word === 'THEN' || word === 'ELSE') {
+      const previousIsCase = keyword(tokens[i - 1]) === 'CASE';
+      if (
+        (word === 'WHEN' && (!expectExpression || previousIsCase)) ||
+        ((word === 'THEN' || word === 'ELSE') && !expectExpression)
+      ) {
         expectExpression = true;
         clearExpressionPrefix();
         continue;
       }
-      if (word === 'END') {
+      if (word === 'END' && !expectExpression) {
         caseDepth -= 1;
         expectExpression = false;
         clearExpressionPrefix();
@@ -287,7 +297,7 @@ function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
       clearExpressionPrefix();
       continue;
     }
-    if (word === 'SELECT' && (expectStatement || !expectExpression || allowsSelect)) {
+    if (word === 'SELECT' && expectStatement) {
       expectExpression = true;
       clearExpressionPrefix();
       expectSelectList = true;
@@ -397,6 +407,18 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
   const unnamedToken: ExpressionToken = { kind: 'name', text: UNNAMED_COLUMN };
   let level: Level = { clause: 'other', itemStart: 0, bufferStart: 0 };
   let skipIndex = -1;
+  const startsSelectClause = (index: number): boolean => {
+    if (index === 0) return true;
+    const previous = punctuation(tokens[index - 1]);
+    if (previous === '(' || previous === ';') return true;
+    const previousWord = keyword(tokens[index - 1]);
+    if (previousWord === 'UNION' || previousWord === 'INTERSECT' || previousWord === 'EXCEPT') {
+      return true;
+    }
+    if (previousWord !== 'ALL' && previousWord !== 'DISTINCT') return false;
+    const setOperator = keyword(tokens[index - 2]);
+    return setOperator === 'UNION' || setOperator === 'INTERSECT' || setOperator === 'EXCEPT';
+  };
   const tokenExpression = (index: number): ExpressionToken => {
     const cached = converted[index];
     if (cached !== undefined) return cached;
@@ -481,7 +503,7 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
       buffer.push(alias === undefined ? unnamedToken : tokenExpression(i + 1));
       level.itemStart = i + 1;
       skipIndex = alias === undefined ? -1 : i + 1;
-    } else if (word === 'SELECT') {
+    } else if (word === 'SELECT' && startsSelectClause(i)) {
       appendToken(i);
       level.clause = 'select';
       level.itemStart = i + 1;

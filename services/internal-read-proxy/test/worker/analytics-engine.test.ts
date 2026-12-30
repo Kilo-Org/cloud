@@ -1974,6 +1974,9 @@ describe('Analytics Engine SQL guard alias analysis', () => {
       "SELECT c FROM (SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics)",
       "SELECT c FROM (SELECT ALL ['password'] AS c FROM o11y_api_metrics)",
       "SELECT CASE WHEN blob1 = 'x' THEN ['password'] ELSE ['password'] END AS literal_value FROM o11y_api_metrics",
+      "SELECT * FROM (SELECT ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT * FROM (SELECT ['password'] AS c FROM o11y_api_metrics))",
+      "SELECT blob1 * ['password'] AS c FROM o11y_api_metrics",
     ]) {
       const guarded = guardAeSql(sql);
       expect(guarded?.kind).toBe('select');
@@ -2004,6 +2007,15 @@ describe('Analytics Engine SQL guard alias analysis', () => {
       "SELECT c FROM (SELECT by['password'] AS c FROM o11y_api_metrics)",
       "SELECT (SELECT by['password']) AS c FROM o11y_api_metrics",
       "SELECT func(select['password']) AS c FROM o11y_api_metrics",
+      "SELECT * FROM (SELECT where['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT * FROM (SELECT where['password'] AS c FROM o11y_api_metrics))",
+      "SELECT blob1, select['password'] AS c FROM o11y_api_metrics",
+      "SELECT 1 + select['password'] AS c FROM o11y_api_metrics",
+      'SELECT password + select AS c FROM o11y_api_metrics',
+      "SELECT CASE WHEN blob1 = 'x' THEN then['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN when['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN else['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN end['password'] ELSE '' END AS c FROM o11y_api_metrics",
     ]) {
       const sensitive = guardAeSql(sql);
       expect(sensitive?.kind).toBe('select');

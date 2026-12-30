@@ -37,6 +37,14 @@ const kvMock = vi.hoisted(() => {
     removeItem: vi.fn(async (scope: string, k: string) => {
       scopes.get(scope)?.delete(k);
     }),
+    removeItemIfValue: vi.fn(async (scope: string, k: string, v: string) => {
+      const bucket = scopes.get(scope);
+      if (bucket?.get(k) !== v) {
+        return false;
+      }
+      bucket.delete(k);
+      return true;
+    }),
     getItems: vi.fn(async (scope: string, keys: readonly string[]) => {
       const bucket = scopes.get(scope);
       const found = new Map<string, string>();
@@ -90,6 +98,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
   setItem: kvMock.setItem,
   removeItem: kvMock.removeItem,
+  removeItemIfValue: kvMock.removeItemIfValue,
   getItems: kvMock.getItems,
   setItems: kvMock.setItems,
   removeItems: kvMock.removeItems,
@@ -708,7 +717,7 @@ describe('dehydration filter', () => {
     ).toBe(false);
   });
 
-  it('memoizes each briefing validator by data reference until the test reset', () => {
+  it('revalidates each briefing validator when a payload mutates in place', () => {
     const listReport = { context: { organizationId: null as string | null } };
     const listData = { reports: [listReport] };
     const reportData = { context: { organizationId: null as string | null } };
@@ -727,17 +736,12 @@ describe('dehydration filter', () => {
     listReport.context.organizationId = 'org-1';
     reportData.context.organizationId = 'org-1';
     preferencesContext.context.organizationId = 'org-1';
-    expect(shouldPersistReadCacheQuery(listQuery)).toBe(true);
-    expect(shouldPersistReadCacheQuery(reportQuery)).toBe(true);
-    expect(shouldPersistReadCacheQuery(preferencesQuery)).toBe(true);
-
-    resetReadCacheForTests();
     expect(shouldPersistReadCacheQuery(listQuery)).toBe(false);
     expect(shouldPersistReadCacheQuery(reportQuery)).toBe(false);
     expect(shouldPersistReadCacheQuery(preferencesQuery)).toBe(false);
   });
 
-  it('keeps briefing validator caches separate and rejects non-object payloads', () => {
+  it('keeps briefing validators separate and rejects non-object payloads', () => {
     // Shape passes the report validator (personal context) but fails the list
     // validator (one report names an organization).
     const shared = {
@@ -1577,6 +1581,87 @@ describe('manifest layout', () => {
     expect(scopes.get(scope)?.has('read-cache')).toBe(false);
     expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
     expect(scopes.get(scope)?.has('other')).toBe(true);
+  });
+
+  it('does not delete a newer manifest or its entries when cold-start takeover races expired cleanup', async () => {
+    const { kv, scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const oldEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const scope = readCacheScope('u1');
+    const expiredRaw = storedManifest([oldEntry], Date.now() - READ_CACHE_MAX_AGE_MS - 1);
+    const freshEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, Date.now());
+    const freshRaw = storedManifest([freshEntry], Date.now());
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', expiredRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(oldEntry)],
+      ])
+    );
+    const manifestRead = Promise.withResolvers<string | null>();
+    kv.getItem.mockImplementationOnce(() => manifestRead.promise);
+    const queryClient = new QueryClient();
+
+    const restore = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(kv.getItem).toHaveBeenCalledWith(scope, 'read-cache');
+    });
+    // The authenticated mount takes over and publishes a fresh snapshot before
+    // the old read's cleanup runs.
+    takeOverColdStartRestore();
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', freshRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(freshEntry)],
+      ])
+    );
+    manifestRead.resolve(expiredRaw);
+    await restore;
+
+    expect(scopes.get(scope)?.get('read-cache')).toBe(freshRaw);
+    expect(scopes.get(scope)?.get(entryKey(GET_ME_QUERY_KEY))).toBe(JSON.stringify(freshEntry));
+  });
+
+  it('keeps a manifest replaced while an expired read is in flight and its entries', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const freshEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, Date.now());
+    const scope = readCacheScope('u1');
+    const expiredRaw = storedManifest([oldEntry], Date.now() - READ_CACHE_MAX_AGE_MS - 1);
+    const freshRaw = storedManifest([freshEntry], Date.now());
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', expiredRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(oldEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const manifestRead = Promise.withResolvers<string | null>();
+    kv.getItem.mockImplementationOnce(() => manifestRead.promise);
+
+    const restore = persister.restoreClient();
+    await vi.waitFor(() => {
+      expect(kv.getItem).toHaveBeenCalledWith(scope, 'read-cache');
+    });
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', freshRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(freshEntry)],
+      ])
+    );
+    manifestRead.resolve(expiredRaw);
+    await restore;
+
+    expect(scopes.get(scope)?.get('read-cache')).toBe(freshRaw);
+    expect(scopes.get(scope)?.get(entryKey(GET_ME_QUERY_KEY))).toBe(JSON.stringify(freshEntry));
   });
 
   it('still restores a legacy single-blob value on upgrade', async () => {

@@ -61,13 +61,6 @@ const READ_CACHE_KEY = 'read-cache';
  */
 export const COLD_START_HINT_TIMEOUT_MS = 2000;
 
-// Memoized briefing payload decisions, one WeakMap per validator so a payload
-// reference accepted by one schema cannot alias another validator's result.
-// WeakMap keys never retain a GC-eligible payload.
-let personalBriefingListCache = new WeakMap<object, boolean>();
-let personalBriefingReportCache = new WeakMap<object, boolean>();
-let personalBriefingPreferencesCache = new WeakMap<object, boolean>();
-
 // Test-only: resets the cold-start restore state and the shared sign-out flag
 // so a test can drive each lifecycle from a clean module (the same pattern as
 // `resetEncryptedKvOpenForTests` in encrypted-kv.ts).
@@ -76,9 +69,6 @@ export function resetReadCacheForTests(): void {
   coldStartRestoredScope = null;
   coldStartHint = { kind: 'none' };
   activeReadCacheUserId = null;
-  personalBriefingListCache = new WeakMap<object, boolean>();
-  personalBriefingReportCache = new WeakMap<object, boolean>();
-  personalBriefingPreferencesCache = new WeakMap<object, boolean>();
   setSignOutActive(false);
 }
 
@@ -157,72 +147,54 @@ const briefingDetailCacheInputSchema = z.object({ reportId: z.string().min(1) })
 // whether it holds organization data. Only a payload every part of which names
 // no organization is restored: an organization snapshot is read from the
 // server, which owns the access decision, and never painted from this cache.
-const briefingContextPayloadSchema = z.object({ organizationId: z.string().nullable() });
-const briefingContextRefPayloadSchema = z.object({ context: briefingContextPayloadSchema });
-const briefingListPageSchema = z.object({ reports: z.array(briefingContextRefPayloadSchema) });
-const briefingListPagesSchema = z.object({ pages: z.array(briefingListPageSchema) });
-const briefingPreferencesPayloadSchema = z.object({
-  contexts: z.array(briefingContextRefPayloadSchema),
-});
-
-function isPersonalBriefingPage(page: z.infer<typeof briefingListPageSchema>): boolean {
-  return page.reports.every(report => report.context.organizationId === null);
+//
+// These validators run on every persist and restore instead of caching by
+// object reference: query payloads are mutable, and a cache could keep a
+// personal decision after a payload is updated in place to name an
+// organization. The checks stay allocation-free so the security predicate is
+// cheap to re-evaluate.
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value instanceof Object && !Array.isArray(value);
 }
 
-function isPersonalBriefingListUncached(data: unknown): boolean {
-  const pages = briefingListPagesSchema.safeParse(data);
-  if (pages.success) {
-    return pages.data.pages.every(isPersonalBriefingPage);
+function isPersonalBriefingContextRef(value: unknown): boolean {
+  if (!isRecordValue(value)) {
+    return false;
   }
-  const page = briefingListPageSchema.safeParse(data);
-  return page.success && isPersonalBriefingPage(page.data);
+  const context = value.context;
+  if (!isRecordValue(context)) {
+    return false;
+  }
+  return context.organizationId === null;
 }
 
-function isPersonalBriefingReportUncached(data: unknown): boolean {
-  const parsed = briefingContextRefPayloadSchema.safeParse(data);
-  return parsed.success && parsed.data.context.organizationId === null;
+function isPersonalBriefingPage(page: unknown): boolean {
+  if (!isRecordValue(page) || !Array.isArray(page.reports)) {
+    return false;
+  }
+  return page.reports.every(isPersonalBriefingContextRef);
 }
 
-function isPersonalBriefingPreferencesUncached(data: unknown): boolean {
-  const parsed = briefingPreferencesPayloadSchema.safeParse(data);
-  return parsed.success && parsed.data.contexts.every(item => item.context.organizationId === null);
+function isPersonalBriefingList(data: unknown): boolean {
+  if (!isRecordValue(data)) {
+    return false;
+  }
+  if (Array.isArray(data.pages)) {
+    return data.pages.every(isPersonalBriefingPage);
+  }
+  return isPersonalBriefingPage(data);
 }
 
-function isObjectValue(value: unknown): value is object {
-  return value instanceof Object;
+function isPersonalBriefingReport(data: unknown): boolean {
+  return isPersonalBriefingContextRef(data);
 }
 
-function memoizeObjectValidation(
-  getCache: () => WeakMap<object, boolean>,
-  validate: (data: unknown) => boolean
-): (data: unknown) => boolean {
-  return data => {
-    if (!isObjectValue(data)) {
-      return false;
-    }
-    const cache = getCache();
-    const cached = cache.get(data);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const result = validate(data);
-    cache.set(data, result);
-    return result;
-  };
+function isPersonalBriefingPreferences(data: unknown): boolean {
+  if (!isRecordValue(data) || !Array.isArray(data.contexts)) {
+    return false;
+  }
+  return data.contexts.every(isPersonalBriefingContextRef);
 }
-
-const isPersonalBriefingList = memoizeObjectValidation(
-  () => personalBriefingListCache,
-  isPersonalBriefingListUncached
-);
-const isPersonalBriefingReport = memoizeObjectValidation(
-  () => personalBriefingReportCache,
-  isPersonalBriefingReportUncached
-);
-const isPersonalBriefingPreferences = memoizeObjectValidation(
-  () => personalBriefingPreferencesCache,
-  isPersonalBriefingPreferencesUncached
-);
 
 // Initial allowlist. Verified against the mobile tRPC router
 // (`packages/trpc/src/mobile.ts`) before coding.
@@ -619,6 +591,24 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
     readCachedUserId(queryClient) === userId &&
     !(__DEV__ && isForceStateHoldingReadCache());
 
+  // Cleanup that follows a read must prove the read is still current: the
+  // cold-start mount bumps the generation on takeover, and an auth epoch or
+  // sign-out change invalidates the persister's scope. During cold-start
+  // restore the authoritative identity has not hydrated yet (the cached id is
+  // null), which is allowed; any other cached id must still be this owner.
+  const isStaleCleanupAllowed = (generation: number): boolean => {
+    if (
+      generation !== coldStartGeneration ||
+      isSignOutActive() ||
+      !isCurrentAuthEpoch(epoch) ||
+      (__DEV__ && isForceStateHoldingReadCache())
+    ) {
+      return false;
+    }
+    const cachedUserId = readCachedUserId(queryClient);
+    return cachedUserId === null || cachedUserId === userId;
+  };
+
   // `lastPersisted` keys only the queries this persister instance actually
   // wrote (so their live `data` references are comparable with `Object.is`).
   // `knownEntryHashes` also carries hashes read from an existing manifest on
@@ -872,6 +862,7 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
 
   const storage: AsyncStorage<PersistedClient> = {
     getItem: async manifestKey => {
+      const generation = coldStartGeneration;
       const raw = await encryptedKv.getItem(scope, manifestKey);
       if (raw === null) {
         return null;
@@ -881,11 +872,21 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
         const hashes = Object.keys(manifest.queries);
         const entryKeys = hashes.map(hash => entryKeyForQueryHash(hash));
         if (Date.now() - manifest.timestamp > READ_CACHE_MAX_AGE_MS) {
-          // A stale manifest is discarded with its referenced rows before any
-          // entry is read, parsed, or validated.
-          await (entryKeys.length > 0
-            ? encryptedKv.removeItems(scope, [manifestKey, ...entryKeys])
-            : encryptedKv.removeItem(scope, manifestKey));
+          // A stale manifest is discarded before any entry is read, parsed, or
+          // validated. The conditional delete only removes the exact value this
+          // read observed: if takeover or a newer save replaced the manifest
+          // while the read was in flight, the newer snapshot and its entries
+          // are left untouched.
+          if (!isStaleCleanupAllowed(generation)) {
+            return null;
+          }
+          const removed = await encryptedKv.removeItemIfValue(scope, manifestKey, raw);
+          if (!removed || !isStaleCleanupAllowed(generation)) {
+            return null;
+          }
+          if (entryKeys.length > 0) {
+            await encryptedKv.removeItems(scope, entryKeys);
+          }
           return null;
         }
         const entries =
@@ -903,7 +904,10 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
           }
         }
         if (queries.length === 0) {
-          await encryptedKv.removeItem(scope, manifestKey);
+          if (!isStaleCleanupAllowed(generation)) {
+            return null;
+          }
+          await encryptedKv.removeItemIfValue(scope, manifestKey, raw);
           return null;
         }
         return {

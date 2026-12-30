@@ -24,6 +24,7 @@ type OwnerState =
 
 let activeAccountUserId: string | null = null;
 let preRuntimeOwnerState: OwnerState = { kind: 'unknown' };
+let persistedOwnerState: OwnerState = { kind: 'unknown' };
 let preRuntimeLoad: Promise<string | null> | null = null;
 let preRuntimeVerified = false;
 let currentOwnerState: OwnerState = { kind: 'unknown' };
@@ -130,6 +131,9 @@ function ensurePreRuntimeOwnerLoaded(): Promise<string | null> {
       }
       const resolved = normalizeUserId(raw);
       preRuntimeOwnerState = { kind: 'known', userId: resolved };
+      if (persistedOwnerState.kind === 'unknown') {
+        persistedOwnerState = { kind: 'known', userId: resolved };
+      }
       if (readCurrentState().kind === 'unknown') {
         currentOwnerState = { kind: 'known', userId: resolved };
       }
@@ -164,10 +168,14 @@ async function writeOwnerMirror(userId: string, version: number): Promise<void> 
     if (version !== ownerMutationVersion || !isProtectedDataAvailable()) {
       return;
     }
+    if (persistedOwnerState.kind === 'known' && persistedOwnerState.userId === userId) {
+      return;
+    }
     if (readPreRuntimeState().kind === 'unknown') {
       preRuntimeOwnerState = { kind: 'known', userId: null };
     }
     await SecureStore.setItemAsync(SSH_SESSION_OWNER_KEY, userId);
+    persistedOwnerState = { kind: 'known', userId };
   } catch {
     // Best-effort durable mirror; in-memory state remains authoritative for
     // this runtime and a missing mirror fails closed on a later reload.
@@ -181,7 +189,11 @@ async function deleteOwnerMirror(): Promise<void> {
   try {
     // Loaded lazily for the same native-module boundary as ensurePreRuntimeOwnerLoaded.
     const SecureStore = await import('expo-secure-store');
+    if (persistedOwnerState.kind === 'known' && persistedOwnerState.userId === null) {
+      return;
+    }
     await SecureStore.deleteItemAsync(SSH_SESSION_OWNER_KEY);
+    persistedOwnerState = { kind: 'known', userId: null };
   } catch {
     // Best-effort cleanup; never blocks sign-out or session close.
   }

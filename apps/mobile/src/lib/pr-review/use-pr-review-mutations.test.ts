@@ -846,23 +846,59 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
-    const settled = lastCapturedOptions?.onSuccess?.();
+    const returned = lastCapturedOptions?.onSuccess?.();
+    expect(returned).toBeUndefined();
     await vi.waitFor(() => {
+      expect(calls).toEqual([0]);
       expect(gate.release).toBeTypeOf('function');
     });
-
-    expect(calls).toEqual([0]);
     expect(active.observer.getCurrentResult().data?.pages).toHaveLength(3);
 
     gate.active = false;
     gate.release?.();
-    await settled;
-
-    expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
     });
+    expect(calls).toEqual([0]);
+    active.unsubscribe();
+  });
+
+  it('returns review-submit success before the page-one refresh completes', async () => {
+    const calls: number[] = [];
+    const gate: { active: boolean; release?: () => void } = { active: false };
+    const active = mountThreads(
+      GITHUB_THREADS_KEY,
+      pageParam => {
+        calls.push(pageParam);
+      },
+      gate
+    );
+
+    await active.observer.refetch();
+    await active.observer.fetchNextPage();
+    calls.length = 0;
+    gate.active = true;
+
+    useSubmitReviewMutation(REF);
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(calls).toEqual([0]);
+      expect(gate.release).toBeTypeOf('function');
+    });
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(2);
+
+    gate.active = false;
+    gate.release?.();
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
+    expect(calls).toEqual([0]);
     active.unsubscribe();
   });
 
@@ -892,7 +928,12 @@ describe('review cache refresh work count (real QueryClient)', () => {
     expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
 
     useCreateReviewCommentMutation(REF);
-    await lastCapturedOptions?.onSuccess?.();
+    void lastCapturedOptions?.onSuccess?.();
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
+    });
 
     expect(unrelatedCalls).toEqual([]);
     expect(unrelated.observer.getCurrentResult().data?.pages).toHaveLength(2);
@@ -916,11 +957,13 @@ describe('review cache refresh work count (real QueryClient)', () => {
     numberOfFetches.length = 0;
 
     useSubmitReviewMutation(GITLAB_REF);
-    await lastCapturedOptions?.onSuccess?.();
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+    });
 
     expect(numberOfFetches).toEqual([]);
     expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
-    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
   });
 });
 

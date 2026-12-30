@@ -9,13 +9,18 @@ import {
   publishTransfers,
   setClearTransfersHook,
   type SshTransfer,
-  subscribeTransfers,
   transfers,
-  transfersSnapshot,
   type TransferTarget,
 } from './transfers-state';
 
-export { type SshTransfer, subscribeTransfers, transfersSnapshot };
+export {
+  type SshTransfer,
+  sessionTransfersSnapshot,
+  subscribeSessionTransfers,
+  subscribeTransfers,
+  transfersForSession,
+  transfersSnapshot,
+} from './transfers-state';
 
 const MAX_FINISHED = 20;
 /** Leading+trailing window for coalescing native SFTP progress callbacks. */
@@ -94,7 +99,7 @@ function nextId(): string {
 function run(id: string, transfer: SshTransfer, target: TransferTarget): void {
   const controller = new AbortController();
   transfers.set(id, { transfer, target, controller });
-  publishTransfers();
+  publishTransfers(transfer.sessionId);
   void perform(id, transfer, { target, controller });
 }
 
@@ -151,7 +156,7 @@ function updateProgress(id: string, patch: TransferPatch): void {
     return;
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
-  publishTransfers();
+  publishTransfers(current.transfer.sessionId);
   progressTimers.set(
     id,
     setTimeout(() => {
@@ -186,7 +191,7 @@ function flushProgress(id: string): void {
     return;
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
-  publishTransfers();
+  publishTransfers(current.transfer.sessionId);
 }
 
 function takePendingProgress(id: string): TransferPatch | undefined {
@@ -208,7 +213,7 @@ function update(id: string, patch: TransferPatch): void {
   const terminal = patch.status !== undefined && patch.status !== 'active';
   if (!terminal) {
     transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
-    publishTransfers();
+    publishTransfers(current.transfer.sessionId);
     return;
   }
   const pending = takePendingProgress(id);
@@ -223,20 +228,24 @@ function update(id: string, patch: TransferPatch): void {
   // finished earliest, not the ones that started earliest.
   transfers.delete(id);
   transfers.set(id, { ...current, transfer: next, controller: null });
-  prune();
-  publishTransfers();
+  if (prune()) {
+    publishTransfers();
+  } else {
+    publishTransfers(next.sessionId);
+  }
 }
 
 /** Finished rows are kept for review, up to a bound; active ones are never dropped. */
-function prune(): void {
+function prune(): boolean {
   const finished = [...transfers.values()].filter(record => record.transfer.status !== 'active');
   if (finished.length <= MAX_FINISHED) {
-    return;
+    return false;
   }
   const oldest = finished.slice(0, finished.length - MAX_FINISHED);
   for (const record of oldest) {
     transfers.delete(record.transfer.id);
   }
+  return true;
 }
 
 /** Cancels the transfer and marks it cancelled: the core rejects with `Cancelled`. */
@@ -258,24 +267,16 @@ export function retryTransfer(id: string, sftpId?: string): void {
 }
 
 export function clearFinishedTransfers(): void {
-  let changed = false;
+  const affectedSessions = new Set<string>();
   for (const [id, record] of transfers) {
     if (record.transfer.status !== 'active') {
       transfers.delete(id);
-      changed = true;
+      affectedSessions.add(record.transfer.sessionId);
     }
   }
-  if (changed) {
+  if (affectedSessions.size > 0) {
     publishTransfers();
   }
-}
-
-/** The transfers one session's browser shows, newest first. */
-export function transfersForSession(
-  all: readonly SshTransfer[],
-  sessionId: string
-): readonly SshTransfer[] {
-  return all.filter(transfer => transfer.sessionId === sessionId);
 }
 
 /**
@@ -327,7 +328,7 @@ export function insertFixtureTransfers(sessionId: string): void {
       controller: null,
     });
   }
-  publishTransfers();
+  publishTransfers(sessionId);
 }
 
 /** The cache file a finished download landed at, or null when none did. */

@@ -3,11 +3,13 @@ import {
   clearFinishedTransfers,
   PROGRESS_COALESCE_MS,
   retryTransfer,
+  sessionTransfersSnapshot,
   startUpload,
+  subscribeSessionTransfers,
   subscribeTransfers,
   transfersSnapshot,
 } from './transfers';
-import { clearAllTransfers, transfers } from './transfers-state';
+import { clearAllTransfers, publishTransfers, transfers } from './transfers-state';
 const ssh = vi.hoisted(() => ({
   upload: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
 }));
@@ -268,6 +270,114 @@ it('clears retry metadata of failed transfers when clearing all transfers', asyn
   expect(ssh.upload).toHaveBeenCalledTimes(1);
   expect(transfersSnapshot()).toEqual([]);
 });
+
+function setTestTransfer({
+  id,
+  sessionId,
+  status,
+  bytes,
+}: Readonly<{
+  id: string;
+  sessionId: string;
+  status: 'active' | 'done';
+  bytes: number;
+}>): void {
+  transfers.set(id, {
+    transfer: {
+      id,
+      sessionId,
+      kind: 'download',
+      name: `${id}.bin`,
+      remotePath: `/home/user/${id}.bin`,
+      bytes,
+      total: 100,
+      status,
+      code: null,
+    },
+    target: { sftpId: 'channel', localUri: `file:///${id}` },
+    controller: null,
+  });
+}
+
+it('keeps per-session snapshots and listeners isolated across transfer publishes', () => {
+  setTestTransfer({ id: 'a-1', sessionId: 'session-a', status: 'active', bytes: 10 });
+  setTestTransfer({ id: 'b-1', sessionId: 'session-b', status: 'done', bytes: 20 });
+  publishTransfers();
+
+  const aBefore = sessionTransfersSnapshot('session-a');
+  const bBefore = sessionTransfersSnapshot('session-b');
+  const aListener = vi.fn<() => void>();
+  const bListener = vi.fn<() => void>();
+  const globalListener = vi.fn<() => void>();
+  const unsubscribeA = subscribeSessionTransfers('session-a', aListener);
+  const unsubscribeB = subscribeSessionTransfers('session-b', bListener);
+  const unsubscribeGlobal = subscribeTransfers(globalListener);
+
+  const aRecord = transfers.get('a-1');
+  if (aRecord === undefined) {
+    throw new Error('expected session-a transfer');
+  }
+  transfers.set('a-1', { ...aRecord, transfer: { ...aRecord.transfer, bytes: 40 } });
+  publishTransfers('session-a');
+
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).not.toHaveBeenCalled();
+  expect(globalListener).toHaveBeenCalledTimes(1);
+  const aAfterScoped = sessionTransfersSnapshot('session-a');
+  expect(aAfterScoped).not.toBe(aBefore);
+  expect(aAfterScoped[0]?.bytes).toBe(40);
+  expect(sessionTransfersSnapshot('session-b')).toBe(bBefore);
+
+  const bRecord = transfers.get('b-1');
+  if (bRecord === undefined) {
+    throw new Error('expected session-b transfer');
+  }
+  transfers.set('b-1', { ...bRecord, transfer: { ...bRecord.transfer, bytes: 50 } });
+  publishTransfers();
+
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).toHaveBeenCalledTimes(1);
+  expect(sessionTransfersSnapshot('session-a')).toBe(aAfterScoped);
+  expect(sessionTransfersSnapshot('session-b')[0]?.bytes).toBe(50);
+
+  const aStable = sessionTransfersSnapshot('session-a');
+  clearAllTransfers();
+
+  expect(aListener).toHaveBeenCalledTimes(2);
+  expect(bListener).toHaveBeenCalledTimes(2);
+  expect(sessionTransfersSnapshot('session-a')).toBe(sessionTransfersSnapshot('never-used'));
+  expect(sessionTransfersSnapshot('session-b')).toBe(sessionTransfersSnapshot('never-used'));
+  expect(aStable).not.toBe(sessionTransfersSnapshot('session-a'));
+
+  unsubscribeA();
+  unsubscribeB();
+  unsubscribeGlobal();
+});
+
+it('updates per-session snapshots when finished rows are cleared', () => {
+  setTestTransfer({ id: 'a-done', sessionId: 'session-a', status: 'done', bytes: 10 });
+  setTestTransfer({ id: 'b-active', sessionId: 'session-b', status: 'active', bytes: 20 });
+  publishTransfers();
+
+  const aBefore = sessionTransfersSnapshot('session-a');
+  const bBefore = sessionTransfersSnapshot('session-b');
+  const aListener = vi.fn<() => void>();
+  const bListener = vi.fn<() => void>();
+  const unsubscribeA = subscribeSessionTransfers('session-a', aListener);
+  const unsubscribeB = subscribeSessionTransfers('session-b', bListener);
+
+  clearFinishedTransfers();
+
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).not.toHaveBeenCalled();
+  expect(sessionTransfersSnapshot('session-a')).toEqual([]);
+  expect(sessionTransfersSnapshot('session-a')).not.toBe(aBefore);
+  expect(sessionTransfersSnapshot('session-b')).toBe(bBefore);
+
+  unsubscribeA();
+  unsubscribeB();
+});
+
 it('clears retry metadata of aborted active transfers when clearing all transfers', async () => {
   const uploadOptions: { signal?: AbortSignal } = {};
   ssh.upload.mockImplementationOnce((...args: unknown[]) => {

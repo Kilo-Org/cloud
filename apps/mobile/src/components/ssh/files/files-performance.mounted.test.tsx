@@ -104,16 +104,17 @@ vi.mock('@/lib/ssh/files/transfers', () => ({
 }));
 vi.mock('@/lib/ssh/files/use-file-actions', async () => {
   const React = await import('react');
-  const { subscribeTransfers, transfersSnapshot } = await import('@/lib/ssh/files/transfers-state');
+  const { subscribeSessionTransfers, sessionTransfersSnapshot } =
+    await import('@/lib/ssh/files/transfers-state');
   return {
     useFileActions: () => state.actions,
     useSessionTransfers: (sessionId: string) => {
-      const all = React.useSyncExternalStore(
-        subscribeTransfers,
-        transfersSnapshot,
-        transfersSnapshot
+      const subscribe = React.useCallback(
+        (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
+        [sessionId]
       );
-      return all.filter(transfer => transfer.sessionId === sessionId);
+      const getSnapshot = React.useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
+      return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     },
   };
 });

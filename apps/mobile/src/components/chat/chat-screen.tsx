@@ -2,7 +2,7 @@
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -18,13 +18,16 @@ import { SessionMessageList } from '@/components/agents/session-message-list';
 import { ScreenHeader } from '@/components/screen-header';
 import { Wrench } from '@/components/ui/icons';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
-import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
+import {
+  type SessionModelOption,
+  useSessionModelOptions,
+} from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
-import { useChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
+import { useChat, useChatAnswer, useChatList, useChatPlace } from '@/lib/chat/use-chat';
 import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
 import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
-import { asMessages } from '@/lib/chat/turns';
+import { asTranscript, liveAnswerMessage } from '@/lib/chat/turns';
 import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-store';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
 import { CREDITS_FAILURE_KEY, resolveChatTarget } from '@/lib/chat/backend-target';
@@ -226,12 +229,14 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // question and the row above the composer reach it through this one action.
   const addCredits = useChatAddCredits(place);
 
-  const messages = useMemo(
+  // The settled transcript is built only when structural chat state changes;
+  // the live answer is isolated in its own subscribing rows below.
+  const transcript = useMemo(
     () =>
-      asMessages({
+      asTranscript({
         sessionId: state.sessionId,
         turns: state.turns,
-        answering: state.answering,
+        answering: [],
         asked: state.asked,
         askedImages: state.askedImages,
         askedFrom: state.askedFrom,
@@ -242,7 +247,6 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     [
       state.sessionId,
       state.turns,
-      state.answering,
       state.asked,
       state.askedImages,
       state.askedFrom,
@@ -251,8 +255,27 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       state.waiting,
     ]
   );
+  const messages = useMemo(() => [...transcript.base, ...transcript.waiting], [transcript]);
+  const listItems = useMemo<ChatTranscriptItem[]>(() => {
+    if (state.status !== 'working') {
+      return messages;
+    }
+    return [
+      ...transcript.base,
+      { chatLiveAnswerSessionId: state.sessionId },
+      ...transcript.waiting,
+    ];
+  }, [messages, state.sessionId, state.status, transcript]);
+  const keyExtractor = useCallback((item: ChatTranscriptItem) => {
+    if (isLiveAnswerItem(item)) {
+      return `${item.chatLiveAnswerSessionId}:answering`;
+    }
+    return item.info.id;
+  }, []);
   const actions = useChatMessageActions(state, messages, { retry, addCredits });
   const { actionsFor } = actions;
+  const { liveAnswer: detailsLiveAnswer, ...messageDetails } = actions.details;
+  const handleCloseDetails = messageDetails.onClose;
   const details = useChatDetails({
     model: state.model === '' ? model : state.model,
     record: state.record,
@@ -262,10 +285,19 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     hasMessages: messages.length > 0,
   });
 
-  const renderItem: ListRenderItem<StoredMessage> = useCallback(
-    ({ item }) => (
-      <MessageBubble message={item} {...actionsFor(item)} resolveRemoteMcpView={remoteServerView} />
-    ),
+  const renderItem: ListRenderItem<ChatTranscriptItem> = useCallback(
+    ({ item }) => {
+      if (isLiveAnswerItem(item)) {
+        return <LiveChatAnswer sessionId={item.chatLiveAnswerSessionId} actionsFor={actionsFor} />;
+      }
+      return (
+        <MessageBubble
+          message={item}
+          {...actionsFor(item)}
+          resolveRemoteMcpView={remoteServerView}
+        />
+      );
+    },
     [actionsFor]
   );
 
@@ -354,11 +386,11 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     }
     // The host lets a folded thinking row open its text in the part sheet.
     return (
-      <PartDetailSheetHost messages={messages}>
-        <SessionMessageList<StoredMessage>
+      <ChatTranscriptHost sessionId={state.sessionId} messages={messages}>
+        <SessionMessageList<ChatTranscriptItem>
           sessionId={state.sessionId}
-          items={messages}
-          keyExtractor={message => message.info.id}
+          items={listItems}
+          keyExtractor={keyExtractor}
           hasOlderMessages={false}
           isLoadingOlderMessages={false}
           olderMessagesError={null}
@@ -367,7 +399,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
           renderItem={renderItem}
           followTailNonce={followTailNonce}
         />
-      </PartDetailSheetHost>
+      </ChatTranscriptHost>
     );
   }
 
@@ -382,6 +414,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
             the same screen. It returns as soon as the chat has a transcript. */}
         {transcriptFailure === null ? (
           <ChatComposerArea
+            sessionId={state.sessionId}
             status={state.status}
             messages={messages}
             failureKey={rowFailureKey}
@@ -463,8 +496,86 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         settings={mcp}
         webSearch={webSearch}
       />
-      <MessageDetailsSheet {...actions.details} modelOptions={modelOptions.options} />
+      {detailsLiveAnswer ? (
+        <LiveAnswerDetailsSheet
+          sessionId={state.sessionId}
+          visible={messageDetails.visible}
+          onClose={handleCloseDetails}
+          modelOptions={modelOptions.options}
+        />
+      ) : (
+        <MessageDetailsSheet {...messageDetails} modelOptions={modelOptions.options} />
+      )}
       <ChatDetailsSheet {...details.sheet} organizationId={organizationId ?? undefined} />
     </View>
+  );
+}
+
+type LiveAnswerItem = { readonly chatLiveAnswerSessionId: string };
+type ChatTranscriptItem = StoredMessage | LiveAnswerItem;
+
+function isLiveAnswerItem(item: ChatTranscriptItem): item is LiveAnswerItem {
+  return 'chatLiveAnswerSessionId' in item;
+}
+
+function LiveChatAnswer({
+  sessionId,
+  actionsFor,
+}: Readonly<{
+  sessionId: string;
+  actionsFor: ReturnType<typeof useChatMessageActions>['actionsFor'];
+}>) {
+  const answering = useChatAnswer(sessionId);
+  const message = liveAnswerMessage(sessionId, answering);
+  if (message === null) {
+    return null;
+  }
+  return (
+    <MessageBubble
+      message={message}
+      {...actionsFor(message)}
+      resolveRemoteMcpView={remoteServerView}
+    />
+  );
+}
+
+function ChatTranscriptHost({
+  sessionId,
+  messages,
+  children,
+}: Readonly<{
+  sessionId: string;
+  messages: StoredMessage[];
+  children: ReactNode;
+}>) {
+  const answering = useChatAnswer(sessionId);
+  const liveMessage = liveAnswerMessage(sessionId, answering);
+  return (
+    <PartDetailSheetHost messages={messages} liveMessage={liveMessage}>
+      {children}
+    </PartDetailSheetHost>
+  );
+}
+
+function LiveAnswerDetailsSheet({
+  sessionId,
+  visible,
+  onClose,
+  modelOptions,
+}: Readonly<{
+  sessionId: string;
+  visible: boolean;
+  onClose: () => void;
+  modelOptions: SessionModelOption[];
+}>) {
+  const answering = useChatAnswer(sessionId);
+  const message = liveAnswerMessage(sessionId, answering);
+  return (
+    <MessageDetailsSheet
+      visible={visible}
+      message={message}
+      onClose={onClose}
+      modelOptions={modelOptions}
+    />
   );
 }

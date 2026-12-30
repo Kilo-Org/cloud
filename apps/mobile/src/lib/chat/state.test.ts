@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { type Part } from '@kilocode/cloud-agent-sdk';
+
+import { answerParts } from './answer-parts';
 import {
   change,
   forgetState,
@@ -7,7 +10,9 @@ import {
   notifyChatsChanged,
   snapshotOf,
   watch,
+  watchAnswer,
   watchChats,
+  watchSettled,
 } from './state';
 
 const tick = () =>
@@ -26,6 +31,7 @@ function trackSession(sessionId: string): string {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const cleanup of cleanups.splice(0)) {
     cleanup();
   }
@@ -173,5 +179,144 @@ describe('chat list invalidations', () => {
 
     await tick();
     expect(sessionWatcher).toHaveBeenCalledTimes(3);
+  });
+});
+
+function installFrames() {
+  const frames = new Map<number, () => void>();
+  let next = 1;
+  const cancel = vi.fn((id: number) => {
+    frames.delete(id);
+  });
+  vi.stubGlobal('requestAnimationFrame', (frame: () => void) => {
+    const id = next;
+    next += 1;
+    frames.set(id, frame);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', cancel);
+  return {
+    pending: () => frames.size,
+    cancel,
+    runFrame: () => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const run of callbacks) {
+        run();
+      }
+    },
+  };
+}
+
+function delta(sessionId: string, parts: readonly Part[], text: string): readonly Part[] {
+  return answerParts({
+    sessionId,
+    parts,
+    event: { kind: 'delta', text },
+    now: 0,
+  });
+}
+
+describe('coalesced answer subscriptions', () => {
+  it('keeps synchronous watchers current for every delta while coalescing live notifications', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-coalesce');
+    change(sessionId, { status: 'working', answering: [] });
+    const sync = vi.fn<() => void>();
+    const settled = vi.fn<() => void>();
+    const answer = vi.fn<() => void>();
+    cleanups.push(watch(sessionId, sync));
+    cleanups.push(watchSettled(sessionId, settled));
+    cleanups.push(watchAnswer(sessionId, answer));
+
+    let parts: readonly Part[] = [];
+    for (const text of ['a', 'ab', 'abc']) {
+      parts = delta(sessionId, parts, text);
+      change(sessionId, { answering: parts });
+    }
+
+    expect(sync).toHaveBeenCalledTimes(3);
+    expect(settled).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
+    expect(frames.pending()).toBe(1);
+    expect(snapshotOf(sessionId).answering).toEqual(parts);
+
+    frames.runFrame();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  it('notifies structural and terminal changes immediately and cancels a pending frame', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-structural');
+    change(sessionId, { status: 'working', answering: [] });
+    const sync = vi.fn<() => void>();
+    const settled = vi.fn<() => void>();
+    const answer = vi.fn<() => void>();
+    cleanups.push(watch(sessionId, sync));
+    cleanups.push(watchSettled(sessionId, settled));
+    cleanups.push(watchAnswer(sessionId, answer));
+
+    const text = delta(sessionId, [], 'a');
+    change(sessionId, { answering: text });
+    expect(frames.pending()).toBe(1);
+
+    const withTool = answerParts({
+      sessionId,
+      parts: text,
+      event: { kind: 'toolCall', call: { id: 'c1', name: 'time', arguments: '{}' } },
+      now: 1,
+    });
+    change(sessionId, { answering: withTool });
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(frames.cancel).toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+
+    change(sessionId, { status: 'idle', answering: [] });
+    expect(settled).toHaveBeenCalledTimes(2);
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(snapshotOf(sessionId).answering).toEqual([]);
+    frames.runFrame();
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels a pending frame when the last live subscriber unmounts', () => {
+    const frames = installFrames();
+    const sessionId = trackSession('answer-unmount');
+    change(sessionId, { status: 'working', answering: [] });
+    const answer = vi.fn<() => void>();
+    const cleanup = watchAnswer(sessionId, answer);
+    cleanups.push(cleanup);
+
+    const parts = delta(sessionId, [], 'a');
+    change(sessionId, { answering: parts });
+    expect(frames.pending()).toBe(1);
+
+    cleanup();
+    expect(frames.cancel).toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+    frames.runFrame();
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it('supersedes a pending frame when a session moves', () => {
+    const frames = installFrames();
+    const from = trackSession('answer-move-from');
+    const to = trackSession('answer-move-to');
+    change(from, { status: 'working', answering: [] });
+    const answer = vi.fn<() => void>();
+    cleanups.push(watchAnswer(from, answer));
+
+    change(from, { answering: delta(from, [], 'a') });
+    expect(frames.pending()).toBe(1);
+
+    moveState(from, to);
+    expect(frames.cancel).toHaveBeenCalled();
+    expect(frames.pending()).toBe(0);
+    expect(answer).toHaveBeenCalledTimes(1);
+    frames.runFrame();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(snapshotOf(from).sessionId).toBe(to);
   });
 });

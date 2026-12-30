@@ -1,12 +1,12 @@
 import { useNavigation, useRouter } from 'expo-router';
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 
 import {
   isOrganizationScopeStale,
   staleOrganizationScopeExit,
 } from '@/components/organization/organization-scope-model';
 import { useOpenedUnderOrganizationId } from '@/lib/hooks/use-opened-under-organization-id';
-import { useRouteFocused } from '@/lib/navigation/route-focus';
+import { useNavigationFocusRead, useRouteFocusListener } from '@/lib/navigation/route-focus';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { useOrganization } from '@/lib/organization-context';
 import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
@@ -30,7 +30,10 @@ type StackNavigation = {
  *
  * Focus is part of the decision, not only of the call: a switch made from
  * another screen settles here when this screen regains focus, and an unfocused
- * screen never navigates the tab that happens to be on screen.
+ * screen never navigates the tab that happens to be on screen. Focus is read
+ * and observed without subscribing the screen to focus/blur renders: the stale
+ * route hides immediately from its organization state, and navigation runs
+ * only while focused.
  */
 export function useLeaveStaleOrganizationScope({
   namesOwnOrganization = false,
@@ -38,7 +41,7 @@ export function useLeaveStaleOrganizationScope({
   const router = useRouter();
   const navigation = useNavigation<StackNavigation>();
   const { replace: pushPastStale } = useStackSafeReplace();
-  const routeFocused = useRouteFocused();
+  const isFocused = useNavigationFocusRead();
   const { organizationId, isLoaded } = useOrganization();
   const openedUnder = useOpenedUnderOrganizationId();
   const stale = isOrganizationScopeStale({
@@ -48,8 +51,8 @@ export function useLeaveStaleOrganizationScope({
     namesOwnOrganization,
   });
 
-  useEffect(() => {
-    if (!stale || !routeFocused) {
+  const leaveIfStale = useCallback(() => {
+    if (!stale || !isFocused()) {
       return;
     }
     const state = navigation.getState();
@@ -67,7 +70,15 @@ export function useLeaveStaleOrganizationScope({
       return;
     }
     router.back();
-  }, [navigation, pushPastStale, routeFocused, router, stale]);
+  }, [isFocused, navigation, pushPastStale, router, stale]);
+
+  useEffect(() => {
+    if (stale) {
+      leaveIfStale();
+    }
+  }, [leaveIfStale, stale]);
+
+  useRouteFocusListener(leaveIfStale);
 
   return stale;
 }

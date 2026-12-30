@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRef } from 'react';
 
 import { useOrganization } from '@/lib/organization-context';
 
@@ -9,9 +9,9 @@ import { useOrganization } from '@/lib/organization-context';
  */
 export function useOpenedUnderOrganizationId(): string | null | undefined {
   const { organizationId, isLoaded } = useOrganization();
-  const [opened, setOpened] = useState<string | null | undefined>();
-  useEffect(() => {
-    setOpened(current => (current === undefined && isLoaded ? organizationId : current));
-  }, [isLoaded, organizationId]);
-  return opened;
+  const openedRef = useRef<string | null | undefined>(undefined);
+  if (openedRef.current === undefined && isLoaded) {
+    openedRef.current = organizationId;
+  }
+  return openedRef.current;
 }

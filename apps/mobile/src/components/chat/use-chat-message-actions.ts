@@ -233,9 +233,15 @@ export function useChatMessageActions(
 
   // A message can leave the transcript while its details are open: a model
   // switch copies every turn under a new identifier, and a kept question is
-  // asked again. The sheet then closes.
+  // asked again. The sheet then closes. The live answer has its own sheet
+  // subscriber so its details can stream without re-rendering the settled
+  // chat screen.
+  const liveAnswerId = `${state.sessionId}:answering`;
+  const liveAnswer = detailsId === liveAnswerId && state.status === 'working';
   const shown =
-    detailsId === null ? null : (messages.find(message => message.info.id === detailsId) ?? null);
+    detailsId === null || liveAnswer
+      ? null
+      : (messages.find(message => message.info.id === detailsId) ?? null);
   const shownSlot = shown !== null && shown.info.id === unanswered ? delivery : undefined;
   const shownKept = shown === null || shownSlot !== undefined ? undefined : kept.get(shown.info.id);
   const detailsDelivery = shownSlot ?? shownKept?.statement;
@@ -244,7 +250,8 @@ export function useChatMessageActions(
     hasUnanswered: unanswered !== undefined,
     actionsFor,
     details: {
-      visible: shown !== null,
+      liveAnswer,
+      visible: liveAnswer || shown !== null,
       message: shown,
       ...(detailsDelivery === undefined ? {} : { deliveryState: detailsDelivery }),
       onClose: closeDetails,

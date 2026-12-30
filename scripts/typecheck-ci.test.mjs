@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -19,10 +19,11 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { load } from 'js-yaml';
@@ -59,6 +60,8 @@ import {
 import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
+
+const execFileAsync = promisify(execFile);
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -394,7 +397,7 @@ test('CI setup defers each vendor download until the selected local installer ru
   ]);
 });
 
-test('warm CI tools select only the exact offline binary and fall back to the original installer', t => {
+test('warm CI tools select only the exact offline binary and fall back to the original installer', async t => {
   if (process.platform !== 'linux') {
     t.skip('The warm runner uses GNU ln -T');
     return;
@@ -406,30 +409,36 @@ test('warm CI tools select only the exact offline binary and fall back to the or
   ).packageManager.split('@')[1];
   const bunPin = bunStep.with['bun-version'];
   assert.match(bunPin, /^\d+\.\d+\.\d+$/);
+  const scenarios = [
+    ['match', {}],
+    ['repeat', {}],
+    ['matching link', {}],
+    ['stale link', {}],
+    ['regular file', {}],
+    ['directory collision', {}],
+    ['redirected bin', {}],
+    ['wrong version', {}],
+    ['missing', {}],
+    ['disabled', { ENABLED: 'off' }],
+    ['unset', { ENABLED: '' }],
+    ['hosted', { RUNNER_ENVIRONMENT: 'github-hosted' }],
+    ['other runner', { RUNNER_NAME: 'blacksmith' }],
+    ['other home', {}],
+    ['other platform', { RUNNER_OS: 'macOS' }],
+    ['other architecture', { RUNNER_ARCH: 'ARM64' }],
+  ];
+  const cases = [];
   for (const [tool, version] of [
     ['pnpm', pnpmPin],
     ['bun', bunPin],
   ]) {
-    for (const [scenario, overrides] of [
-      ['match', {}],
-      ['repeat', {}],
-      ['matching link', {}],
-      ['stale link', {}],
-      ['regular file', {}],
-      ['directory collision', {}],
-      ['redirected bin', {}],
-      ['wrong version', {}],
-      ['missing', {}],
-      ['disabled', { ENABLED: 'off' }],
-      ['unset', { ENABLED: '' }],
-      ['hosted', { RUNNER_ENVIRONMENT: 'github-hosted' }],
-      ['other runner', { RUNNER_NAME: 'blacksmith' }],
-      ['other home', {}],
-      ['other platform', { RUNNER_OS: 'macOS' }],
-      ['other architecture', { RUNNER_ARCH: 'ARM64' }],
-    ]) {
-      const root = mkdtempSync(join(tmpdir(), 'ci-tools-'));
-      t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [scenario, overrides] of scenarios) {
+      cases.push({ tool, version, scenario, overrides });
+    }
+  }
+  const runScenario = async ({ tool, version, scenario, overrides }) => {
+    const root = mkdtempSync(join(tmpdir(), 'ci-tools-'));
+    try {
       const env = {
         PATH: process.env.PATH,
         HOME: scenario === 'other home' ? join(root, 'other') : root,
@@ -467,12 +476,22 @@ test('warm CI tools select only the exact offline binary and fall back to the or
       const stale = join(root, 'stale');
       const label = `${tool} ${scenario}`;
       const run = select.run.replaceAll('/home/runner', root);
-      const setup = () => {
-        const result = spawnSync('bash', ['-c', run], { cwd: root, env, encoding: 'utf8' });
+      const setup = async () => {
+        let result;
+        try {
+          await execFileAsync('bash', ['-c', run], {
+            cwd: root,
+            env,
+            encoding: 'utf8',
+          });
+          result = { status: 0, stderr: '' };
+        } catch (error) {
+          result = { status: error.code, stderr: error.stderr ?? '' };
+        }
         assert.equal(result.status, 0, label + result.stderr);
       };
       if (scenario === 'repeat') {
-        setup();
+        await setup();
         for (const file of [env.GITHUB_OUTPUT, env.GITHUB_PATH, env.GITHUB_ENV]) {
           rmSync(file, { force: true });
         }
@@ -493,7 +512,7 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         if (scenario === 'directory collision') mkdirSync(alias);
       }
       const originalLink = scenario === 'matching link' ? lstatSync(entry).ino : undefined;
-      setup();
+      await setup();
       const source = readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().split('=')[1];
       const selected = installers.filter(step =>
         evaluateStepCondition(step.if, {
@@ -509,10 +528,10 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         if (scenario === 'stale link') assert.equal(readFileSync(stale, 'utf8'), 'original', label);
         if (tool === 'pnpm')
           assert.equal(readFileSync(env.GITHUB_ENV, 'utf8'), `PNPM_HOME=${bin}\n`);
-        assert.equal(
-          spawnSync(join(bin, tool), ['--version'], { encoding: 'utf8' }).stdout.trim(),
-          version
-        );
+        const { stdout } = await execFileAsync(join(bin, tool), ['--version'], {
+          encoding: 'utf8',
+        });
+        assert.equal(stdout.trim(), version);
       } else {
         assert.deepEqual(
           selected.map(step => step.uses),
@@ -526,8 +545,20 @@ test('warm CI tools select only the exact offline binary and fall back to the or
           assert.deepEqual(readdirSync(join(root, 'outside')), [], label);
         }
       }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
-  }
+  };
+  let next = 0;
+  const limit = Math.min(availableParallelism(), 6);
+  const workers = Array.from({ length: Math.min(limit, cases.length) }, async () => {
+    while (next < cases.length) {
+      await runScenario(cases[next++]);
+    }
+  });
+  const settled = await Promise.allSettled(workers);
+  const failed = settled.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
 });
 
 test('the expression evaluator resolves boolean and null literals', () => {

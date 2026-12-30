@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import {
   assertCheckoutMatches,
   collectObservation,
@@ -28,6 +29,10 @@ import {
   MOBILE_JOB_EXCLUSIONS,
 } from './full-inventory.mjs';
 import { expectedScriptCommands } from './run-test-scripts.mjs';
+
+const execFileAsync = promisify(execFile);
+const REPO_HEAD_SHA = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const REPO_TREE = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
 
 const SHA = 'a'.repeat(40);
 const TREE = 'b'.repeat(40);
@@ -1838,8 +1843,8 @@ test('the spawned fixture carries every control row of the three workflows', () 
 });
 
 function spawnFixture({ firewall = 'true' } = {}) {
-  const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
+  const headSha = REPO_HEAD_SHA;
+  const tree = REPO_TREE;
   const candidate = { ...CANDIDATE, headSha, tree };
   const inventory = fullInventory();
   const qualifiers = {
@@ -1979,12 +1984,51 @@ function writeSpawnFiles({ headSha, jobs, logs, run }) {
   return dir;
 }
 
-function spawnVerdict(dir, { tree, headSha }, mode, { firewall = 'true', extra = [], env } = {}) {
+async function runCli(args, env = process.env) {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, args, {
+      encoding: 'utf8',
+      env,
+    });
+    return { status: 0, stdout, stderr };
+  } catch (error) {
+    return {
+      status: typeof error.code === 'number' ? error.code : 1,
+      stdout: error.stdout ?? '',
+      stderr: error.stderr ?? '',
+    };
+  }
+}
+
+const SPAWN_CONCURRENCY = Math.min(availableParallelism(), 6);
+
+async function runPool(items, worker, limit = SPAWN_CONCURRENCY) {
+  const results = new Array(items.length);
+  let next = 0;
+  const work = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index], index);
+    }
+  };
+  const settled = await Promise.allSettled(
+    Array.from({ length: Math.min(limit, items.length) }, work)
+  );
+  const failed = settled.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  return results;
+}
+
+async function spawnVerdict(
+  dir,
+  { tree, headSha },
+  mode,
+  { firewall = 'true', extra = [], env, summary = join(dir, 'summary.md') } = {}
+) {
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(GITHUB_|GH_)/.test(key))
   );
-  const result = spawnSync(
-    process.execPath,
+  const result = await runCli(
     [
       '--import',
       join(dir, 'stub.mjs'),
@@ -2006,21 +2050,18 @@ function spawnVerdict(dir, { tree, headSha }, mode, { firewall = 'true', extra =
       ...extra,
     ],
     {
-      encoding: 'utf8',
-      env: {
-        ...inherited,
-        GITHUB_STEP_SUMMARY: join(dir, 'summary.md'),
-        ...(mode === 'enforce'
-          ? {
-              GH_TOKEN: 'stub-token',
-              GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-              GITHUB_RUN_ID: '4242',
-              GITHUB_RUN_ATTEMPT: '1',
-              GITHUB_SHA: headSha,
-            }
-          : {}),
-        ...env,
-      },
+      ...inherited,
+      GITHUB_STEP_SUMMARY: summary,
+      ...(mode === 'enforce'
+        ? {
+            GH_TOKEN: 'stub-token',
+            GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+            GITHUB_RUN_ID: '4242',
+            GITHUB_RUN_ATTEMPT: '1',
+            GITHUB_SHA: headSha,
+          }
+        : {}),
+      ...env,
     }
   );
   const records = result.stdout.split('\n').filter(line => line.startsWith('full-verdict '));
@@ -2037,59 +2078,67 @@ const replayFiles = dir => [
   join(dir, 'logs'),
 ];
 
-function spawnCli(dir, tree, extra = []) {
+async function spawnCli(dir, tree, extra = []) {
   return spawnVerdict(dir, { tree }, 'replay', { extra: [...replayFiles(dir), ...extra] });
 }
 
-function liveVerdict(change = () => {}, options = {}) {
+async function liveVerdict(change = () => {}, options = {}) {
   const fixture = spawnFixture({ firewall: options.firewall });
   change(fixture);
   return spawnVerdict(writeSpawnFiles(fixture), fixture, 'enforce', options);
 }
 const rowNamed = (fixture, name) => fixture.jobs.find(row => row.name === name);
 
-test('a healthy full run of the real inventory is a live complete-green with exit zero', () => {
-  for (const firewall of ['true', 'false']) {
-    const green = liveVerdict(undefined, { firewall });
+test('a healthy full run of the real inventory is a live complete-green with exit zero', async () => {
+  await runPool(['true', 'false'], async firewall => {
+    const green = await liveVerdict(undefined, { firewall });
     assert.deepEqual(green.record.reasons, []);
     assert.equal(green.record.verdict, 'complete-green');
     assert.equal(green.record.mode, 'enforce');
     assert.equal(green.record.totals.unexpected, 0);
     assert.equal(green.status, 0, green.stderr);
-  }
+  });
 });
 
-test('the extension selection row never proves full selection and its failure is red', () => {
-  const misplaced = liveVerdict(fixture => {
-    const step = rowNamed(fixture, 'changes').steps;
-    rowNamed(fixture, 'changes').steps = [];
-    rowNamed(fixture, 'extension-full / changes').steps = step;
-  });
+test('the extension selection row never proves full selection and its failure is red', async () => {
+  const [misplaced, failed] = await runPool(
+    [
+      fixture => {
+        const step = rowNamed(fixture, 'changes').steps;
+        rowNamed(fixture, 'changes').steps = [];
+        rowNamed(fixture, 'extension-full / changes').steps = step;
+      },
+      fixture => {
+        rowNamed(fixture, 'extension-full / changes').conclusion = 'failure';
+      },
+    ],
+    change => liveVerdict(change)
+  );
   assert.equal(misplaced.record.verdict, 'incomplete');
   assert.ok(misplaced.record.inventoryProblems.includes('full-selection-unproven'));
   assert.equal(misplaced.status, 1);
-  const failed = liveVerdict(fixture => {
-    rowNamed(fixture, 'extension-full / changes').conclusion = 'failure';
-  });
   assert.equal(failed.record.verdict, 'red');
   assert.equal(failed.status, 1);
 });
 
-test('live enforce rejects every run that is not the checked-out push to main', () => {
-  for (const [run, options, code] of [
-    [{ event: 'merge_group' }, {}, 'run-not-main-push'],
-    [{ head_branch: 'feature' }, {}, 'run-not-main-push'],
-    [{}, { env: { GITHUB_SHA: 'f'.repeat(40) } }, 'environment-mismatch'],
-    [{}, { env: { GITHUB_REPOSITORY: 'Kilo-Org/other' } }, 'environment-mismatch'],
-    [{}, { env: { GITHUB_RUN_ATTEMPT: '2' } }, 'environment-mismatch'],
-  ]) {
-    const result = liveVerdict(fixture => Object.assign(fixture.run, run), options);
-    assert.deepEqual(result.record.reasons, [`error:${code}`]);
-    assert.equal(result.status, 1);
-  }
+test('live enforce rejects every run that is not the checked-out push to main', async () => {
+  await runPool(
+    [
+      [{ event: 'merge_group' }, {}, 'run-not-main-push'],
+      [{ head_branch: 'feature' }, {}, 'run-not-main-push'],
+      [{}, { env: { GITHUB_SHA: 'f'.repeat(40) } }, 'environment-mismatch'],
+      [{}, { env: { GITHUB_REPOSITORY: 'Kilo-Org/other' } }, 'environment-mismatch'],
+      [{}, { env: { GITHUB_RUN_ATTEMPT: '2' } }, 'environment-mismatch'],
+    ],
+    async ([run, options, code]) => {
+      const result = await liveVerdict(fixture => Object.assign(fixture.run, run), options);
+      assert.deepEqual(result.record.reasons, [`error:${code}`]);
+      assert.equal(result.status, 1);
+    }
+  );
 });
 
-test('live enforce rejects another commit even when it has the same tree', () => {
+test('live enforce rejects another commit even when it has the same tree', async () => {
   const objects = mkdtempSync(join(tmpdir(), 'full-verdict-objects-'));
   const store = execFileSync(
     'git',
@@ -2112,47 +2161,56 @@ test('live enforce rejects another commit even when it has the same tree', () =>
   assert.notEqual(other, fixture.headSha);
   for (const row of fixture.jobs) row.head_sha = other;
   const moved = { ...fixture, headSha: other };
-  const result = spawnVerdict(writeSpawnFiles(moved), moved, 'enforce', { env: objectEnv });
+  const result = await spawnVerdict(writeSpawnFiles(moved), moved, 'enforce', { env: objectEnv });
   assert.deepEqual(result.record.reasons, ['error:checkout-mismatch']);
   assert.equal(result.status, 1);
 });
 
-test('replay and live inputs never mix and unknown flags are rejected', () => {
+test('replay and live inputs never mix and unknown flags are rejected', async () => {
   const fixture = spawnFixture();
   const dir = writeSpawnFiles(fixture);
-  for (const [mode, extra, code] of [
-    ['enforce', ['--jobs-file', join(dir, 'jobs.json')], 'mode-mismatch'],
-    ['enforce', ['--run-file', join(dir, 'run.json')], 'mode-mismatch'],
-    ['enforce', ['--logs-dir', join(dir, 'logs')], 'mode-mismatch'],
-    ['replay', [], 'mode-mismatch'],
-    ['enforce', ['--bogus', '1'], 'invalid-arguments'],
-    ['enforce', ['--mobile-qualifer=mobile-full'], 'invalid-arguments'],
-    ['enforce', ['--head-sha', fixture.headSha], 'invalid-arguments'],
-    ['replay', [...replayFiles(dir), '--replay-exit-zero-on-green=true'], 'invalid-arguments'],
-  ]) {
-    const result = spawnVerdict(dir, fixture, mode, { extra });
-    assert.deepEqual(result.record.reasons, [`error:${code}`], extra.join(' '));
-    assert.equal(result.status, 1);
-  }
+  await runPool(
+    [
+      ['enforce', ['--jobs-file', join(dir, 'jobs.json')], 'mode-mismatch'],
+      ['enforce', ['--run-file', join(dir, 'run.json')], 'mode-mismatch'],
+      ['enforce', ['--logs-dir', join(dir, 'logs')], 'mode-mismatch'],
+      ['replay', [], 'mode-mismatch'],
+      ['enforce', ['--bogus', '1'], 'invalid-arguments'],
+      ['enforce', ['--mobile-qualifer=mobile-full'], 'invalid-arguments'],
+      ['enforce', ['--head-sha', fixture.headSha], 'invalid-arguments'],
+      ['replay', [...replayFiles(dir), '--replay-exit-zero-on-green=true'], 'invalid-arguments'],
+    ],
+    async ([mode, extra, code], index) => {
+      const result = await spawnVerdict(dir, fixture, mode, {
+        extra,
+        summary: join(dir, `summary-${index}.md`),
+      });
+      assert.deepEqual(result.record.reasons, [`error:${code}`], extra.join(' '));
+      assert.equal(result.status, 1);
+    }
+  );
 });
 
-test('a green verdict whose output cannot be written is not green', () => {
-  for (const options of [
-    { extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'] },
-    { env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' } },
-  ]) {
-    const result = liveVerdict(undefined, options);
-    assert.equal(result.record.verdict, 'inconclusive');
-    assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
-    assert.equal(result.status, 1);
-  }
+test('a green verdict whose output cannot be written is not green', async () => {
+  await runPool(
+    [
+      { extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'] },
+      { env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' } },
+    ],
+    async options => {
+      const result = await liveVerdict(undefined, options);
+      assert.equal(result.record.verdict, 'inconclusive');
+      assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
+      assert.equal(result.status, 1);
+    }
+  );
 });
 
-test('a failed verdict file still persists the error summary', () => {
+test('a failed verdict file still persists the error summary', async () => {
   const fixture = spawnFixture();
   const dir = writeSpawnFiles(fixture);
   const summaryFile = join(dir, 'persisted-summary.md');
-  const result = spawnVerdict(dir, fixture, 'enforce', {
+  const result = await spawnVerdict(dir, fixture, 'enforce', {
     extra: [
       '--verdict-file',
       '/nonexistent-full-verdict/verdict.json',
@@ -2167,49 +2225,52 @@ test('a failed verdict file still persists the error summary', () => {
   assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
 });
 
-test('the two summaries are written independently', () => {
+test('the two summaries are written independently', async () => {
   const fixture = spawnFixture();
   const dir = writeSpawnFiles(fixture);
-  const badFile = spawnVerdict(dir, fixture, 'enforce', {
-    extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'],
-  });
+  const summaryFile = join(dir, 'only-file.md');
+  const [badFile, badStep] = await runPool(
+    [
+      () =>
+        spawnVerdict(dir, fixture, 'enforce', {
+          extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'],
+        }),
+      () =>
+        spawnVerdict(dir, fixture, 'enforce', {
+          extra: ['--summary-file', summaryFile],
+          env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
+        }),
+    ],
+    spawn => spawn()
+  );
   assert.equal(badFile.record.verdict, 'inconclusive');
   assert.match(
     readFileSync(join(dir, 'summary.md'), 'utf8'),
     /Verdict: `inconclusive`/,
     'a failed summary file does not prevent the step summary'
   );
-  const summaryFile = join(dir, 'only-file.md');
-  const badStep = spawnVerdict(dir, fixture, 'enforce', {
-    extra: ['--summary-file', summaryFile],
-    env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
-  });
   assert.equal(badStep.record.verdict, 'inconclusive');
   assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
 });
 
-test('a failed step summary leaves no verdict file behind', () => {
+test('a failed step summary leaves no verdict file behind', async () => {
   const fixture = spawnFixture();
   const dir = writeSpawnFiles(fixture);
   const verdictFile = join(dir, 'verdict.json');
   const extra = ['--verdict-file', verdictFile];
-  const failed = spawnVerdict(dir, fixture, 'enforce', {
+  const failed = await spawnVerdict(dir, fixture, 'enforce', {
     extra,
     env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
   });
   assert.deepEqual(failed.record.reasons, ['error:output-unwritable']);
   assert.equal(existsSync(verdictFile), false);
-  const written = spawnVerdict(dir, fixture, 'enforce', { extra });
+  const written = await spawnVerdict(dir, fixture, 'enforce', { extra });
   assert.equal(written.status, 0, written.stderr);
   assert.equal(JSON.parse(readFileSync(verdictFile, 'utf8')).verdict, 'complete-green');
 });
 
-test('spawned help prints the usage without a record and exits one', () => {
-  const help = spawnSync(
-    process.execPath,
-    [join(process.cwd(), 'scripts/ci/full-verdict.mjs'), '--help'],
-    { encoding: 'utf8' }
-  );
+test('spawned help prints the usage without a record and exits one', async () => {
+  const help = await runCli([join(process.cwd(), 'scripts/ci/full-verdict.mjs'), '--help']);
   assert.equal(help.stdout, `${FULL_VERDICT_CLI_USAGE}\n`);
   assert.equal(help.status, 1);
   assert.match(FULL_VERDICT_CLI_USAGE, /--help alone prints this text and exits 1/);
@@ -2284,13 +2345,9 @@ test('job log redirects accept only storage subdomains without credentials or po
   }
 });
 
-test('spawned replay never exits zero and prints the record for every verdict', () => {
+test('spawned replay never exits zero and prints the record for every verdict', async () => {
   const fixture = spawnFixture();
   const dir = writeSpawnFiles(fixture);
-  const green = spawnCli(dir, fixture.tree);
-  assert.equal(green.status, 1, green.stderr);
-  assert.equal(green.record.verdict, 'complete-green');
-  assert.equal(green.record.mode, 'replay');
   const redFixture = spawnFixture();
   const formatJob = redFixture.jobs.find(j => j.name === 'format-check');
   formatJob.conclusion = 'failure';
@@ -2298,29 +2355,38 @@ test('spawned replay never exits zero and prints the record for every verdict', 
     { name: 'Format check', status: 'completed', conclusion: 'failure', number: 1 },
   ];
   const redDir = writeSpawnFiles(redFixture);
-  const red = spawnCli(redDir, redFixture.tree);
+  const errorDir = mkdtempSync(join(tmpdir(), 'full-verdict-spawn-'));
+  const [green, red, errored] = await runPool(
+    [
+      () => spawnCli(dir, fixture.tree),
+      () => spawnCli(redDir, redFixture.tree),
+      () =>
+        runCli(
+          [
+            join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
+            '--run-id',
+            '4242',
+            '--attempt',
+            '1',
+            '--tree',
+            fixture.tree,
+            '--mode',
+            'enforce',
+            '--firewall-configured',
+            'true',
+            '--jobs-file',
+            join(errorDir, 'missing.json'),
+          ],
+          { ...process.env, GITHUB_STEP_SUMMARY: join(errorDir, 'summary.md') }
+        ),
+    ],
+    spawn => spawn()
+  );
+  assert.equal(green.status, 1, green.stderr);
+  assert.equal(green.record.verdict, 'complete-green');
+  assert.equal(green.record.mode, 'replay');
   assert.equal(red.status, 1);
   assert.match(red.stdout, /^full-verdict \{.*"verdict":"red"/);
-  const errorDir = mkdtempSync(join(tmpdir(), 'full-verdict-spawn-'));
-  const errored = spawnSync(
-    process.execPath,
-    [
-      join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
-      '--run-id',
-      '4242',
-      '--attempt',
-      '1',
-      '--tree',
-      fixture.tree,
-      '--mode',
-      'enforce',
-      '--firewall-configured',
-      'true',
-      '--jobs-file',
-      join(errorDir, 'missing.json'),
-    ],
-    { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: join(errorDir, 'summary.md') } }
-  );
   assert.equal(errored.status, 1);
   assert.match(errored.stdout, /^full-verdict \{.*"verdict":"inconclusive"/);
   assert.match(errored.stdout, /"error:mode-mismatch"/);

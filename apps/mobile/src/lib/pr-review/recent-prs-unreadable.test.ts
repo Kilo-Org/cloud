@@ -202,13 +202,21 @@ describe('recent-prs with an unreadable store', () => {
 
   it('never falls back to SecureStore when the encrypted KV read fails', async () => {
     store.set(SCOPE, JSON.stringify([makeRecent({ number: 1, title: 'Legacy' })]));
+    let legacyReads = 0;
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => {
       await Promise.resolve();
-      return key === SCOPE ? null : (store.get(key) ?? null);
+      if (key === SCOPE && legacyReads === 0) {
+        legacyReads += 1;
+        return null;
+      }
+      return store.get(key) ?? null;
     });
     rejectNextRecentsKvRead();
 
     await expect(getRecentPrs()).resolves.toEqual([]);
+    // Only the migration probe read the legacy key; a fallback read after the
+    // KV failure would surface the seeded legacy list.
+    expect(legacyReads).toBe(1);
     expect(kvMock.setItem).not.toHaveBeenCalled();
     expect(store.has(SCOPE)).toBe(true);
   });

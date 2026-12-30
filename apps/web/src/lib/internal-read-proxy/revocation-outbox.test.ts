@@ -477,6 +477,8 @@ describe('purgeDeliveredReadProxyRevocations', () => {
       { args: [0, 0], expected: [1, 1] },
       { args: [-5, -3], expected: [1, 1] },
       { args: [999999, 365], expected: [365, 5000] },
+      { args: [1.5, 1.5], expected: [1, 1] },
+      { args: [10.9, 3.9], expected: [3, 10] },
     ];
     for (const { args, expected } of cases) {
       mockDeleteConditions.length = 0;

@@ -198,10 +198,10 @@ export async function purgeDeliveredReadProxyRevocations(
   retentionDays = DELIVERED_REVOCATION_RETENTION_DAYS
 ): Promise<number> {
   const safeLimit = Number.isFinite(limit)
-    ? Math.max(1, Math.min(limit, DELIVERED_REVOCATION_PURGE_LIMIT))
+    ? Math.max(1, Math.min(Math.floor(limit), DELIVERED_REVOCATION_PURGE_LIMIT))
     : DELIVERED_REVOCATION_PURGE_LIMIT;
   const safeRetentionDays = Number.isFinite(retentionDays)
-    ? Math.max(1, retentionDays)
+    ? Math.max(1, Math.floor(retentionDays))
     : DELIVERED_REVOCATION_RETENTION_DAYS;
   const deleted = await db.delete(internal_read_proxy_revocations)
     .where(sql`${internal_read_proxy_revocations.delivered_at} IS NOT NULL

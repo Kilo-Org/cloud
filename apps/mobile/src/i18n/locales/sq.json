@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Llogaritje e dedikuar për shqyrtime",
       "rowTitle": "Alokimi",
       "rowLabel": "Llogaritja: {{value}}",
-      "emptyTitle": "Nuk ka opsione llogaritjeje për shqyrtimin",
-      "emptyDescription": "Kjo organizatë nuk ka alokim llogaritjeje që mund të ekzekutojë shqyrtime kodi.",
       "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm. Zgjidh parazgjedhjen e Kilo ose një opsion tjetër.",
       "loadFailed": "Nuk u ngarkuan mundësitë e llogaritjes.",
       "reason": {

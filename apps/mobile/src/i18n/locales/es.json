@@ -1136,8 +1136,6 @@
       "kiloDefaultDescription": "Cómputo dedicado a revisiones",
       "rowTitle": "Asignación",
       "rowLabel": "Cómputo: {{value}}",
-      "emptyTitle": "No hay opciones de cómputo para revisiones",
-      "emptyDescription": "Esta organización no tiene ninguna asignación de cómputo que pueda ejecutar revisiones de código.",
       "savedUnavailable": "La asignación de cómputo guardada no está disponible. Elige la predeterminada de Kilo u otra opción.",
       "loadFailed": "No se pudieron cargar las opciones de cómputo.",
       "reason": {

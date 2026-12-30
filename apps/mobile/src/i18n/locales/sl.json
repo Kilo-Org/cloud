@@ -1755,8 +1755,6 @@
       "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",
       "rowTitle": "Dodelitev",
       "rowLabel": "Računska zmogljivost: {{value}}",
-      "emptyTitle": "Ni možnosti računalniških virov za preglede",
-      "emptyDescription": "Ta organizacija nima dodelitve računalniških virov, ki bi lahko izvajala preglede kode.",
       "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo. Izberi privzeto možnost Kilo ali drugo možnost.",
       "loadFailed": "Možnosti računske zmogljivosti ni bilo mogoče naložiti.",
       "reason": {

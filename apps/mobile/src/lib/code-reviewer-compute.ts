@@ -140,16 +140,16 @@ function findReviewComputeOption(
 export function reviewComputeOptionReason(
   option: ReviewComputeOption
 ): ReviewComputeUnavailableReason | undefined {
-  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-  if (reportedReason !== undefined) {
-    return { kind: 'offer', message: reportedReason };
-  }
   const allocation = allocationForOption(option);
   if (!isReviewComputeAllocation(allocation)) {
     if (allocation === undefined || option.allocation.provider.id !== 'cloudflare-containers') {
       return { kind: 'unsupported-provider' };
     }
     return { kind: 'kilo-hosted' };
+  }
+  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
+  if (reportedReason !== undefined) {
+    return { kind: 'offer', message: reportedReason };
   }
   return undefined;
 }

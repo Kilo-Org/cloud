@@ -1126,8 +1126,6 @@
       "kiloDefaultDescription": "専用のレビューコンピュート",
       "rowTitle": "割り当て",
       "rowLabel": "コンピュート: {{value}}",
-      "emptyTitle": "レビュー用のコンピュートオプションがありません",
-      "emptyDescription": "この組織には、コードレビューを実行できるコンピュート割り当てがありません。",
       "savedUnavailable": "保存されたコンピュート割り当ては利用できません。Kiloのデフォルトまたは別のオプションを選択してください。",
       "loadFailed": "コンピュートオプションを読み込めませんでした。",
       "reason": {

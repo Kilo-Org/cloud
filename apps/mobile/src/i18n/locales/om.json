@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Kompiitara sakatta'aa addaa",
       "rowTitle": "Ramaddii",
       "rowLabel": "Kompiitara: {{value}}",
-      "emptyTitle": "Filannoon kompiitaraa sakatta'aaf hin jiru",
-      "emptyDescription": "Dhaabbanni kun ramaddii kompiitaraa sakatta'a koodii raawwachuu danda'u hin qabu.",
       "savedUnavailable": "Ramaddiin kompiitaraa kuufame hin argamu. Kilo kan durtii ykn filannoo biraa filadhu.",
       "loadFailed": "Filannoowwan kompiitaraa fe'uun hin danda'amne.",
       "reason": {

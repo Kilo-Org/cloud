@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Rorohiko arotake motuhake",
       "rowTitle": "Tohanga",
       "rowLabel": "Rorohiko: {{value}}",
-      "emptyTitle": "Kāore he kōwhiringa rorohiko mō te arotake",
-      "emptyDescription": "Kāore tēnei whakahaere e whai tohanga rorohiko e taea ai te whakahaere arotake waehere.",
       "savedUnavailable": "Kāore i te wātea te tohanga rorohiko kua penapenatia. Kōwhiria te taunoa a Kilo, tētahi atu kōwhiringa rānei.",
       "loadFailed": "Kāore i taea te uta i ngā kōwhiringa rorohiko.",
       "reason": {

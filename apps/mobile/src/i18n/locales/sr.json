@@ -1724,8 +1724,6 @@
       "kiloDefaultDescription": "Namenski računarski resursi za preglede",
       "rowTitle": "Alokacija",
       "rowLabel": "Računarski resursi: {{value}}",
-      "emptyTitle": "Nema opcija za alokaciju računarskih resursa za preglede",
-      "emptyDescription": "Ova organizacija nema alokaciju računarskih resursa koja može da pokrene preglede koda.",
       "savedUnavailable": "Sačuvana alokacija računarskih resursa nije dostupna. Izaberi Kilo podrazumevano ili drugu opciju.",
       "loadFailed": "Nije moguće učitati opcije računarskih resursa.",
       "reason": {

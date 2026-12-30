@@ -1724,8 +1724,6 @@
       "kiloDefaultDescription": "Resurse de calcul dedicate revizuirii",
       "rowTitle": "Alocare",
       "rowLabel": "Calcul: {{value}}",
-      "emptyTitle": "Nicio opțiune de calcul pentru revizuire",
-      "emptyDescription": "Această organizație nu are nicio alocare de calcul care să poată rula revizuiri de cod.",
       "savedUnavailable": "Alocarea de calcul salvată nu este disponibilă. Alege valoarea implicită Kilo sau altă opțiune.",
       "loadFailed": "Nu s-au putut încărca opțiunile de resurse de calcul.",
       "reason": {

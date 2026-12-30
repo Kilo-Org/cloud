@@ -1131,8 +1131,6 @@
       "kiloDefaultDescription": "Özel inceleme işlem gücü",
       "rowTitle": "Tahsis",
       "rowLabel": "İşlem gücü: {{value}}",
-      "emptyTitle": "İnceleme için işlem seçeneği yok",
-      "emptyDescription": "Bu kuruluşta kod incelemelerini çalıştırabilecek bir işlem tahsisi yok.",
       "savedUnavailable": "Kaydedilen işlem tahsisi kullanılamıyor. Kilo varsayılanını veya başka bir seçeneği seç.",
       "loadFailed": "İşlem seçenekleri yüklenemedi.",
       "reason": {

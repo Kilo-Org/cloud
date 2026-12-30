@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Ülevaatuste jaoks mõeldud arvutusressurss",
       "rowTitle": "Arvutuseraldus",
       "rowLabel": "Arvutusressurss: {{value}}",
-      "emptyTitle": "Ülevaatuse arvutusvalikud puuduvad",
-      "emptyDescription": "Sellel organisatsioonil pole koodiülevaatuste käivitamiseks arvutuseraldust.",
       "savedUnavailable": "Salvestatud arvutuseraldus pole saadaval. Vali Kilo vaikevalik või mõni muu valik.",
       "loadFailed": "Arvutusressursside valikuid ei õnnestunud laadida.",
       "reason": {

@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Dedikeret gennemgangscompute",
       "rowTitle": "Tildeling",
       "rowLabel": "Compute: {{value}}",
-      "emptyTitle": "Ingen muligheder for beregningskraft til gennemgang",
-      "emptyDescription": "Denne organisation har ingen tildeling af beregningskraft, der kan køre kodegennemgange.",
       "savedUnavailable": "Den gemte tildeling af beregningskraft er ikke tilgængelig. Vælg Kilo-standard eller en anden mulighed.",
       "loadFailed": "Kunne ikke indlæse compute-muligheder.",
       "reason": {

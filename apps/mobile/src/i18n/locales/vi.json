@@ -1131,8 +1131,6 @@
       "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",
       "rowTitle": "Phân bổ",
       "rowLabel": "Tài nguyên tính toán: {{value}}",
-      "emptyTitle": "Không có tùy chọn tính toán rà soát",
-      "emptyDescription": "Tổ chức này không có phân bổ tính toán nào có thể chạy rà soát mã.",
       "savedUnavailable": "Phân bổ tính toán đã lưu không khả dụng. Hãy chọn mặc định của Kilo hoặc tùy chọn khác.",
       "loadFailed": "Không thể tải các tùy chọn tài nguyên tính toán.",
       "reason": {

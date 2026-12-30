@@ -1724,8 +1724,6 @@
       "kiloDefaultDescription": "Computació dedicada a les revisions",
       "rowTitle": "Assignació",
       "rowLabel": "Computació: {{value}}",
-      "emptyTitle": "Sense opcions de còmput per a la revisió",
-      "emptyDescription": "Aquesta organització no té cap assignació de còmput que pugui executar revisions de codi.",
       "savedUnavailable": "L'assignació de còmput desada no està disponible. Tria la predeterminada de Kilo o una altra opció.",
       "loadFailed": "No s'han pogut carregar les opcions de computació.",
       "reason": {

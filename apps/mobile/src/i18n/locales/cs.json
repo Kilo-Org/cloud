@@ -1755,8 +1755,6 @@
       "kiloDefaultDescription": "Vyhrazené výpočetní prostředky pro kontroly",
       "rowTitle": "Alokace",
       "rowLabel": "Výpočetní prostředky: {{value}}",
-      "emptyTitle": "Žádné možnosti výpočetní alokace pro kontrolu",
-      "emptyDescription": "Tato organizace nemá žádnou výpočetní alokaci, která by mohla spouštět kontroly kódu.",
       "savedUnavailable": "Uložená výpočetní alokace není k dispozici. Vyberte výchozí alokaci Kilo nebo jinou možnost.",
       "loadFailed": "Nepodařilo se načíst možnosti výpočetních prostředků.",
       "reason": {

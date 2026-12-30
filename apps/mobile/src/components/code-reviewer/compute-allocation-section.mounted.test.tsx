@@ -280,6 +280,8 @@ describe('ComputeAllocationSection picker choices', () => {
       'AWS EC2 · 2 vCPU · 8 GiB',
     ]);
     expect(labels).not.toContain('Cloudflare Containers · 2 vCPU / 8 GiB');
+    expect(root.findByType('Sheet').props.snapPoints).toBeUndefined();
+    expect(root.findByType('ScrollView').props.className).toContain('max-h-');
 
     const unavailable = choiceRow(root, 'AWS EC2 · 2 vCPU · 8 GiB');
     expect(unavailable?.props.disabled).toBe(true);
@@ -325,7 +327,10 @@ describe('ComputeAllocationSection picker choices', () => {
     const { root } = await renderView({
       capabilities: capabilities([
         option('aws-ec2-4g'),
-        option('cloudflare-containers-standard-3'),
+        option('cloudflare-containers-standard-3', {
+          unavailableReason:
+            'Kilo-hosted containers cannot publish pull request reviews. Choose a BYOC allocation.',
+        }),
       ]),
       savedAllocation: 'cloudflare-containers-standard-3',
     });

@@ -1667,8 +1667,6 @@
       "kiloDefaultDescription": "Kọmputa nyocha a raara nye",
       "rowTitle": "Oke",
       "rowLabel": "Kọmputa: {{value}}",
-      "emptyTitle": "Enweghị nhọrọ kọmputa maka nyocha",
-      "emptyDescription": "Otu a enweghị oke kọmputa nke nwere ike ịme nyocha koodu.",
       "savedUnavailable": "Oke kọmputa echekwara adịghị. Họrọ ndabere Kilo ma ọ bụ nhọrọ ọzọ.",
       "loadFailed": "Enweghị ike ibudata nhọrọ kọmputa.",
       "reason": {

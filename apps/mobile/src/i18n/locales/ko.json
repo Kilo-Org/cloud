@@ -1126,8 +1126,6 @@
       "kiloDefaultDescription": "전용 리뷰 컴퓨트",
       "rowTitle": "할당",
       "rowLabel": "컴퓨트: {{value}}",
-      "emptyTitle": "리뷰 컴퓨팅 옵션 없음",
-      "emptyDescription": "이 조직에는 코드 리뷰를 실행할 수 있는 컴퓨팅 할당이 없습니다.",
       "savedUnavailable": "저장된 컴퓨팅 할당을 사용할 수 없습니다. Kilo 기본값 또는 다른 옵션을 선택하세요.",
       "loadFailed": "컴퓨트 옵션을 불러오지 못했습니다.",
       "reason": {

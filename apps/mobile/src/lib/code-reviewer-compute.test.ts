@@ -132,11 +132,19 @@ describe('labels and reasons', () => {
     ).toBe('Cloudflare Containers · 2 vCPU / 8 GiB');
   });
 
-  it('reports a Kilo-hosted container offer as review-ineligible', () => {
+  it('reports a Kilo-hosted container offer as review-ineligible even with a server reason', () => {
     expect(
       reviewComputeOptionReason({
         allocation: ALLOCATION_REQUESTS['cloudflare-containers-standard-3'],
       })
+    ).toEqual({ kind: 'kilo-hosted' });
+    expect(
+      reviewComputeOptionReason(
+        option('cloudflare-containers-standard-3', {
+          unavailableReason:
+            'Kilo-hosted containers cannot publish pull request reviews. Choose a BYOC allocation.',
+        })
+      )
     ).toEqual({ kind: 'kilo-hosted' });
   });
 

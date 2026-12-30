@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Yoxlama üçün ayrılmış hesablama",
       "rowTitle": "Ayrılma",
       "rowLabel": "Hesablama: {{value}}",
-      "emptyTitle": "Yoxlama üçün hesablama seçimləri yoxdur",
-      "emptyDescription": "Bu təşkilatın kod yoxlamalarını işlədə bilən hesablama ayrılması yoxdur.",
       "savedUnavailable": "Saxlanılmış hesablama ayrılması əlçatan deyil. Kilo standartını və ya digər seçimi seç.",
       "loadFailed": "Hesablama variantlarını yükləmək mümkün olmadı.",
       "reason": {

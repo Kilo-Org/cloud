@@ -1724,8 +1724,6 @@
       "kiloDefaultDescription": "Namjenski resursi za pregled",
       "rowTitle": "Dodjela",
       "rowLabel": "Računalni resursi: {{value}}",
-      "emptyTitle": "Nema opcija računarskih resursa za pregled",
-      "emptyDescription": "Ova organizacija nema dodjelu računarskih resursa koja može pokretati preglede koda.",
       "savedUnavailable": "Sačuvana dodjela računarskih resursa nije dostupna. Odaberite Kilo podrazumijevanu opciju ili drugu opciju.",
       "loadFailed": "Nije moguće učitati opcije računalnih resursa.",
       "reason": {

@@ -1141,8 +1141,6 @@
       "kiloDefaultDescription": "Dedykowane zasoby obliczeniowe do przeglądów",
       "rowTitle": "Alokacja",
       "rowLabel": "Zasoby obliczeniowe: {{value}}",
-      "emptyTitle": "Brak opcji zasobów obliczeniowych do przeglądów",
-      "emptyDescription": "Ta organizacja nie ma alokacji zasobów obliczeniowych umożliwiającej uruchamianie przeglądów kodu.",
       "savedUnavailable": "Zapisana alokacja zasobów obliczeniowych jest niedostępna. Wybierz domyślną opcję Kilo lub inną opcję.",
       "loadFailed": "Nie udało się załadować opcji zasobów obliczeniowych.",
       "reason": {

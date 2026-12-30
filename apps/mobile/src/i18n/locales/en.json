@@ -1582,8 +1582,6 @@
       "kiloDefaultDescription": "Dedicated review compute",
       "rowTitle": "Allocation",
       "rowLabel": "Compute: {{value}}",
-      "emptyTitle": "No review compute options",
-      "emptyDescription": "This organization has no compute allocation that can run code reviews.",
       "savedUnavailable": "The saved compute allocation is unavailable. Choose Kilo default or another option.",
       "loadFailed": "Could not load compute options.",
       "reason": {

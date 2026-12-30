@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
       "rowTitle": "Ugawaji",
       "rowLabel": "Kompyuta: {{value}}",
-      "emptyTitle": "Hakuna chaguo la ugawaji wa ukaguzi",
-      "emptyDescription": "Shirika hili halina ugawaji wa kompyuta unaoweza kuendesha ukaguzi wa msimbo.",
       "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
       "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
       "reason": {

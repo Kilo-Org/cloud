@@ -1786,8 +1786,6 @@
       "kiloDefaultDescription": "Ríomhaireacht athbhreithnithe thiomnaithe",
       "rowTitle": "Leithdháileadh",
       "rowLabel": "Ríomhaireacht: {{value}}",
-      "emptyTitle": "Níl aon roghanna ríomhaireachta athbhreithnithe ann",
-      "emptyDescription": "Níl aon leithdháileadh ríomhaireachta ag an eagraíocht seo ar féidir athbhreithnithe cóid a rith air.",
       "savedUnavailable": "Níl an leithdháileadh ríomhaireachta a sábháladh ar fáil. Roghnaigh réamhshocrú Kilo nó rogha eile.",
       "loadFailed": "Níorbh fhéidir na roghanna ríomhaireachta a lódáil.",
       "reason": {

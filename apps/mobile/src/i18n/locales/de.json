@@ -1131,8 +1131,6 @@
       "kiloDefaultDescription": "Dedizierte Compute für Reviews",
       "rowTitle": "Zuweisung",
       "rowLabel": "Compute: {{value}}",
-      "emptyTitle": "Keine Compute-Optionen für Reviews",
-      "emptyDescription": "Für diese Organisation gibt es keine Compute-Zuweisung, die Code-Reviews ausführen kann.",
       "savedUnavailable": "Die gespeicherte Compute-Zuweisung ist nicht verfügbar. Wähle den Kilo-Standard oder eine andere Option.",
       "loadFailed": "Compute-Optionen konnten nicht geladen werden.",
       "reason": {

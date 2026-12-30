@@ -1817,8 +1817,6 @@
       "kiloDefaultDescription": "Cyfrifiant adolygu pwrpasol",
       "rowTitle": "Dyraniad",
       "rowLabel": "Cyfrifiant: {{value}}",
-      "emptyTitle": "Dim opsiynau cyfrifo ar gyfer adolygu",
-      "emptyDescription": "Nid oes gan y sefydliad hwn ddyraniad cyfrifo a all redeg adolygiadau cod.",
       "savedUnavailable": "Nid yw'r dyraniad cyfrifo a gadwyd ar gael. Dewiswch ddiofyn Kilo neu opsiwn arall.",
       "loadFailed": "Ni ellid llwytho'r opsiynau cyfrifiant.",
       "reason": {

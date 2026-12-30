@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",
       "rowTitle": "Allokaatio",
       "rowLabel": "Laskentaympäristö: {{value}}",
-      "emptyTitle": "Ei katselmoinnin laskentavaihtoehtoja",
-      "emptyDescription": "Tällä organisaatiolla ei ole laskenta-allokaatiota, joka voi suorittaa koodikatselmointeja.",
       "savedUnavailable": "Tallennettu laskenta-allokaatio ei ole käytettävissä. Valitse Kilon oletusarvo tai toinen vaihtoehto.",
       "loadFailed": "Laskentaympäristövaihtoehtoja ei voitu ladata.",
       "reason": {

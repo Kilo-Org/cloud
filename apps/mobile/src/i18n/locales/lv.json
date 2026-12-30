@@ -1724,8 +1724,6 @@
       "kiloDefaultDescription": "Īpaša pārskatīšanas skaitļošana",
       "rowTitle": "Piešķīrums",
       "rowLabel": "Skaitļošana: {{value}}",
-      "emptyTitle": "Nav koda pārskatīšanas skaitļošanas iespēju",
-      "emptyDescription": "Šai organizācijai nav skaitļošanas piešķīruma, ar kuru var veikt koda pārskatīšanu.",
       "savedUnavailable": "Saglabātais skaitļošanas piešķīrums nav pieejams. Izvēlies Kilo noklusējumu vai citu iespēju.",
       "loadFailed": "Neizdevās ielādēt skaitļošanas opcijas.",
       "reason": {

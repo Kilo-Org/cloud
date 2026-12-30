@@ -1126,8 +1126,6 @@
       "kiloDefaultDescription": "專用審查運算資源",
       "rowTitle": "運算配置",
       "rowLabel": "運算：{{value}}",
-      "emptyTitle": "沒有可用的審查運算選項",
-      "emptyDescription": "此組織沒有可執行程式碼審查的運算配置。",
       "savedUnavailable": "儲存的運算配置無法使用。請選擇 Kilo 預設值或其他選項。",
       "loadFailed": "無法載入運算選項。",
       "reason": {

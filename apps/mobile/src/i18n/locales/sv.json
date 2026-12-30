@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Dedikerad beräkningsresurs för granskning",
       "rowTitle": "Tilldelning",
       "rowLabel": "Beräkningsresurs: {{value}}",
-      "emptyTitle": "Inga beräkningsalternativ för granskning",
-      "emptyDescription": "Den här organisationen har ingen beräkningstilldelning som kan köra kodgranskningar.",
       "savedUnavailable": "Den sparade beräkningstilldelningen är inte tillgänglig. Välj Kilos standard eller ett annat alternativ.",
       "loadFailed": "Kunde inte läsa in beräkningsalternativ.",
       "reason": {

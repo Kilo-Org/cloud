@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Dedikált ellenőrzési számítási kapacitás",
       "rowTitle": "Kiosztás",
       "rowLabel": "Számítási kapacitás: {{value}}",
-      "emptyTitle": "Nincs elérhető számítási lehetőség az ellenőrzéshez",
-      "emptyDescription": "A szervezetnek nincs olyan számítási kiosztása, amely kódellenőrzéseket futtathat.",
       "savedUnavailable": "A mentett számítási kiosztás nem érhető el. Válaszd a Kilo alapértelmezett beállítást vagy egy másik lehetőséget.",
       "loadFailed": "Nem sikerült betölteni a számítási kapacitás lehetőségeit.",
       "reason": {

@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "የተወሰነ የግምገማ ኮምፒውት",
       "rowTitle": "ምደባ",
       "rowLabel": "ኮምፒውት: {{value}}",
-      "emptyTitle": "ምንም የግምገማ ኮምፒውቲንግ አማራጮች የሉም",
-      "emptyDescription": "ይህ ድርጅት የኮድ ግምገማዎችን ማስኬድ የሚችል የኮምፒውቲንግ ምደባ የለውም።",
       "savedUnavailable": "የተቀመጠው የኮምፒውቲንግ ምደባ አይገኝም። የKilo ነባሪን ወይም ሌላ አማራጭ ይምረጡ።",
       "loadFailed": "የኮምፒውት አማራጮችን መጫን አልተቻለም።",
       "reason": {

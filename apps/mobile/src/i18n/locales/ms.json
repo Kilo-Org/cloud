@@ -1666,8 +1666,6 @@
       "kiloDefaultDescription": "Komputasi semakan khusus",
       "rowTitle": "Peruntukan",
       "rowLabel": "Komputasi: {{value}}",
-      "emptyTitle": "Tiada pilihan pengiraan semakan",
-      "emptyDescription": "Organisasi ini tiada peruntukan pengiraan yang boleh menjalankan semakan kod.",
       "savedUnavailable": "Peruntukan pengiraan yang disimpan tidak tersedia. Pilih lalai Kilo atau pilihan lain.",
       "loadFailed": "Tidak dapat memuatkan pilihan komputasi.",
       "reason": {

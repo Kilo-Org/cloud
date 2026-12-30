@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Toegewyde hersieningsrekenaar",
       "rowTitle": "Berekeningtoewysing",
       "rowLabel": "Berekeningskrag: {{value}}",
-      "emptyTitle": "Geen berekeningsopsies vir hersienings nie",
-      "emptyDescription": "Hierdie organisasie het geen berekeningstoewysing wat kodehersienings kan uitvoer nie.",
       "savedUnavailable": "Die gestoorde berekeningstoewysing is nie beskikbaar nie. Kies Kilo-verstek of 'n ander opsie.",
       "loadFailed": "Kon nie berekeningsopsies laai nie.",
       "reason": {

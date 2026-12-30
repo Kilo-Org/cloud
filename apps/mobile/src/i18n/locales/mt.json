@@ -1786,8 +1786,6 @@
       "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
       "rowTitle": "Allokazzjoni",
       "rowLabel": "Compute: {{value}}",
-      "emptyTitle": "M'hemm l-ebda għażliet ta' komputazzjoni għar-reviżjoni",
-      "emptyDescription": "Din l-organizzazzjoni m'għandha l-ebda allokazzjoni ta' komputazzjoni li tista' tmexxi reviżjonijiet tal-kodiċi.",
       "savedUnavailable": "L-allokazzjoni ta' komputazzjoni maħżuna mhijiex disponibbli. Agħżel il-default ta' Kilo jew għażla oħra.",
       "loadFailed": "Ma setgħux jitgħabbu l-għażliet tal-compute.",
       "reason": {

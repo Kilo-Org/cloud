@@ -5,22 +5,12 @@ import { View } from 'react-native';
 
 import { ComputeAllocationSectionView } from '@/components/code-reviewer/compute-allocation-section';
 import { DetailScreenScrollView } from '@/components/detail-screen';
-import { EmptyState } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
-import { Server } from '@/components/ui/icons';
-import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { type ReviewComputeCapabilities } from '@/lib/code-reviewer-compute';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
-const FIXTURE_STATES = [
-  'loading',
-  'empty',
-  'error',
-  'happy',
-  'saved-unavailable',
-  'read-only',
-] as const;
+const FIXTURE_STATES = ['loading', 'error', 'happy', 'saved-unavailable', 'read-only'] as const;
 type FixtureState = (typeof FIXTURE_STATES)[number];
 
 function isFixtureState(value: string | undefined): value is FixtureState {
@@ -53,18 +43,6 @@ const OFFERED_CAPABILITIES: ReviewComputeCapabilities = {
   ],
 };
 
-const NO_OFFERS_CAPABILITIES: ReviewComputeCapabilities = {
-  enabled: true,
-  options: [
-    {
-      allocation: {
-        provider: { id: 'cloudflare-containers', account: 'kilo' },
-        instanceType: 'standard-3',
-      },
-    },
-  ],
-};
-
 type FixtureProps = Readonly<{
   capabilities: ReviewComputeCapabilities | undefined;
   offersState: 'loading' | 'error' | 'ready';
@@ -76,12 +54,6 @@ const FIXTURE_PROPS = {
   loading: {
     capabilities: undefined,
     offersState: 'loading',
-    savedAllocation: null,
-    canEdit: true,
-  },
-  empty: {
-    capabilities: NO_OFFERS_CAPABILITIES,
-    offersState: 'ready',
     savedAllocation: null,
     canEdit: true,
   },
@@ -113,8 +85,8 @@ const FIXTURE_PROPS = {
 
 /**
  * Development-only route for the design gate: the organization Code Reviewer
- * Compute allocation section in its loading, empty, error, happy,
- * saved-unavailable, and read-only states. A release build refuses the path.
+ * Compute allocation section in its loading, error, happy, saved-unavailable,
+ * and read-only states. A release build refuses the path.
  */
 export default function CodeReviewerComputeFixtureRoute() {
   const { state } = useLocalSearchParams<{ state?: string }>();
@@ -135,33 +107,19 @@ export default function CodeReviewerComputeFixtureRoute() {
         contentContainerClassName={SCREEN_BODY_CLASS}
         showsVerticalScrollIndicator={false}
       >
-        {fixtureState === 'empty' ? (
-          <Section label={t('cloudAgent.compute.title')}>
-            <EmptyState
-              placement="top"
-              align="start"
-              icon={Server}
-              title={t('codeReviewer.compute.emptyTitle')}
-              description={t('codeReviewer.compute.emptyDescription')}
-            />
-          </Section>
-        ) : (
-          <>
-            <ComputeAllocationSectionView
-              capabilities={props.capabilities}
-              offersState={props.offersState}
-              savedAllocation={props.savedAllocation}
-              canEdit={props.canEdit}
-              isSaving={false}
-              onSelect={noop}
-              onRetryOffers={noop}
-            />
-            {props.canEdit ? null : (
-              <Text className="text-xs text-muted-foreground">
-                {t('securityAgent.sla.permissionNote')}
-              </Text>
-            )}
-          </>
+        <ComputeAllocationSectionView
+          capabilities={props.capabilities}
+          offersState={props.offersState}
+          savedAllocation={props.savedAllocation}
+          canEdit={props.canEdit}
+          isSaving={false}
+          onSelect={noop}
+          onRetryOffers={noop}
+        />
+        {props.canEdit ? null : (
+          <Text className="text-xs text-muted-foreground">
+            {t('securityAgent.sla.permissionNote')}
+          </Text>
         )}
       </DetailScreenScrollView>
     </View>

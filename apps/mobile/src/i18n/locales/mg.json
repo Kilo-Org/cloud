@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Fitaovana kajy natokana ho an'ny fanamarinana",
       "rowTitle": "Fizarana fikajiana",
       "rowLabel": "Fitaovana kajy: {{value}}",
-      "emptyTitle": "Tsy misy safidy fikajiana ho an'ny fanamarinana",
-      "emptyDescription": "Tsy manana fizarana fikajiana afaka mampihatra fanamarinana kaody ity fikambanana ity.",
       "savedUnavailable": "Tsy misy ny fizarana fikajiana voatahiry. Safidio ny Kilo default na safidy hafa.",
       "loadFailed": "Tsy nety nampidirina ny safidy fitaovana kajy.",
       "reason": {

@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Ikhompiyutha yokuhlola enikezelwe",
       "rowTitle": "Isabelo",
       "rowLabel": "Ikhompiyutha: {{value}}",
-      "emptyTitle": "Azikho izinketho zokubala zokuhlola",
-      "emptyDescription": "Le nhlangano ayinaso isabelo sokubala esingaqhuba ukuhlolwa kwekhodi.",
       "savedUnavailable": "Isabelo sokubala esigciniwe asitholakali. Khetha okumisiwe kwe-Kilo noma enye inketho.",
       "loadFailed": "Asikwazanga ukulayisha izinketho zekhompiyutha.",
       "reason": {

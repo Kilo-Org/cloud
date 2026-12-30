@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",
       "rowTitle": "Tildeling",
       "rowLabel": "Datakraft: {{value}}",
-      "emptyTitle": "Ingen alternativer for beregningsressurser til gjennomganger",
-      "emptyDescription": "Denne organisasjonen har ingen beregningstildeling som kan kjøre kodegjennomganger.",
       "savedUnavailable": "Den lagrede beregningstildelingen er utilgjengelig. Velg Kilo-standard eller et annet alternativ.",
       "loadFailed": "Kunne ikke laste inn datakraftalternativer.",
       "reason": {

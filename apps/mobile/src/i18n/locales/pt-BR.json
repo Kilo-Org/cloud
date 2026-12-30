@@ -1107,8 +1107,6 @@
       "kiloDefaultDescription": "Computação dedicada para revisões",
       "rowTitle": "Alocação",
       "rowLabel": "Computação: {{value}}",
-      "emptyTitle": "Nenhuma opção de computação para revisão",
-      "emptyDescription": "Esta organização não tem nenhuma alocação de computação que possa executar revisões de código.",
       "savedUnavailable": "A alocação de computação salva está indisponível. Escolha o padrão do Kilo ou outra opção.",
       "loadFailed": "Não foi possível carregar as opções de computação.",
       "reason": {

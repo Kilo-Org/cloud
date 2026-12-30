@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Sérstakt reikniafl fyrir yfirferð",
       "rowTitle": "Úthlutun",
       "rowLabel": "Reikniafl: {{value}}",
-      "emptyTitle": "Engir reikniaflsvalkostir fyrir yfirferð",
-      "emptyDescription": "Þessi samtök eru ekki með neina reikniaflsúthlutun sem getur keyrt kóðarýni.",
       "savedUnavailable": "Vistuð reikniaflsúthlutun er ekki tiltæk. Veldu sjálfgefna Kilo-úthlutun eða annan valkost.",
       "loadFailed": "Ekki tókst að sækja valkosti fyrir reikniafl.",
       "reason": {

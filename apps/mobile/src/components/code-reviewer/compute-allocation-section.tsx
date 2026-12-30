@@ -227,9 +227,8 @@ export function ComputeAllocationSectionView({
           setPickerOpen(false);
         }}
         dismissGestures={false}
-        snapPoints={['60%']}
       >
-        <View className="flex-1 bg-background">
+        <View className="bg-background">
           <SheetHeader
             title={computeTitle}
             onDone={() => {
@@ -239,7 +238,7 @@ export function ComputeAllocationSectionView({
             topInset="never"
             underHandle
           />
-          <ScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
+          <ScrollView className="max-h-120" contentContainerClassName={SCREEN_BODY_CLASS}>
             <RadioGroup label={computeTitle}>
               <RowGroup>
                 <ChoiceRow

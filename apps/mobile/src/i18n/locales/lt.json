@@ -1755,8 +1755,6 @@
       "kiloDefaultDescription": "Skirtieji peržiūros skaičiavimo ištekliai",
       "rowTitle": "Paskirstymas",
       "rowLabel": "Skaičiavimas: {{value}}",
-      "emptyTitle": "Nėra peržiūrų skaičiavimo parinkčių",
-      "emptyDescription": "Ši organizacija neturi skaičiavimo paskirstymo, kuris galėtų vykdyti kodo peržiūras.",
       "savedUnavailable": "Išsaugotas skaičiavimo paskirstymas nepasiekiamas. Pasirink Kilo numatytąjį arba kitą parinktį.",
       "loadFailed": "Nepavyko įkelti skaičiavimo parinkčių.",
       "reason": {

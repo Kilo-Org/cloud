@@ -1668,8 +1668,6 @@
       "kiloDefaultDescription": "Kọ̀mpútà àtúnyẹ̀wò àkànṣe",
       "rowTitle": "Ìpín ìṣirò",
       "rowLabel": "Kọ̀mpútà: {{value}}",
-      "emptyTitle": "Kò sí àwọn àṣàyàn ìṣirò àtúnyẹ̀wò",
-      "emptyDescription": "Ẹgbẹ́ yìí kò ní ìpín ìṣirò tó lè ṣe àwọn àtúnyẹ̀wò kóòdù.",
       "savedUnavailable": "Ìpín ìṣirò tí a fi pamọ́ kò sí. Yan Kilo àkọ́kọ́ tàbí àṣàyàn mìíràn.",
       "loadFailed": "A kò lè gbé àwọn àṣàyàn kọ̀mpútà wọlé.",
       "reason": {

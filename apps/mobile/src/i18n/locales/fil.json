@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
       "rowTitle": "Alokasyon",
       "rowLabel": "Compute: {{value}}",
-      "emptyTitle": "Walang mga opsyon sa compute para sa pagsusuri",
-      "emptyDescription": "Walang alokasyon ng compute ang organisasyong ito na makakapagpatakbo ng mga pagsusuri ng code.",
       "savedUnavailable": "Hindi magagamit ang naka-save na alokasyon ng compute. Pumili ng Kilo default o iba pang opsyon.",
       "loadFailed": "Hindi ma-load ang mga opsyon sa compute.",
       "reason": {

@@ -1126,8 +1126,6 @@
       "kiloDefaultDescription": "Komputasi tinjauan khusus",
       "rowTitle": "Alokasi",
       "rowLabel": "Komputasi: {{value}}",
-      "emptyTitle": "Tidak ada opsi komputasi tinjauan",
-      "emptyDescription": "Organisasi ini tidak memiliki alokasi komputasi yang dapat menjalankan tinjauan kode.",
       "savedUnavailable": "Alokasi komputasi yang disimpan tidak tersedia. Pilih default Kilo atau opsi lain.",
       "loadFailed": "Tidak dapat memuat opsi komputasi.",
       "reason": {

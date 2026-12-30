@@ -1126,8 +1126,6 @@
       "kiloDefaultDescription": "专用审查计算资源",
       "rowTitle": "分配",
       "rowLabel": "计算资源：{{value}}",
-      "emptyTitle": "没有审查计算选项",
-      "emptyDescription": "此组织没有可运行代码审查的计算分配。",
       "savedUnavailable": "已保存的计算分配不可用。请选择 Kilo 默认或其他选项。",
       "loadFailed": "无法加载计算资源选项。",
       "reason": {

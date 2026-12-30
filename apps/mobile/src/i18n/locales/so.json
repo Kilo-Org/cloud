@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Kombiyuutarka gaarka ah ee dib-u-eegista",
       "rowTitle": "Qoondaynta",
       "rowLabel": "Kombiyuutar: {{value}}",
-      "emptyTitle": "Ma jiraan ikhtiyaarro qoondayn xisaabeed oo dib-u-eegis ah",
-      "emptyDescription": "Ururkan ma laha qoondayn xisaabeed oo socodsiin karta dib-u-eegista koodhka.",
       "savedUnavailable": "Qoondaynta xisaabeed ee la kaydiyay lama heli karo. Dooro caadiga Kilo ama ikhtiyaar kale.",
       "loadFailed": "Lama soo dejin karin ikhtiyaarada kombiyuutarka.",
       "reason": {

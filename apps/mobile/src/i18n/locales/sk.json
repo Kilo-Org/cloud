@@ -1755,8 +1755,6 @@
       "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",
       "rowTitle": "Alokácia",
       "rowLabel": "Výpočtové prostredie: {{value}}",
-      "emptyTitle": "Žiadne možnosti výpočtových prostriedkov na kontrolu",
-      "emptyDescription": "Táto organizácia nemá alokáciu výpočtových prostriedkov, ktorá dokáže spúšťať kontroly kódu.",
       "savedUnavailable": "Uložená alokácia výpočtových prostriedkov nie je dostupná. Vyberte predvolenú možnosť Kilo alebo inú možnosť.",
       "loadFailed": "Nepodarilo sa načítať možnosti výpočtového prostredia.",
       "reason": {

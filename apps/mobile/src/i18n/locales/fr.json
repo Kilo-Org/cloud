@@ -1102,8 +1102,6 @@
       "kiloDefaultDescription": "Infrastructure de calcul dédiée aux revues",
       "rowTitle": "Allocation",
       "rowLabel": "Calcul : {{value}}",
-      "emptyTitle": "Aucune option de calcul pour les revues",
-      "emptyDescription": "Cette organisation ne dispose d'aucune allocation de calcul permettant d'exécuter des revues de code.",
       "savedUnavailable": "L'allocation de calcul enregistrée est indisponible. Choisissez Kilo par défaut ou une autre option.",
       "loadFailed": "Impossible de charger les options de calcul.",
       "reason": {

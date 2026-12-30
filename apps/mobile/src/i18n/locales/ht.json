@@ -1693,8 +1693,6 @@
       "kiloDefaultDescription": "Konputasyon dedye pou revizyon",
       "rowTitle": "Alokasyon",
       "rowLabel": "Konputasyon: {{value}}",
-      "emptyTitle": "Pa gen opsyon kalkil pou revizyon",
-      "emptyDescription": "Òganizasyon sa a pa gen okenn alokasyon kalkil ki ka fè revizyon kòd.",
       "savedUnavailable": "Alokasyon kalkil ki anrejistre a pa disponib. Chwazi Kilo pa defo oswa yon lòt opsyon.",
       "loadFailed": "Nou pa t ka chaje opsyon konputasyon yo.",
       "reason": {

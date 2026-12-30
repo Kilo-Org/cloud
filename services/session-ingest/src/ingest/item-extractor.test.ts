@@ -444,38 +444,28 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.pending).toEqual([]);
   });
 
-  it('fails closed before EOF when invalid UTF-8 desyncs a root key from the byte lexer', () => {
+  it('fails closed immediately on invalid UTF-8 in a root key', () => {
     const ext = createItemExtractor('test-key', {
       logErrors: false,
       logOversizedItems: false,
       observeStructure: true,
     });
-    const prefix = new Uint8Array([0x7b, 0x22, 0xf0, 0x22, 0x20, 0x20]); // {"\xF0"  (invalid 4-byte lead eats quote)
+    const prefix = new Uint8Array([0x7b, 0x22, 0xf0, 0x22, 0x20, 0x20]); // {"\xF0"  (invalid 4-byte lead)
     ext.tokenizer.write(prefix);
-    const filler = encoder.encode('a '.repeat(2048)); // 4 KiB per chunk of 1-byte scalars to the lexer
-    const chunksNeeded = Math.ceil((MAX_SINGLE_ITEM_BYTES + 16 * 1024) / filler.byteLength);
-    for (let c = 0; c < chunksNeeded; c += 1) {
-      ext.tokenizer.write(filler);
-    }
     expect(ext.getParseError()).toBeInstanceOf(Error);
     expect(ext.pending).toEqual([]);
   });
 
-  it('fails closed before EOF when invalid UTF-8 desyncs a data array element from the byte lexer', () => {
+  it('fails closed immediately on invalid UTF-8 in a data array element', () => {
     const ext = createItemExtractor('test-key', {
       logErrors: false,
       logOversizedItems: false,
       observeStructure: true,
     });
     const header = encoder.encode('{"data":[');
-    const badElem = new Uint8Array([0x22, 0xf0, 0x22, 0x20, 0x20]); // "\xF0"  (eats closing quote in tokenizer)
+    const badElem = new Uint8Array([0x22, 0xf0, 0x22, 0x20, 0x20]); // "\xF0"  (invalid 4-byte lead)
     ext.tokenizer.write(header);
     ext.tokenizer.write(badElem);
-    const filler = encoder.encode('a '.repeat(2048));
-    const chunksNeeded = Math.ceil((MAX_SINGLE_ITEM_BYTES + 16 * 1024) / filler.byteLength);
-    for (let c = 0; c < chunksNeeded; c += 1) {
-      ext.tokenizer.write(filler);
-    }
     expect(ext.getParseError()).toBeInstanceOf(Error);
     expect(ext.pending).toEqual([]);
   });
@@ -819,5 +809,16 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(extChunked.getParseError()?.message).toBe(
       'Malformed data array outside tracked byte budget'
     );
+  });
+
+  it('clears data-array tracking when a mismatched brace closes the data array', () => {
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    ext.tokenizer.write(encoder.encode('{"data":[},"x":[{"type":"small"}]}'));
+    ext.tokenizer.end();
+    expect(ext.pending).toEqual([]);
   });
 });

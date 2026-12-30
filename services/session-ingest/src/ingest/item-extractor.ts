@@ -935,9 +935,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         if (lexerRootArrayHead >= lexerRootArrays.length) {
           lexerRootArrays = [];
           lexerRootArrayHead = 0;
-        } else if (lexerRootArrayHead >= 1024) {
-          lexerRootArrays = lexerRootArrays.slice(lexerRootArrayHead);
-          lexerRootArrayHead = 0;
         }
       }
       const opensDataArray =
@@ -984,7 +981,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     }
 
     if (isClose) {
-      if (foundDataArray && depth === 2 && token === TokenType.RIGHT_BRACKET) {
+      if (foundDataArray && depth === 2) {
         foundDataArray = false;
         currentDataArrayTracked = false;
       }
@@ -1297,6 +1294,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         stepLexerByte(byte, Boolean(options.validateStructure));
         if (parseError) return;
         i += 1;
+        // Flush before the per-chunk root-array FIFO grows large on crafted
+        // `[[],...]` payloads, bounding memory to O(1) without quadratic copying.
+        if (lexerRootArrays.length >= 4096) break;
       }
 
       if (boundary === 'item') {

@@ -67,6 +67,7 @@ export const MONITORED_JOBS: readonly MonitoredJob[] = [
   { jobName: 'web.expire_credits', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.git_forge_grants_backfill', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.prune_sign_in_contexts', maxGapMinutes: HOURLY },
+  { jobName: 'web.reap_abandoned_kfactory_uploads', maxGapMinutes: HOURLY },
   { jobName: 'web.recover_missed_reviews', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.refresh_ai_gateway_metadata_cache', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.sync_direct_byok_providers', maxGapMinutes: SUB_HOURLY },

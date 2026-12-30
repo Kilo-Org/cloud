@@ -113,7 +113,7 @@ describe('requestChatStreamTicket', () => {
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
   });
 
-  it('reports a retryable body-read failure as a failed request', async () => {
+  it('does not report a body-read failure after the server answered', async () => {
     fetchMock.mockResolvedValue(
       new Response(
         new ReadableStream({
@@ -137,7 +137,8 @@ describe('requestChatStreamTicket', () => {
 
     expect(error).toBeInstanceOf(StreamTicketFetchError);
     expect((error as StreamTicketFetchError).retryable).toBe(true);
-    expect(onRequestFailed).toHaveBeenCalledTimes(1);
+    expect((error as StreamTicketFetchError).responseReceived).toBe(true);
+    expect(onRequestFailed).not.toHaveBeenCalled();
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
   });
 

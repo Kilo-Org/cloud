@@ -76,9 +76,9 @@ export async function requestChatStreamTicket({
     }
     if (error instanceof StreamTicketFetchError) {
       if (error.retryable) {
-        // Transport, timeout, and body-read failures left no usable ticket;
-        // report the failed request instead of blaming the response payload.
-        onRequestFailed();
+        // Only a request with no HTTP answer is missing from the server log;
+        // a body-read failure after a response was received is logged there.
+        if (!error.responseReceived) onRequestFailed();
         throw error;
       }
       // Clear the notice only after a usable ticket arrived: a truncated or

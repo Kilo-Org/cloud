@@ -39,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('fetchCloudAgentStreamTicket', () => {
@@ -163,6 +164,33 @@ describe('fetchCloudAgentStreamTicket', () => {
 
     const rejection = await fetchCloudAgentStreamTicket('agent-1', undefined, {
       timeoutMs: 10,
+    }).catch((error: unknown) => error);
+
+    expect(rejection).toBeInstanceOf(StreamTicketFetchError);
+    expect((rejection as StreamTicketFetchError).retryable).toBe(true);
+  });
+
+  it('builds the timeout deadline without AbortSignal.timeout or AbortSignal.any', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const any = vi.spyOn(AbortSignal, 'any');
+    timeout.mockImplementation(() => {
+      throw new TypeError('AbortSignal.timeout is not a function');
+    });
+    any.mockImplementation(() => {
+      throw new TypeError('AbortSignal.any is not a function');
+    });
+    fetchMock.mockImplementation(
+      (_input: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+
+    const rejection = await fetchCloudAgentStreamTicket('agent-1', undefined, {
+      timeoutMs: 10,
+      signal: new AbortController().signal,
     }).catch((error: unknown) => error);
 
     expect(rejection).toBeInstanceOf(StreamTicketFetchError);

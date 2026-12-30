@@ -163,6 +163,7 @@ describe('requestCloudAgentStreamTicket', () => {
       name: 'StreamTicketFetchError',
       message: 'Failed to get stream ticket',
       retryable: true,
+      responseReceived: false,
     });
 
     jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
@@ -181,6 +182,7 @@ describe('requestCloudAgentStreamTicket', () => {
       name: 'StreamTicketFetchError',
       message: 'Failed to get stream ticket',
       retryable: true,
+      responseReceived: true,
     });
   });
 

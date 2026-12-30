@@ -69,13 +69,27 @@ function parseRetryAfterMs(headerValue: string | null): number | undefined {
   return deltaMs > 0 ? Math.min(deltaMs, MAX_RETRY_AFTER_MS) : undefined;
 }
 
-function combineRequestSignals(
+function createRequestSignal(
   signal: AbortSignal | undefined,
   timeoutMs: number | undefined
-): AbortSignal | undefined {
-  if (timeoutMs === undefined) return signal;
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+): { signal: AbortSignal | undefined; cleanup: () => void } {
+  if (timeoutMs === undefined) return { signal, cleanup: () => {} };
+  // Build the deadline with an AbortController rather than AbortSignal.timeout/any:
+  // React Native's Hermes runtime provides neither static method.
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
 }
 
 export type StreamTicketParseResult =
@@ -89,11 +103,19 @@ export type StreamTicketParseResult =
 export class StreamTicketFetchError extends Error {
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
+  /** True when the server answered, and only reading the response body failed. */
+  readonly responseReceived: boolean;
 
-  constructor(message: string, retryable: boolean, retryAfterMs?: number) {
+  constructor(
+    message: string,
+    retryable: boolean,
+    retryAfterMs?: number,
+    responseReceived: boolean = false
+  ) {
     super(message);
     this.name = 'StreamTicketFetchError';
     this.retryable = retryable;
+    this.responseReceived = responseReceived;
     if (retryAfterMs !== undefined) {
       this.retryAfterMs = retryAfterMs;
     }
@@ -145,58 +167,67 @@ export async function requestCloudAgentStreamTicket(
   options: StreamTicketRequestOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
   const token = options.token;
-  const signal = combineRequestSignals(options.signal, options.timeoutMs);
-  let response: Response;
+  const { signal, cleanup } = createRequestSignal(options.signal, options.timeoutMs);
   try {
-    response = await fetch(`${options.baseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token === undefined || token === null || token === ''
-          ? {}
-          : { Authorization: `Bearer ${token}` }),
-      },
-      body: JSON.stringify(buildStreamTicketRequestBody(sessionId, options.organizationId)),
-      ...(signal ? { signal } : {}),
-    });
-  } catch {
-    throw new StreamTicketFetchError('Failed to get stream ticket', !options.signal?.aborted);
+    let response: Response;
+    try {
+      response = await fetch(`${options.baseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token === undefined || token === null || token === ''
+            ? {}
+            : { Authorization: `Bearer ${token}` }),
+        },
+        body: JSON.stringify(buildStreamTicketRequestBody(sessionId, options.organizationId)),
+        ...(signal ? { signal } : {}),
+      });
+    } catch {
+      throw new StreamTicketFetchError('Failed to get stream ticket', !options.signal?.aborted);
+    }
+    if (!response.ok) {
+      const retryable = response.status === 429 || response.status >= 500;
+      const retryAfterMs = retryable
+        ? parseRetryAfterMs(response.headers?.get('retry-after') ?? null)
+        : undefined;
+      throw new StreamTicketHttpError(
+        response.status,
+        (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket',
+        retryable,
+        retryAfterMs
+      );
+    }
+    let rawText: string;
+    try {
+      rawText = await response.text();
+    } catch {
+      throw new StreamTicketFetchError(
+        'Failed to get stream ticket',
+        !options.signal?.aborted,
+        undefined,
+        true
+      );
+    }
+    let rawPayload: unknown;
+    try {
+      rawPayload = JSON.parse(rawText);
+    } catch {
+      rawPayload = null;
+    }
+    const parsed = parseStreamTicketResponse(rawPayload);
+    if (!parsed.ok) {
+      throw new StreamTicketFetchError(
+        parsed.reason === 'ticket'
+          ? 'Missing ticket in stream-ticket response'
+          : 'Missing expiresAt in stream-ticket response',
+        false
+      );
+    }
+    return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
+  } finally {
+    cleanup();
   }
-  if (!response.ok) {
-    const retryable = response.status === 429 || response.status >= 500;
-    const retryAfterMs = retryable
-      ? parseRetryAfterMs(response.headers?.get('retry-after') ?? null)
-      : undefined;
-    throw new StreamTicketHttpError(
-      response.status,
-      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket',
-      retryable,
-      retryAfterMs
-    );
-  }
-  let rawText: string;
-  try {
-    rawText = await response.text();
-  } catch {
-    throw new StreamTicketFetchError('Failed to get stream ticket', !options.signal?.aborted);
-  }
-  let rawPayload: unknown;
-  try {
-    rawPayload = JSON.parse(rawText);
-  } catch {
-    rawPayload = null;
-  }
-  const parsed = parseStreamTicketResponse(rawPayload);
-  if (!parsed.ok) {
-    throw new StreamTicketFetchError(
-      parsed.reason === 'ticket'
-        ? 'Missing ticket in stream-ticket response'
-        : 'Missing expiresAt in stream-ticket response',
-      false
-    );
-  }
-  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
 }
 
 /** Validate a successful response body, naming the missing or malformed field. */

@@ -2,6 +2,7 @@ import { type AppShellTarget } from '@kilocode/app-shared/auth';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  canViewOrganizationAuditLogs,
   isOrganizationGroupsEnabled,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
@@ -165,18 +166,6 @@ const TITLE_KEYS = {
   dataCollection: 'organization.settingsOnWeb.dataCollection',
 } satisfies Record<OrgSettingsArea, string>;
 
-/**
- * The audit log's gate. Both the web page and `organizations.auditLogs.*`
- * require the owner role on the enterprise plan, so both the settings row and
- * the screen's own guard read this.
- */
-export function canViewOrgAuditLog(
-  role: OrganizationRole | undefined,
-  plan: 'teams' | 'enterprise'
-): boolean {
-  return role === 'owner' && plan === 'enterprise';
-}
-
 type OrgInAppSettingsRowSpec = Readonly<{
   area: OrgInAppSettingsArea;
   icon: LucideIcon;
@@ -217,7 +206,7 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     area: 'auditLogs',
     icon: ScrollText,
     href: () => '/(app)/(tabs)/(3_profile)/organization/audit-log',
-    visible: gate => canViewOrgAuditLog(gate.role, gate.plan),
+    visible: gate => canViewOrganizationAuditLogs(gate.role, gate.plan),
   },
   // "Request logs": the sidebar's billing-role gate, and the procedure behind
   // the page answers only that role, so the row and the screen read one gate.

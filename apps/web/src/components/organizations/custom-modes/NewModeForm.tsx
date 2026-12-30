@@ -1,11 +1,10 @@
 'use client';
 
-import { useSearchParams } from 'next/navigation';
 import {
   useClearOrganizationAutoRoute,
   useCreateOrganizationMode,
   useOrganizationModes,
-  useOrganizationWithMembers,
+  useOrganizationSummary,
   useSetOrganizationAutoRoute,
 } from '@/app/api/organizations/hooks';
 import { ModeForm, type ModeFormData } from './ModeForm';
@@ -16,8 +15,8 @@ import { useMemo } from 'react';
 import {
   getOrganizationAutoRoute,
   hasActiveOrganizationModelPolicy,
+  isOrganizationAutoEnabled,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
 type NewModeFormProps = {
   organizationId: string;
@@ -36,15 +35,14 @@ export function NewModeForm({
   onSuccess,
   onCancel,
 }: NewModeFormProps) {
-  const searchParams = useSearchParams();
   const createMutation = useCreateOrganizationMode();
   const setRouteMutation = useSetOrganizationAutoRoute();
   const clearRouteMutation = useClearOrganizationAutoRoute();
   const { data: modesData } = useOrganizationModes(organizationId);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData } = useOrganizationSummary(organizationId);
 
-  // Check if we're editing a default mode (from prop or search params)
-  const defaultModeSlug = propDefaultModeSlug || searchParams.get('defaultMode');
+  // Check if we're editing a default mode
+  const defaultModeSlug = propDefaultModeSlug;
   const defaultMode = useMemo(() => {
     if (!defaultModeSlug) return undefined;
     return DEFAULT_MODES.find(m => m.slug === defaultModeSlug);
@@ -52,8 +50,7 @@ export function NewModeForm({
   const routeModel = defaultModeSlug
     ? getOrganizationAutoRoute(organizationData?.settings, defaultModeSlug)
     : undefined;
-  const isOrganizationAutoDefaultActive =
-    organizationData?.settings.default_model === ORG_AUTO_MODEL.id;
+  const isOrganizationAutoDefaultActive = isOrganizationAutoEnabled(organizationData);
   const hasActiveModelPolicy = hasActiveOrganizationModelPolicy(organizationData?.settings);
 
   // Convert default mode to the format expected by ModeForm

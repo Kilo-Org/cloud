@@ -350,12 +350,18 @@ function parseStoredHomeWidgetData(raw: string): HomeWidgetData | null {
   }
 }
 
+/**
+ * The process-local half of the restore fence. Once this process wrote or
+ * cleared the record, or already holds Home data, a persisted read cannot win,
+ * so callers that would start one alongside other cold-start work can skip it.
+ */
+export function shouldReadHomeWidgetDataForRestore(): boolean {
+  return !writtenInProcess && lastData === null;
+}
+
 function canRestoreHomeWidgetData(scopeKey: string | null): boolean {
-  return !(
-    writtenInProcess ||
-    scopeKey === null ||
-    scopeKey.startsWith('terminal:') ||
-    lastData !== null
+  return (
+    shouldReadHomeWidgetDataForRestore() && scopeKey !== null && !scopeKey.startsWith('terminal:')
   );
 }
 

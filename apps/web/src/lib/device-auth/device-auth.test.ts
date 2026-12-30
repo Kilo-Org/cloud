@@ -490,16 +490,16 @@ describe('Device Auth', () => {
       test('refuses an approval that expires during the signing-secret prefetch wait', async () => {
         const request = await initiate();
         await approveDeviceAuthRequest(request.userCode, testUserId);
-        await db
-          .update(device_auth_requests)
-          .set({ expires_at: new Date(Date.now() + 250).toISOString() })
-          .where(eq(device_auth_requests.user_code, request.userCode));
         const secretMock = jest.mocked(readNextAuthSecret);
         const realSecret = secretMock.getMockImplementation();
         secretMock.mockImplementationOnce(async () => {
-          // Real wall-clock wait on purpose: the claim must compare expiry
-          // against the database clock, which fake timers cannot advance.
-          await new Promise(resolve => setTimeout(resolve, 600));
+          // Stamp the row's expiry with the database clock during prefetch so
+          // pre-prefetch clock < expires_at <= post-prefetch claim clock without
+          // any wall-clock wait.
+          await db
+            .update(device_auth_requests)
+            .set({ expires_at: sql`clock_timestamp()` })
+            .where(eq(device_auth_requests.user_code, request.userCode));
           return realSecret ? realSecret() : '';
         });
 
@@ -638,19 +638,13 @@ describe('Device Auth', () => {
       const ipAddress = `192.168.1.${(Date.now() * 37) % 254}`;
       await db.delete(device_auth_requests).where(eq(device_auth_requests.ip_address, ipAddress));
 
-      // Five live rows sharing one deadline captured before the loop, so the
-      // guard does not depend on how fast the loop runs: every row is still
-      // live when the waiting request starts. Their remaining life is far
-      // shorter than the lock hold, so by the time the request that waited for
-      // the lock reads its clock every row is past its deadline. The previous
-      // code read that clock before the wait and still counted them.
-      const rowsDeadline = new Date(Date.now() + 2_000).toISOString();
+      // Five pending rows, given a deadline right before the waiting request
+      // starts: every row is still live when the request starts waiting, and
+      // past its deadline once the request reads its clock after acquiring the
+      // lock. The previous code read that clock before the wait and still
+      // counted them.
       for (let i = 0; i < 5; i++) {
-        const { userCode } = await createDeviceAuthRequest({ ipAddress });
-        await db
-          .update(device_auth_requests)
-          .set({ status: 'pending', expires_at: rowsDeadline })
-          .where(eq(device_auth_requests.user_code, userCode));
+        await createDeviceAuthRequest({ ipAddress });
       }
 
       // Hold the address's advisory lock (same namespace literal as
@@ -662,21 +656,59 @@ describe('Device Auth', () => {
           sql`SELECT pg_advisory_xact_lock(hashtext('device_auth_request_pending'), hashtext(${ipAddress}))`
         );
         lockHeld.resolve();
-        // A real wait, deliberate: the rows expire against Postgres's own
-        // clock, which jest fake timers cannot advance. Hold the lock past the
-        // rows' 2 s deadline, so the waiting request reads its clock after
-        // every row is past its deadline.
-        await new Promise(resolve => setTimeout(resolve, 2_700));
         await releaseLock.promise;
       });
       await lockHeld.promise;
 
+      const delay = (ms: number) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, ms);
+        return promise;
+      };
+
       try {
-        // Start the request while the lock is held: it blocks on the lock for
-        // the holder's whole 2.7 s hold, and its clock is read only once the
-        // lock is acquired — after every row is past its deadline — so the
-        // five expired rows do not count and the request is admitted.
+        // The deadline is after the waiting request starts and before the lock
+        // is released, so a clock read before the lock would count the rows
+        // while a clock read after the lock excludes them.
+        const rowsDeadlineMs = Date.now() + 400;
+        await db
+          .update(device_auth_requests)
+          .set({ status: 'pending', expires_at: new Date(rowsDeadlineMs).toISOString() })
+          .where(eq(device_auth_requests.ip_address, ipAddress));
+
+        // Start the request while the lock is held: it blocks on the address
+        // lock and reads its clock only once it is acquired — after every row
+        // is past its deadline — so the five expired rows do not count and the
+        // request is admitted.
         const waiting = createDeviceAuthRequest({ ipAddress });
+        // Attach a rejection observer so a poll timeout or early rejection
+        // never triggers an unhandled rejection before awaiting `waiting`.
+        void waiting.catch(() => {});
+        const pollDeadlineMs = Date.now() + 4_000;
+        while (
+          (
+            await db.execute<{ count: number }>(sql`
+              SELECT count(*)::int AS count
+              FROM pg_locks
+              WHERE locktype = 'advisory'
+                AND NOT granted
+                AND objsubid = 2
+                AND classid::text::bigint = (hashtext('device_auth_request_pending')::bigint & 4294967295)
+                AND objid::text::bigint = (hashtext(${ipAddress})::bigint & 4294967295)
+            `)
+          ).rows[0]!.count === 0
+        ) {
+          if (Date.now() >= pollDeadlineMs) {
+            throw new Error(
+              `Timed out waiting for createDeviceAuthRequest(${ipAddress}) to queue on the address advisory lock`
+            );
+          }
+          await delay(10);
+        }
+        const remainingWaitMs = Math.max(0, rowsDeadlineMs + 100 - Date.now());
+        if (remainingWaitMs > 0) {
+          await delay(remainingWaitMs);
+        }
         releaseLock.resolve();
         const result = await waiting;
         expect(result.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);

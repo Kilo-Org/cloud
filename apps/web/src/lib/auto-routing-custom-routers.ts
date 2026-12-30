@@ -516,15 +516,26 @@ function customRouterStatusContext(router: CustomRouterDefinition): CustomRouter
 
 type CustomRouterStatusSnapshot = {
   variants: Map<string, CustomRouterVariantStatus[]>;
+  // Only keys whose status entry carried `aliasTarget` (including explicit null) are stored.
+  aliasTargets: Map<string, string | null>;
   pausedBenchmark: CustomRouterStatusResponse['pausedBenchmark'];
+  activeBenchmark: CustomRouterStatusResponse['activeBenchmark'];
 };
 
 function statusSnapshotFromResponse(
   response: CustomRouterStatusResponse
 ): CustomRouterStatusSnapshot {
+  const variants = new Map<string, CustomRouterVariantStatus[]>();
+  const aliasTargets = new Map<string, string | null>();
+  for (const entry of response.entries) {
+    variants.set(entry.key, entry.variants);
+    if (entry.aliasTarget !== undefined) aliasTargets.set(entry.key, entry.aliasTarget);
+  }
   return {
-    variants: new Map(response.entries.map(entry => [entry.key, entry.variants])),
+    variants,
+    aliasTargets,
     pausedBenchmark: response.pausedBenchmark,
+    activeBenchmark: response.activeBenchmark,
   };
 }
 
@@ -628,11 +639,13 @@ function toSummaryFromStatuses(
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.variants.get(key) ?? [];
+    const hasAliasTarget = statuses?.aliasTargets.has(key) ?? false;
     return {
       key,
       entry,
       needsClientEval: needsClientEval(clientEval.has(key), variants),
       variants,
+      ...(hasAliasTarget ? { aliasTarget: statuses?.aliasTargets.get(key) ?? null } : {}),
     };
   });
   return {
@@ -649,6 +662,9 @@ function toSummaryFromStatuses(
     ...(statuses?.pausedBenchmark === undefined
       ? {}
       : { pausedBenchmark: statuses.pausedBenchmark }),
+    ...(statuses?.activeBenchmark === undefined
+      ? {}
+      : { activeBenchmark: statuses.activeBenchmark }),
   };
 }
 
@@ -1275,6 +1291,39 @@ export async function loadCustomRouterBenchmarkSubject(params: {
   slug: string;
 }): Promise<CustomRouterBenchmarkSubject> {
   return benchmarkSubjectFromRow(await findRouterRow(db, params.owner, params.slug));
+}
+
+export type CustomRouterBenchmarkWorkerRef = {
+  routerId: string;
+  ownerType: OwnerType;
+  ownerId: string;
+};
+
+/**
+ * Resolves only the saved router's identity for operations that address the worker without
+ * needing the pool's context or version. Projecting just the id avoids detoasting the wide
+ * `entries` column and hashing the pool on every poll.
+ */
+export async function loadCustomRouterBenchmarkWorkerRef(params: {
+  owner: CustomRouterOwner;
+  slug: string;
+}): Promise<CustomRouterBenchmarkWorkerRef> {
+  const [row] = await db
+    .select({ id: auto_routing_custom_routers.id })
+    .from(auto_routing_custom_routers)
+    .where(
+      and(
+        customRouterOwnerCondition(params.owner),
+        eq(auto_routing_custom_routers.slug, params.slug)
+      )
+    )
+    .limit(1);
+  if (!row) throw routerNotFound();
+  return {
+    routerId: row.id,
+    ownerType: params.owner.type,
+    ownerId: params.owner.id,
+  };
 }
 
 /**

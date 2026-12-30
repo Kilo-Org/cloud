@@ -950,6 +950,10 @@ export const CustomRouterListEntrySchema = z.object({
   variants: z.array(CustomRouterVariantStatusSchema),
   // The saved serving pin, echoed for the editor; the same value is on `entry.servingPin`.
   servingPin: CustomRouterServingPinSchema.nullable().optional(),
+  // The concrete gateway alias target resolved by the status service. Present only for gateway
+  // alias entries: explicit null when unresolved, omitted for non-alias/client entries and older
+  // Worker responses.
+  aliasTarget: z.string().nullable().optional(),
   // The first permanently failed pair of this entry, when one exists.
   blocker: CustomRouterEntryBlockerSchema.nullable().optional(),
 });
@@ -960,6 +964,11 @@ export const CustomRouterPausedBenchmarkSchema = z.object({
   pausedModels: z.array(ModelIdSchema),
 });
 export type CustomRouterPausedBenchmark = z.infer<typeof CustomRouterPausedBenchmarkSchema>;
+
+export const CustomRouterActiveBenchmarkSchema = z.object({
+  status: z.enum(['preparing', 'active']),
+});
+export type CustomRouterActiveBenchmark = z.infer<typeof CustomRouterActiveBenchmarkSchema>;
 
 export const CustomRouterSummarySchema = z.object({
   id: RouterIdSchema,
@@ -974,6 +983,8 @@ export const CustomRouterSummarySchema = z.object({
   entries: z.array(CustomRouterListEntrySchema),
   // Present only when the status service answered with a paused-benchmark summary.
   pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
+  // Present while the pool's latest paid benchmark request is preparing or active.
+  activeBenchmark: CustomRouterActiveBenchmarkSchema.nullable().optional(),
 });
 export type CustomRouterSummary = z.infer<typeof CustomRouterSummarySchema>;
 
@@ -1185,10 +1196,14 @@ export type CustomRouterStatusRequest = z.infer<typeof CustomRouterStatusRequest
 
 export const CustomRouterStatusResponseSchema = z.object({
   pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
+  activeBenchmark: CustomRouterActiveBenchmarkSchema.nullable().optional(),
   entries: z.array(
     z.object({
       key: EntryKeySchema,
       variants: z.array(CustomRouterVariantStatusSchema),
+      // The concrete gateway alias target resolved from the live catalog, or explicit null when
+      // unresolved. Present only for gateway alias entries.
+      aliasTarget: z.string().nullable().optional(),
       /**
        * Informational only. The concrete target the owner's pre-feature serving data
        * (`benchmark_subscriptions`) recorded for this alias. It is never adopted as a pin: that

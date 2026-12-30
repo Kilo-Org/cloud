@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   discoveryOf,
   type RemoteMcpDiscovery,
+  type RemoteMcpPublicationInputs,
   remoteServerStates,
   remoteServerToolsFor,
   remoteServerViewsFor,
+  updateRemoteMcpPublication,
 } from './remote-mcp-state';
 import { server, stateOf, tool, viewTool } from './remote-mcp.test-helpers';
 
@@ -184,5 +186,154 @@ describe('the pure helpers', () => {
     expect(remoteServerStates([alpha], discovered)).toEqual([
       stateOf(alpha, { status: 'ready', toolCount: 0, retryable: true }),
     ]);
+  });
+});
+
+describe('the publication memoization', () => {
+  const inputsOf = (
+    servers: ReturnType<typeof server>[],
+    discovered: ReadonlyMap<string, RemoteMcpDiscovery>,
+    {
+      attempts = new Map<string, unknown>(),
+      revision = 0,
+    }: { attempts?: ReadonlyMap<string, unknown>; revision?: number } = {}
+  ): RemoteMcpPublicationInputs => ({ servers, discovered, attempts, revision });
+
+  it('reuses snapshot, tool, name and view identities when nothing changed', () => {
+    const alpha = server({ id: 'alpha' });
+    const discovered = new Map<string, RemoteMcpDiscovery>([
+      [
+        'alpha',
+        discoveryOf('alpha', [viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html')]),
+      ],
+    ]);
+    const inputs = inputsOf([alpha], discovered);
+    const first = updateRemoteMcpPublication(undefined, inputs);
+
+    expect(first.changed).toBe(true);
+    const second = updateRemoteMcpPublication(first.snapshot, inputs);
+
+    expect(second.changed).toBe(false);
+    expect(second.snapshot).toBe(first.snapshot);
+    expect(second.snapshot.states).toBe(first.snapshot.states);
+    expect(second.snapshot.tools).toBe(first.snapshot.tools);
+    expect(second.snapshot.toolNames).toBe(first.snapshot.toolNames);
+    expect(second.snapshot.views).toBe(first.snapshot.views);
+  });
+
+  it('reuses publication identities for a token-only edit of the stored list', () => {
+    const alpha = server({ id: 'alpha', auth: { type: 'bearer', token: 'old' } });
+    const discovered = new Map<string, RemoteMcpDiscovery>([
+      ['alpha', discoveryOf('alpha', [tool('mcp_alpha_read')])],
+    ]);
+    const attempts = new Map<string, unknown>();
+    const first = updateRemoteMcpPublication(
+      undefined,
+      inputsOf([alpha], discovered, { attempts, revision: 0 })
+    );
+    const edited = server({ id: 'alpha', auth: { type: 'bearer', token: 'new' } });
+    const second = updateRemoteMcpPublication(
+      first.snapshot,
+      inputsOf([edited], discovered, { attempts, revision: 0 })
+    );
+
+    expect(second.changed).toBe(false);
+    expect(second.snapshot.states).toBe(first.snapshot.states);
+    expect(second.snapshot.tools).toBe(first.snapshot.tools);
+    expect(second.snapshot.toolNames).toBe(first.snapshot.toolNames);
+    expect(second.snapshot.views).toBe(first.snapshot.views);
+  });
+
+  it('publishes a changed server field, order, addition or removal', () => {
+    const alpha = server({ id: 'alpha' });
+    const beta = server({ id: 'beta' });
+    const discovered = new Map<string, RemoteMcpDiscovery>([
+      ['alpha', discoveryOf('alpha', [tool('mcp_alpha_read')])],
+      ['beta', discoveryOf('beta', [tool('mcp_beta_read')])],
+    ]);
+    const attempts = new Map<string, unknown>();
+    let current = updateRemoteMcpPublication(
+      undefined,
+      inputsOf([alpha, beta], discovered, { attempts, revision: 0 })
+    );
+
+    const renamed = updateRemoteMcpPublication(
+      current.snapshot,
+      inputsOf([{ ...alpha, name: 'Renamed' }, beta], discovered, { attempts, revision: 0 })
+    );
+    expect(renamed.changed).toBe(true);
+    expect(renamed.snapshot.states[0]?.name).toBe('Renamed');
+    expect(renamed.snapshot.tools).toBe(current.snapshot.tools);
+
+    current = renamed;
+    const reordered = updateRemoteMcpPublication(
+      current.snapshot,
+      inputsOf([beta, { ...alpha, name: 'Renamed' }], discovered, { attempts, revision: 0 })
+    );
+    expect(reordered.changed).toBe(true);
+    expect(reordered.snapshot.toolNames).toEqual(['mcp_beta_read', 'mcp_alpha_read']);
+
+    current = reordered;
+    const removed = updateRemoteMcpPublication(
+      current.snapshot,
+      inputsOf([beta], discovered, { attempts, revision: 0 })
+    );
+    expect(removed.changed).toBe(true);
+    expect(removed.snapshot.states.map(state => state.id)).toEqual(['beta']);
+    expect(removed.snapshot.toolNames).toEqual(['mcp_beta_read']);
+  });
+
+  it('shows connecting during an attempt and returns to idle when it ends', () => {
+    const alpha = server({ id: 'alpha' });
+    const discovered = new Map<string, RemoteMcpDiscovery>();
+    const attempts = new Map<string, unknown>();
+    const first = updateRemoteMcpPublication(
+      undefined,
+      inputsOf([alpha], discovered, { attempts, revision: 0 })
+    );
+    expect(first.snapshot.states[0]?.status).toBe('idle');
+
+    attempts.set('alpha', { generation: 0, config: 'x' });
+    const connecting = updateRemoteMcpPublication(
+      first.snapshot,
+      inputsOf([alpha], discovered, { attempts, revision: 1 })
+    );
+    expect(connecting.changed).toBe(true);
+    expect(connecting.snapshot.states[0]?.status).toBe('connecting');
+
+    attempts.delete('alpha');
+    const idle = updateRemoteMcpPublication(
+      connecting.snapshot,
+      inputsOf([alpha], discovered, { attempts, revision: 2 })
+    );
+    expect(idle.changed).toBe(true);
+    expect(idle.snapshot.states[0]?.status).toBe('idle');
+  });
+
+  it('updates tools, names and views only when the discovery changes', () => {
+    const alpha = server({ id: 'alpha' });
+    const attempts = new Map<string, unknown>();
+    const empty = new Map<string, RemoteMcpDiscovery>();
+    const idle = updateRemoteMcpPublication(
+      undefined,
+      inputsOf([alpha], empty, { attempts, revision: 0 })
+    );
+
+    const ready = new Map<string, RemoteMcpDiscovery>([
+      [
+        'alpha',
+        discoveryOf('alpha', [viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html')]),
+      ],
+    ]);
+    const discovered = updateRemoteMcpPublication(
+      idle.snapshot,
+      inputsOf([alpha], ready, { attempts, revision: 1 })
+    );
+    expect(discovered.changed).toBe(true);
+    expect(discovered.snapshot.toolNames).toEqual(['mcp_alpha_chart']);
+    expect(discovered.snapshot.views.get('mcp_alpha_chart')?.serverId).toBe('alpha');
+    expect(discovered.snapshot.states[0]).toEqual(
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false })
+    );
   });
 });

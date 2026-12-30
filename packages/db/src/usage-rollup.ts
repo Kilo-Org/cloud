@@ -140,7 +140,50 @@ export const USAGE_DAILY_MEASURE_SUMS = sql.raw(
   USAGE_DAILY_MEASURES.map(name => `sum(${name})`).join(', ')
 );
 
+/** The dimensions and measures of `usage_daily` that `leaderboard_usage_daily` keeps. */
+export const LEADERBOARD_USAGE_DIMENSIONS = [
+  'model_id',
+  'requested_model_id',
+  'provider_id',
+  'inference_provider_id',
+  'mode_id',
+  'is_user_byok',
+] as const satisfies readonly (typeof USAGE_DAILY_DIMENSIONS)[number][];
+
+export const LEADERBOARD_USAGE_MEASURES = [
+  'input_tokens',
+  'output_tokens',
+  'cache_hit_tokens',
+  'cost_microdollars',
+  'request_count',
+  'error_count',
+] as const satisfies readonly (typeof USAGE_DAILY_MEASURES)[number][];
+
 export type UsagePartitionDefinition = { name: string; statement: string };
+
+const RESTRICTED_PARTITION_API_ROLES = ['anon', 'authenticated', 'service_role'] as const;
+
+/**
+ * Creates the partition and revokes PUBLIC/API role privileges in one atomic
+ * PL/pgSQL statement. A leaf partition inherits default privileges rather than
+ * its parent's ACL, so creation and revocation must not be separate round trips.
+ */
+function buildRestrictedPartitionStatement(createStatement: string, name: string): string {
+  return [
+    'DO $$',
+    'DECLARE',
+    '  api_role text;',
+    'BEGIN',
+    `  ${createStatement};`,
+    `  REVOKE ALL ON TABLE "public"."${name}" FROM PUBLIC RESTRICT;`,
+    `  FOREACH api_role IN ARRAY ARRAY[${RESTRICTED_PARTITION_API_ROLES.map(role => `'${role}'`).join(', ')}]::text[] LOOP`,
+    '    IF pg_catalog.to_regrole(api_role) IS NOT NULL THEN',
+    `      EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %I.%I FROM %I RESTRICT', 'public', '${name}', api_role);`,
+    '    END IF;',
+    '  END LOOP;',
+    'END $$;',
+  ].join('\n');
+}
 
 export function buildUsageHourlyPartitionDefinition(monthStart: Date): UsagePartitionDefinition {
   const start = monthStart.toISOString();
@@ -148,9 +191,10 @@ export function buildUsageHourlyPartitionDefinition(monthStart: Date): UsagePart
     Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1)
   );
   const name = `usage_hourly_${start.slice(0, 7).replace('-', '_')}`;
+  const createStatement = `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start}') TO ('${nextMonthStart.toISOString()}')`;
   return {
     name,
-    statement: `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start}') TO ('${nextMonthStart.toISOString()}')`,
+    statement: buildRestrictedPartitionStatement(createStatement, name),
   };
 }
 
@@ -160,16 +204,18 @@ export function buildUsageDailyPartitionDefinition(monthStart: Date): UsageParti
     Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1)
   );
   const name = `usage_daily_${start.slice(0, 7).replace('-', '_')}`;
+  const createStatement = `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.slice(0, 10)}') TO ('${nextMonthStart.toISOString().slice(0, 10)}')`;
   return {
     name,
-    statement: `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.slice(0, 10)}') TO ('${nextMonthStart.toISOString().slice(0, 10)}')`,
+    statement: buildRestrictedPartitionStatement(createStatement, name),
   };
 }
 
 /**
  * The UTC days to build, in the requested order, as `YYYY-MM-DD`: the days in
- * the range with all 24 hours recorded in `usage_hourly_hours` that are either
- * not built yet, or were built before one of their hours was rebuilt.
+ * the range with all 24 hours recorded in `usage_hourly_hours` that are not
+ * built yet, were built before one of their hours was rebuilt, or whose
+ * `leaderboard_usage_daily` rows are missing or from another build.
  */
 export function buildUsageDailyDaysToBuildQuery({
   from,
@@ -190,8 +236,13 @@ export function buildUsageDailyDaysToBuildQuery({
       GROUP BY 1
     ) AS hours
     LEFT JOIN usage_daily_days AS days ON days.day = hours.day
+    LEFT JOIN leaderboard_usage_daily_days AS leaderboard ON leaderboard.day = hours.day
     WHERE hours.hours = ${USAGE_HOURS_PER_DAY}
-      AND (days.day IS NULL OR days.hours_built_at < hours.built_at)
+      AND (
+        days.day IS NULL
+        OR days.hours_built_at < hours.built_at
+        OR leaderboard.daily_built_at IS DISTINCT FROM days.built_at
+      )
     ORDER BY hours.day ${sql.raw(order.toUpperCase())}
   `;
 }
@@ -238,5 +289,32 @@ export function buildUsageDailyRebuildQuery(day: string): SQL {
     ON CONFLICT (day) DO UPDATE
       SET rows = excluded.rows, hours_built_at = excluded.hours_built_at, built_at = now()
     RETURNING rows
+  `;
+}
+
+/** Removes a day's `leaderboard_usage_daily` rows; run before `buildLeaderboardUsageRebuildQuery`. */
+export function buildLeaderboardUsageDeleteQuery(day: string): SQL {
+  return sql`DELETE FROM leaderboard_usage_daily WHERE day = ${day}::date`;
+}
+
+/**
+ * Sums one UTC day of `usage_daily` into `leaderboard_usage_daily` and records
+ * the build it was summed from. Run it in the transaction that built the day.
+ */
+export function buildLeaderboardUsageRebuildQuery(day: string): SQL {
+  const dimensions = sql.raw(LEADERBOARD_USAGE_DIMENSIONS.join(', '));
+  const measures = sql.raw(LEADERBOARD_USAGE_MEASURES.join(', '));
+  const sums = sql.raw(LEADERBOARD_USAGE_MEASURES.map(name => `sum(${name})`).join(', '));
+  return sql`
+    WITH inserted AS (
+      INSERT INTO leaderboard_usage_daily (day, ${dimensions}, ${measures})
+      SELECT day, ${dimensions}, ${sums}
+      FROM usage_daily
+      WHERE day = ${day}::date
+      GROUP BY day, ${dimensions}
+    )
+    INSERT INTO leaderboard_usage_daily_days (day, daily_built_at)
+    SELECT day, built_at FROM usage_daily_days WHERE day = ${day}::date
+    ON CONFLICT (day) DO UPDATE SET daily_built_at = excluded.daily_built_at
   `;
 }

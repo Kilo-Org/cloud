@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { AlertCircle, Download, ExternalLink, FileText, Mail, RefreshCw } from 'lucide-react';
 import { getInvoiceStatusTone, type InvoiceStatusTone } from '@kilocode/app-shared/commerce';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -85,11 +85,7 @@ export function InvoicesPageClient({
   invoices: UnifiedInvoice[];
   billingEmail: string;
 }) {
-  const [currentBillingEmail, setCurrentBillingEmail] = useState(billingEmail);
-
-  useEffect(() => {
-    setCurrentBillingEmail(billingEmail);
-  }, [billingEmail]);
+  const router = useRouter();
 
   return (
     <PageLayout title="Invoices" subtitle="View and download invoices for your Kilo Code account.">
@@ -99,13 +95,13 @@ export function InvoicesPageClient({
           <div className="min-w-0">
             <p className="type-label text-muted-foreground">Billing email</p>
             <p className="type-body text-foreground font-mono break-all">
-              {currentBillingEmail || 'No billing email set'}
+              {billingEmail || 'No billing email set'}
             </p>
           </div>
         </div>
         <ChangeBillingEmailDialog
-          currentEmail={currentBillingEmail}
-          onEmailUpdated={setCurrentBillingEmail}
+          currentEmail={billingEmail}
+          onEmailUpdated={() => router.refresh()}
         >
           <Button variant="outline" className="pointer-coarse:min-h-11 w-full sm:w-auto">
             <Mail aria-hidden="true" />

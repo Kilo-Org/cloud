@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { AlertCircle, RefreshCw } from 'lucide-react';
@@ -27,6 +27,9 @@ type BitbucketRepositoryCacheSectionProps = {
   organizationId: string;
   status: BitbucketStatus;
 };
+
+const BITBUCKET_INITIAL_VISIBLE_REPOSITORIES = 25;
+const BITBUCKET_REPOSITORY_PAGE_SIZE = 25;
 
 function TimestampValue({ timestamp }: { timestamp: string }) {
   return (
@@ -107,10 +110,20 @@ export function BitbucketRepositoryCacheSection({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [refreshFeedback, setRefreshFeedback] = useState<RepositoryActionState>(null);
+  const [visibleRepositoryCount, setVisibleRepositoryCount] = useState(
+    BITBUCKET_INITIAL_VISIBLE_REPOSITORIES
+  );
+  const repositoryListId = useId();
   const previousValidation = useRef(status.lastValidatedAt);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
   const repositoryQueryKey = queryKeys.repositories;
   const cache = status.repositoryCache;
+  const totalRepositoryCount = cache.totalCount ?? cache.repositories.length;
+  const visibleRepositories = cache.repositories.slice(0, visibleRepositoryCount);
+  const hasLoadedMore = visibleRepositories.length < cache.repositories.length;
+  const canCollapse =
+    visibleRepositoryCount > BITBUCKET_INITIAL_VISIBLE_REPOSITORIES &&
+    cache.repositories.length > BITBUCKET_INITIAL_VISIBLE_REPOSITORIES;
 
   useEffect(() => {
     if (previousValidation.current === status.lastValidatedAt) return;
@@ -154,7 +167,7 @@ export function BitbucketRepositoryCacheSection({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
             <h2 id="bitbucket-repository-cache-heading" className="type-heading">
-              Repository cache{cache.status === 'available' && ` (${cache.repositories.length})`}
+              Repository cache{cache.status === 'available' && ` (${totalRepositoryCount})`}
             </h2>
             <p className="text-muted-foreground text-xs">
               Last successful sync:{' '}
@@ -191,19 +204,62 @@ export function BitbucketRepositoryCacheSection({
             The repository cache is initialized and contains no repositories.
           </p>
         ) : (
-          <ul className="border-border max-h-72 divide-y overflow-y-auto border-y">
-            {cache.repositories.map(repository => (
-              <li
-                key={repository.id}
-                className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <span className="font-mono text-sm break-all">{repository.fullName}</span>
-                <Badge variant="secondary" className="shrink-0">
-                  {repository.private ? 'Private' : 'Public'}
-                </Badge>
-              </li>
-            ))}
-          </ul>
+          <div className="space-y-3">
+            <ul
+              id={repositoryListId}
+              className="border-border max-h-72 divide-y overflow-y-auto border-y"
+            >
+              {visibleRepositories.map(repository => (
+                <li
+                  key={repository.id}
+                  className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <span className="font-mono text-sm break-all">{repository.fullName}</span>
+                  <Badge variant="secondary" className="shrink-0">
+                    {repository.private ? 'Private' : 'Public'}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+            {(hasLoadedMore || canCollapse) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {hasLoadedMore ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-expanded="false"
+                    aria-controls={repositoryListId}
+                    onClick={() =>
+                      setVisibleRepositoryCount(count =>
+                        Math.min(count + BITBUCKET_REPOSITORY_PAGE_SIZE, cache.repositories.length)
+                      )
+                    }
+                  >
+                    +{cache.repositories.length - visibleRepositories.length} more
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-expanded="true"
+                    aria-controls={repositoryListId}
+                    onClick={() =>
+                      setVisibleRepositoryCount(BITBUCKET_INITIAL_VISIBLE_REPOSITORIES)
+                    }
+                  >
+                    Show less
+                  </Button>
+                )}
+              </div>
+            )}
+            {totalRepositoryCount > visibleRepositories.length && (
+              <p className="text-muted-foreground text-xs">
+                Showing {visibleRepositories.length} of {totalRepositoryCount} cached repositories.
+              </p>
+            )}
+          </div>
         )}
       </section>
     </>

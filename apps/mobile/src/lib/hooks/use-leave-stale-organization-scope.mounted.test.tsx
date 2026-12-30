@@ -3,6 +3,8 @@ import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { NavigationContext } from 'expo-router/build/react-navigation/core/NavigationContext';
+
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
 import GuardrailsRoute from '@/app/(app)/(tabs)/(3_profile)/organization/guardrails';
 import InviteMemberRoute from '@/app/(app)/(tabs)/(3_profile)/organization/invite-member';
@@ -283,5 +285,52 @@ describe('an organization screen after an account switch', () => {
     expect(storage.read).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
     expect(router.dismissTo).not.toHaveBeenCalled();
     expect(screensOnScreen(ui, 'OrganizationInvoicesScreen')).toBe(1);
+  });
+
+  it('hides a stale route immediately, waits while unfocused, and leaves when focus returns', async () => {
+    let focused = false;
+    const focusListeners = new Set<() => void>();
+    const focusNavigation = {
+      isFocused: () => focused,
+      addListener: (type: string, listener: () => void) => {
+        if (type === 'focus') {
+          focusListeners.add(listener);
+        }
+        return () => {
+          focusListeners.delete(listener);
+        };
+      },
+    };
+    stack.routes = [{ name: 'index' }, { name: 'members' }];
+    const ui = await renderWithProviders(
+      createElement(
+        NavigationContext.Provider,
+        { value: focusNavigation as never },
+        createElement(
+          Fragment,
+          null,
+          createElement(AccountSwitchProbe),
+          createElement(MembersRoute)
+        )
+      ),
+      { wrapper: OrganizationProvider }
+    );
+    mounted.push(ui);
+    await waitFor(() => screensOnScreen(ui, 'OrganizationMembersScreen') > 0);
+
+    await switchAccountTo(ORG_B);
+
+    expect(router.dismissTo).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+    expect(screensOnScreen(ui, 'OrganizationMembersScreen')).toBe(0);
+
+    await act(() => {
+      focused = true;
+      for (const listener of focusListeners) {
+        listener();
+      }
+    });
+    expect(router.dismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(router.back).not.toHaveBeenCalled();
   });
 });

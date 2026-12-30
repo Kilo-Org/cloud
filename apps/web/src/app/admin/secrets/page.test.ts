@@ -31,7 +31,8 @@ const mockCancelQueries = jest.fn(async () => {});
 const mockResetDevRead = jest.fn();
 const mockResetDevExport = jest.fn();
 let mockBrowserUserId = 'admin-one';
-let mockBrowserViewerAttempt = 'session-one';
+let mockBrowserViewerAttempt: string | null = 'session-one';
+let mockBrowserViewerSession = 'session-one';
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
 const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
 let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup' = 'success';
@@ -296,7 +297,10 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({ status: 'authenticated', kiloUserId: mockBrowserUserId }),
-  useUtsBrowserStatus: () => ({ viewerAttempt: mockBrowserViewerAttempt }),
+  useUtsBrowserStatus: () => ({
+    viewerAttempt: mockBrowserViewerAttempt,
+    viewerSession: mockBrowserViewerSession,
+  }),
 }));
 
 jest.mock('@/app/admin/useAdminPermissions', () => ({
@@ -442,6 +446,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockViewerSub = 'sub-requester';
     mockBrowserUserId = 'admin-one';
     mockBrowserViewerAttempt = 'session-one';
+    mockBrowserViewerSession = 'session-one';
     mockDevSecrets = [];
     mockProdSecrets = [];
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -2317,6 +2322,10 @@ describe('AdminSecretsPage production creation guidance', () => {
       mockDevReadResult = 'revealed-plaintext';
       mockDeferDevExport = true;
       const createObjectURL = jest.fn(() => 'blob:retired-export');
+      // A replacement session arrives through bundled viewer answers, which leave
+      // `viewerAttempt` null; starting from null ensures the session token alone
+      // drives the retirement.
+      if (transition === 'session change') mockBrowserViewerAttempt = null;
       const originalURL = Object.getOwnPropertyDescriptor(globalThis, 'URL');
       Object.defineProperty(globalThis, 'URL', {
         configurable: true,
@@ -2347,8 +2356,11 @@ describe('AdminSecretsPage production creation guidance', () => {
           });
           expect(reload).toHaveBeenCalledTimes(1);
         } else {
-          if (transition === 'viewer change') mockBrowserUserId = 'admin-two';
-          else mockBrowserViewerAttempt = 'session-two';
+          if (transition === 'viewer change') {
+            mockBrowserUserId = 'admin-two';
+          } else {
+            mockBrowserViewerSession = 'session-two';
+          }
           renderPage();
         }
 

@@ -184,6 +184,16 @@ export const GITHUB_INTEGRATION_UNAVAILABLE_REASONS = [
 ] as const;
 
 /**
+ * User-facing messages when no GitHub integration exists for the owner context.
+ * Defined here in the dependency-free core constants module so both server and
+ * client code reuse the exact same text.
+ */
+export const MISSING_GITHUB_INTEGRATION_MESSAGES = {
+  user: 'No GitHub integration found for this user',
+  org: 'No GitHub integration found for this organization',
+} as const;
+
+/**
  * Type guard to check if a string is a valid git platform
  */
 export function isGitPlatform(platform: string): platform is GitPlatform {

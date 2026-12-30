@@ -466,7 +466,11 @@
         "disableConfirm": "Utilitza els IDs de model del proveïdor",
         "enabled": "La clau ara serveix IDs de model del catàleg de Kilo",
         "disabled": "La clau ara serveix IDs de model del proveïdor"
-      }
+      },
+      "priority": "Prioritat {{position}}",
+      "moveUp": "Mou {{provider}} amunt",
+      "moveDown": "Mou {{provider}} avall",
+      "reordered": "{{provider}} s'ha mogut a la prioritat {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Les teves dades",
@@ -1409,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer s'ha desactivat per a Bitbucket, per la qual cosa aquesta revisió s'ha cancel·lat. Activa'l de nou i, a continuació, torna a executar la revisió.",
       "cancelReasonBitbucketPullRequestChanged": "La sol·licitud d'extracció de Bitbucket ha canviat, per la qual cosa aquesta revisió ha estat substituïda.",
       "cancelReasonCancelled": "Aquesta revisió s'ha cancel·lat.",
-      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput."
+      "cancelReasonInterrupted": "Aquesta revisió s'ha interromput.",
+      "gitlabCredentialRejected": "GitLab ha rebutjat la credencial connectada en preparar aquesta revisió."
     },
     "reviewMemory": {
       "title": "Memòria de revisió",
@@ -1692,6 +1697,72 @@
       "count_one": "{{displayCount}} branca",
       "count_many": "{{displayCount}} branques",
       "count_other": "{{displayCount}} branques"
+    },
+    "bitbucketOAuth": {
+      "title": "Connexió de Bitbucket",
+      "attentionTitle": "L'accés a Bitbucket necessita atenció",
+      "attentionOverviewDescription": "Aquesta connexió de Bitbucket necessita atenció abans que els repositoris estiguin disponibles.",
+      "reconnectDescription": "La connexió OAuth de Bitbucket no pot utilitzar la credencial actual. Desconnecta Bitbucket de Kilo i torna'l a connectar amb OAuth.",
+      "readOnlyTitle": "Integració d'organització de només lectura",
+      "readOnlyWorkspaceSelection": "Pots veure la connexió de Bitbucket. Un propietari de l'organització o un gestor de facturació ha de triar un espai de treball abans que l'accés als repositoris estigui disponible.",
+      "readOnlyReconnect": "Pots veure la connexió de Bitbucket. Un propietari de l'organització o un gestor de facturació ha de desconnectar Bitbucket i tornar-lo a connectar amb OAuth.",
+      "waitingOtherUserTitle": "La selecció de l'espai de treball està pendent d'un altre usuari",
+      "waitingOtherUserDescription": "Només l'usuari que ha connectat Bitbucket pot triar l'espai de treball. Demana-li que el seleccioni abans que l'accés als repositoris estigui disponible.",
+      "noWorkspacesTitle": "No hi ha cap espai de treball de Bitbucket disponible",
+      "noWorkspacesDescription": "Desconnecta Bitbucket i torna'l a connectar amb OAuth amb un compte que pugui accedir a l'espai de treball.",
+      "chooseWorkspaceTitle": "Tria un espai de treball",
+      "chooseWorkspaceDescription": "Selecciona l'espai de treball de Bitbucket que ha d'utilitzar aquesta organització de Kilo.",
+      "workspaceGroupLabel": "Espai de treball de Bitbucket",
+      "selectWorkspace": "Selecciona un espai de treball",
+      "selectFailed": "No s'ha pogut seleccionar l'espai de treball de Bitbucket. Torna-ho a provar.",
+      "manageConnection": "Gestiona la connexió",
+      "disconnectTitle": "Vols desconnectar Bitbucket?",
+      "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
+      "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "No s'ha pogut eliminar automàticament el webhook gestionat; elimina'l a GitLab o torna a sincronitzar els webhooks.",
+      "followUp": "Corregeix l'accés o la configuració del projecte a GitLab, i després torna'ls a seleccionar i desa.",
+      "toast_many": "Revisor de codi activat; {{count}} repositoris s'han desactivat. Revisa els detalls a continuació.",
+      "toast_other": "Revisor de codi activat; {{count}} repositoris s'han desactivat. Revisa els detalls a continuació.",
+      "title_many": "{{count}} repositoris s'han desactivat en activar el Revisor de codi",
+      "title_other": "{{count}} repositoris s'han desactivat en activar el Revisor de codi",
+      "description_one": "El Revisor de codi està activat per als altres repositoris seleccionats. El repositori següent no s'ha pogut configurar i s'ha eliminat de la teva selecció:",
+      "description_many": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "description_other": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "toast_one": "Revisor de codi activat; {{count}} repositori s'ha desactivat. Revisa els detalls a continuació.",
+      "title_one": "{{count}} repositori s'ha desactivat en activar el Revisor de codi"
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. $t(organization.auditLog.detail.dataCollection.followSetting) utilitza el còmput dedicat a la revisió.",
+      "kiloDefaultDescription": "Computació dedicada a les revisions",
+      "rowTitle": "Assignació",
+      "rowLabel": "Computació: {{value}}",
+      "savedUnavailable": "L'assignació de còmput desada no està disponible. Tria la predeterminada de Kilo o una altra opció.",
+      "loadFailed": "No s'han pogut carregar les opcions de computació.",
+      "reason": {
+        "kiloHosted": "Les mides de contenidor allotjats per Kilo no estan disponibles per a les revisions de codi. Tria l'opció predeterminada de Kilo o una assignació BYOC.",
+        "unsupportedProvider": "Aquest proveïdor de computació no està disponible per a les revisions de codi. Tria l'opció predeterminada de Kilo o una assignació BYOC compatible.",
+        "disabled": "La selecció de computació no està habilitada per a aquesta organització.",
+        "notOffered": "Aquesta assignació de computació ja no s'ofereix."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "El còmput seleccionat no està disponible",
+      "fallbackDefaultReason": "L'assignació de còmput seleccionada no està disponible.",
+      "fallbackRunsOnDefault": "Les revisions de codi s'executen amb el còmput predeterminat de Kilo.",
+      "byocTitle": "Les revisions de codi utilitzen el teu còmput al núvol",
+      "byocDescription": "Cada revisió de codi s'executa a {{compute}}. El teu proveïdor al núvol factura aquest còmput al teu compte; els crèdits de Kilo només cobreixen l'ús dels models.",
+      "errorTitle": "Els preus de Cloud Agent no estan disponibles",
+      "errorDescription": "Les revisions de codi utilitzen Cloud Agents. No hem pogut verificar la facturació del còmput per a aquest compte.",
+      "policyTitle": "Còmput de les revisions de codi",
+      "policyIncluded": "Inclòs",
+      "policyRollout": "Sense càrrec (desplegament)",
+      "policyUnavailable": "No disponible per a les revisions de codi",
+      "paidTitle": "Les revisions de codi utilitzen Cloud Agents de pagament",
+      "paidDescription": "Cada revisió de codi utilitza còmput de Cloud Agent, un recurs de pagament.",
+      "paidUsage": "Ús de còmput: {{rate}}. Els costos de còmput es carreguen als teus crèdits de Kilo, per separat de l'ús dels models.",
+      "priceUnavailable": "Preu no disponible"
     }
   },
   "securityAgent": {
@@ -2719,7 +2790,11 @@
         "options": "Opcions"
       },
       "fileDiagnostics": "Diagnòstics del fitxer",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "S'està mostrant una previsualització. S'està carregant la sortida completa…",
+      "fullOutputUnavailable": "La sortida completa ja no està disponible. S'està mostrant una previsualització.",
+      "fullOutputTooLarge": "La sortida completa és massa gran per mostrar-la aquí. S'està mostrant una previsualització.",
+      "fullOutputFailed": "No s'ha pogut carregar la sortida completa. S'està mostrant una previsualització."
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -3194,6 +3269,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "runtimeContinuation": {
+      "title": "S'ha continuat automàticament",
+      "interrupted": "La resposta anterior es va interrompre.",
+      "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
+      "output-limit": "La resposta ha arribat al límit de tokens de sortida."
     }
   },
   "bootstrap": {
@@ -3412,7 +3493,51 @@
     "productsUnavailablePlay": "Productes de Google Play no disponibles",
     "purchaseDifferentAccountPlay": "Aquesta compra de Google Play no està vinculada al teu compte de Kilo. Inicia la sessió amb el compte de Google que s'ha utilitzat per a la compra i torna-ho a provar.",
     "purchaseMissingPurchaseToken": "La compra de Google Play no incloïa un token de compra.",
-    "shareReferral": "Comparteix la referència"
+    "shareReferral": "Comparteix la referència",
+    "referrals": {
+      "appliedBonusValue": "Valor del bonus aplicat",
+      "appliedRewards": "Recompenses aplicades",
+      "eligibilityActiveDescription": "Ja pots compartir. Les recompenses guanyades romanen pendents fins a la següent emissió mensual de base del Kilo Pass personal elegible, i llavors la recompensa pendent més antiga s'aplica automàticament.",
+      "eligibilityActiveTitle": "A punt per a la teva següent emissió mensual elegible.",
+      "eligibilityInactiveDescription": "Pots continuar compartint. Les recompenses guanyades romanen pendents fins que es creï una emissió mensual de base del Kilo Pass personal elegible, i llavors la recompensa pendent més antiga s'aplica automàticament.",
+      "eligibilityInactiveTitle": "Les recompenses romanen pendents fins que s'activi el teu pass mensual.",
+      "eligibilityLabel": "Elegibilitat",
+      "eligibilityNoPassDescription": "Cada recompensa s'aplica automàticament al teu següent bonus de crèdit mensual elegible quan tens un Kilo Pass mensual actiu.",
+      "eligibilityNoPassTitle": "Qualsevol usuari de Kilo pot fer referències — una recompensa necessita un Kilo Pass actiu.",
+      "eligibilityPausedDescription": "Els plans cancel·lats o en pausa mantenen les recompenses guanyades pendents fins que el pass mensual es reprengui o es renovi amb una emissió de base elegible, i llavors la recompensa pendent més antiga s'aplica automàticament.",
+      "eligibilityPausedTitle": "Les recompenses esperen la teva següent emissió mensual elegible.",
+      "eligibilityYearlyDescription": "Pots continuar compartint i guanyant. Les recompenses pendents només s'apliquen automàticament a una futura emissió mensual elegible del Kilo Pass.",
+      "eligibilityYearlyTitle": "Els plans anuals encara no poden aplicar recompenses per referències.",
+      "errorTitle": "No s'han pogut carregar les recompenses per referències",
+      "historyLabel": "Historial de recompenses",
+      "loadingLabel": "S'estan carregant les recompenses per referències del Kilo Pass",
+      "noRewardsDescription": "Comparteix el teu enllaç de referència del Kilo Pass per guanyar un bonus mensual futur que roman pendent fins que s'aplica automàticament.",
+      "noRewardsTitle": "Encara no hi ha recompenses per referències",
+      "pendingBonusValue": "Valor del bonus pendent",
+      "pendingRewards": "Recompenses pendents",
+      "referrerCapReachedDescription": "{{granted}} de {{limit}} recompenses de referent atorgades. Pots continuar compartint — els referits elegibles encara poden guanyar la seva recompensa, però tu no guanyaràs cap altra recompensa de referent.",
+      "referrerCapReachedTitle": "S'ha assolit el límit de recompenses per referències",
+      "referrerRewardsGranted": "Recompenses de referent atorgades",
+      "referrerRewardsGrantedValue": "{{granted}} de {{limit}}",
+      "rewardApplied": "Aplicada el {{date}}",
+      "rewardEarned": "Guanyada el {{date}}",
+      "rewardExpires": "Caduca el {{date}}",
+      "rewardReviewRequired": "Cal una revisió del suport abans que aquesta recompensa canviï.",
+      "roleReferee": "Referència que has utilitzat",
+      "roleReferrer": "Referència que has compartit",
+      "rowTitle": "Recompenses per referències",
+      "statusApplied": "Aplicada",
+      "statusCanceled": "Recompensa cancel·lada",
+      "statusExpired": "Recompensa caducada",
+      "statusPending": "Pendent d'emissió",
+      "statusReviewRequired": "Cal revisió",
+      "statusReversed": "Revertida",
+      "summaryLabel": "Resum de recompenses",
+      "tierUnknown": "Pla de Kilo Pass",
+      "title": "Referències del Kilo Pass",
+      "totalBonusValue": "Valor total del bonus",
+      "totalRewards": "Total de recompenses"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5096,7 +5221,8 @@
     "metadataFailureProvider": "error del proveïdor",
     "metadataFailureTool": "error d'eina",
     "metadataStopped": "L'últim torn s'ha aturat",
-    "metadataFailureOther": "error no especificat"
+    "metadataFailureOther": "error no especificat",
+    "capped": "Es mostren els informes més recents."
   },
   "systemSearch": {
     "couldNotOpenResult": "No s'ha pogut obrir aquest resultat de la cerca"
@@ -5190,7 +5316,24 @@
     "activeBots": "Bots actius",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Adopció de funcions",
+      "description": "Consulta quines funcions de l'organització estan configurades o s'han utilitzat.",
+      "featuresAdopted": "funcions adoptades",
+      "progressA11y": "{{percent}}% de funcions adoptades",
+      "emptyTitle": "Encara no hi ha dades d'adopció de funcions",
+      "emptyDescription": "Els detalls d'adopció apareixen quan l'organització configura o utilitza una funció Enterprise.",
+      "notEnabled": "No habilitada",
+      "notUsed": "No utilitzada",
+      "sourceControlTitle": "Control de codi font",
+      "sourceControlDescription": "Connecta GitHub o GitLab per portar repositoris i fluxos de treball de desenvolupament a Kilo.",
+      "codeReviewerDescription": "Executa revisions assistides per IA a les sol·licituds d'extracció o sol·licituds de fusió.",
+      "securityAgentDescription": "Supervisa els repositoris per detectar troballes de seguretat i oportunitats de remediació.",
+      "teamWorkflowTitle": "Flux de treball de l'equip",
+      "teamWorkflowDescription": "Connecta Slack, Discord o Linear per portar Kilo al flux de treball del teu equip.",
+      "cloudAgentDescription": "Inicia una sessió de Cloud Agent per al treball de desenvolupament de l'organització."
+    }
   },
   "integrations": {
     "title": "Integracions",
@@ -5246,6 +5389,7 @@
     "triggers": {
       "title": "Disparadors i ganxos web",
       "subtitle": "Automatitza execucions del Cloud Agent a partir d'una crida de ganxo web o d'una programació.",
+      "capped": "Es mostren els disparadors més recents.",
       "new": "Disparador nou",
       "create": "Crea disparador",
       "emptyTitle": "Encara no hi ha disparadors",
@@ -5323,7 +5467,18 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+      },
+      "skipIfRunning": "Omet si una execució anterior encara està en curs",
+      "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual.",
+      "sandboxHelp": "Automàtic utilitza els valors predeterminats del repositori i de l'organització del teu Cloud Agent. La selecció de l'entorn aïllat pot afectar els càrrecs de computació.",
+      "sandboxLoading": "S'estan carregant les opcions de l'entorn aïllat...",
+      "sandboxLoadFailed": "No s'han pogut carregar les opcions de l'entorn aïllat. Torna-ho a provar per canviar l'entorn aïllat o tria Automàtic.",
+      "sandboxUnavailableSaved": "L'entorn aïllat desat ja no s'ofereix. Es manté tret que triïs un altre entorn aïllat o Automàtic.",
+      "sandboxUnavailableSelected": "L'entorn aïllat seleccionat no està disponible. Tria un altre entorn aïllat o Automàtic.",
+      "sandboxRetry": "Torna a provar les opcions de l'entorn aïllat",
+      "sandboxDedicatedLegacy": "Estàndard dedicat (llegat)",
+      "sandboxUnavailableSuffix": "(no disponible)"
     }
   },
   "sessionShare": {
@@ -5452,7 +5607,28 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "enableNewModels": "Activa els models nous per defecte",
+    "enableNewModelsNote": "Els membres poden utilitzar els models nous tan bon punt un proveïdor activat els ofereixi.",
+    "disableNewModelsNote": "Els models nous romanen desactivats fins que un administrador els activi a la pestanya Models. Cada model nou apareix al registre d'auditoria.",
+    "newModelsAutoTierRefusal": "Substitueix qualsevol nivell Auto de l'organització utilitzat com a ruta o alternativa abans de desactivar els models nous per defecte.",
+    "providersFilteredEmpty": "Cap proveïdor coincideix amb aquests filtres.",
+    "providerFiltersTitle": "Filtres de proveïdors",
+    "providerFiltersOpen": "Filtres",
+    "providerFilterNoTraining": "Sense entrenament",
+    "providerFilterZdr": "Retenció zero de dades (ZDR)",
+    "providerFilterReported": "Reportat",
+    "providerFilterNotGuaranteed": "No garantit",
+    "providerFilterLocation": "Seu central",
+    "providerFilterLocationEmpty": "No hi ha informació disponible sobre la seu central.",
+    "providerFilterChipNoTraining": "Sense entrenament: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Ubicació: {{value}}",
+    "providerFilterRemove": "Elimina {{filter}}",
+    "providerMetadataError": "No s'han pogut carregar els detalls del proveïdor.",
+    "providerMetadataErrorDescription": "Torna-ho a provar per veure les insígnies de política i els filtres de seu central.",
+    "providerBadgeSafetyOnly": "Només seguretat",
+    "providerBadgeByokRequired": "BYOK obligatori"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",
@@ -5485,7 +5661,14 @@
     "billingDateRenewsAt": "Es renova el",
     "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
     "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
-    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
+    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació.",
+    "cancelDialogTitle": "Cancel·lar {{plan}}?",
+    "cancelDialogMessage": "La teva subscripció a {{plan}} continua activa fins al {{date}}. En aquell moment, s'atura la facturació, Kilo elimina la clau de {{provider}} instal·lada si no l'has substituïda, i revoca la credencial emesa per a aquesta subscripció.",
+    "cancelAtPeriodEnd": "Cancel·lar al final del període",
+    "keepSubscription": "Mantenir la subscripció",
+    "cancelled": "La subscripció al pla de programació es cancel·larà al final del període",
+    "detailEmptyTitle": "No s'ha trobat la subscripció",
+    "detailEmptyDescription": "Aquesta subscripció al pla de programació ja no està disponible."
   },
   "ssh": {
     "title": "SSH",

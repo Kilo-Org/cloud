@@ -298,7 +298,7 @@ export function createCloudResources(input: {
           `fake-LLM waiter listing failed: HTTP ${response.status}`
         );
       }
-      const body = (await response.json()) as { tags?: unknown };
+      const body = await response.json<{ tags?: unknown }>();
       const tags: unknown[] = Array.isArray(body.tags) ? body.tags : [];
       return tags.flatMap(entry => {
         if (entry === null || typeof entry !== 'object' || !('tag' in entry)) return [];
@@ -329,7 +329,7 @@ export function createCloudResources(input: {
           `${base}/test/gate-status?tag=${encodeURIComponent(tag)}`
         );
         if (response.ok) {
-          const body = (await response.json()) as { engaged?: unknown };
+          const body = await response.json<{ engaged?: unknown }>();
           if (body.engaged === true) return true;
         }
         await delay(GATE_POLL_MS);
@@ -348,7 +348,7 @@ export function createCloudResources(input: {
           `fake-LLM scoped observation failed: HTTP ${requests.status}`
         );
       }
-      const counts = (await requests.json()) as { chatCompletions?: unknown };
+      const counts = await requests.json<{ chatCompletions?: unknown }>();
       const chatCompletions =
         typeof counts.chatCompletions === 'number' ? counts.chatCompletions : 0;
       if (tag === undefined) return { chatCompletions };
@@ -361,7 +361,7 @@ export function createCloudResources(input: {
           `fake-LLM gate observation failed: HTTP ${status.status}`
         );
       }
-      const body = (await status.json()) as { engaged?: unknown };
+      const body = await status.json<{ engaged?: unknown }>();
       return { chatCompletions, engaged: body.engaged === true };
     },
 

@@ -19,6 +19,9 @@ export type SessionSection = {
   /** The zone this section's day boundary was computed in, so a row under it
    * names the same day the heading does. */
   timeZone: string;
+  /** The shared local calendar day of the grouping clock, so each row under
+   * this heading reuses it instead of recomputing it. */
+  todayIndex?: number;
 };
 
 /**
@@ -48,6 +51,59 @@ export type ProjectFilterOption = {
   displayName: string;
 };
 
+// Live-session refreshes rebuild filter options from the same repository URLs
+// on every heartbeat. Keep both the parsed display label and its locale-folded
+// key bounded, expiring, and least-recently-used, so a refresh only folds the
+// cached label again when the language changes.
+const PROJECT_OPTION_CACHE_MAX_SIZE = 1000;
+const PROJECT_OPTION_CACHE_TTL_MS = 5 * 60_000;
+
+type ProjectOptionCacheEntry = {
+  displayName: string;
+  key?: string;
+  keyLanguage?: string;
+  expiresAt: number;
+};
+
+const projectOptionCache = new Map<string, ProjectOptionCacheEntry>();
+
+/** Drop every cached repository display label and filter key. */
+export function clearProjectOptionCache(): void {
+  projectOptionCache.clear();
+}
+
+function projectOptionEntry(gitUrl: string, now: number): ProjectOptionCacheEntry {
+  const existing = projectOptionCache.get(gitUrl);
+  if (existing && existing.expiresAt > now) {
+    // Reinsert so the map's iteration order stays least-recently-used first.
+    projectOptionCache.delete(gitUrl);
+    projectOptionCache.set(gitUrl, existing);
+    return existing;
+  }
+  projectOptionCache.delete(gitUrl);
+  const entry: ProjectOptionCacheEntry = {
+    displayName: formatGitUrlProject(gitUrl),
+    expiresAt: now + PROJECT_OPTION_CACHE_TTL_MS,
+  };
+  projectOptionCache.set(gitUrl, entry);
+  while (projectOptionCache.size > PROJECT_OPTION_CACHE_MAX_SIZE) {
+    const oldest = projectOptionCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    projectOptionCache.delete(oldest);
+  }
+  return entry;
+}
+
+/**
+ * Visible label for a repository filter option, reused from the bounded cache
+ * so building options does not parse the same URL a second time.
+ */
+export function projectOptionDisplayName(gitUrl: string): string {
+  return projectOptionEntry(gitUrl, Date.now()).displayName;
+}
+
 /**
  * Identity of a repository filter option: the visible label, trimmed and
  * case-folded. Two git URLs (https vs ssh, a `.git` suffix, host case) that
@@ -55,10 +111,17 @@ export type ProjectFilterOption = {
  * offers them as a single row and one stored URL matches every row the merged
  * option covers. Case-folds with the active locale (bare `toLowerCase()` is
  * banned by `src/lib/case-guard.test.ts`); both sides of every comparison are
- * folded in the same locale, so the key stays a stable comparison key.
+ * folded in the same locale, so the key stays a stable comparison key. A
+ * language change re-folds the cached label without reparsing the URL.
  */
 export function projectOptionKey(gitUrl: string): string {
-  return formatGitUrlProject(gitUrl).trim().toLocaleLowerCase(i18n.language);
+  const entry = projectOptionEntry(gitUrl, Date.now());
+  const language = i18n.language;
+  if (entry.key === undefined || entry.keyLanguage !== language) {
+    entry.key = entry.displayName.trim().toLocaleLowerCase(language);
+    entry.keyLanguage = language;
+  }
+  return entry.key;
 }
 
 /**
@@ -125,13 +188,16 @@ function visibleCostAmount(
  * (U+2066 … U+2069) because `$` is a neutral character a right-to-left
  * paragraph would otherwise move behind the number.
  */
-function prefixedVisibleCost(microdollars: number | null | undefined): string | null {
+function prefixedVisibleCost(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
   const amount = visibleCostAmount(microdollars);
   if (amount === null) {
     return null;
   }
   return isolateLtrBidiText(
-    formatPrefixedUsd(amount.usd, i18n.language, {
+    formatPrefixedUsd(amount.usd, locale, {
       minimumFractionDigits: amount.fractionDigits,
       maximumFractionDigits: amount.fractionDigits,
     })
@@ -158,8 +224,11 @@ function prefixedVisibleCost(microdollars: number | null | undefined): string | 
  * LTR isolate (U+2066 … U+2069) because `$` is a neutral character an RTL
  * paragraph would otherwise move behind the number.
  */
-export function formatSessionTotalCost(microdollars: number | null | undefined): string | null {
-  return prefixedVisibleCost(microdollars);
+export function formatSessionTotalCost(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
+  return prefixedVisibleCost(microdollars, locale);
 }
 
 /**
@@ -168,8 +237,11 @@ export function formatSessionTotalCost(microdollars: number | null | undefined):
  * digits and separators the language's own, the run in an LTR isolate), kept
  * as its own slot-named export so the pill names the value it shows.
  */
-export function formatSessionCostBadge(microdollars: number | null | undefined): string | null {
-  return prefixedVisibleCost(microdollars);
+export function formatSessionCostBadge(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
+  return prefixedVisibleCost(microdollars, locale);
 }
 
 /**

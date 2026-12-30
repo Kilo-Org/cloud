@@ -1073,6 +1073,15 @@ describe('DismissFindingScreen analysis defaults', () => {
       'No vulnerable code path is reachable in this repository.'
     );
     expect(findCommentInput(tree.root).props.maxLength).toBe(MAX_DISMISS_COMMENT_LENGTH);
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      {
+        findingId: 'finding-1',
+        reason: 'not_used',
+        comment: 'No vulnerable code path is reachable in this repository.',
+      },
+      expect.any(Object)
+    );
   });
 
   it('prefills the triage recommendation with a truncated comment', () => {
@@ -1092,6 +1101,60 @@ describe('DismissFindingScreen analysis defaults', () => {
 
     expect(doneDisabled()).toBe(false);
     expect(findCommentInput(tree.root).props.defaultValue).toBe(`${'x'.repeat(279)}…`);
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      { findingId: 'finding-1', reason: 'not_used', comment: `${'x'.repeat(279)}…` },
+      expect.any(Object)
+    );
+  });
+
+  it('keeps the seeded prefilled comment when a reason is selected before editing it', () => {
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    renderScreen();
+    act(() => {
+      pillGroup.onChange('not_used');
+    });
+
+    expect(dismissDraft.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        reason: 'not_used',
+        comment: 'No vulnerable code path is reachable in this repository.',
+      })
+    );
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      {
+        findingId: 'finding-1',
+        reason: 'not_used',
+        comment: 'No vulnerable code path is reachable in this repository.',
+      },
+      expect.any(Object)
+    );
+  });
+
+  it('caps a restored durable draft comment at the dismissal comment limit', () => {
+    const restored = 'y'.repeat(MAX_DISMISS_COMMENT_LENGTH + 25);
+    dismissDraft.draft = {
+      reason: 'inaccurate',
+      comment: restored,
+      lastError: null,
+      lastErrorKey: null,
+      retryable: null,
+    };
+    const tree = renderScreen();
+
+    const capped = 'y'.repeat(MAX_DISMISS_COMMENT_LENGTH);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe(capped);
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      { findingId: 'finding-1', reason: 'inaccurate', comment: capped },
+      expect.any(Object)
+    );
+    expect(dismissDraft.persist).toHaveBeenCalledWith(expect.objectContaining({ comment: capped }));
   });
 
   it('leaves the reason unselected when the finding has no recommendation', () => {

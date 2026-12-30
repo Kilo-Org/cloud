@@ -7,14 +7,20 @@ import {
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
   DbMigrationLeaseTargetSchema,
   DbOperatorStatementTimeoutMsSchema,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
+  STS_LOCAL_SCOPE_WORKLOADS,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_SCOPE_WORKLOADS,
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
   StsEnvironmentSchema,
   VERCEL_ISSUER_PREFIX,
   WorkloadNameSchema,
@@ -27,7 +33,13 @@ import {
   scopeAudience,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
-import { UTS_BOT_TOKEN_MINT_SCOPE, UTS_BOT_TOKEN_MINT_WORKLOADS } from '@kilocode/uts-contracts';
+import {
+  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT_WORKLOADS,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+  utsExchangeRules,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import compiledPolicies from './compiled.generated.json';
 import {
@@ -61,7 +73,11 @@ export const JobWorkflowRefSchema = z
   .string()
   .max(512)
   .regex(
-    /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/\.github\/workflows\/[A-Za-z0-9._-]{1,200}\.ya?ml@refs\/[A-Za-z0-9._/-]{1,200}$/
+    new RegExp(
+      `^[A-Za-z0-9-]{1,${GITHUB_REPOSITORY_OWNER_MAX_LENGTH}}/` +
+        `[A-Za-z0-9._-]{1,${GITHUB_REPOSITORY_NAME_MAX_LENGTH}}/` +
+        `\\.github/workflows/[A-Za-z0-9._-]{1,200}\\.ya?ml@refs/[A-Za-z0-9._/-]{1,200}$`
+    )
   );
 
 /**
@@ -251,13 +267,22 @@ export function githubLegacySubject(identity: GithubIdentity, ref: string): stri
     : `${repository}:environment:${identity.environment}`;
 }
 
+// Delete evidence must retain both names after the reader moves or retires.
+export const INFRA_DRIFT_OVERLAP = {
+  owner: 'ci-infra-bouncer-drift',
+  reader: 'ci-infra-private-drift',
+} as const;
+
 /**
  * The manager folder a policy's own secrets live in (design 4.2), under the root folder the
  * refresher reads; `/shared` is the fallback for every policy.
  */
 export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path: string } {
   const root = policy.identity.kind === 'github-oidc' ? '/ci' : '/workloads';
-  return { root, path: `${root}/${policy.workload}` };
+  // During reader overlap only this pinned job reads another workload's folder.
+  const { owner, reader } = INFRA_DRIFT_OVERLAP;
+  const source = policy.workload === reader ? owner : policy.workload;
+  return { root, path: `${root}/${source}` };
 }
 
 /**
@@ -625,6 +650,41 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
+const INFRA_REPOSITORY = {
+  repository: 'Kilo-Org/infra',
+  repositoryId: '1516558906',
+  repositoryOwnerId: '201822503',
+} as const;
+
+const INFRA_APPLY_IDENTITY = {
+  ...INFRA_REPOSITORY,
+  workflowRef: 'Kilo-Org/infra/.github/workflows/infra-apply.yml@refs/heads/main',
+  events: ['workflow_dispatch'],
+} as const;
+
+const INFRA_DRIFT_IDENTITY = {
+  ...INFRA_REPOSITORY,
+  workflowRef: 'Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main',
+  events: ['schedule'],
+} as const;
+
+const PRIVATE_PROVIDER_KEYS = [
+  'BOUNCER_INFRA_AXIOM_TOKEN',
+  'BOUNCER_INFRA_INFISICAL_TOKEN',
+  'BOUNCER_INFRA_STRIPE_KEY',
+  'BOUNCER_INFRA_SUPABASE_TOKEN',
+] as const;
+
+const PRIVATE_DRIFT_GRANTS = {
+  githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
+  environment: 'infra-drift',
+  secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL', ...PRIVATE_PROVIDER_KEYS],
+  localOnlySecrets: PRIVATE_PROVIDER_KEYS,
+  ttlSeconds: 900,
+  maxActive: 1,
+  maxPerHour: 6,
+} as const;
+
 /**
  * The pinned OpenTofu infra plan policies. Each binds one workflow file in one GitHub environment
  * on main, accepting only its pinned events and running directly; a branch, pull request, another
@@ -635,12 +695,19 @@ export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 export const INFRA_PLAN_POLICIES = [
   {
     workload: 'ci-infra-cloud-apply',
-    repository: 'Kilo-Org/cloud',
-    repositoryId: '1145038391',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
+    ...INFRA_APPLY_IDENTITY,
+    environment: 'production-infra-cloud',
+    secrets: [],
+    localOnlySecrets: [],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
+  },
+
+  {
+    workload: 'ci-infra-cloud-drift',
+    ...INFRA_DRIFT_IDENTITY,
     environment: 'production',
-    events: ['schedule', 'workflow_dispatch'],
     secrets: [],
     localOnlySecrets: [],
     ttlSeconds: 900,
@@ -648,52 +715,17 @@ export const INFRA_PLAN_POLICIES = [
     maxPerHour: 6,
   },
   {
-    workload: 'ci-infra-bouncer-apply',
-    githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
-    environment: 'production-infra-apply',
-    events: ['workflow_dispatch'],
-    secrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    localOnlySecrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    ttlSeconds: 900,
-    maxActive: 1,
-    maxPerHour: 6,
+    workload: INFRA_DRIFT_OVERLAP.reader,
+    ...INFRA_DRIFT_IDENTITY,
+    ...PRIVATE_DRIFT_GRANTS,
   },
   {
-    workload: 'ci-infra-bouncer-drift',
+    workload: 'ci-infra-bouncer-apply',
     githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
-    environment: 'infra-drift',
-    events: ['schedule'],
-    secrets: [
-      'KWF_SLACK_ALERT_WEBHOOK_URL',
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
-    localOnlySecrets: [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ],
+    ...INFRA_APPLY_IDENTITY,
+    environment: 'production-infra-apply',
+    secrets: PRIVATE_PROVIDER_KEYS,
+    localOnlySecrets: PRIVATE_PROVIDER_KEYS,
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
@@ -775,9 +807,9 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
         grant.permissionGroups.length === 1 &&
         grant.permissionGroups[0].scope === 'worker' &&
         grant.permissionGroups[0].id ===
-          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id &&
-        Object.keys(policy.aliases ?? {}).length === 0
+          CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.individualWorkersContentReadOnly.id
       : grant.permissionGroups.every(group => group.name.endsWith(' Read'))) &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
     grant.ttlSeconds === pin.ttlSeconds &&
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&
@@ -786,6 +818,56 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
+ * The scheduled image-pin watch of Kilo-Org/bouncer (`watch-image-pins.yml` on main in the
+ * `infra-drift` GitHub environment). The policy owns `/ci/ci-infra-bouncer-drift`; its provider
+ * keys are read by `ci-infra-private-drift` during the overlap, so the watch itself may hold only
+ * the Slack webhook and must match this pin exactly.
+ */
+export const BOUNCER_DRIFT_WATCH = {
+  workload: INFRA_DRIFT_OVERLAP.owner,
+  repository: 'Kilo-Org/bouncer',
+  repositoryId: '1395255492',
+  repositoryOwnerId: '201822503',
+  environment: 'infra-drift',
+  refs: [GITHUB_PRODUCTION_REF],
+  jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml@refs/heads/main'],
+  events: ['schedule'],
+  environments: ['production'],
+  secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+} as const;
+
+export function isPinnedBouncerDriftPolicy(policy: Policy): boolean {
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') return false;
+  return (
+    policy.workload === BOUNCER_DRIFT_WATCH.workload &&
+    identity.repository === BOUNCER_DRIFT_WATCH.repository &&
+    identity.repositoryId === BOUNCER_DRIFT_WATCH.repositoryId &&
+    identity.repositoryOwnerId === BOUNCER_DRIFT_WATCH.repositoryOwnerId &&
+    identity.environment === BOUNCER_DRIFT_WATCH.environment &&
+    sameList(identity.refs, BOUNCER_DRIFT_WATCH.refs) &&
+    identity.requireRefProtected === true &&
+    identity.directWorkflow === true &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.legacySubject === undefined &&
+    identity.repoContextRef === undefined &&
+    identity.runnerEnvironments === undefined &&
+    sameList(identity.jobWorkflowRefs, BOUNCER_DRIFT_WATCH.jobWorkflowRefs) &&
+    sameList(identity.events, BOUNCER_DRIFT_WATCH.events) &&
+    sameList(policy.environments, BOUNCER_DRIFT_WATCH.environments) &&
+    sameList(policy.secrets, BOUNCER_DRIFT_WATCH.secrets) &&
+    (policy.localOnlySecrets ?? []).length === 0 &&
+    Object.keys(policy.aliases ?? {}).length === 0 &&
+    policy.dynamic.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    policy.sharedFolder === undefined
   );
 }
 
@@ -1030,8 +1112,8 @@ export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATION
 /**
  * The one GCP workload that may hold a write `github-app-token` grant, and the only installation
  * it may write through. This cap mirrors the live `kilo-kwf-publisher` App's installed permissions
- * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so a
- * policy cannot widen the grant past the App (any other name, `checks`/`statuses` at write, or
+ * (including `workflows: write` for guarded CI-domain workflow PRs on cloud and bouncer), so
+ * PR grants cannot widen the cap (any other name, `checks`/`statuses` at write, or
  * `administration` at any level, is refused). `metadata: read` is implicit on every GitHub
  * installation token and never listed.
  */
@@ -1056,6 +1138,20 @@ export function isPinnedKwfPublisherIdentity(
     identity.subject === KWF_PUBLISHER_GCP_SUBJECT
   );
 }
+
+function isPublisherChecksGrant(policy: Policy, entry: GithubAppTokenGrant): boolean {
+  return (
+    entry.permissions.checks === 'write' &&
+    entry.installation === 'kwf-publisher' &&
+    isPinnedKwfPublisherIdentity(policy) &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    entry.repositories.length === 1 &&
+    entry.repositories[0] === 'Kilo-Org/cloud' &&
+    Object.keys(entry.permissions).length === 1
+  );
+}
+
 export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<
   Partial<Record<GithubAppPermissionName, GithubAppPermissionLevel>>
 > = {
@@ -1273,7 +1369,7 @@ export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly GithubAppPermissio
 export const GithubAppTokenGrantSchema = z.strictObject({
   grant: z.literal(GITHUB_APP_TOKEN_GRANT),
   installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
-  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(GITHUB_APP_TOKEN_MAX_REPOSITORIES),
   permissions: GithubAppPermissionMapSchema,
   maxPerHour: z.number().int().min(1).max(KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING),
   /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
@@ -1410,66 +1506,66 @@ function mergeEnvironmentSecrets(
 }
 
 /** Grants for one STS environment. */
-const EnvironmentGrantsSchema = z
-  .strictObject({
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-    /**
-     * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
-     * the deploy-token capacity check reads the base policy.
-     */
-    dynamic: z
-      .array(GithubAppTokenGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
-      .default([]),
-    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
-  })
-  .transform(grants => ({
-    audiences: audiencesOf(grants.scopes),
-    scopes: grants.scopes,
-    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
-    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
-    // restriction of an already-granted base secret when checking for duplicates.
-    declaredSecrets: grants.secrets,
-    localOnlySecrets: grants.localOnlySecrets,
-    dynamic: grants.dynamic,
-    aliases: grants.aliases,
-  }));
+export const EnvironmentGrantsInputSchema = z.strictObject({
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  /**
+   * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
+   * the deploy-token capacity check reads the base policy.
+   */
+  dynamic: z
+    .array(GithubAppTokenGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+    .default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[2]]: z.record(SecretNameSchema, SecretNameSchema).optional(),
+});
 
-export const PolicySchema = z
-  .strictObject({
-    workload: WorkloadNameSchema,
-    environments: z.array(StsEnvironmentSchema).min(1).max(2),
-    identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-    sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
-    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    /**
-     * CI deploy, migration-lease, and GitHub App token grants it may request: up to
-     * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
-     * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
-     */
-    dynamic: z
-      .array(DynamicGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
-      .default([]),
-    environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
-  })
-  .transform(policy => ({
-    workload: policy.workload,
-    environments: policy.environments,
-    identity: policy.identity,
-    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
-    localOnlySecrets: policy.localOnlySecrets,
-    audiences: audiencesOf(policy.scopes),
-    scopes: policy.scopes,
-    dynamic: policy.dynamic,
-    sharedFolder: policy.sharedFolder,
-    environmentGrants: policy.environmentGrants,
-  }));
+const EnvironmentGrantsSchema = EnvironmentGrantsInputSchema.transform(grants => ({
+  audiences: audiencesOf(grants.scopes),
+  scopes: grants.scopes,
+  secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+  // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+  // restriction of an already-granted base secret when checking for duplicates.
+  declaredSecrets: grants.secrets,
+  localOnlySecrets: grants.localOnlySecrets,
+  dynamic: grants.dynamic,
+  aliases: grants.aliases,
+}));
+
+export const PolicyInputSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
+  identity: PolicyIdentitySchema,
+  [STS_POLICY_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
+  /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  /**
+   * CI deploy, migration-lease, and GitHub App token grants it may request: up to
+   * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
+   * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
+   */
+  dynamic: z
+    .array(DynamicGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+    .default([]),
+  environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
+});
+
+export const PolicySchema = PolicyInputSchema.transform(policy => ({
+  workload: policy.workload,
+  environments: policy.environments,
+  identity: policy.identity,
+  secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
+  localOnlySecrets: policy.localOnlySecrets,
+  audiences: audiencesOf(policy.scopes),
+  scopes: policy.scopes,
+  dynamic: policy.dynamic,
+  sharedFolder: policy.sharedFolder,
+  environmentGrants: policy.environmentGrants,
+}));
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
@@ -1544,7 +1640,7 @@ export type PolicySnapshotEntry = z.input<typeof PolicySnapshotEntrySchema>;
 
 /**
  * Dynamic grants (design 6.3): at most one `cloudflare-deploy` and one `db-migration-lease`
- * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries,
+ * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` `github-app-token` entries,
  * lifetimes within each grant's ceiling, and each grant only for the identity it was built for.
  * `cloudflare-deploy` serves GitHub jobs.
  */
@@ -1563,9 +1659,20 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     );
   }
   const seenAppRepos = new Set<string>();
+  let seenChecks = false;
+  let cloudOnOtherInstallation = false;
   for (const entry of appGrants) {
+    // Only the separate checks token can share cloud with the default PR grant.
+    if (isPublisherChecksGrant(policy, entry)) {
+      if (seenChecks) problems.push('dynamic lists the publisher checks grant twice');
+      seenChecks = true;
+      continue;
+    }
     const entryRepos = new Set(entry.repositories.map(repository => repository.toLowerCase()));
     for (const lower of entryRepos) {
+      if (lower === 'kilo-org/cloud' && entry.installation !== 'kwf-publisher') {
+        cloudOnOtherInstallation = true;
+      }
       if (seenAppRepos.has(lower)) {
         const repository =
           entry.repositories.find(candidate => candidate.toLowerCase() === lower) ?? lower;
@@ -1575,6 +1682,11 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
       }
       seenAppRepos.add(lower);
     }
+  }
+  if (seenChecks && cloudOnOtherInstallation) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository Kilo-Org/cloud appears in more than one grant`
+    );
   }
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {
@@ -1848,7 +1960,13 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
       }
     }
   }
-  if (entry.installation === 'kwf-publisher') {
+  const publisherChecks = isPublisherChecksGrant(policy, entry);
+  if (entry.permissions.checks === 'write' && !publisherChecks) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: checks write requires the isolated production publisher grant on Kilo-Org/cloud`
+    );
+  }
+  if (entry.installation === 'kwf-publisher' && !publisherChecks) {
     for (const [name, level] of Object.entries(entry.permissions)) {
       const cap = KWF_PUBLISHER_PERMISSION_CAPS[name as GithubAppPermissionName];
       if (cap === undefined || (level === 'write' && cap !== 'write')) {
@@ -1929,6 +2047,7 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
     for (const [name, level] of Object.entries(entry.permissions)) {
       if (
         level === 'write' &&
+        !publisherChecks &&
         !(
           isKwfPublisherGrant &&
           KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name as GithubAppPermissionName)
@@ -2502,8 +2621,15 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
     if (Object.hasOwn(STS_SCOPE_WORKLOADS, scope)) {
-      const allowedWorkloads: readonly string[] =
+      const baseWorkloads: readonly string[] =
         STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+      const localWorkloads =
+        policy.environments.length === 1 &&
+        policy.environments[0] === 'development' &&
+        Object.hasOwn(STS_LOCAL_SCOPE_WORKLOADS, scope)
+          ? STS_LOCAL_SCOPE_WORKLOADS[scope as keyof typeof STS_LOCAL_SCOPE_WORKLOADS]
+          : [];
+      const allowedWorkloads = [...baseWorkloads, ...localWorkloads];
       if (!allowedWorkloads.includes(policy.workload)) {
         problems.push(
           `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
@@ -2517,6 +2643,30 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
       problems.push(
         `scope ${scope} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`
       );
+    }
+    if (scope === UTS_TOKEN_EXCHANGE_STS_SCOPE) {
+      const rules = utsExchangeRules(policy.workload);
+      for (const environment of policy.environments) {
+        if (!rules.some(rule => rule.environments.includes(environment))) {
+          problems.push(
+            `scope ${scope} requires a UTS exchange rule for workload ${policy.workload} in ${environment}`
+          );
+        }
+      }
+    }
+    if (scope === UTS_WORK_GRANT_REVOKE_SCOPE) {
+      const rules = utsExchangeRules(policy.workload);
+      for (const environment of policy.environments) {
+        if (
+          !rules.some(
+            rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+          )
+        ) {
+          problems.push(
+            `scope ${scope} requires a UTS work-grant exchange rule for workload ${policy.workload} in ${environment}`
+          );
+        }
+      }
     }
   }
   for (const audience of policy.audiences) {
@@ -2855,6 +3005,11 @@ function appliedPolicyProblems(
   ) {
     problems.push(
       `workload ${policy.workload}: an infra plan policy must match its pinned repository, GitHub environment, main-only refs, direct protected workflow, pinned events and secrets, read-only permission groups, and no extra grants`
+    );
+  }
+  if (policy.workload === INFRA_DRIFT_OVERLAP.owner && !isPinnedBouncerDriftPolicy(policy)) {
+    problems.push(
+      `workload ${policy.workload}: the bouncer drift watch must match its pinned repository, GitHub environment, main-only ref, direct protected workflow, schedule event, Slack webhook secret, production environment, and no extra grants`
     );
   }
   if (policy.identity.kind === 'github-oidc') {

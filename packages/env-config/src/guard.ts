@@ -123,19 +123,19 @@ export const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
 const DB_URI_SCHEME_PREFIX =
   /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\//gi;
 
-const StsPolicySubsetSchema = z.object({
+// Mirrors STS_POLICY_SECRET_FIELDS and STS_POLICY_ENV_GRANT_SECRET_FIELDS from
+// @kilocode/sts-contracts verbatim, because this package is installed and packed standalone
+// without packages/sts-contracts. Keep the fields in sync; guard.test.ts enforces parity.
+export const StsEnvironmentGrantSubsetSchema = z.object({
   secrets: z.array(z.string()).optional(),
   localOnlySecrets: z.array(z.string()).optional(),
-  environmentGrants: z
-    .record(
-      z.string(),
-      z.object({
-        secrets: z.array(z.string()).optional(),
-        localOnlySecrets: z.array(z.string()).optional(),
-        aliases: z.record(z.string(), z.string()).optional(),
-      })
-    )
-    .optional(),
+  aliases: z.record(z.string(), z.string()).optional(),
+});
+
+export const StsPolicySubsetSchema = z.object({
+  secrets: z.array(z.string()).optional(),
+  localOnlySecrets: z.array(z.string()).optional(),
+  environmentGrants: z.record(z.string(), StsEnvironmentGrantSubsetSchema).optional(),
 });
 
 /**

@@ -27,10 +27,7 @@ export type SmallestDownloadRequest = {
   readonly sha?: string;
 };
 
-type TreeCacheEntry = {
-  readonly files: readonly HfFile[];
-  readonly storedAt: number;
-};
+type TreeCacheEntry = { readonly files: readonly HfFile[]; readonly storedAt: number };
 
 type PendingTreeFetch = {
   readonly controller: AbortController;
@@ -39,16 +36,9 @@ type PendingTreeFetch = {
   settled: boolean;
 };
 
-type TreeRow = {
-  readonly key: string;
-  readonly parameters: number | undefined;
-};
+type TreeRow = { readonly key: string; readonly parameters: number | undefined };
 
-type TreeJob = {
-  readonly id: string;
-  readonly revision: string;
-  readonly rows: TreeRow[];
-};
+type TreeJob = { readonly id: string; readonly revision: string; readonly rows: TreeRow[] };
 
 const cache = new Map<string, TreeCacheEntry>();
 const inFlight = new Map<string, PendingTreeFetch>();
@@ -339,3 +329,6 @@ export async function loadSmallestDownloads(
   }
   return results;
 }
+
+export { createSmallestDownloadBatcher, SMALLEST_PUBLISH_WINDOW_MS } from './hf-smallest-batcher';
+export type { SmallestDownloadBatcher } from './hf-smallest-batcher';

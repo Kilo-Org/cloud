@@ -465,7 +465,11 @@
         "disableConfirm": "Gamitin ang mga ID ng modelo ng provider",
         "enabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo sa katalogo ng Kilo",
         "disabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo ng provider"
-      }
+      },
+      "priority": "Priyoridad {{position}}",
+      "moveUp": "Ilipat ang {{provider}} pataas",
+      "moveDown": "Ilipat ang {{provider}} pababa",
+      "reordered": "Inilipat ang {{provider}} sa priyoridad {{position}} ng {{total}}."
     },
     "dataExport": {
       "title": "Ang iyong data",
@@ -1381,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Naka-off ang Code Reviewer para sa Bitbucket, kaya kinansela ang pagsusuring ito. I-enable ito muli, pagkatapos ay patakbuhin muli ang pagsusuri.",
       "cancelReasonBitbucketPullRequestChanged": "Nagbago ang pull request sa Bitbucket, kaya napalitan ang pagsusuring ito.",
       "cancelReasonCancelled": "Kinansela ang pagsusuring ito.",
-      "cancelReasonInterrupted": "Naputol ang pagsusuring ito."
+      "cancelReasonInterrupted": "Naputol ang pagsusuring ito.",
+      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito."
     },
     "reviewMemory": {
       "title": "Memorya ng pagsusuri",
@@ -1661,6 +1666,69 @@
       "limit": "Maaari mong laktawan ang hanggang {{max}} branch sa lahat ng repository.",
       "count_one": "{{displayCount}} sangay",
       "count_other": "{{displayCount}} branch"
+    },
+    "bitbucketOAuth": {
+      "title": "Koneksyon sa Bitbucket",
+      "attentionTitle": "Kailangan ng atensyon ang access sa Bitbucket",
+      "attentionOverviewDescription": "Kailangan ng atensyon ang koneksyong ito sa Bitbucket bago magamit ang mga repository.",
+      "reconnectDescription": "Hindi magamit ng koneksyon ng Bitbucket OAuth ang kasalukuyang kredensyal nito. Idiskonekta ang Bitbucket sa Kilo, pagkatapos ay ikonekta itong muli gamit ang OAuth.",
+      "readOnlyTitle": "Read-only na integrasyon ng organisasyon",
+      "readOnlyWorkspaceSelection": "Makikita mo ang koneksyon sa Bitbucket. Dapat pumili ng workspace ang may-ari ng organisasyon o manager ng billing bago magamit ang access sa repository.",
+      "readOnlyReconnect": "Makikita mo ang koneksyon sa Bitbucket. Dapat idiskonekta ng may-ari ng organisasyon o manager ng billing ang Bitbucket at ikonekta itong muli gamit ang OAuth.",
+      "waitingOtherUserTitle": "Naghihintay sa ibang user ang pagpili ng workspace",
+      "waitingOtherUserDescription": "Tanging ang user na nagkonekta ng Bitbucket ang makakapili ng workspace. Hilingin sa kanila na piliin ito bago magamit ang access sa repository.",
+      "noWorkspacesTitle": "Walang magagamit na Bitbucket workspace",
+      "noWorkspacesDescription": "Idiskonekta ang Bitbucket, pagkatapos ay ikonekta muli ang OAuth gamit ang account na may access sa workspace.",
+      "chooseWorkspaceTitle": "Pumili ng workspace",
+      "chooseWorkspaceDescription": "Piliin ang Bitbucket workspace na gagamitin ng Kilo organisasyon na ito.",
+      "workspaceGroupLabel": "Workspace ng Bitbucket",
+      "selectWorkspace": "Piliin ang workspace",
+      "selectFailed": "Hindi mapili ang Bitbucket workspace. Subukan muli.",
+      "manageConnection": "Pamahalaan ang koneksyon",
+      "disconnectTitle": "Idiskonekta ang Bitbucket?",
+      "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
+      "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hindi maalis nang awtomatiko ang pinamamahalaang webhook; tanggalin ito sa GitLab o i-sync muli ang mga webhook.",
+      "followUp": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ang mga ito at i-save.",
+      "toast_other": "Naka-enable ang Tagasuri ng code; {{count}} repository ang na-off. Tingnan ang mga detalye sa ibaba.",
+      "title_other": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code",
+      "description_one": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang repository sa ibaba at inalis ito mula sa iyong seleksyon:",
+      "description_other": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong seleksyon:",
+      "toast_one": "Naka-enable ang Tagasuri ng code; na-off ang {{count}} repository. Suriin ang mga detalye sa ibaba.",
+      "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
+    },
+    "compute": {
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng $t(organization.auditLog.detail.dataCollection.followSetting) ang dedikadong compute para sa pagsusuri.",
+      "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Hindi magagamit ang naka-save na alokasyon ng compute. Pumili ng Kilo default o iba pang opsyon.",
+      "loadFailed": "Hindi ma-load ang mga opsyon sa compute.",
+      "reason": {
+        "kiloHosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o isang BYOC allocation.",
+        "unsupportedProvider": "Hindi available ang compute provider na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o isang sinusuportahang BYOC allocation.",
+        "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hindi available ang napiling compute",
+      "fallbackDefaultReason": "Hindi available ang napiling alokasyon ng compute.",
+      "fallbackRunsOnDefault": "Tumatakbo ang mga pagsusuri ng code sa default na compute ng Kilo.",
+      "byocTitle": "Ginagamit ng mga pagsusuri ng code ang iyong cloud compute",
+      "byocDescription": "Bawat pagsusuri ng code ay tumatakbo sa {{compute}}. Sinisingil ng iyong cloud provider ang compute na iyon sa iyong account; ang mga credit ng Kilo ay sumasaklaw sa paggamit ng model lamang.",
+      "errorTitle": "Hindi available ang pagpepresyo ng Cloud Agent",
+      "errorDescription": "Gumagamit ang mga pagsusuri ng code ng Cloud Agents. Hindi namin ma-verify ang pagsingil ng compute para sa account na ito.",
+      "policyTitle": "Compute para sa pagsusuri ng code",
+      "policyIncluded": "Kasama",
+      "policyRollout": "Walang singil (rollout)",
+      "policyUnavailable": "Hindi available para sa mga pagsusuri ng code",
+      "paidTitle": "Gumagamit ang mga pagsusuri ng code ng bayad na Cloud Agents",
+      "paidDescription": "Bawat pagsusuri ng code ay gumagamit ng compute ng Cloud Agent, isang bayad na resource.",
+      "paidUsage": "Paggamit ng compute: {{rate}}. Ang mga gastos sa compute ay sinisingil sa iyong mga credit ng Kilo, hiwalay sa paggamit ng model.",
+      "priceUnavailable": "Hindi available ang presyo"
     }
   },
   "securityAgent": {
@@ -2665,7 +2733,11 @@
         "options": "Pagpipilian"
       },
       "fileDiagnostics": "Mga diagnostic ng file",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Nagpapakita ng preview. Naglo-load ng buong output…",
+      "fullOutputUnavailable": "Hindi na available ang buong output. Nagpapakita ng preview.",
+      "fullOutputTooLarge": "Sobrang laki ng buong output para ipakita dito. Nagpapakita ng preview.",
+      "fullOutputFailed": "Hindi ma-load ang buong output. Nagpapakita ng preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."
@@ -3132,6 +3204,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "runtimeContinuation": {
+      "title": "Awtomatikong nagpatuloy",
+      "interrupted": "Naputol ang naunang tugon.",
+      "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
+      "output-limit": "Naabot ng tugon ang limitasyon ng output token."
     }
   },
   "bootstrap": {
@@ -3348,7 +3426,51 @@
     "productsUnavailablePlay": "Hindi available ang mga product sa Google Play",
     "purchaseDifferentAccountPlay": "Hindi naka-link ang pagbiling ito sa Google Play sa iyong Kilo account. Mag-sign in sa Google account na ginamit sa pagbili, pagkatapos subukan muli.",
     "purchaseMissingPurchaseToken": "Hindi kasama ang purchase token sa pagbili sa Google Play.",
-    "shareReferral": "Ibahagi ang referral"
+    "shareReferral": "Ibahagi ang referral",
+    "referrals": {
+      "appliedBonusValue": "Halaga ng nailapat na bonus",
+      "appliedRewards": "Mga nailapat na reward",
+      "eligibilityActiveDescription": "Maaari ka nang mag-share ngayon. Mananatiling nakabinbin ang mga natamong reward hanggang sa susunod na karapat-dapat na personal na buwanang base issuance ng Kilo Pass, pagkatapos ay awtomatikong ilalapat ang pinakamatandang nakabinbing reward.",
+      "eligibilityActiveTitle": "Handa na para sa susunod mong karapat-dapat na buwanang pag-isyu.",
+      "eligibilityInactiveDescription": "Maaari kang magpatuloy sa pag-share. Mananatiling nakabinbin ang mga natamong reward hanggang makagawa ng karapat-dapat na personal na buwanang base issuance ng Kilo Pass, pagkatapos ay awtomatikong ilalapat ang pinakamatandang nakabinbing reward.",
+      "eligibilityInactiveTitle": "Mananatiling nakabinbin ang mga reward hanggang ma-activate ang iyong buwanang pass.",
+      "eligibilityLabel": "Pagiging karapat-dapat",
+      "eligibilityNoPassDescription": "Awtomatikong ilalapat ang bawat reward sa susunod mong karapat-dapat na buwanang credit bonus kapag may aktibong buwanang Kilo Pass ka.",
+      "eligibilityNoPassTitle": "Kahit sinong Kilo user ay maaaring mag-refer — kailangan ng aktibong Kilo Pass ang isang reward.",
+      "eligibilityPausedDescription": "Ang mga planong kinakansela o naka-pause ay nagpapanatiling nakabinbin ang mga natamong reward hanggang mag-resume o mag-renew ang buwanang pass na may karapat-dapat na base issuance, pagkatapos ay awtomatikong ilalapat ang pinakamatandang nakabinbing reward.",
+      "eligibilityPausedTitle": "Naghihintay ang mga reward sa susunod mong karapat-dapat na buwanang pag-isyu.",
+      "eligibilityYearlyDescription": "Maaari kang magpatuloy sa pag-share at pag-earn. Awtomatiko lamang ilalapat ang mga nakabinbing reward sa isang hinaharap na karapat-dapat na buwanang pag-isyu ng Kilo Pass.",
+      "eligibilityYearlyTitle": "Hindi pa maaaring ilapat ng mga yearly plan ang mga referral reward.",
+      "errorTitle": "Hindi ma-load ang mga referral reward",
+      "historyLabel": "Kasaysayan ng reward",
+      "loadingLabel": "Nilo-load ang mga referral reward ng Kilo Pass",
+      "noRewardsDescription": "I-share ang iyong referral link ng Kilo Pass para makakuha ng hinaharap na buwanang bonus na mananatiling nakabinbin hanggang awtomatiko itong mailapat.",
+      "noRewardsTitle": "Wala pang referral reward",
+      "pendingBonusValue": "Halaga ng nakabinbing bonus",
+      "pendingRewards": "Mga nakabinbing reward",
+      "referrerCapReachedDescription": "{{granted}} sa {{limit}} referrer reward ang naibigay. Maaari kang magpatuloy sa pag-share — makakakuha pa rin ng kanilang reward ang mga karapat-dapat na referee, ngunit hindi ka na makakakuha ng isa pang referrer reward.",
+      "referrerCapReachedTitle": "Naabot na ang limitasyon ng referral reward",
+      "referrerRewardsGranted": "Mga naibigay na referrer reward",
+      "referrerRewardsGrantedValue": "{{granted}} sa {{limit}}",
+      "rewardApplied": "Nailapat {{date}}",
+      "rewardEarned": "Nakuha {{date}}",
+      "rewardExpires": "Mag-e-expire {{date}}",
+      "rewardReviewRequired": "Kailangan ng review ng support bago magbago ang reward na ito.",
+      "roleReferee": "Referral na ginamit mo",
+      "roleReferrer": "Referral na ibinahagi mo",
+      "rowTitle": "Mga referral reward",
+      "statusApplied": "Nailapat",
+      "statusCanceled": "Nakansela ang reward",
+      "statusExpired": "Nag-expire na reward",
+      "statusPending": "Naghihintay ng pag-isyu",
+      "statusReviewRequired": "Kailangan ng review",
+      "statusReversed": "Naibalik",
+      "summaryLabel": "Buod ng reward",
+      "tierUnknown": "Plano ng Kilo Pass",
+      "title": "Mga referral ng Kilo Pass",
+      "totalBonusValue": "Kabuuang halaga ng bonus",
+      "totalRewards": "Kabuuang reward"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5001,7 +5123,8 @@
     "metadataFailureProvider": "error ng provider",
     "metadataFailureTool": "error ng tool",
     "metadataStopped": "Inihinto ang huling turn",
-    "metadataFailureOther": "hindi tinukoy na error"
+    "metadataFailureOther": "hindi tinukoy na error",
+    "capped": "Ipinapakita ang mga pinakabagong briefing."
   },
   "systemSearch": {
     "couldNotOpenResult": "Hindi mabuksan ang resulta ng paghahanap na ito"
@@ -5094,7 +5217,24 @@
     "activeUsers": "Mga aktibong user",
     "activeBots": "Mga aktibong bot",
     "activeBotsCount_one": "+ {{displayCount}} na bot",
-    "activeBotsCount_other": "+ {{displayCount}} mga bot"
+    "activeBotsCount_other": "+ {{displayCount}} mga bot",
+    "featureAdoption": {
+      "title": "Pag-ampon ng feature",
+      "description": "Tingnan kung aling mga feature ng organisasyon ang na-configure o nagamit na.",
+      "featuresAdopted": "mga feature na inampon",
+      "progressA11y": "{{percent}}% ng mga feature na inampon",
+      "emptyTitle": "Wala pang data sa pag-ampon ng feature",
+      "emptyDescription": "Lalabas ang mga detalye ng pag-ampon kapag nag-configure o gumamit ang organisasyon ng isang Enterprise feature.",
+      "notEnabled": "Hindi pinagana",
+      "notUsed": "Hindi ginamit",
+      "sourceControlTitle": "Kontrol ng source",
+      "sourceControlDescription": "Ikonekta ang GitHub o GitLab upang dalhin ang mga repository at mga development workflow sa Kilo.",
+      "codeReviewerDescription": "Patakbuhin ang mga review na tinutulungan ng AI sa mga pull request o merge request.",
+      "securityAgentDescription": "Subaybayan ang mga repository para sa Security Findings at mga oportunidad sa remediation.",
+      "teamWorkflowTitle": "Daloy ng trabaho ng team",
+      "teamWorkflowDescription": "Ikonekta ang Slack, Discord, o Linear upang dalhin ang Kilo sa daloy ng trabaho ng team mo.",
+      "cloudAgentDescription": "Simulan ang isang session ng Cloud Agent para sa trabaho sa development ng organisasyon."
+    }
   },
   "integrations": {
     "title": "Mga Integration",
@@ -5150,6 +5290,7 @@
     "triggers": {
       "title": "Mga pampapagana at webhook",
       "subtitle": "Gawing awtomatiko ang mga pagtakbo ng Cloud Agent mula sa tawag na webhook o iskedyul.",
+      "capped": "Ipinapakita ang mga pinakabagong pampapagana.",
       "new": "Bagong pampapagana",
       "create": "Gumawa ng pampapagana",
       "emptyTitle": "Wala pang pampapagana",
@@ -5227,7 +5368,18 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
+      "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo.",
+      "sandboxHelp": "Gumagamit ang Automatic ng mga default ng repository at organisasyon ng iyong Cloud Agent. Maaaring makaapekto ang pagpili ng sandbox sa mga singil sa Compute.",
+      "sandboxLoading": "Naglo-load ng mga opsyon sa sandbox...",
+      "sandboxLoadFailed": "Hindi ma-load ang mga opsyon sa sandbox. Subukan ulit para baguhin ang sandbox, o piliin ang Automatic.",
+      "sandboxUnavailableSaved": "Hindi na inaalok ang na-save na sandbox. Mananatili ito maliban kung pipili ka ng ibang sandbox o Automatic.",
+      "sandboxUnavailableSelected": "Hindi available ang napiling sandbox. Pumili ng ibang sandbox o Automatic.",
+      "sandboxRetry": "Subukan ulit ang mga opsyon sa sandbox",
+      "sandboxDedicatedLegacy": "Dedikadong Standard (legacy)",
+      "sandboxUnavailableSuffix": "(hindi available)"
     }
   },
   "sessionShare": {
@@ -5356,7 +5508,28 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "enableNewModels": "I-on ang mga bagong modelo bilang default",
+    "enableNewModelsNote": "Magagamit ng mga miyembro ang mga bagong modelo sa sandaling mag-alok ang isang naka-on na provider ng mga ito.",
+    "disableNewModelsNote": "Mananatiling naka-disable ang mga bagong modelo hangga't hindi ini-enable ng isang admin ang mga ito sa tab ng Mga modelo. Nakalista ang bawat bagong modelo sa audit log.",
+    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default.",
+    "providersFilteredEmpty": "Walang provider na tumutugma sa mga filter na ito.",
+    "providerFiltersTitle": "Mga filter ng provider",
+    "providerFiltersOpen": "Mga filter",
+    "providerFilterNoTraining": "Walang training",
+    "providerFilterZdr": "Walang retention ng data (ZDR)",
+    "providerFilterReported": "Iniulat",
+    "providerFilterNotGuaranteed": "Hindi garantisado",
+    "providerFilterLocation": "Punong tanggapan",
+    "providerFilterLocationEmpty": "Walang available na impormasyon tungkol sa punong tanggapan.",
+    "providerFilterChipNoTraining": "Walang training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasyon: {{value}}",
+    "providerFilterRemove": "Alisin ang {{filter}}",
+    "providerMetadataError": "Hindi ma-load ang mga detalye ng provider.",
+    "providerMetadataErrorDescription": "Subukang muli para makita ang mga badge ng policy at mga filter ng punong tanggapan.",
+    "providerBadgeSafetyOnly": "Kaligtasan lang",
+    "providerBadgeByokRequired": "Kailangan ng BYOK"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",
@@ -5389,7 +5562,14 @@
     "billingDateRenewsAt": "Mag-renew sa",
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
-    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan.",
+    "cancelDialogTitle": "Kanselahin ang {{plan}}?",
+    "cancelDialogMessage": "Mananatiling aktibo ang iyong subscription sa {{plan}} hanggang {{date}}. Sa puntong iyon, hihinto ang pagsingil, tatanggalin ng Kilo ang naka-install na {{provider}} key kung hindi mo pa ito napapalitan, at babawiin ang credential na inisyu para sa subscription na ito.",
+    "cancelAtPeriodEnd": "Kanselahin sa katapusan ng periodo",
+    "keepSubscription": "Panatilihin ang subscription",
+    "cancelled": "Makakansela ang subscription sa Coding Plan sa katapusan ng periodo",
+    "detailEmptyTitle": "Hindi natagpuan ang subscription",
+    "detailEmptyDescription": "Hindi na available ang subscription sa Coding Plan na ito."
   },
   "ssh": {
     "title": "SSH",

@@ -66,8 +66,8 @@ export const WORKER_SECRET_POLICY_GRANTS = {
     localOnlySecrets: [],
   },
   'security-auto-analysis': {
-    baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
-    productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
     aliases: {},
     localOnlySecrets: [],
   },
@@ -127,6 +127,19 @@ export const WORKER_SECRET_POLICY_GRANTS = {
     ],
     productionSecrets: [],
     aliases: { IRP_PYLON_READ_TOKEN: 'PYLON_API_KEY' },
+    localOnlySecrets: [],
+  },
+  'git-token-service': {
+    baseSecrets: [
+      'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+      'BITBUCKET_CLIENT_SECRET',
+      'GITHUB_APP_PRIVATE_KEY',
+      'GITHUB_LITE_APP_PRIVATE_KEY',
+      'GITHUB_APP_CLIENT_SECRET',
+      'GITLAB_CLIENT_SECRET',
+    ],
+    productionSecrets: [],
+    aliases: {},
     localOnlySecrets: [],
   },
 } as const;

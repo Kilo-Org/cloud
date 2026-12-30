@@ -30,6 +30,10 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { acceptOrganizationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  clearProfileRedirectPathCache,
+  readCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -133,6 +137,7 @@ const call = (
 
 beforeEach(() => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
+  clearProfileRedirectPathCache();
   admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
@@ -674,6 +679,30 @@ it('keeps the plain collision answer when the colliding account can enroll its m
       )
     ).json()
   ).toEqual({ outcome: 'email_in_use' });
+  expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
+
+  const misconfigured = await seed('google');
+  mockSsoAuthority.mockClear();
+  mockSsoAuthority.mockResolvedValueOnce({
+    status: 'misconfigured',
+    domain: 'gmail.com',
+    reason: 'ambiguous_domain',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'github', subject: randomUUID(), emailHint: misconfigured.email },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('collision_sso_required'));
+    expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it('refuses a non-step-up collision on a quarantined account or a proof that fails closed', async () => {
@@ -1505,10 +1534,30 @@ it('holds an account while support can still carry out its deletion request', as
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+function landingPathLoader() {
+  let loads = 0;
+  return {
+    load: async () => {
+      loads += 1;
+      return { path: `/profile?load=${loads}`, relatedOrganizationIds: [] };
+    },
+    get loads() {
+      return loads;
+    },
+  };
+}
+
 it('joins an existing WorkOS member the organization has no membership for', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const loader = landingPathLoader();
+  await readCachedProfileRedirectPath(id, false, loader.load);
+  await readCachedProfileRedirectPath(id, false, loader.load);
+  expect(loader.loads).toBe(1);
+
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  await readCachedProfileRedirectPath(id, false, loader.load);
+  expect(loader.loads).toBe(2);
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
   expect(await workosProofOf(id)).toMatchObject({
     provider: 'workos',
@@ -1517,6 +1566,54 @@ it('joins an existing WorkOS member the organization has no membership for', asy
     workosOrganizationId: input.organization,
   });
   expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
+
+  // A second settlement that finds the membership already present does not invalidate the cache.
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  await readCachedProfileRedirectPath(id, false, loader.load);
+  expect(loader.loads).toBe(2);
+});
+
+it('keeps the cached landing path when WorkOS reconciliation refuses or retries before joining', async () => {
+  const refusedInput = await seedWorkosSignup();
+  const refusedId = await seedDomainAccount(refusedInput, [
+    { provider: 'workos', subject: refusedInput.subject },
+  ]);
+  await db.insert(organization_membership_removals).values({
+    organization_id: refusedInput.appOrganizationId,
+    kilo_user_id: refusedId,
+    previous_role: 'member',
+  });
+  const refusedLoader = landingPathLoader();
+  await readCachedProfileRedirectPath(refusedId, false, refusedLoader.load);
+  await readCachedProfileRedirectPath(refusedId, false, refusedLoader.load);
+  expect(refusedLoader.loads).toBe(1);
+
+  expect(await (await call(refusedInput)).json()).toEqual({ outcome: 'refused' });
+  await readCachedProfileRedirectPath(refusedId, false, refusedLoader.load);
+  expect(refusedLoader.loads).toBe(1);
+
+  const retryInput = await seedWorkosSignup();
+  const retryId = await seedDomainAccount(retryInput, [
+    { provider: 'workos', subject: retryInput.subject },
+  ]);
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: retryId,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'workos',
+    receipt_method: retryInput.subject,
+    receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const retryLoader = landingPathLoader();
+  await readCachedProfileRedirectPath(retryId, false, retryLoader.load);
+  await readCachedProfileRedirectPath(retryId, false, retryLoader.load);
+  expect(retryLoader.loads).toBe(1);
+
+  expect(await (await call(retryInput)).json()).toEqual({ outcome: 'retry' });
+  await readCachedProfileRedirectPath(retryId, false, retryLoader.load);
+  expect(retryLoader.loads).toBe(1);
 });
 
 it('refuses to rejoin a WorkOS member its organization removed', async () => {

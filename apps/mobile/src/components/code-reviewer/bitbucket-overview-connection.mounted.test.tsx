@@ -4,7 +4,7 @@
 // bitbucket-overview.test-helpers.ts. The token-connection surface lives in
 // bitbucket-overview.mounted.test.tsx.
 
-import { type TestRenderer } from '@/test/renderer';
+import { act, type TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -99,18 +99,44 @@ describe('BitbucketOverview OAuth connection', () => {
     expect(texts(renderer)).toContain(i18n.t('codeReviewer.bitbucketConnect.managedOnWebShort'));
   });
 
-  it('renders the same read-only card when the OAuth authorization needs attention', async () => {
+  it('opens the native OAuth attention sheet instead of a managed-on-web note', async () => {
     readiness.connected = false;
     readiness.integrationId = null;
-    status.data = oauthStatus({ status: 'workspace_selection_required', workspace: null });
+    status.data = oauthStatus({
+      status: 'workspace_selection_required',
+      workspace: null,
+      availableWorkspaces: [],
+      canSelectWorkspace: true,
+    });
 
     const renderer = await renderScreen();
 
-    const expected = i18n.t('codeReviewer.bitbucketConnect.managedOnWebShort');
-    expect(texts(renderer)).toContain(expected);
+    expect(texts(renderer)).toContain(i18n.t('codeReviewer.platformList.needsAttention'));
+    expect(texts(renderer)).toContain(
+      i18n.t('codeReviewer.bitbucketOAuth.attentionOverviewDescription')
+    );
+    expect(texts(renderer)).not.toContain(
+      i18n.t('codeReviewer.bitbucketConnect.managedOnWebShort')
+    );
     expect(texts(renderer).some(text => text.includes('{{'))).toBe(false);
-    expect(renderer.root.findAllByType('Button')).toHaveLength(0);
     expect(renderer.root.findAllByType('ConfigureRow')).toHaveLength(0);
+
+    const [button] = renderer.root.findAllByType('Button');
+    expect(button).toBeDefined();
+    expect(renderer.root.findByType('BitbucketOAuthSheet').props.visible).toBe(false);
+    expect(renderer.root.findByType('BitbucketOAuthSheet').props.status).toEqual(
+      expect.objectContaining({ status: 'workspace_selection_required' })
+    );
+
+    await act(async () => {
+      if (!button) {
+        throw new Error('expected the workspace selection button');
+      }
+      (button.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+
+    expect(renderer.root.findByType('BitbucketOAuthSheet').props.visible).toBe(true);
 
     readiness.connected = false;
     readiness.integrationId = null;
@@ -118,10 +144,14 @@ describe('BitbucketOverview OAuth connection', () => {
 
     const secondRenderer = await renderScreen();
 
-    expect(texts(secondRenderer)).toContain(expected);
-    expect(texts(secondRenderer).some(text => text.includes('{{'))).toBe(false);
-    expect(secondRenderer.root.findAllByType('Button')).toHaveLength(0);
+    expect(texts(secondRenderer)).toContain(i18n.t('codeReviewer.platformList.needsAttention'));
+    expect(texts(secondRenderer)).toContain(
+      i18n.t('codeReviewer.bitbucketOAuth.attentionOverviewDescription')
+    );
     expect(secondRenderer.root.findAllByType('ConfigureRow')).toHaveLength(0);
+    expect(secondRenderer.root.findByType('BitbucketOAuthSheet').props.status).toEqual(
+      expect.objectContaining({ status: 'reconnect_required' })
+    );
   });
 
   it('still paints the editable surface for a token connection', async () => {

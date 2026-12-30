@@ -781,6 +781,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |
 | `AUDIT_ENVIRONMENT` | `worker:audit-relay-local` | — | `development` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
 | `AUDIT_ENVIRONMENT_AUDIT_RELAY` | `worker:audit-relay` (`AUDIT_ENVIRONMENT`) | — | `production` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
+| `AUTO_ROUTING_TURN_COMPARISON_ENABLED` | `vercel:kilocode-app` | — | `false` | Enable the organization turn comparison tRPC procedure. |
 | `AUTO_ROUTING_WORKER_URL` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://auto-routing.kiloapps.io` | Production Auto-Routing Cloudflare Worker base URL. |
 | `AWS_BYOC_RELEASE_BAKE_ROLE_ARN` | `github-env:byoc-image-bake` | — | `arn:aws:iam::481448018896:role/byoc-release-bootstrap-BakeRol…` | IAM role ARN assumed by the byoc-image-bake environment when baking BYOC release images. |
 | `AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID` | `github:repo` | — | `sg-08982d88be617ec6f` | Security group ID used when baking BYOC release images. |
@@ -824,6 +825,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CI` | `eas:mobile-all` | — | `1` | Enables non-interactive CI behavior in mobile builds. |
 | `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source, including automatic production migrations; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync. |
 | `CI_EXECUTION_RECORDS` | `github:repo` | — | `1` | Emit bounded per-file CI execution records to job logs ('0' disables). |
+| `CI_PACK_AGENT_LANES` | `github:repo` | — | `on` | Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential). |
 | `CI_PACK_TESTS` | `github:repo` | — | `on` | Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row). |
 | `CLAUDE_BILLING_ASSERTION_AUDIENCE` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://auth.claude.com` | Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE. |
 | `CLAUDE_BILLING_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `clid_01BrGh9dj8XafvpnfX21Zysy` | Production non-secret Vercel config for CLAUDE_BILLING_CLIENT_ID. |
@@ -967,6 +969,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
+| `KWF_BAKED_TOOLS` | `github:repo` | — | `on` | Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup). |
 | `KWF_CI_SEED_PUBLISH` | `github:repo` | — | `1` | Publish the pnpm seed to the regional seed buckets ('0' skips both publish-ci-pnpm-seed jobs; '1' enables the first manual proof and the regular publication). |
 | `KWF_FAST_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-fast-16vcpu` | Dedicated fast-lane scale set runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL). |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
@@ -1127,7 +1130,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404-arm` | Default GitHub Actions runner label. |
 | `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404-arm` | Large GitHub Actions runner label. |
 | `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404-arm` | Medium GitHub Actions runner label. |
-| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; production must stay an x64 Blacksmith label. Run the variable sync after merge. |
+| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; temporary Blacksmith label until KWF replaces all allowlisted runners. Run the variable sync after merge. |
 | `RUNTIME_HANDLE_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`. |
 | `SANDBOX_GRANT_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`. |
 | `SANDBOX_SELECTION_IDS` | `worker:cloud-agent-next-dev` | — | `*` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`. |
@@ -1174,6 +1177,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SIGNIN_GITHUB_CLIENT_ID` | `worker:uts` | — | `Ov23lie6u5czgxYlcfcO` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_GITHUB_CLIENT_ID`. |
 | `SIGNIN_GITLAB_CLIENT_ID` | `worker:uts` | — | `1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_GITLAB_CLIENT_ID`. |
 | `SIGNIN_GOOGLE_CLIENT_ID` | `worker:uts` | — | `1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleuse…` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_GOOGLE_CLIENT_ID`. |
+| `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | `worker:uts` | — | `1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleuse…` | Comma-separated native mobile Google OAuth client IDs accepted as ID token audiences on `/signin/native/token`. |
 | `SIGNIN_LINKEDIN_CLIENT_ID` | `worker:uts` | — | `78089xi7ptev4z` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_LINKEDIN_CLIENT_ID`. |
 | `SIGNIN_OPENAI_CLIENT_ID` | `worker:uts` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_OPENAI_CLIENT_ID`. |
 | `SIGNIN_WORKOS_CLIENT_ID` | `worker:uts` | — | `client_01K1V7KF5MXBPGS665QA5JRXSX` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_WORKOS_CLIENT_ID`. |

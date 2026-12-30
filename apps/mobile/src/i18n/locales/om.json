@@ -465,7 +465,11 @@
         "disableConfirm": "ID moodeela dhiyeessaa fayyadami",
         "enabled": "Fureen amma ID moodeela kataaloogii Kilo tajaajila",
         "disabled": "Fureen amma ID moodeela dhiyeessaa tajaajila"
-      }
+      },
+      "priority": "Dursa {{position}}",
+      "moveUp": "{{provider}} ol sochoosi",
+      "moveDown": "{{provider}} gadi sochoosi",
+      "reordered": "{{provider}} dursa {{position}} keessaa {{total}}tti sochoofameera."
     },
     "dataExport": {
       "title": "Daataa kee",
@@ -1381,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket irratti cufameera, kanaafuu sakatta'i kun haqame. Irra deebi'ii banaa, sana booda sakatta'a irra deebi'ii raawwadhu.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket jijjirame, kanaafuu sakatta'i kun bakka bu'e.",
       "cancelReasonCancelled": "Sakatta'i kun haqame.",
-      "cancelReasonInterrupted": "Sakatta'i kun addaan kutame."
+      "cancelReasonInterrupted": "Sakatta'i kun addaan kutame.",
+      "gitlabCredentialRejected": "GitLab mirkaneessa walqabate kana sakatta'a qopheessuu irratti didde."
     },
     "reviewMemory": {
       "title": "Yaadannoo sakatta'aa",
@@ -1661,6 +1666,69 @@
       "limit": "Kuusaawwan koodii hunda keessatti dameewwan hanga {{max}} darbuu dandeessa.",
       "count_one": "{{displayCount}} damee",
       "count_other": "{{displayCount}} dameewwan"
+    },
+    "bitbucketOAuth": {
+      "title": "Walqunnamtii Bitbucket",
+      "attentionTitle": "Hayyamni Bitbucket xiyyeeffannaa barbaada",
+      "attentionOverviewDescription": "Walqunnamtiin Bitbucket kun kuusaawwan koodii argamuu dura xiyyeeffannaa barbaada.",
+      "reconnectDescription": "Walqunnamtiin OAuth Bitbucket ragaa amma qabu fayyadamuu hin danda'u. Bitbucket Kilo irraa walqunnamtii citu, achiis OAuth waliin irra deebi'ii walqunnamsiisi.",
+      "readOnlyTitle": "Walqunnamtii dhaabbataa dubbisuu qofa",
+      "readOnlyWorkspaceSelection": "Walqunnamtii Bitbucket ilaaluu dandeessa. Abbaan dhaabbataa ykn bulchaan kaffaltii hayyamni kuusaa koodii argamuu dura iddoo hojii filachuu qaba.",
+      "readOnlyReconnect": "Walqunnamtii Bitbucket ilaaluu dandeessa. Abbaan dhaabbataa ykn bulchaan kaffaltii Bitbucket walqunnamtii cituu fi OAuth waliin irra deebi'ii walqunnamsiisuu qaba.",
+      "waitingOtherUserTitle": "Filannoon iddoo hojii fayyadamaa biraa eegaa jira",
+      "waitingOtherUserDescription": "Fayyadamaan Bitbucket walqunnamsiise qofa iddoo hojii filachuu danda'a. Hayyamni kuusaa koodii argamuu dura fayyadamaa sana iddoo hojii filachuu gaafadhu.",
+      "noWorkspacesTitle": "Iddoowwan hojii Bitbucket hin argaman",
+      "noWorkspacesDescription": "Bitbucket walqunnamtii citu, achiis herrega iddoo hojii sana bira ga'uu danda'u waliin OAuth irra deebi'ii walqunnamsiisi.",
+      "chooseWorkspaceTitle": "Iddoo hojii filadhu",
+      "chooseWorkspaceDescription": "Iddoo hojii Bitbucket dhaabbanni Kilo kun fayyadamuu qabu filadhu.",
+      "workspaceGroupLabel": "Iddoo hojii Bitbucket",
+      "selectWorkspace": "Iddoo hojii filadhu",
+      "selectFailed": "Iddoo hojii Bitbucket filachuun hin danda'amne. Irra deebi'ii yaali.",
+      "manageConnection": "Walqunnamtii bulchi",
+      "disconnectTitle": "Bitbucket walqunnamtii cituu?",
+      "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
+      "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook bulchame ofumaan haqamuu hin danda'amne; GitLab keessatti haqi ykn webhooks irra deebi'ii walsimsiisi.",
+      "followUp": "GitLab keessatti hayyama ykn qindaa'ina pirojektii sirreessi, achiis irra deebi'ii filadhuutii olkaa'i.",
+      "toast_other": "Qorataan Koodii dandeessifameera; kuusaawwan koodii {{count}} dhaamanii jiru. Bal'ina gadii ilaali.",
+      "title_other": "Yeroo Qorataa Koodii dandeessisnu kuusaawwan koodii {{count}} dhaamaniiru",
+      "description_one": "Qorataan Koodii kuusaawwan koodii filataman kee kan biroof dandeessifameera. Kuusaan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqameera:",
+      "description_other": "Qorataan Koodii kuusaawwan koodii filataman kee kan biroof dandeessifameera. Kuusaawwan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqamaniiru:",
+      "toast_one": "Code Reviewer dandeessifame; kuusaan koodii {{count}} dhaameera. Odeeffannoo gadii ilaali.",
+      "title_one": "Yeroo Code Reviewer dandeessisnu {{count}} kuusaan koodii dhaameera"
+    },
+    "compute": {
+      "description": "Mashiinii sakatta'aan koodii tokkoon tokkoon isaa irratti adeemu filadhu. $t(organization.auditLog.detail.dataCollection.followSetting) kompiitara sakatta'aa addaa fayyadama.",
+      "kiloDefaultDescription": "Kompiitara sakatta'aa addaa",
+      "rowTitle": "Ramaddii",
+      "rowLabel": "Kompiitara: {{value}}",
+      "savedUnavailable": "Ramaddiin kompiitaraa kuufame hin argamu. Kilo kan durtii ykn filannoo biraa filadhu.",
+      "loadFailed": "Filannoowwan kompiitaraa fe'uun hin danda'amne.",
+      "reason": {
+        "kiloHosted": "Hangawwan konteeyinara Kilo keessatti keessummeeffaman sakatta'a koodiif hin argaman. Durtii Kilo ykn ramaddii BYOC filadhu.",
+        "unsupportedProvider": "Dhiyeessaan kompiitaraa kun sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC deeggarame filadhu.",
+        "disabled": "Filannoon kompiitaraa dhaabbata kanaaf hin dandeessifamne.",
+        "notOffered": "Ramaddiin kompiitaraa kun amma booda hin dhiyaatu."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompiitii filatame hin argamu",
+      "fallbackDefaultReason": "Qoodinsi kompiitii filatame hin argamu.",
+      "fallbackRunsOnDefault": "Sakatta'aan koodii kompiitii default Kilo irratti hojjeta.",
+      "byocTitle": "Sakatta'aan koodii kompiitii duumessa kee fayyadama",
+      "byocDescription": "Sakatta'aan koodii tokkoon tokkoon isaa {{compute}} irratti hojjeta. Dhiyeessaan duumessa kee kompiitii sana herrega keetiif baasii godha; kiriidiitoonni Kilo fayyadama moodela qofa kan uwwisan.",
+      "errorTitle": "Gatii Cloud Agent hin argamu",
+      "errorDescription": "Sakatta'aan koodii Cloud Agents fayyadama. Herrega kanaaf baasii kompiitii mirkaneessuu hin dandeenye.",
+      "policyTitle": "Kompiitii sakatta'a koodii",
+      "policyIncluded": "Dabalameera",
+      "policyRollout": "Baasii hin qabu (rollout)",
+      "policyUnavailable": "Sakatta'a koodiif hin argamu",
+      "paidTitle": "Sakatta'aan koodii Cloud Agents kaffaltii qaban fayyadama",
+      "paidDescription": "Sakatta'aan koodii tokkoon tokkoon isaa kompiitii Cloud Agent, kan qabeenya kaffaltii qabu fayyadama.",
+      "paidUsage": "Fayyadama kompiitii: {{rate}}. Baasiin kompiitii kiriidiitoo Kilo keetiif adda baafamee fayyadama moodela irraa baasa.",
+      "priceUnavailable": "Gatiin hin argamu"
     }
   },
   "securityAgent": {
@@ -2665,7 +2733,11 @@
         "options": "Filannoo"
       },
       "fileDiagnostics": "Qorannoo faayilii",
-      "diagnosticError": "Dogoggora"
+      "diagnosticError": "Dogoggora",
+      "loadingFullOutput": "Dur'argii agarsiisaa jira. Bu'aa guutuu fe'aa jira…",
+      "fullOutputUnavailable": "Bu'aan guutuun amma hin argamu. Dur'argii agarsiisaa jira.",
+      "fullOutputTooLarge": "Bu'aan guutuun asitti agarsiisuuf baay'ee guddaa dha. Dur'argii agarsiisaa jira.",
+      "fullOutputFailed": "Bu'aa guutuu fe'uu hin danda'amne. Dur'argii agarsiisaa jira."
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."
@@ -3132,6 +3204,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "runtimeContinuation": {
+      "title": "Ofumaan itti fufame",
+      "interrupted": "Deebiin duraanii addaan citeera.",
+      "restarted": "Sarvariin agjentiin hojii irra jiraa ta'ee irra deebi'ee jalqabe.",
+      "output-limit": "Deebiin daangaa tokenii bahaa gahate."
     }
   },
   "bootstrap": {
@@ -3348,7 +3426,51 @@
     "productsUnavailablePlay": "Bu'aan Google Play hin jiru",
     "purchaseDifferentAccountPlay": "Gurgurri Google Play kun akaawuntii Kilo keetti hin hidhamne. Akaawuntii Google gurgurtaaf fayyadame sanatti seenii, sana booda deebi'ii yaali.",
     "purchaseMissingPurchaseToken": "Gurgurri Google Play token gurgurtaa hin daballe.",
-    "shareReferral": "Referaalii qoodi"
+    "shareReferral": "Referaalii qoodi",
+    "referrals": {
+      "appliedBonusValue": "Gatii kennaa dabalataa hojiirra oole",
+      "appliedRewards": "Kennaawwan hojiirra oolan",
+      "eligibilityActiveDescription": "Amma qooduu dandeessa. Kennaawwan argaman hanga kireeditii ijoo ji'aa Kilo Pass dhuunfaa itti aanuuf mijaawu dhufutti eegaa turu, sana booda kennaan eegaa irra duraa ofumaan hojiirra oola.",
+      "eligibilityActiveTitle": "Kireeditii ji'aa itti aanuuf mijaawuuf qophii jirta.",
+      "eligibilityInactiveDescription": "Qooduu itti fufuu dandeessa. Kennaawwan argaman hanga kireeditii ijoo ji'aa Kilo Pass dhuunfaa mijaawu uumamutti eegaa turu, sana booda kennaan eegaa irra duraa ofumaan hojiirra oola.",
+      "eligibilityInactiveTitle": "Kennaawwan hanga passiin ji'aa kee hojiirra oolutti eegaa turu.",
+      "eligibilityLabel": "Mijaawummaa",
+      "eligibilityNoPassDescription": "Kennaan tokkoon tokkoon isaa kennaa dabalataa kireeditii ji'aa itti aanuuf mijaawu irratti ofumaan hojiirra oola, yeroo Kilo Pass ji'aa socho'aa qabaattu.",
+      "eligibilityNoPassTitle": "Fayyadamaan Kilo kamiyyuu qooduu danda'a — kennaan tokko Kilo Pass socho'aa barbaada.",
+      "eligibilityPausedDescription": "Karoorri haqame ykn yeroof dhaabate kennaawwan argaman hanga passiin ji'aa itti fufu ykn kireeditii ijoo mijaawuun haaromfutti eegaa tura, sana booda kennaan eegaa irra duraa ofumaan hojiirra oola.",
+      "eligibilityPausedTitle": "Kennaawwan kireeditii ji'aa itti aanuuf mijaawu kee eegaa jiru.",
+      "eligibilityYearlyDescription": "Qooduu fi argachuu itti fufuu dandeessa. Kennaawwan eegaa jiran kireeditii Kilo Pass ji'aa gara fuulduraatti mijaawu irratti qofa ofumaan hojiirra oolu.",
+      "eligibilityYearlyTitle": "Karoorri waggaa kennaawwan wabii ammaaf hojiirra oolchuu hin danda'u.",
+      "errorTitle": "Kennaawwan wabii fe'uu hin dandeenye",
+      "historyLabel": "Seenaa kennaawwanii",
+      "loadingLabel": "Kennaawwan wabii Kilo Pass fe'aa jira",
+      "noRewardsDescription": "Liinkii wabii Kilo Pass kee qoodii kennaa dabalataa ji'aa gara fuulduraatti argadhu; inni hanga ofumaan hojiirra oolutti eegaa tura.",
+      "noRewardsTitle": "Ammaaf kennaawwan wabii hin jiran",
+      "pendingBonusValue": "Gatii kennaa dabalataa eegaa jiru",
+      "pendingRewards": "Kennaawwan eegaa jiran",
+      "referrerCapReachedDescription": "{{granted}} keessaa {{limit}} kennaawwan wabaa kennameera. Qooduu itti fufuu dandeessa — wabamtoonni mijaawwan ammas kennaa isaanii argachuu danda'u, garuu ati kennaa wabaa biraa hin argattu.",
+      "referrerCapReachedTitle": "Daangaan kennaa wabii gaheera",
+      "referrerRewardsGranted": "Kennaawwan wabaa kenname",
+      "referrerRewardsGrantedValue": "{{granted}} keessaa {{limit}}",
+      "rewardApplied": "{{date}} irratti hojiirra oole",
+      "rewardEarned": "{{date}} irratti argame",
+      "rewardExpires": "{{date}} irratti xumurama",
+      "rewardReviewRequired": "Kennaan kun jijjiiramuu dura deeggarsi gamaaggamuu barbaachisa.",
+      "roleReferee": "Wabii ati fayyadame",
+      "roleReferrer": "Wabii ati qoodde",
+      "rowTitle": "Kennaawwan wabii",
+      "statusApplied": "Hojiirra oole",
+      "statusCanceled": "Kennaan haqameera",
+      "statusExpired": "Kennaan yeroon xumurame",
+      "statusPending": "Kireeditii eegaa jira",
+      "statusReviewRequired": "Gamaaggamni barbaachisa",
+      "statusReversed": "Deebi'eera",
+      "summaryLabel": "Cuunfaa kennaawwanii",
+      "tierUnknown": "Karoora Kilo Pass",
+      "title": "Wabiiwwan Kilo Pass",
+      "totalBonusValue": "Gatii waliigalaa kennaa dabalataa",
+      "totalRewards": "Kennaawwan waliigalaa"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5001,7 +5123,8 @@
     "metadataFailureProvider": "dogoggora dhiyeessaa",
     "metadataFailureTool": "dogoggora meeshaa",
     "metadataStopped": "Deebiin dhumaa dhaabbate",
-    "metadataFailureOther": "dogoggora hin ibsamne"
+    "metadataFailureOther": "dogoggora hin ibsamne",
+    "capped": "Gabaasonni haaraan agarsiifamaa jiran."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu'aa barbaachuu kana banuun hin danda'amne"
@@ -5094,7 +5217,24 @@
     "activeUsers": "Fayyadamtoota hojiirra jiran",
     "activeBots": "Bootoota hojiirra jiran",
     "activeBotsCount_one": "+ {{displayCount}} bootii",
-    "activeBotsCount_other": "+ {{displayCount}} bootoota"
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
+    "featureAdoption": {
+      "title": "Fudhatama amalootaa",
+      "description": "Amaloota dhaabbataa kam qindeeffame yookaan itti fayyadame ilaali.",
+      "featuresAdopted": "amaloota fudhataman",
+      "progressA11y": "{{percent}}% amalootaa fudhataman",
+      "emptyTitle": "Ragaan fudhatama amalootaa ammaaf hin jiru",
+      "emptyDescription": "Dhaabbatni amala Enterprise tokko qindeeffate yookaan itti fayyadame booda bal'inni fudhatamaa ni mul'ata.",
+      "notEnabled": "Hin dandeessifamne",
+      "notUsed": "Itti hin fayyadamne",
+      "sourceControlTitle": "To'annoo maddaa",
+      "sourceControlDescription": "Repositooriiwwan fi adeemsa hojii guddinaa Kilo keessatti fiduuf GitHub yookaan GitLab walitti hidhi.",
+      "codeReviewerDescription": "Gaaffii dhiyeessii yookaan gaaffii walitti makuu irratti gamaaggama AI gargaarame geggeessi.",
+      "securityAgentDescription": "Argoowwan nageenyaa fi carraa sirreeffamaa ilaaluuf repositooriiwwan hordofi.",
+      "teamWorkflowTitle": "Adeemsa hojii garee",
+      "teamWorkflowDescription": "Slack, Discord, yookaan Linear walitti hidhi, Kilo adeemsa hojii garee keessan keessatti fiduuf.",
+      "cloudAgentDescription": "Hojii guddinaa dhaabbataatiif seeshinii Cloud Agent jalqabi."
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",
@@ -5150,6 +5290,7 @@
     "triggers": {
       "title": "Kakaawwan fi weebhuukiiwwan",
       "subtitle": "Waamicha weebhuukii yookaan sagantaa irraa hojiiwwan Cloud Agent ofumaan akka hojjetan gochuu.",
+      "capped": "Kakaawwan haaraan agarsiifamaa jiran.",
       "new": "Kakaawwaa haaraa",
       "create": "Kakaawwaa uumi",
       "emptyTitle": "Kakaawwan ammaaf hin jiran",
@@ -5227,7 +5368,18 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "skipIfRunning": "Yoo hojii duraanii ammallee adeemsa irra jira ta'e darbi",
+      "skipIfRunningDescriptionWebhook": "Gaaffiiwwan weebhuukii yeroo hojii adeemsa irra jiru fudhatamaniitii darbamu.",
+      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu.",
+      "sandboxHelp": "Ofumaan kuusaa Cloud Agent kee fi dhaabbata kee dursee qindaa'an fayyadama. Filannoon saandiboksii kaffaltiiwwan Compute irratti dhiibbaa qabaachuu danda'a.",
+      "sandboxLoading": "Filannoo saandiboksii fe'aa jira...",
+      "sandboxLoadFailed": "Filannoon saandiboksii fe'amuu hin dandeenye. Saandiboksii jijjiiruuf irra deebi'ii yaali, yookaan Ofumaan filadhu.",
+      "sandboxUnavailableSaved": "Saandiboksiin kuufame ammaa hin dhiyaatu. Yoo saandiboksii biraa yookaan Ofumaan filachuu baatte, ni kuufama.",
+      "sandboxUnavailableSelected": "Saandiboksiin filatame hin argamu. Saandiboksii biraa yookaan Ofumaan filadhu.",
+      "sandboxRetry": "Filannoo saandiboksii irra deebi'ii yaali",
+      "sandboxDedicatedLegacy": "Istaandardii addaa (durii)",
+      "sandboxUnavailableSuffix": "(hin argamu)"
     }
   },
   "sessionShare": {
@@ -5356,7 +5508,28 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "enableNewModels": "Moodeloota haaraa durtiidhaan bani",
+    "enableNewModelsNote": "Miseensonni moodeloota haaraa yeroo dhiyeessaan baname tokko isaanii dhiyeessu itti fayyadamuu danda'u.",
+    "disableNewModelsNote": "Moodeloonni haaraan hanga bulchaan taba Moodeloota irratti isaan banutti cufamanii turu. Moodelaan haaraan hundi galmee sakatta'ummaa keessatti tarreeffama.",
+    "newModelsAutoTierRefusal": "Moodeloota haaraa durtiidhaan cufuu dura sadarkaa Ofumaa Dhaabbataa karaa yookaan bakka bu'aa godhame kamiyyuu jijjiiri.",
+    "providersFilteredEmpty": "Dhiyeessitoonni filtariiwwan kanaaf hin walsimu.",
+    "providerFiltersTitle": "Filtariiwwan dhiyeessitootaa",
+    "providerFiltersOpen": "Filtariiwwan",
+    "providerFilterNoTraining": "Leenjiin hin jiru",
+    "providerFilterZdr": "Daataa kuusuu zeeroo (ZDR)",
+    "providerFilterReported": "Gabaafame",
+    "providerFilterNotGuaranteed": "Hin mirkanaa'e",
+    "providerFilterLocation": "Waajjira muummee",
+    "providerFilterLocationEmpty": "Odeeffannoon waajjira muummee hin argamu.",
+    "providerFilterChipNoTraining": "Leenjiin hin jiru: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Bakka: {{value}}",
+    "providerFilterRemove": "{{filter}} haqi",
+    "providerMetadataError": "Odeeffannoon dhiyeessaa fe'uu hin dandeenye.",
+    "providerMetadataErrorDescription": "Mallattoo imbaallaa fi filtariiwwan waajjira muummee ilaaluuf irra deebi'ii yaali.",
+    "providerBadgeSafetyOnly": "Nageenya qofa",
+    "providerBadgeByokRequired": "BYOK barbaachisa"
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",
@@ -5389,7 +5562,14 @@
     "billingDateRenewsAt": "Haaromsama",
     "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
     "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
-    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye.",
+    "cancelDialogTitle": "{{plan}} haquu?",
+    "cancelDialogMessage": "Galmeen {{plan}} kee hanga {{date}}tti hojiirra jira. Yeroo sanaatti kaffaltiin dhaabata, Kilo furtuu {{provider}} dhaabbate yoo ati hin bakka buune ni haqa, akkasumas ragaa galmee kanaaf kenname ni haqa.",
+    "cancelAtPeriodEnd": "Yeroo xumuraa irratti haqu",
+    "keepSubscription": "Galmee eegu",
+    "cancelled": "Galmeen Karoora Koodingii yeroo xumuraa irratti ni haqama",
+    "detailEmptyTitle": "Galmeen Hin Argamne",
+    "detailEmptyDescription": "Galmeen Karoora Koodingii kun hin argamu."
   },
   "ssh": {
     "title": "SSH",

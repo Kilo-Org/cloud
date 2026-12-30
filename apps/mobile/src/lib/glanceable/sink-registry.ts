@@ -25,6 +25,15 @@ export type GlanceableSink = {
    * card; omit it when the caller must never raise a card.
    */
   publish(snapshot: GlanceableAgentsSnapshot, ctx?: GlanceableSinkContext): void;
+  /**
+   * Optional combined delivery for a context-bearing frame. A sink whose
+   * `publish` already reconciles the same native surface `startOrUpdate` would
+   * touch implements this so one frame does that work once instead of twice.
+   * It must guard each native operation independently and return whether every
+   * operation landed; the registry still guards the call and runs later sinks
+   * when it reports or throws a failure.
+   */
+  publishWithContext?(snapshot: GlanceableAgentsSnapshot, ctx: GlanceableSinkContext): boolean;
   /** Owns native terminal dismissal; await submission, never schedule a later JS end. */
   waitForNativeTerminal?(): Promise<void>;
   /**
@@ -115,15 +124,23 @@ export function writeGlanceableFrame(
   rememberHomeWidgetSnapshot(snapshot);
   let ok = true;
   for (const sink of targets) {
-    const writePublish = () => {
-      sink.publish(snapshot);
-    };
-    ok = guardSink(ctx === null ? 'publish' : 'emit_publish', writePublish) && ok;
-    if (ctx !== null) {
-      const writeStart = () => {
-        sink.startOrUpdate(snapshot, ctx);
+    if (ctx !== null && sink.publishWithContext !== undefined) {
+      const outcome: boolean[] = [];
+      const delivered = guardSink('emit_publish', () => {
+        outcome.push(sink.publishWithContext?.(snapshot, ctx) ?? false);
+      });
+      ok = delivered && (outcome[0] ?? false) && ok;
+    } else {
+      const writePublish = () => {
+        sink.publish(snapshot);
       };
-      ok = guardSink('emit_start_or_update', writeStart) && ok;
+      ok = guardSink(ctx === null ? 'publish' : 'emit_publish', writePublish) && ok;
+      if (ctx !== null) {
+        const writeStart = () => {
+          sink.startOrUpdate(snapshot, ctx);
+        };
+        ok = guardSink('emit_start_or_update', writeStart) && ok;
+      }
     }
   }
   return ok;
@@ -140,6 +157,16 @@ export type GlanceableActivity = Pick<LiveActivity, 'getPushToken' | 'addPushTok
  */
 export type ActivityTokenLifetime = 'scope' | 'activity' | 'session';
 
+/** One token read, or a batch of token reads retired in one cleanup pass. */
+export type ActivityTokenCleanupInput = Promise<string | null> | readonly Promise<string | null>[];
+
+/** True when the cleanup input is a batch of token reads rather than one read. */
+export function isActivityTokenBatch(
+  input: ActivityTokenCleanupInput | undefined
+): input is readonly Promise<string | null>[] {
+  return Array.isArray(input);
+}
+
 export type GlanceableDelivery = {
   registerScopeTokens(organizationId: string | null, userId: string | null): void;
   registerTokens(
@@ -149,14 +176,14 @@ export type GlanceableDelivery = {
     activity?: GlanceableActivity
   ): void;
   /** Retire a lifetime and tombstone failures. The optional lookup starts before native end. */
-  cleanupTokens(lifetime: ActivityTokenLifetime, activityToken?: Promise<string | null>): void;
+  cleanupTokens(lifetime: ActivityTokenLifetime, activityToken?: ActivityTokenCleanupInput): void;
   /**
    * Reports only the tokens whose unregister failed, so logout can tombstone
    * the failed tokens and retry them later.
    */
   unregisterTokens(
     lifetime?: ActivityTokenLifetime,
-    activityToken?: Promise<string | null>,
+    activityToken?: ActivityTokenCleanupInput,
     retiringUserId?: string | null
   ): Promise<{ ok: boolean; tokens: string[] }>;
 };

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Plus, Search } from 'lucide-react';
 import type { OrganizationGuardrailEnforcement } from '@kilocode/db/schema-types';
@@ -10,6 +10,11 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
 import { configIdentity } from './guardrail-display';
+import {
+  buildGuardrailSearchIndex,
+  filterGuardrailSearchIndex,
+  normalizeGuardrailSearch,
+} from './guardrail-search';
 import type { OrganizationGuardrailRow } from './guardrail-types';
 import { AddMcpGuardrailDialog } from './AddMcpGuardrailDialog';
 import { McpGuardrailsCard, SkillGuardrailsCard } from './McpSkillGuardrailsCards';
@@ -26,11 +31,17 @@ export function McpSkillGuardrailsSection({ organizationId }: { organizationId: 
   const enforcementMcp = listQuery.data?.enforcement.mcp;
 
   useEffect(() => {
-    if (enforcementMcp === 'off') return;
+    if (
+      listQuery.isPending ||
+      listQuery.isError ||
+      (enforcementMcp !== 'shadow' && enforcementMcp !== 'enforce')
+    ) {
+      return;
+    }
     void queryClient.prefetchInfiniteQuery(
       mcpConnectionsInfiniteQueryOptions(trpc, organizationId)
     );
-  }, [queryClient, trpc, organizationId, enforcementMcp]);
+  }, [queryClient, trpc, organizationId, enforcementMcp, listQuery.isPending, listQuery.isError]);
 
   if (listQuery.isPending) {
     return (
@@ -69,13 +80,7 @@ export function McpSkillGuardrailsSection({ organizationId }: { organizationId: 
   );
 }
 
-function matchesSearch(guardrail: OrganizationGuardrailRow, search: string): boolean {
-  const needle = search.trim().toLowerCase();
-  if (needle === '') return true;
-  return [guardrail.name, guardrail.description ?? '', configIdentity(guardrail.config)].some(
-    field => field.toLowerCase().includes(needle)
-  );
-}
+export const GUARDRAILS_PAGE_SIZE = 50;
 
 function McpSkillGuardrailsContent({
   organizationId,
@@ -96,12 +101,16 @@ function McpSkillGuardrailsContent({
         enforcement={enforcement.mcp}
         allowedCount={guardrails.length}
       >
-        <AllowedMcpServers
-          organizationId={organizationId}
-          guardrails={guardrails}
-          auditMode={enforcement.mcp === 'shadow'}
-        />
-        <McpAuditLog organizationId={organizationId} />
+        {auditMode => (
+          <>
+            <AllowedMcpServers
+              organizationId={organizationId}
+              guardrails={guardrails}
+              auditMode={auditMode}
+            />
+            <McpAuditLog organizationId={organizationId} />
+          </>
+        )}
       </McpGuardrailsCard>
 
       <SkillGuardrailsCard organizationId={organizationId} guardrails={enforcement.skill} />
@@ -122,14 +131,57 @@ function AllowedMcpServers({
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const deferredSearch = useDeferredValue(search);
+  const needle = normalizeGuardrailSearch(deferredSearch);
+  const [pageState, setPageState] = useState({ needle, visibleCount: GUARDRAILS_PAGE_SIZE });
 
+  if (pageState.needle !== needle) {
+    setPageState({ needle, visibleCount: GUARDRAILS_PAGE_SIZE });
+  }
+  const visibleCount = pageState.needle === needle ? pageState.visibleCount : GUARDRAILS_PAGE_SIZE;
+
+  const searchIndex = useMemo(
+    () =>
+      buildGuardrailSearchIndex(
+        guardrails,
+        guardrail =>
+          `${guardrail.name}\0${guardrail.description ?? ''}\0${configIdentity(guardrail.config)}`
+      ),
+    [guardrails]
+  );
+  const matchingGuardrails = useMemo(
+    () => filterGuardrailSearchIndex(searchIndex, needle, guardrails),
+    [searchIndex, needle, guardrails]
+  );
   const visibleGuardrails = useMemo(
-    () => guardrails.filter(guardrail => matchesSearch(guardrail, search)),
-    [guardrails, search]
+    () =>
+      matchingGuardrails.length > visibleCount
+        ? matchingGuardrails.slice(0, visibleCount)
+        : matchingGuardrails,
+    [matchingGuardrails, visibleCount]
   );
 
-  const editing = guardrails.find(guardrail => guardrail.id === editingId) ?? null;
+  const editing = useMemo(
+    () =>
+      editingId === null
+        ? null
+        : (guardrails.find(guardrail => guardrail.id === editingId) ?? null),
+    [guardrails, editingId]
+  );
+  const onEdit = useCallback((guardrail: OrganizationGuardrailRow) => {
+    setEditingId(guardrail.id);
+  }, []);
+  const showMore = useCallback(() => {
+    setPageState(previous => ({
+      needle,
+      visibleCount:
+        previous.needle === needle
+          ? previous.visibleCount + GUARDRAILS_PAGE_SIZE
+          : GUARDRAILS_PAGE_SIZE,
+    }));
+  }, [needle]);
   const showToolbar = guardrails.length > 0;
+  const hasMore = matchingGuardrails.length > visibleGuardrails.length;
 
   return (
     <section aria-labelledby={titleId} className="grid gap-4">
@@ -175,11 +227,27 @@ function AllowedMcpServers({
       ) : visibleGuardrails.length === 0 ? (
         <EmptyState title="No matches" description="No allowed MCP servers match your search." />
       ) : (
-        <McpGuardrailsTable
-          organizationId={organizationId}
-          guardrails={visibleGuardrails}
-          onEdit={guardrail => setEditingId(guardrail.id)}
-        />
+        <>
+          <McpGuardrailsTable
+            organizationId={organizationId}
+            guardrails={visibleGuardrails}
+            onEdit={onEdit}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-muted-foreground text-sm" role="status">
+              Showing {visibleGuardrails.length} of {matchingGuardrails.length} allowed MCP servers
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={showMore}
+              disabled={!hasMore}
+            >
+              Show more
+            </Button>
+          </div>
+        </>
       )}
 
       {editing && (

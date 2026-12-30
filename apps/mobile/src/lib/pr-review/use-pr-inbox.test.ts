@@ -17,7 +17,7 @@ type LooseOptions = {
   staleTime?: number;
   retry?: boolean;
   maxPages?: number;
-  getNextPageParam?: (lastPage: InboxPage) => string | undefined;
+  getNextPageParam?: (lastPage: InboxPage, allPages: readonly InboxPage[]) => string | undefined;
 };
 
 function makeTrpc() {
@@ -48,12 +48,22 @@ describe('buildPrInboxQueryOptions', () => {
     expect(opts.enabled).toBe(false);
   });
 
-  it('returns the cursor for a page with a nextCursor', () => {
-    expect(build(true).getNextPageParam?.({ items: [], nextCursor: 'abc' })).toBe('abc');
+  it('returns the cursor below the 20-page ceiling', () => {
+    const pages = Array.from({ length: 19 }, () => ({ items: [], nextCursor: 'prev' }));
+    expect(build(true).getNextPageParam?.({ items: [], nextCursor: 'abc' }, pages)).toBe('abc');
+  });
+
+  it('returns undefined at the 20-page ceiling', () => {
+    const pages = Array.from({ length: 20 }, () => ({ items: [], nextCursor: 'prev' }));
+    expect(build(true).getNextPageParam?.({ items: [], nextCursor: 'abc' }, pages)).toBeUndefined();
   });
 
   it('returns undefined for a page with nextCursor null', () => {
-    expect(build(true).getNextPageParam?.({ items: [], nextCursor: null })).toBeUndefined();
+    expect(
+      build(true).getNextPageParam?.({ items: [], nextCursor: null }, [
+        { items: [], nextCursor: 'prev' },
+      ])
+    ).toBeUndefined();
   });
 
   it('caps the inbox at 20 pages', () => {

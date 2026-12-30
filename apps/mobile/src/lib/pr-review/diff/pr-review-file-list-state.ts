@@ -37,7 +37,7 @@ import {
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import { viewedFilesKey, type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
-import { withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { type SurfaceFeedback } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
 
@@ -63,14 +63,20 @@ export function buildPrReviewFileListQueryOptions(
     ref: githubPrRef(owner, repo, number),
     organizationId: null,
   };
-  return withInfiniteRetention(
-    buildPrFilesQueryOptions(trpc, scope, enabled),
-    // Cap at the server's page ceiling so we never request page 61.
-    // 60 pages × 50/page = 3,000 files, the same boundary as the
-    // 3,000 truncation banner, so fetch-to-completion stops where
-    // the server stops listing files.
-    PR_REVIEW_MAX_PAGES
-  );
+  const options = buildPrFilesQueryOptions(trpc, scope, enabled);
+  // `maxPages` only trims the retained pages array; it does not stop the
+  // cursor mapper, so gate the cursor itself at the ceiling. This keeps
+  // every loaded page cached and never requests page 61.
+  // 60 pages × 50/page = 3,000 files, the same boundary as the
+  // 3,000 truncation banner, so fetch-to-completion stops where
+  // the server stops listing files.
+  const getNextPageParam: typeof options.getNextPageParam = (...params) => {
+    const [, allPages] = params;
+    return hasRetentionBudget(allPages.length, PR_REVIEW_MAX_PAGES)
+      ? options.getNextPageParam(...params)
+      : undefined;
+  };
+  return withInfiniteRetention({ ...options, getNextPageParam }, PR_REVIEW_MAX_PAGES);
 }
 
 /** The mounted contract the Files tab renders from: the raw infinite query plus the classified error states. */
@@ -173,7 +179,7 @@ export function usePrReviewViewedFiles(ref: ViewedFilesRef, headSha: string) {
 export type PageRunFailure = { readonly kind: 'load-all-failed'; readonly at: number };
 
 export type FetchToCompletionResult = {
-  run: () => Promise<void>;
+  run: (signal?: AbortSignal) => Promise<void>;
   loadedFiles: number;
   totalFiles: number | null;
   feedback: SurfaceFeedback<PageRunFailure>;
@@ -193,48 +199,74 @@ export function useFetchToCompletion(
   const queryRef = useRef(query);
   queryRef.current = query;
 
-  const run = useCallback(async () => {
-    // A background refetch is already running: fetchNextPage would cancel it
-    // (TanStack's default cancelRefetch) and append to the old pages. The
-    // admission below guards this surface's own attempt, not the query's work.
-    if (queryRef.current.isFetching || !queryRef.current.hasNextPage) {
-      return;
-    }
-    const attempt = begin();
-    if (attempt === null) {
-      return;
-    }
-    // Authoritative only until the first page result arrives; every result below
-    // replaces it, so the failure records the version the run actually failed at.
-    let at = queryRef.current.dataUpdatedAt;
-    try {
-      // Loop instead of recursing to keep the call stack flat. Pages must be
-      // fetched sequentially because each request needs the previous page's
-      // cursor, so `await` inside the loop is intentional here.
-      // The loop exits on the `fetchNextPage()` return value, not on a
-      // captured flag, so the ref-read pattern is identity-only.
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- hasNextPage is re-evaluated after each page
-      while (queryRef.current.hasNextPage) {
-        // eslint-disable-next-line no-await-in-loop -- sequential cursor pagination
-        const result = await queryRef.current.fetchNextPage();
-        at = result.dataUpdatedAt;
-        // fetchNextPage resolves (does not throw) on a failed page while
-        // keeping prior pages and hasNextPage. Route that through the
-        // catch so the load-all retry can render.
-        if (result.error) {
-          throw result.error instanceof Error
-            ? result.error
-            : new Error('Failed to load next page');
-        }
-        if (!result.data || !result.hasNextPage) {
-          break;
-        }
+  const run = useCallback(
+    async (signal?: AbortSignal) => {
+      // A background refetch is already running: fetchNextPage would cancel it
+      // (TanStack's default cancelRefetch) and append to the old pages. The
+      // admission below guards this surface's own attempt, not the query's work.
+      if (
+        signal?.aborted ||
+        queryRef.current.isFetching ||
+        !queryRef.current.hasNextPage ||
+        (queryRef.current.data?.pages.length ?? 0) >= PR_REVIEW_MAX_PAGES
+      ) {
+        return;
       }
-      attempt.succeed();
-    } catch {
-      attempt.fail({ kind: 'load-all-failed', at });
-    }
-  }, [begin]);
+      const attempt = begin();
+      if (attempt === null) {
+        return;
+      }
+      // Authoritative only until the first page result arrives; every result below
+      // replaces it, so the failure records the version the run actually failed at.
+      let at = queryRef.current.dataUpdatedAt;
+      // Track the page budget independently of `hasNextPage`: the query's
+      // cursor may still report another page at the server ceiling.
+      let pagesLoaded = queryRef.current.data?.pages.length ?? 0;
+      try {
+        // Loop instead of recursing to keep the call stack flat. Pages must be
+        // fetched sequentially because each request needs the previous page's
+        // cursor, so `await` inside the loop is intentional here.
+        // The loop exits on the `fetchNextPage()` return value, not on a
+        // captured flag, so the ref-read pattern is identity-only.
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- hasNextPage is re-evaluated after each page
+        while (queryRef.current.hasNextPage && pagesLoaded < PR_REVIEW_MAX_PAGES) {
+          if (signal?.aborted || !attempt.owns()) {
+            attempt.abandon();
+            return;
+          }
+          // eslint-disable-next-line no-await-in-loop -- sequential cursor pagination
+          const result = await queryRef.current.fetchNextPage();
+          at = result.dataUpdatedAt;
+          pagesLoaded = Math.max(pagesLoaded + 1, result.data?.pages.length ?? 0);
+          // Let an in-flight request settle, then stop if this run was canceled
+          // or a newer surface lifecycle took ownership: no failure, just idle.
+          if (signal?.aborted || !attempt.owns()) {
+            attempt.abandon();
+            return;
+          }
+          // fetchNextPage resolves (does not throw) on a failed page while
+          // keeping prior pages and hasNextPage. Route that through the
+          // catch so the load-all retry can render.
+          if (result.error) {
+            throw result.error instanceof Error
+              ? result.error
+              : new Error('Failed to load next page');
+          }
+          if (!result.data || !result.hasNextPage) {
+            break;
+          }
+        }
+        attempt.succeed();
+      } catch {
+        if (signal?.aborted || !attempt.owns()) {
+          attempt.abandon();
+          return;
+        }
+        attempt.fail({ kind: 'load-all-failed', at });
+      }
+    },
+    [begin]
+  );
 
   // A page that landed after the failure makes it false: retire the line
   // instead of leaving a "stopped" report over a complete list.

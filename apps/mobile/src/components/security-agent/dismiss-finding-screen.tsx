@@ -100,7 +100,8 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
   // and draft hydration have all settled. Later refetches never overwrite the
   // user's edits.
   const prefillAppliedRef = useRef(false);
-  const userEditedRef = useRef(false);
+  const userEditedReasonRef = useRef(false);
+  const userEditedCommentRef = useRef(false);
   const initialCommentRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -120,23 +121,26 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
       return;
     }
     prefillAppliedRef.current = true;
-    if (userEditedRef.current) {
-      return;
-    }
     const draft = dismissDraft.draft;
     if (draft) {
-      if (isDismissReason(draft.reason)) {
+      if (!userEditedReasonRef.current && isDismissReason(draft.reason)) {
         setReason(draft.reason);
       }
-      commentRef.current = draft.comment;
+      if (!userEditedCommentRef.current) {
+        commentRef.current = draft.comment.slice(0, MAX_DISMISS_COMMENT_LENGTH);
+      }
       return;
     }
     const defaults = getDismissFindingDefaults(findingQuery.data.analysis);
     if (!defaults) {
       return;
     }
-    setReason(defaults.reason);
-    commentRef.current = defaults.comment;
+    if (!userEditedReasonRef.current) {
+      setReason(defaults.reason);
+    }
+    if (!userEditedCommentRef.current) {
+      commentRef.current = defaults.comment;
+    }
   }, [dismissDraft.hydrated, dismissDraft.draft, findingQuery.data, capability.status]);
 
   const onSubmit = () => {
@@ -144,7 +148,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
       return;
     }
     const authEpoch = currentAuthEpoch();
-    const comment = commentRef.current.trim();
+    const comment = commentRef.current.slice(0, MAX_DISMISS_COMMENT_LENGTH).trim();
     // Record the intent before the request so a pre-accept failure (no
     // command id) leaves a durable draft the retry card can restore.
     dismissDraft.persist({ reason, comment, lastError: null, retryable: null, lastErrorKey: null });
@@ -188,7 +192,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
     const existing = dismissDraft.draft;
     dismissDraft.save({
       reason: nextReason ?? '',
-      comment: nextComment,
+      comment: nextComment.slice(0, MAX_DISMISS_COMMENT_LENGTH),
       lastError: existing?.lastError ?? null,
       lastErrorKey: existing?.lastErrorKey ?? null,
       retryable: existing?.retryable ?? null,
@@ -328,9 +332,12 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
   const dismissRefusalAction = dismissIsTrialRefusal ? billingAction : undefined;
 
   initialCommentRef.current ??= dismissDraft.draft
-    ? dismissDraft.draft.comment
+    ? dismissDraft.draft.comment.slice(0, MAX_DISMISS_COMMENT_LENGTH)
     : (getDismissFindingDefaults(finding.analysis)?.comment ?? '');
   const initialComment = initialCommentRef.current;
+  if (!userEditedCommentRef.current) {
+    commentRef.current = initialComment;
+  }
 
   return (
     <View className="flex-1 bg-background">
@@ -393,7 +400,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
           value={reason}
           disabled={false}
           onChange={value => {
-            userEditedRef.current = true;
+            userEditedReasonRef.current = true;
             setReason(value);
             persistOnType(value, commentRef.current);
           }}
@@ -408,7 +415,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
           maxLength={MAX_DISMISS_COMMENT_LENGTH}
           className="h-24 leading-[1.25rem]"
           onChangeText={value => {
-            userEditedRef.current = true;
+            userEditedCommentRef.current = true;
             const nextComment = value.slice(0, MAX_DISMISS_COMMENT_LENGTH);
             commentRef.current = nextComment;
             persistOnType(reason, nextComment);

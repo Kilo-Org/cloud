@@ -102,7 +102,7 @@ function DismissFindingFixtureBody({ state }: Readonly<{ state: FixtureState }>)
   const [queryClient] = useState(
     () =>
       new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, networkMode: 'always' } },
       })
   );
   const [client] = useState(() => createFixtureClient(state));

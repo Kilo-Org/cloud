@@ -24,6 +24,10 @@ import {
   readOrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  activeOrganizationAccessSql,
+  directOrganizationMembershipCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   bumpOrganizationGroupPolicyRevision,
@@ -432,12 +436,15 @@ function validateMemberSnapshot(
  * gate means non-enterprise rows never execute the attachment subquery, and
  * attachments are parsed only for managed organizations.
  */
+export type MemberPolicyMembershipAccess = 'direct' | 'effective';
+
 export async function getNamedPolicyV2MemberSnapshot(
   params: MemberPolicyScope & {
     executionOs?: PermissionPolicyExecutionOs;
+    membershipAccess?: MemberPolicyMembershipAccess;
   }
 ) {
-  const { organizationId, kiloUserId, executionOs } = params;
+  const { organizationId, kiloUserId, executionOs, membershipAccess = 'direct' } = params;
   const attached = sql<unknown>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
       SELECT json_agg(
@@ -460,7 +467,7 @@ export async function getNamedPolicyV2MemberSnapshot(
           ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
           AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
         WHERE ${organization_group_memberships.organization_id} = ${organizations.id}
-          AND ${organization_group_memberships.kilo_user_id} = ${organization_memberships.kilo_user_id}
+          AND ${organization_group_memberships.kilo_user_id} = ${kiloUserId}
       ) AS attached
       LEFT JOIN ${organization_named_policies} AS policies
         ON policies.organization_id = ${organizations.id}
@@ -468,6 +475,13 @@ export async function getNamedPolicyV2MemberSnapshot(
     ), '[]'::json)
     ELSE '[]'::json
   END`;
+  const membershipCondition =
+    membershipAccess === 'effective'
+      ? activeOrganizationAccessSql(organizations.id, kiloUserId)
+      : sql`EXISTS (
+          SELECT 1 FROM ${organization_memberships}
+          WHERE ${directOrganizationMembershipCondition({ organizationId, kiloUserId })}
+        )`;
   const [state] = await db
     .select({
       plan: organizations.plan,
@@ -475,31 +489,35 @@ export async function getNamedPolicyV2MemberSnapshot(
       gatewayConfig: ai_gateway_config.config,
       attached,
     })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .from(organizations)
     .leftJoin(
       organization_group_policy_settings,
-      eq(
-        organization_group_policy_settings.organization_id,
-        organization_memberships.organization_id
-      )
+      eq(organization_group_policy_settings.organization_id, organizations.id)
     )
     .leftJoin(ai_gateway_config, eq(ai_gateway_config.id, 1))
     .where(
       and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, kiloUserId),
-        isNull(organizations.deleted_at)
+        eq(organizations.id, organizationId),
+        isNull(organizations.deleted_at),
+        membershipCondition
       )
     );
   if (!state) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'Direct organization membership is required.',
+      message:
+        membershipAccess === 'effective'
+          ? 'Organization membership is required.'
+          : 'Direct organization membership is required.',
     });
   }
-  const features = parseOrganizationFeatures(state.gatewayConfig);
-  const managed = memberPolicyState({ plan: state.plan }, features, organizationId);
+  const managed =
+    state.plan === 'enterprise' &&
+    memberPolicyState(
+      { plan: state.plan },
+      parseOrganizationFeatures(state.gatewayConfig),
+      organizationId
+    );
   const policyRevision = state.policyRevision ?? 0;
   if (!managed) {
     return validateMemberSnapshot(organizationId, policyRevision, false, [], executionOs);
@@ -539,6 +557,9 @@ export async function assertNamedPolicyMembersCompatible(
       code: 'UNAUTHORIZED',
       message: 'Direct organization membership is required.',
     });
+  }
+  if (!memberships.some(({ plan }) => plan === 'enterprise')) {
+    return;
   }
   const features = await readOrganizationFeatures(tx);
   if (!memberships.some(({ plan }) => memberPolicyState({ plan }, features, organizationId))) {

@@ -387,6 +387,47 @@ describe('hedge failures never change the main result', () => {
     );
   }
 
+  it('preserves undefined error classification on both sides of a hedge failure', async () => {
+    const logs = structuredLogs();
+    const main = heldSend();
+    const hedge = vi.fn<SendFn>().mockRejectedValue(undefined);
+    const { ctx, pending } = executionContext();
+    const work = handleFetch(publishRequest(), hedgeEnv(main.send, hedge), ctx);
+    await untilHedgeDue();
+    main.settle.reject(undefined);
+    expect((await work).status).toBe(503);
+    await Promise.all(pending);
+    await flush();
+    expect(events(logs(), 'usage_ingest_hedge')).toMatchObject([
+      {
+        winner: 'none',
+        main_outcome: 'unavailable',
+        main_error_name: 'undefined',
+        hedge_outcome: 'unavailable',
+        hedge_error_name: 'undefined',
+      },
+    ]);
+  });
+
+  it('keeps the 503 when logHedge evaluates a throwing name getter', async () => {
+    const logs = structuredLogs();
+    const rejecting = {
+      get name(): string {
+        throw new Error('sensitive getter');
+      },
+    };
+    const main = heldSend();
+    const hedge = vi.fn<SendFn>().mockRejectedValue(rejecting);
+    const { ctx, pending } = executionContext();
+    const work = handleFetch(publishRequest(), hedgeEnv(main.send, hedge), ctx);
+    await untilHedgeDue();
+    main.settle.reject(rejecting);
+    expect((await work).status).toBe(503);
+    await Promise.all(pending);
+    await flush();
+    expect(JSON.stringify(logs())).not.toContain('sensitive getter');
+  });
+
   it('keeps the hedge 202 when every log sink throws', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {
       throw new Error('sink');

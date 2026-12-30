@@ -1,19 +1,8 @@
-import { isVercelLogoUrl } from '@/lib/providers/vercel-logo-url';
+import { CATALOG_PROVIDER_ICON_SOURCES, isVercelLogoUrl } from '@/lib/providers/vercel-logo-url';
 
-const OPENROUTER_ORIGIN = 'https://openrouter.ai';
+const OPENROUTER_ORIGIN = CATALOG_PROVIDER_ICON_SOURCES[0];
 
-/**
- * Catalog icon hosts, taken from the provider data the sync stores: OpenRouter
- * serves most icons as relative `/images/...` paths and the rest as Google
- * favicon URLs, and Kilo synthesizes placeholder icons for providers the
- * upstream lacks. A catalog icon URL is untrusted supply-chain input, so any
- * other host is dropped instead of being rendered.
- */
-const PROVIDER_ICON_HOSTNAMES: Readonly<Record<string, true>> = {
-  'openrouter.ai': true,
-  't0.gstatic.com': true,
-  'placehold.co': true,
-};
+const ALLOWED_ICON_SOURCES = CATALOG_PROVIDER_ICON_SOURCES.map(source => new URL(source));
 
 /**
  * Resolves a catalog provider icon to an HTTPS URL on a known catalog host.
@@ -34,6 +23,10 @@ export function normalizeProviderIconUrl(rawUrl: string | null | undefined): str
 
   if (url.protocol !== 'https:') return null;
   if (url.username || url.password) return null;
-  if (!Object.hasOwn(PROVIDER_ICON_HOSTNAMES, url.hostname)) return null;
+  const allowed = ALLOWED_ICON_SOURCES.some(
+    source =>
+      url.origin === source.origin && (source.pathname === '/' || url.pathname === source.pathname)
+  );
+  if (!allowed) return null;
   return url.toString();
 }

@@ -465,7 +465,11 @@
         "disableConfirm": "د چمتو کوونکي ماډل IDونه وکاروئ",
         "enabled": "کیلي اوس د Kilo کټلاګ ماډل IDونه وړاندې کوي",
         "disabled": "کیلي اوس د چمتو کوونکي ماډل IDونه وړاندې کوي"
-      }
+      },
+      "priority": "لومړیتوب {{position}}",
+      "moveUp": "{{provider}} پورته کړئ",
+      "moveDown": "{{provider}} ښکته کړئ",
+      "reordered": "{{provider}} د {{total}} له جملې څخه {{position}} لومړیتوب ته ولېږدول شو."
     },
     "dataExport": {
       "title": "ستاسو معلومات",
@@ -1381,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "د Bitbucket لپاره Code Reviewer بند شو، نو دا بیاکتنه لغوه شوه. دا بیا فعال کړئ، بیا بیاکتنه بیا پیل کړئ.",
       "cancelReasonBitbucketPullRequestChanged": "د Bitbucket د پولې غوښتنه بدله شوه، نو دا بیاکتنه بدله شوه.",
       "cancelReasonCancelled": "دا بیاکتنه لغوه شوه.",
-      "cancelReasonInterrupted": "دا بیاکتنه وخته پریښودل شوه."
+      "cancelReasonInterrupted": "دا بیاکتنه وخته پریښودل شوه.",
+      "gitlabCredentialRejected": "GitLab د دې بیاکتنې د چمتو کولو پر مهال نښلول شوې اعتبارنامه رد کړه."
     },
     "reviewMemory": {
       "title": "د بیاکتنې حافظه",
@@ -1661,6 +1666,69 @@
       "limit": "تاسو کولی شئ په ټولو زېرمتونونو کې تر {{max}} پورې څانګې پریږدئ.",
       "count_one": "{{displayCount}} څانګه",
       "count_other": "{{displayCount}} څانګې"
+    },
+    "bitbucketOAuth": {
+      "title": "د Bitbucket اتصال",
+      "attentionTitle": "Bitbucket ته لاسرسي پاملرنې ته اړتیا لري",
+      "attentionOverviewDescription": "دا د Bitbucket اتصال پاملرنې ته اړتیا لري، تر څو زېرمتونونه شتون ولري.",
+      "reconnectDescription": "د Bitbucket OAuth اتصال خپله اوسنۍ اعتبارنامه نه شي کارولی. Bitbucket له Kilo څخه جلا کړئ، بیا یې د OAuth له لارې بیا ونښلوئ.",
+      "readOnlyTitle": "یوازې د لوستلو سازماني یوځای کول",
+      "readOnlyWorkspaceSelection": "تاسو کولی شئ د Bitbucket اتصال وګورئ. د سازمان مالک یا د بیلینګ مدیر باید کاري چاپېریال غوره کړي، تر څو زېرمتونونو ته لاسرسی شتون ولري.",
+      "readOnlyReconnect": "تاسو کولی شئ د Bitbucket اتصال وګورئ. د سازمان مالک یا د بیلینګ مدیر باید Bitbucket جلا کړي او بیا یې د OAuth له لارې ونښلوي.",
+      "waitingOtherUserTitle": "د کاري چاپېریال غوراوی د بل کارن په تمه دی",
+      "waitingOtherUserDescription": "یوازې هغه کارن چې Bitbucket یې نښلی دی کولی شي کاري چاپېریال غوره کړي. له هغه څخه وغواړئ چې دا د زېرمتونونو له لاسرسي دمخه غوره کړي.",
+      "noWorkspacesTitle": "د Bitbucket هېڅ کاري چاپېریال شتون نه لري",
+      "noWorkspacesDescription": "Bitbucket جلا کړئ، بیا OAuth د هغه حساب سره بیا ونښلوئ چې کاري چاپېریال ته لاسرسی لري.",
+      "chooseWorkspaceTitle": "کاري چاپېریال غوره کړئ",
+      "chooseWorkspaceDescription": "هغه د Bitbucket کاري چاپېریال غوره کړئ چې دا Kilo سازمان باید یې وکاروي.",
+      "workspaceGroupLabel": "د Bitbucket کاري چاپېریال",
+      "selectWorkspace": "کاري چاپېریال غوره کړئ",
+      "selectFailed": "د Bitbucket کاري چاپېریال غوره نه شو. بیا هڅه وکړئ.",
+      "manageConnection": "اتصال مدیریت کړئ",
+      "disconnectTitle": "Bitbucket جلا کړئ؟",
+      "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
+      "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "مدیریت شوی ویب هوک په اتوماتیک ډول لرې نه شو؛ دا په GitLab کې ړنګ کړئ یا ویب هوکونه بیا همغږي کړئ.",
+      "followUp": "په GitLab کې لاسرسی یا د پروژې تنظیمات سم کړئ، بیا یې بیا وټاکئ او خوندي یې کړئ.",
+      "toast_other": "د کوډ بیاکتونکی فعال شو؛ {{count}} زېرمتونونه بند شول. لاندې جزیات وګورئ.",
+      "title_other": "د کوډ بیاکتونکي د فعالولو پر مهال {{count}} زېرمتونونه بند شول",
+      "description_one": "کوډ بیاکتونکی ستاسو نورو ټاکل شوو زېرمتونونو لپاره فعال دی. لاندې زېرمتون تنظیم نه شو او ستاسو له ټاکنې څخه لرې شو:",
+      "description_other": "کوډ بیاکتونکی ستاسو نورو ټاکل شوو زېرمتونونو لپاره فعال دی. لاندې زېرمتونونه تنظیم نه شول او ستاسو له ټاکنې څخه لرې شول:",
+      "toast_one": "کوډ بیاکتونکی فعال شو؛ {{count}} زېرمتون بند شو. لاندې جزیات وګورئ.",
+      "title_one": "د کوډ بیاکتونکي د فعالولو پر مهال {{count}} زېرمتون بند شو"
+    },
+    "compute": {
+      "description": "هغه ماشین وټاکئ چې هره د کوډ بیاکتنه پرې ترسره کېږي. $t(organization.auditLog.detail.dataCollection.followSetting) د بیاکتنې ځانګړی کمپیوټ کاروي.",
+      "kiloDefaultDescription": "ځانګړې بیاکتنې کمپیوټ",
+      "rowTitle": "ځانګړنه",
+      "rowLabel": "کمپیوټ: {{value}}",
+      "savedUnavailable": "ذخیره شوې د محاسبې ځانګړنه شتون نه لري. د Kilo اصلي یا بل اختیار غوره کړئ.",
+      "loadFailed": "د کمپیوټ اختیارونه بار نه شول.",
+      "reason": {
+        "kiloHosted": "د Kilo میزباني شوي کانټینر اندازې د کوډ بیاکتنو لپاره شتون نلري. د Kilo ډیفالټ یا د BYOC تخصیص وټاکئ.",
+        "unsupportedProvider": "دا کمپیوټ چمتو کوونکی د کوډ بیاکتنو لپاره شتون نلري. د Kilo ډیفالټ یا ملاتړ شوی د BYOC تخصیص وټاکئ.",
+        "disabled": "د کمپیوټ ټاکنه د دې سازمان لپاره فعاله نه ده.",
+        "notOffered": "دا کمپیوټ تخصیص نور وړاندې نه کیږي."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ټاکل شوی کمپیوټ نشته",
+      "fallbackDefaultReason": "ټاکل شوی د کمپیوټ ځای نشته.",
+      "fallbackRunsOnDefault": "کوډ بیاکتنې د Kilo ډیفالټ کمپیوټ پر مخ چلېږي.",
+      "byocTitle": "کوډ بیاکتنې ستاسو د کلاوډ کمپیوټ کاروي",
+      "byocDescription": "هره کوډ بیاکتنه پر {{compute}} چلېږي. ستاسو د کلاوډ چمتوکوونکی هغه کمپیوټ ستاسو حساب ته بیل کوي؛ د Kilo کریډیټونه یوازې د ماډل کارونې پوښښ کوي.",
+      "errorTitle": "د کلاوډ ایجنټ نرخ نشته",
+      "errorDescription": "کوډ بیاکتنې Cloud Agents کاروي. موږ د دې حساب لپاره د کمپیوټ بیل تصدیق نه شو کولی.",
+      "policyTitle": "د کوډ بیاکتنې کمپیوټ",
+      "policyIncluded": "شامل دی",
+      "policyRollout": "بې لګښت (خپرېدل)",
+      "policyUnavailable": "د کوډ بیاکتنو لپاره نشته",
+      "paidTitle": "کوډ بیاکتنې پیسې لرونکي Cloud Agents کاروي",
+      "paidDescription": "هره کوډ بیاکتنه د Cloud Agent کمپیوټ کاروي، چې یوه پیسې لرونکې سرچینه ده.",
+      "paidUsage": "د کمپیوټ کارونه: {{rate}}. د کمپیوټ لګښتونه ستاسو د Kilo کریډیټونو ته بیلېږي، له ماډل کارونې څخه جلا.",
+      "priceUnavailable": "بیه نشته"
     }
   },
   "securityAgent": {
@@ -2665,7 +2733,11 @@
         "options": "اختیارونه"
       },
       "fileDiagnostics": "د فایل تشخیص",
-      "diagnosticError": "تېروتنه"
+      "diagnosticError": "تېروتنه",
+      "loadingFullOutput": "یوه مخکتنه ښودل کېږي. بشپړه پایله بار کېږي…",
+      "fullOutputUnavailable": "بشپړه پایله نوره د لاسرسي وړ نه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputTooLarge": "بشپړه پایله دلته د ښودلو لپاره ډېره لویه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputFailed": "بشپړه پایله بار نه شوه. یوه مخکتنه ښودل کېږي."
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -3132,6 +3204,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "runtimeContinuation": {
+      "title": "په اتومات ډول دوام شو",
+      "interrupted": "مخکینی ځواب پرې شو.",
+      "restarted": "کله چې ایجینټ کار کاوه، سرور بیا پیل شو.",
+      "output-limit": "ځواب د وتلو ټوکنونو حد ته ورسېد."
     }
   },
   "bootstrap": {
@@ -3348,7 +3426,51 @@
     "productsUnavailablePlay": "د Google Play محصولات شتون نلري",
     "purchaseDifferentAccountPlay": "دا د Google Play پېرود ستاسو د Kilo حساب سره تړلی نه دی. د پېرود لپاره کارول شوي Google Account ته ننوځئ، بیا هڅه وکړئ.",
     "purchaseMissingPurchaseToken": "د Google Play پېرود د پېرود ټوکن نه درلود.",
-    "shareReferral": "ریفرل شریک کړئ"
+    "shareReferral": "ریفرل شریک کړئ",
+    "referrals": {
+      "appliedBonusValue": "پلي شوی بونس ارزښت",
+      "appliedRewards": "پلي شوي انعامونه",
+      "eligibilityActiveDescription": "تاسو اوس شریکولی شئ. ترلاسه شوي انعامونه تر هغه وخت په تمه پاتې وي چې بل وړ شخصي میاشتنی د Kilo Pass بنسټیز صادرول راشي، بیا به تر ټولو زوړ پاتې انعام په اتومات ډول پلي شي.",
+      "eligibilityActiveTitle": "ستاسو د راتلونکي وړ میاشتني صادرولو لپاره چمتو یاست.",
+      "eligibilityInactiveDescription": "تاسو کولی شئ شریکول ته دوام ورکړئ. ترلاسه شوي انعامونه تر هغه وخت په تمه پاتې وي چې یو وړ شخصي میاشتنی د Kilo Pass بنسټیز صادرول جوړ شي، بیا به تر ټولو زوړ پاتې انعام په اتومات ډول پلي شي.",
+      "eligibilityInactiveTitle": "انعامونه تر هغه وخت په تمه پاتې وي چې ستاسو میاشتنی پاس فعال شي.",
+      "eligibilityLabel": "وړتیا",
+      "eligibilityNoPassDescription": "هر انعام په اتومات ډول ستاسو راتلونکي وړ میاشتني کریډیټ بونس ته پلي کېږي کله چې تاسو فعال میاشتنی Kilo Pass ولرئ.",
+      "eligibilityNoPassTitle": "هر Kilo کاروونکی کولی شي نورو ته بلنه ورکړي — یو انعام فعال Kilo Pass ته اړتیا لري.",
+      "eligibilityPausedDescription": "لغوه شوي یا ځنډول شوي پلانونه ترلاسه شوي انعامونه تر هغه وخت په تمه ساتي چې میاشتنی پاس بیا پیل یا د وړ بنسټیز صادرولو سره نوی شي، بیا به تر ټولو زوړ پاتې انعام په اتومات ډول پلي شي.",
+      "eligibilityPausedTitle": "انعامونه ستاسو د راتلونکي وړ میاشتني صادرولو انتظار کوي.",
+      "eligibilityYearlyDescription": "تاسو کولی شئ شریکول او ګټل ته دوام ورکړئ. په تمه انعامونه یوازې د راتلونکي وړ میاشتني د Kilo Pass صادرولو ته په اتومات ډول پلي کېږي.",
+      "eligibilityYearlyTitle": "کلني پلانونه لا هم د بلنې انعامونه نه شي پلي کولی.",
+      "errorTitle": "د بلنې انعامونه بارېدلای نشول",
+      "historyLabel": "د انعام تاریخچه",
+      "loadingLabel": "د Kilo Pass د بلنې انعامونه بارېږي",
+      "noRewardsDescription": "خپل د Kilo Pass د بلنې لینک شریک کړئ تر څو راتلونکی میاشتنی بونس ترلاسه کړئ چې تر هغه وخت په تمه پاتې وي چې په اتومات ډول پلي شي.",
+      "noRewardsTitle": "تر اوسه د بلنې انعامونه نشته",
+      "pendingBonusValue": "په تمه بونس ارزښت",
+      "pendingRewards": "په تمه انعامونه",
+      "referrerCapReachedDescription": "{{granted}} له {{limit}} څخه د بلونکي انعامونه ورکړل شوي. تاسو کولی شئ شریکول ته دوام ورکړئ — وړ بلل شوي کسان لا هم خپل انعام ترلاسه کولی شي، خو تاسو به بل د بلونکي انعام ترلاسه نه کړئ.",
+      "referrerCapReachedTitle": "د بلنې د انعام حد ته ورسېدل",
+      "referrerRewardsGranted": "د بلونکي ورکړل شوي انعامونه",
+      "referrerRewardsGrantedValue": "{{granted}} له {{limit}} څخه",
+      "rewardApplied": "پلي شو {{date}}",
+      "rewardEarned": "ترلاسه شو {{date}}",
+      "rewardExpires": "په {{date}} پای ته رسېږي",
+      "rewardReviewRequired": "د دې انعام د بدلېدو مخکې د ملاتړ بیاکتنې ته اړتیا ده.",
+      "roleReferee": "هغه بلنه چې تاسو کارولې",
+      "roleReferrer": "هغه بلنه چې تاسو شریکه کړې",
+      "rowTitle": "د بلنې انعامونه",
+      "statusApplied": "پلي شوی",
+      "statusCanceled": "انعام لغوه شو",
+      "statusExpired": "پای شوی انعام",
+      "statusPending": "د صادرولو انتظار",
+      "statusReviewRequired": "بیاکتنې ته اړتیا",
+      "statusReversed": "بیرته اخیستل شوی",
+      "summaryLabel": "د انعام لنډیز",
+      "tierUnknown": "د Kilo Pass پلان",
+      "title": "د Kilo Pass بلنې",
+      "totalBonusValue": "ټول بونس ارزښت",
+      "totalRewards": "ټول انعامونه"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5001,7 +5123,8 @@
     "metadataFailureProvider": "د عرضه کوونکي تېروتنه",
     "metadataFailureTool": "د وسیلې تېروتنه",
     "metadataStopped": "وروستی ځل ودرول شو",
-    "metadataFailureOther": "نامعلومه تېروتنه"
+    "metadataFailureOther": "نامعلومه تېروتنه",
+    "capped": "تر ټولو وروستي راپورونه ښودل کېږي."
   },
   "systemSearch": {
     "couldNotOpenResult": "دا د لټون پایله پرانیستل نه شو"
@@ -5094,7 +5217,24 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "featureAdoption": {
+      "title": "د ځانګړنو منل",
+      "description": "وګورئ کومې د سازمان ځانګړنې تنظیم شوې یا کارول شوې دي.",
+      "featuresAdopted": "منل شوې ځانګړنې",
+      "progressA11y": "{{percent}}% ځانګړنې منل شوې",
+      "emptyTitle": "تر اوسه د ځانګړنو د منلو معلومات نشته",
+      "emptyDescription": "د منلو جزئیات هغه وخت ښکاري چې سازمان یوه Enterprise ځانګړنه تنظیم کړي یا کاروي.",
+      "notEnabled": "نه فعال شوی",
+      "notUsed": "نه کارول شوی",
+      "sourceControlTitle": "د سرچینې کنټرول",
+      "sourceControlDescription": "GitHub یا GitLab سره وصل کړئ ترڅو د کوډ زېرمې او د پراختیا کاري بهیرونه Kilo ته راوړئ.",
+      "codeReviewerDescription": "د AI په مرسته د pull request یا merge request بیاکتنې چل کړئ.",
+      "securityAgentDescription": "د کوډ زېرمو څارنه وکړئ ترڅو امنیتي موندنې او د سمون فرصتونه ومومئ.",
+      "teamWorkflowTitle": "د ټیم کاري بهیر",
+      "teamWorkflowDescription": "Slack، Discord یا Linear سره وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
+      "cloudAgentDescription": "د سازمان د پراختیا کار لپاره د Cloud Agent سېشن پیل کړئ."
+    }
   },
   "integrations": {
     "title": "ادغامونه",
@@ -5150,6 +5290,7 @@
     "triggers": {
       "title": "ټرېګرونه او ویب‌هوکونه",
       "subtitle": "د ویب‌هوک غوښتنې یا مهالویش څخه د Cloud Agent چلېدل اتومات کړئ.",
+      "capped": "تر ټولو وروستي ټرېګرونه ښودل کېږي.",
       "new": "نوی ټرېګر",
       "create": "ټرېګر جوړ کړئ",
       "emptyTitle": "تر اوسه هېڅ ټرېګر نشته",
@@ -5227,7 +5368,18 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "skipIfRunning": "که پخوانی چل لا هم روان وي، پرېږدئ",
+      "skipIfRunningDescriptionWebhook": "د ویب‌هوک غوښتنې د یو چل په جریان کې تاییدېږي او پرېښودل کېږي.",
+      "skipIfRunningDescriptionScheduled": "مهالویز چلونه تر هغه وخته پرېښودل کېږي چې اوسنی چل پای ته ورسېږي.",
+      "sandboxHelp": "اتومات ستاسو د Cloud Agent ذخیره او د سازمان ډیفالټونه کاروي. د سینډ بکس ټاکنه کېدای شي د کمپیوټ لګښتونو باندې اغېزه وکړي.",
+      "sandboxLoading": "د سینډ بکس انتخابونه بارېږي...",
+      "sandboxLoadFailed": "د سینډ بکس انتخابونه بار نه شول. د سینډ بکس د بدلولو لپاره بیا هڅه وکړئ، یا اتومات وټاکئ.",
+      "sandboxUnavailableSaved": "ساتل شوی سینډ بکس نور نه وړاندې کېږي. تر هغه چې تاسو بل سینډ بکس یا اتومات ونه ټاکئ، دا ساتل کېږي.",
+      "sandboxUnavailableSelected": "ټاکل شوی سینډ بکس شتون نه لري. بل سینډ بکس یا اتومات وټاکئ.",
+      "sandboxRetry": "د سینډ بکس انتخابونه بیا هڅه کړئ",
+      "sandboxDedicatedLegacy": "ځانګړی معیاري (پخوانی)",
+      "sandboxUnavailableSuffix": "(شتون نه لري)"
     }
   },
   "sessionShare": {
@@ -5356,7 +5508,28 @@
     "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
     "customRoutersTitle": "ځانګړي روټرونه",
     "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
-    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ",
+    "enableNewModels": "نوي ماډلونه په ډیفالټ ډول فعال کړئ",
+    "enableNewModelsNote": "غړي کولی شي نوي ماډلونه همغه وخت وکاروي چې یو فعال عرضه کوونکی یې وړاندې کوي.",
+    "disableNewModelsNote": "نوي ماډلونه غیر فعال پاتې کېږي تر هغه چې یو مدیر یې د ماډلونو په ټاب کې فعال کړي. هر نوی ماډل د تفتیش په لاګ کې لیست کېږي.",
+    "newModelsAutoTierRefusal": "د نویو ماډلونو د ډیفالټ ډول غیر فعالولو دمخه هره سازماني اتومات کچه چې د روټ یا فال بیک په توګه کارول کېږي بدله کړئ.",
+    "providersFilteredEmpty": "هیڅ عرضه کوونکی دې فلټرونو سره سمون نه لري.",
+    "providerFiltersTitle": "د عرضه کوونکو فلټرونه",
+    "providerFiltersOpen": "فلټرونه",
+    "providerFilterNoTraining": "هیڅ روزنه نشته",
+    "providerFilterZdr": "د ډاټا صفر ساتنه (ZDR)",
+    "providerFilterReported": "راپور شوی",
+    "providerFilterNotGuaranteed": "نه تضمین شوی",
+    "providerFilterLocation": "مرکزي دفتر",
+    "providerFilterLocationEmpty": "د مرکزي دفتر هیڅ معلومات شتون نه لري.",
+    "providerFilterChipNoTraining": "هیڅ روزنه: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "موقعیت: {{value}}",
+    "providerFilterRemove": "{{filter}} لرې کړئ",
+    "providerMetadataError": "د عرضه کوونکي توضیحات پورته نشول.",
+    "providerMetadataErrorDescription": "د پالیسۍ نښانو او د مرکزي دفتر فلټرونو لیدلو لپاره بیا هڅه وکړئ.",
+    "providerBadgeSafetyOnly": "یوازې خوندیتوب",
+    "providerBadgeByokRequired": "BYOK اړین دی"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",
@@ -5389,7 +5562,14 @@
     "billingDateRenewsAt": "د تجدید نېټه",
     "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
     "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
-    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
+    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول.",
+    "cancelDialogTitle": "د {{plan}} لغوه کول؟",
+    "cancelDialogMessage": "ستاسو د {{plan}} ګډون تر {{date}} پورې فعال پاتې کیږي. په هغه وخت کې، تادیه درېږي، Kilo د {{provider}} نصب شوې کیلي ړنګوي که تاسو یې بدله نه وي کړې، او د دې ګډون لپاره صادر شوې اعتبارنامه باطلوي.",
+    "cancelAtPeriodEnd": "د مودې په پای کې لغوه کړئ",
+    "keepSubscription": "ګډون وساتئ",
+    "cancelled": "د کوډ کولو پلان ګډون به د مودې په پای کې لغوه شي",
+    "detailEmptyTitle": "ګډون ونه موندل شو",
+    "detailEmptyDescription": "دا د کوډ کولو پلان ګډون نور شتون نه لري."
   },
   "ssh": {
     "title": "SSH",

@@ -210,3 +210,82 @@ describe('QuestionToolStatus with a live manager', () => {
     expect(html).not.toContain('Waiting for answer');
   });
 });
+
+describe('QuestionToolStatus live atom subscriptions', () => {
+  const reads = {
+    activeQuestion: 0,
+    isStreaming: 0,
+    unreadableQuestions: 0,
+  };
+
+  beforeEach(() => {
+    reads.activeQuestion = 0;
+    reads.isStreaming = 0;
+    reads.unreadableQuestions = 0;
+  });
+
+  afterEach(() => {
+    mockManagerHolder.current = null;
+  });
+
+  function renderWithCountingAtoms(status: ToolPart['state']['status']): string {
+    const store = createStore();
+    const activeQuestionAtom = atom(() => {
+      reads.activeQuestion += 1;
+      return null;
+    });
+    const isStreamingAtom = atom(() => {
+      reads.isStreaming += 1;
+      return false;
+    });
+    const unreadableQuestionsAtom = atom<UnreadableQuestionState[]>(() => {
+      reads.unreadableQuestions += 1;
+      return [];
+    });
+    mockManagerHolder.current = {
+      atoms: {
+        activeQuestion: activeQuestionAtom,
+        isStreaming: isStreamingAtom,
+        unreadableQuestions: unreadableQuestionsAtom,
+      },
+    };
+    const pendingPart = makeQuestionPart('pending');
+    const part: ToolPart =
+      status === 'running'
+        ? {
+            ...pendingPart,
+            state: { status: 'running', input: pendingPart.state.input, time: { start: 1 } },
+          }
+        : makeQuestionPart(status);
+    return renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        { store },
+        React.createElement(QuestionToolStatus, { toolPart: part, presentation: 'live' })
+      )
+    );
+  }
+
+  function totalReads(): number {
+    return reads.activeQuestion + reads.isStreaming + reads.unreadableQuestions;
+  }
+
+  it.each(['completed', 'error'] as const)(
+    'does not read live atoms for a %s live card',
+    status => {
+      const html = renderWithCountingAtoms(status);
+
+      expect(html).toContain(status === 'error' ? 'Questions dismissed' : '1 answered');
+      expect(totalReads()).toBe(0);
+    }
+  );
+
+  it.each(['pending', 'running'] as const)('reads live atoms for a %s live card', status => {
+    const html = renderWithCountingAtoms(status);
+
+    expect(html).toContain('Question interrupted');
+    expect(reads.activeQuestion).toBeGreaterThan(0);
+    expect(reads.isStreaming).toBeGreaterThan(0);
+    expect(reads.unreadableQuestions).toBeGreaterThan(0);
+  });
+});

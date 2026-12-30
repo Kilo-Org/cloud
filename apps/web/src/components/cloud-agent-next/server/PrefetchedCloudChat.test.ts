@@ -80,7 +80,7 @@ function previewPage() {
         ],
       },
     ],
-    nextCursor: 'older',
+    nextCursor: null,
     omittedItemCount: 0,
     updateCursor: 7,
     totalCostMicrodollars: 0,
@@ -107,9 +107,12 @@ async function seededPage(
   const client = new QueryClient();
   hydrate(client, element.props.state);
   const { transcriptCacheKey, transcriptCacheScope } = await import('../session-transcript-cache');
-  const page = client.getQueryData<{ messages: unknown[] }>(
-    transcriptCacheKey(transcriptCacheScope('oauth/test', organization), kiloSessionId)
-  );
+  const page = client.getQueryData<{
+    messages: unknown[];
+    nextCursor?: string | null;
+    omittedItemCount?: number;
+    sessionConfig?: unknown;
+  }>(transcriptCacheKey(transcriptCacheScope('oauth/test', organization), kiloSessionId));
   client.clear();
   return page;
 }
@@ -145,11 +148,229 @@ describe('chat server prefetch', () => {
       expect.anything(),
       expect.objectContaining({
         rootKiloSessionId: kiloSessionId,
-        input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 100 },
+        input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 50 },
       })
     );
     expect(mockReadCliMessagesPage).not.toHaveBeenCalled();
     expect(page?.messages).toHaveLength(1);
+  });
+
+  it('bounds the Cloud Agent read and seeded transcript to the cache tail', async () => {
+    const messages = Array.from({ length: 100 }, (_, index) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: kiloSessionId,
+        role: 'user',
+        time: { created: index },
+        agent: 'code',
+        model: { providerID: 'kilo', modelID: 'kilo/fake' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: kiloSessionId,
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    }));
+    mockReadPersonalPage.mockResolvedValue({ ...previewPage(), messages });
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage.mock.calls[0]?.[1]).toMatchObject({
+      input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 50 },
+    });
+    expect(messagesInPage).toHaveLength(50);
+    expect(messagesInPage?.[0]?.info.id).toBe('msg_50');
+    expect(messagesInPage?.at(-1)?.info.id).toBe('msg_99');
+  });
+
+  it('fills the cache tail across preview pages trimmed at a turn boundary', async () => {
+    const message = (index: number) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: kiloSessionId,
+        role: 'user',
+        time: { created: index },
+        agent: 'code',
+        model: { providerID: 'kilo', modelID: 'kilo/fake' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: kiloSessionId,
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    });
+    const messages = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, offset) => message(from + offset));
+    mockReadPersonalPage
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: messages(98, 100),
+        nextCursor: 'older-1',
+      })
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: messages(50, 98),
+        nextCursor: null,
+      });
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(2);
+    expect(mockReadPersonalPage.mock.calls[0]?.[1]).toMatchObject({
+      input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 50 },
+    });
+    expect(mockReadPersonalPage.mock.calls[1]?.[1]).toMatchObject({
+      input: {
+        sessionId: cloudAgentSessionId,
+        toolDisplay: 'preview',
+        cursor: 'older-1',
+        limit: 48,
+      },
+    });
+    expect(messagesInPage).toHaveLength(50);
+    expect(messagesInPage?.[0]?.info.id).toBe('msg_50');
+    expect(messagesInPage?.at(-1)?.info.id).toBe('msg_99');
+    expect(page?.nextCursor).toBeNull();
+    expect(page?.omittedItemCount).toBe(0);
+  });
+
+  it('continues past empty older pages when filling the cache tail', async () => {
+    const message = (index: number) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: kiloSessionId,
+        role: 'user',
+        time: { created: index },
+        agent: 'code',
+        model: { providerID: 'kilo', modelID: 'kilo/fake' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: kiloSessionId,
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    });
+    const messages = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, offset) => message(from + offset));
+    mockReadPersonalPage
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: messages(99, 100),
+        nextCursor: 'older-1',
+      })
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: [],
+        nextCursor: 'older-2',
+      })
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: messages(50, 99),
+        nextCursor: null,
+      });
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(3);
+    expect(mockReadPersonalPage.mock.calls[2]?.[1]).toMatchObject({
+      input: {
+        sessionId: cloudAgentSessionId,
+        toolDisplay: 'preview',
+        cursor: 'older-2',
+        limit: 49,
+      },
+    });
+    expect(messagesInPage).toHaveLength(50);
+    expect(messagesInPage?.[0]?.info.id).toBe('msg_50');
+    expect(messagesInPage?.at(-1)?.info.id).toBe('msg_99');
+  });
+
+  it('stops filling the cache tail when the cursor repeats', async () => {
+    const message = (index: number) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: kiloSessionId,
+        role: 'user',
+        time: { created: index },
+        agent: 'code',
+        model: { providerID: 'kilo', modelID: 'kilo/fake' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: kiloSessionId,
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    });
+    mockReadPersonalPage
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: [message(9)],
+        nextCursor: 'repeated',
+      })
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        messages: [message(8)],
+        nextCursor: 'repeated',
+      })
+      .mockResolvedValue(previewPage());
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(2);
+    expect(messagesInPage?.map(item => item.info.id)).toEqual(['msg_8', 'msg_9']);
+  });
+
+  it('keeps the partial cache tail when an older page read fails', async () => {
+    mockReadPersonalPage
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        nextCursor: 'older',
+      })
+      .mockResolvedValueOnce({ kind: 'invalid_data', message: 'Session history is unavailable' });
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(2);
+    expect(messagesInPage?.map(item => item.info.id)).toEqual(['msg_1']);
+  });
+
+  it('keeps the partial cache tail when an older page read rejects', async () => {
+    mockReadRuntimeState.mockResolvedValue({ environmentId: 'env_1' });
+    mockReadPersonalPage
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        nextCursor: 'older',
+      })
+      .mockRejectedValueOnce(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }));
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(2);
+    expect(messagesInPage?.map(item => item.info.id)).toEqual(['msg_1']);
+    expect(page?.sessionConfig).toBeDefined();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('reuses the page-loaded session row without another session lookup', async () => {
@@ -215,7 +436,7 @@ describe('chat server prefetch', () => {
       {
         sessionId: cloudAgentSessionId,
         toolDisplay: 'preview',
-        limit: 100,
+        limit: 50,
         organizationId,
       },
       expect.anything()

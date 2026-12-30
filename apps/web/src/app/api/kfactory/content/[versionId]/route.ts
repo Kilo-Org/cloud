@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
-import { downloadKFactoryContent } from '@/lib/kfactory/runtime';
+import { downloadKFactoryContent, hasKFactoryContentForOwner } from '@/lib/kfactory/runtime';
 
 const VersionId = z.uuid();
 const noStore = { 'Cache-Control': 'private, no-store' };
@@ -27,9 +27,8 @@ export async function HEAD(
   if (!version.success) return new Response(null, { status: 404, headers: noStore });
 
   try {
-    const stream = await downloadKFactoryContent(admission.ownerId, version.data);
-    if (!stream) return new Response(null, { status: 404, headers: noStore });
-    await stream.cancel();
+    const ready = await hasKFactoryContentForOwner(admission.ownerId, version.data);
+    if (!ready) return new Response(null, { status: 404, headers: noStore });
     return new Response(null, { status: 200, headers: contentHeaders });
   } catch {
     console.warn('KFactory content download unavailable');

@@ -26,6 +26,8 @@ export const TURNSTILE_RESPONSE_FIELD = 'cf-turnstile-response';
 export const TURNSTILE_ACTION = 'email-sign-in';
 /** The create card's action, so its token cannot pass another form's check. */
 export const TURNSTILE_CREATE_ACTION = 'create-account';
+/** The mobile browser admission confirmation action, so its token cannot pass another form's check. */
+export const TURNSTILE_MOBILE_AUTHORIZE_ACTION = 'mobile-authorize';
 const MAX_TOKEN_LENGTH = 2048;
 /**
  * Siteverify answers in tens of milliseconds; the start waits for it and then for Mailgun (10 s,

@@ -10,10 +10,11 @@
 import { readFileSync } from 'node:fs';
 
 import { createElement, Fragment, type ReactElement } from 'react';
+import { InfiniteQueryObserver, type QueryClient } from '@tanstack/react-query';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderWithProviders } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
 import { OrganizationInvoicesScreen } from './invoices-screen';
@@ -53,7 +54,12 @@ const boundaryState = vi.hoisted(() => ({
 }));
 
 const useRouteForegroundRefreshMock = vi.hoisted(() =>
-  vi.fn<(queryKeys: readonly (readonly unknown[])[]) => void>()
+  vi.fn<
+    (
+      queryKeys: readonly (readonly unknown[])[],
+      options?: { onRefresh?: () => void | Promise<void> }
+    ) => void
+  >()
 );
 
 // Props each header boundary was rendered with: the boundary's own header and
@@ -242,6 +248,64 @@ const INVOICE = {
   invoice_pdf: null,
 };
 
+const ORG_INVOICES_KEY = [['organizations', 'invoicesPage']] as const;
+const ORG_INVOICES_QUERY_KEY = [
+  ...ORG_INVOICES_KEY,
+  { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
+] as const;
+
+type InvoicePage = { entries: readonly unknown[]; nextCursor: string | null; hasMore: boolean };
+
+function pageOf(ids: readonly string[], nextCursor: string | null = null): InvoicePage {
+  return { entries: ids.map(id => ({ ...INVOICE, id })), nextCursor, hasMore: nextCursor !== null };
+}
+
+function observeInfiniteQuery(
+  queryClient: QueryClient,
+  options: {
+    answer: (pageParam: unknown) => Promise<InvoicePage>;
+    enabled?: boolean;
+    queryKey?: readonly unknown[];
+    seed?: { pages: InvoicePage[]; pageParams: unknown[] };
+  }
+): { requests: unknown[]; unsubscribe: () => void } {
+  const queryKey = options.queryKey ?? ORG_INVOICES_QUERY_KEY;
+  if (options.seed) {
+    queryClient.setQueryData(queryKey, options.seed);
+  }
+  const requests: unknown[] = [];
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn: ({ pageParam }) => {
+      requests.push(pageParam);
+      return options.answer(pageParam);
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage: InvoicePage) => lastPage.nextCursor ?? undefined,
+    maxPages: 5,
+    enabled: options.enabled ?? true,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  return { requests, unsubscribe };
+}
+
+async function markStale(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[] = ORG_INVOICES_QUERY_KEY
+): Promise<void> {
+  await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+}
+
+function registeredOnRefresh(): () => void | Promise<void> {
+  const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+  if (!options?.onRefresh) {
+    throw new Error('foreground refresh did not register an onRefresh handler');
+  }
+  return options.onRefresh;
+}
+
 function collectText(node: unknown): string[] {
   if (node == null) {
     return [];
@@ -288,13 +352,13 @@ beforeEach(() => {
 });
 
 describe('OrganizationInvoicesScreen foreground refresh', () => {
-  it('registers only the organization invoices page key prefix', async () => {
+  it('registers the organization invoices page key prefix with a page-one reconcile handler', async () => {
     await renderScreen();
 
     expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
-    expect(useRouteForegroundRefreshMock).toHaveBeenCalledWith([
-      [['organizations', 'invoicesPage']],
-    ]);
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledWith([ORG_INVOICES_KEY], {
+      onRefresh: expect.any(Function),
+    });
   });
 
   it('does not invalidate sibling organization queries when its keys are invalidated', async () => {
@@ -307,10 +371,7 @@ describe('OrganizationInvoicesScreen foreground refresh', () => {
     }
 
     const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
-    const invoicesKey = [
-      ['organizations', 'invoicesPage'],
-      { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
-    ] as const;
+    const invoicesKey = ORG_INVOICES_QUERY_KEY;
     const siblingKeys = [
       trpcQueryKey(['organizations', 'list']),
       trpcQueryKey(['organizations', 'withMembers']),
@@ -333,6 +394,207 @@ describe('OrganizationInvoicesScreen foreground refresh', () => {
       expect(queryClient.getQueryState(key)?.isInvalidated, key[0].join('.')).not.toBe(true);
     }
     unmount();
+  });
+
+  it('reconciles only page one of a mounted multi-page read and leaves siblings untouched', async () => {
+    const queryClient = createTestQueryClient();
+    const siblingKey = [['organizations', 'list'], { input: {}, type: 'query' }] as const;
+    queryClient.setQueryData(siblingKey, [{ organizationId: 'org-1' }]);
+    const refreshed = Promise.withResolvers<InvoicePage>();
+    const observed = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2'), pageOf(['in_2'], 'c3'), pageOf(['in_3'])],
+        pageParams: ['cursor-oldest', 'c2', 'c3'],
+      },
+      answer: () => refreshed.promise,
+    });
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+    const onRefresh = registeredOnRefresh();
+    expect(observed.requests).toEqual([]);
+    await act(async () => {
+      await markStale(queryClient);
+    });
+
+    await act(() => {
+      void onRefresh();
+    });
+    await waitFor(() => observed.requests.length === 1);
+
+    expect(observed.requests).toEqual([undefined]);
+    expect(
+      queryClient.getQueryData<{ pages: unknown[] }>(ORG_INVOICES_QUERY_KEY)?.pages
+    ).toHaveLength(3);
+
+    await act(() => {
+      // The server still offers another page: a prefix invalidation would fetch
+      // pages two and three, while the reconcile stops at page one.
+      refreshed.resolve(pageOf(['in_refreshed'], 'c2'));
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<{ pages: unknown[] }>(ORG_INVOICES_QUERY_KEY)?.pages.length === 1
+    );
+    expect(observed.requests).toEqual([undefined]);
+    expect(queryClient.getQueryState(siblingKey)?.isInvalidated).not.toBe(true);
+    observed.unsubscribe();
+    view.unmount();
+  });
+
+  it('keeps the retained pages when a foreground page-one reconcile fails', async () => {
+    const queryClient = createTestQueryClient();
+    const observed = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2'), pageOf(['in_2'], 'c3'), pageOf(['in_3'])],
+        pageParams: [undefined, 'c2', 'c3'],
+      },
+      answer: () => Promise.reject(new Error('read failed')),
+    });
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+    const onRefresh = registeredOnRefresh();
+    await act(async () => {
+      await markStale(queryClient);
+    });
+
+    await act(async () => {
+      await onRefresh();
+    });
+
+    expect(observed.requests).toEqual([undefined]);
+    expect(
+      queryClient.getQueryData<{ pages: unknown[] }>(ORG_INVOICES_QUERY_KEY)?.pages
+    ).toHaveLength(3);
+    observed.unsubscribe();
+    view.unmount();
+  });
+
+  it('leaves a fresh cached invoice query untouched on foreground refresh', async () => {
+    const queryClient = createTestQueryClient();
+    const observed = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2')],
+        pageParams: [undefined],
+      },
+      answer: () => Promise.reject(new Error('fresh query refetched')),
+    });
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+    const onRefresh = registeredOnRefresh();
+    expect(observed.requests).toEqual([]);
+
+    await act(async () => {
+      await onRefresh();
+      await onRefresh();
+    });
+
+    expect(observed.requests).toEqual([]);
+    expect(queryClient.getQueryState(ORG_INVOICES_QUERY_KEY)?.isInvalidated).not.toBe(true);
+    observed.unsubscribe();
+    view.unmount();
+  });
+
+  it('reconciles a stale sibling without touching a fresh mounted invoice entry', async () => {
+    const queryClient = createTestQueryClient();
+    const siblingKey = [
+      ...ORG_INVOICES_KEY,
+      { input: { organizationId: 'org-2', period: 'year' }, type: 'query' },
+    ] as const;
+    const fresh = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2')],
+        pageParams: [undefined],
+      },
+      answer: () => Promise.reject(new Error('fresh query refetched')),
+    });
+    const staleSibling = observeInfiniteQuery(queryClient, {
+      queryKey: siblingKey,
+      seed: {
+        pages: [pageOf(['in_2'], 'c2')],
+        pageParams: [undefined],
+      },
+      answer: () => Promise.resolve(pageOf(['in_2_refreshed'])),
+    });
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+    const onRefresh = registeredOnRefresh();
+    await act(async () => {
+      await markStale(queryClient, siblingKey);
+    });
+    expect(staleSibling.requests).toEqual([]);
+
+    await act(async () => {
+      await onRefresh();
+    });
+
+    expect(fresh.requests).toEqual([]);
+    expect(queryClient.getQueryState(ORG_INVOICES_QUERY_KEY)?.isInvalidated).not.toBe(true);
+    expect(staleSibling.requests).toEqual([undefined]);
+    fresh.unsubscribe();
+    staleSibling.unsubscribe();
+    view.unmount();
+  });
+
+  it('drops an unmounted multi-page invoice entry instead of leaving it to fan out on mount', async () => {
+    const queryClient = createTestQueryClient();
+    const unmounted = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2'), pageOf(['in_2'], 'c3'), pageOf(['in_3'])],
+        pageParams: [undefined, 'c2', 'c3'],
+      },
+      answer: () => Promise.reject(new Error('unmounted entry refetched every retained page')),
+    });
+    unmounted.unsubscribe();
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+    const onRefresh = registeredOnRefresh();
+
+    await act(async () => {
+      await onRefresh();
+    });
+
+    expect(unmounted.requests).toEqual([]);
+    expect(queryClient.getQueryData(ORG_INVOICES_QUERY_KEY)).toBeUndefined();
+    view.unmount();
+  });
+
+  it('skips a disabled invoice query while the organization boundary is resolving', async () => {
+    boundaryState.isResolving = true;
+    const queryClient = createTestQueryClient();
+    const observed = observeInfiniteQuery(queryClient, {
+      seed: {
+        pages: [pageOf(['in_1'], 'c2'), pageOf(['in_2'])],
+        pageParams: [undefined, 'c2'],
+      },
+      enabled: false,
+      answer: () => Promise.resolve(pageOf(['in_refreshed'])),
+    });
+    const view = await renderWithProviders(createElement(OrganizationInvoicesScreen), {
+      queryClient,
+    });
+
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
+    expect(boundaryProps.rendered).toHaveLength(1);
+    const onRefresh = registeredOnRefresh();
+    await act(async () => {
+      await markStale(queryClient);
+    });
+    await act(async () => {
+      await onRefresh();
+    });
+
+    expect(observed.requests).toEqual([]);
+    expect(
+      queryClient.getQueryData<{ pages: unknown[] }>(ORG_INVOICES_QUERY_KEY)?.pages
+    ).toHaveLength(2);
+    observed.unsubscribe();
+    view.unmount();
   });
 });
 

@@ -1,6 +1,7 @@
 import { readKilo2Messages } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
 import { groupAssistantParts } from './shared-transcript-presentation';
 import { getVisibleAssistantParts } from './message-presentation';
+import type { ToolPart } from './types';
 
 const session = {
   id: 'ses_root',
@@ -42,6 +43,48 @@ test('agent notices stay inside the collapsed work group', () => {
   expect(groupAssistantParts(parts, 'live')).toEqual([
     { type: 'agent-work', parts, summary: 'Agent work' },
   ]);
+});
+
+test('shared-mode grouping reads a background result once for its work summary', () => {
+  let metadataReads = 0;
+  const backgroundResult = {
+    kind: 'notice' as const,
+    state: 'completed',
+    outcome: 'unknown' as const,
+    description: 'Loaded services/AGENTS.md',
+    output: 'ok',
+  };
+  const state = {
+    status: 'completed' as const,
+    input: {},
+    output: 'ok',
+    title: 'Agent notice',
+    metadata: { backgroundResult },
+    time: { start: 1, end: 2 },
+  };
+  Object.defineProperty(state, 'metadata', {
+    enumerable: true,
+    get() {
+      metadataReads++;
+      return { backgroundResult };
+    },
+  });
+  const notice: ToolPart = {
+    id: 'msg_notice',
+    sessionID: 'ses_root',
+    messageID: 'msg_notice',
+    type: 'tool',
+    callID: 'call_notice',
+    tool: 'agent_notice',
+    state,
+  };
+
+  const segments = groupAssistantParts([notice], 'shared');
+  expect(metadataReads).toBe(1);
+  expect(segments).toHaveLength(1);
+  expect(segments[0]).toMatchObject({ type: 'agent-work', summary: 'Worked for 1s' });
+  expect(segments[0]?.parts).toHaveLength(1);
+  expect(segments[0]?.parts[0]).toBe(notice);
 });
 
 test('a notice after tool work joins the same group without counting as a tool call', () => {

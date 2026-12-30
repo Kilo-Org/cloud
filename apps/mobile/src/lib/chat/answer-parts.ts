@@ -63,7 +63,9 @@ export function answerParts({
       const type = event.kind === 'delta' ? 'text' : 'reasoning';
       const last = parts.at(-1);
       if (last?.type === type) {
-        return [...parts.slice(0, -1), { ...last, text: last.text + event.text }];
+        const copy = [...parts];
+        copy[copy.length - 1] = { ...last, text: last.text + event.text };
+        return copy;
       }
       const identity = { id: `${messageID}:${parts.length}`, sessionID: sessionId, messageID };
       return [

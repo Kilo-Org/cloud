@@ -1,5 +1,9 @@
 import { describe, expect, test } from '@jest/globals';
-import { checkBrowserSession, type BrowserSessionCheck } from './UtsSessionProvider';
+import {
+  checkBrowserSession,
+  checkBrowserSessionWithViewer,
+  type BrowserSessionCheck,
+} from './UtsSessionProvider';
 
 const status = {
   status: 'signed_in',
@@ -57,6 +61,50 @@ describe('checkBrowserSession', () => {
       kind: 'unavailable',
       retryAfterSeconds: null,
       signedIn: null,
+    });
+  });
+});
+
+describe('checkBrowserSessionWithViewer', () => {
+  test('reads the combined session and viewer route with the client user', async () => {
+    const user = {
+      id: 'fixture-id',
+      google_user_name: 'Fixture',
+      google_user_email: 'fixture@example.com',
+    };
+    const fetchImpl = answering(200, { ...status, user });
+    expect(await checkBrowserSessionWithViewer(undefined, fetchImpl)).toEqual({
+      kind: 'signed_in',
+      signedIn: status,
+      user,
+    });
+    expect(fetchImpl).toHaveBeenCalledWith('/api/auth/uts/session/viewer', { cache: 'no-store' });
+  });
+
+  test('keeps a signed-in answer usable when the user is omitted', async () => {
+    const fetchImpl = answering(200, status);
+    expect(await checkBrowserSessionWithViewer(undefined, fetchImpl)).toEqual(signedIn);
+  });
+
+  test.each(['ended', 'signed_out', 'refused'])('a %s answer signs the page out', async outcome => {
+    const fetchImpl = answering(outcome === 'refused' ? 403 : 401, { status: outcome });
+    expect(await checkBrowserSessionWithViewer(signedIn, fetchImpl)).toEqual({
+      kind: 'signed_out',
+    });
+  });
+
+  test('an unavailable or unreadable answer keeps the known status', async () => {
+    const unavailable = answering(503, { status: 'unavailable' }, { 'Retry-After': '7' });
+    expect(await checkBrowserSessionWithViewer(signedIn, unavailable)).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: 7,
+      signedIn: status,
+    });
+    const unreadable = answering(200, { ...status, user: { google_user_name: 'No id' } });
+    expect(await checkBrowserSessionWithViewer(signedIn, unreadable)).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: null,
+      signedIn: status,
     });
   });
 });

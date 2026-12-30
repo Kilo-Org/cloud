@@ -14,7 +14,7 @@ import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
-import { whenAskBindingSettled } from './ask-binding';
+import { subscribeAskBound, whenAskBindingSettled } from './ask-binding';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
 import { createGlanceablePublisher } from './create-publisher';
 import { resolveAnsweredRaises } from './attention-rows';
@@ -397,10 +397,10 @@ async function defaultFetchTrayRows(
 }
 
 async function defaultFetchSessionStatus(sessionId: string): Promise<string | null> {
-  const session = await trpcClient.cliSessionsV2.get.query({
+  const preview = await trpcClient.cliSessionsV2.getPreviewStatus.query({
     session_id: sessionId as KiloSessionId,
   });
-  return session.status ?? null;
+  return preview.status ?? null;
 }
 
 function nextPollDelayMs(options: {
@@ -524,61 +524,76 @@ export async function refreshGlanceableSnapshot(
         redrawOnAskBound: false,
         replayOnSignOutCleared: false,
       });
-  // Armed once before the loop so a fresh headless process waits once for KV hydration.
-  const hydrationSettled = whenGlanceableAckHydrationSettled();
-  // The authoritative publish: one full tray read, immediately.
-  const initialRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
-  if (initialRows !== null) {
-    await hydrationSettled;
-    publisher.handleSessions(resolveAnsweredRaises(initialRows), ctx);
-  }
-
-  // While the answered session still trails as waiting, only its own status is
-  // polled: the full roster read is expensive and its result is not needed
-  // until the status sync has landed.
-  let waitedMs = 0;
-  let settled = false;
-
-  if (
-    initialRows !== null &&
-    deadlineMs > 0 &&
-    hasWaitingAnsweredSession(initialRows, input.answeredKiloSessionId)
-  ) {
-    for (let attempt = 0; waitedMs < deadlineMs && !settled; attempt += 1) {
-      const remainingMs = deadlineMs - waitedMs;
-      const delayMs = nextPollDelayMs({
-        pollIntervalMs: pollMs,
-        maxPollIntervalMs: maxPollMs,
-        attempt,
-        remainingMs,
-        random,
-      });
-      // eslint-disable-next-line no-await-in-loop -- backoff wait between targeted polls
-      await sleep(delayMs);
-      waitedMs += delayMs;
-      if (!isLocalScopeCurrent(expectedScopeKey)) {
-        break;
-      }
-      try {
-        // eslint-disable-next-line no-await-in-loop -- one targeted status read per poll tick
-        settled = !isNeedsInputAttentionKind(await fetchSessionStatus(input.answeredKiloSessionId));
-      } catch {
-        break;
-      }
-    }
-  }
-
-  if (settled && isLocalScopeCurrent(expectedScopeKey)) {
-    const finalRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
-    if (finalRows !== null) {
+  // Listen before the first derive so a binding that lands while the tray is
+  // being read or polled is not missed, and redraw only when one did.
+  let bindingLanded = false;
+  const didBindingLand = () => bindingLanded;
+  const unsubscribeAskBound = subscribeAskBound(() => {
+    bindingLanded = true;
+  });
+  try {
+    // Armed once before the loop so a fresh headless process waits once for KV hydration.
+    const hydrationSettled = whenGlanceableAckHydrationSettled();
+    // The authoritative publish: one full tray read, immediately.
+    const initialRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
+    if (initialRows !== null) {
       await hydrationSettled;
-      publisher.handleSessions(resolveAnsweredRaises(finalRows), ctx);
+      publisher.handleSessions(resolveAnsweredRaises(initialRows), ctx);
     }
+
+    // While the answered session still trails as waiting, only its own status is
+    // polled: the full roster read is expensive and its result is not needed
+    // until the status sync has landed.
+    let waitedMs = 0;
+    let settled = false;
+
+    if (
+      initialRows !== null &&
+      deadlineMs > 0 &&
+      hasWaitingAnsweredSession(initialRows, input.answeredKiloSessionId)
+    ) {
+      for (let attempt = 0; waitedMs < deadlineMs && !settled; attempt += 1) {
+        const remainingMs = deadlineMs - waitedMs;
+        const delayMs = nextPollDelayMs({
+          pollIntervalMs: pollMs,
+          maxPollIntervalMs: maxPollMs,
+          attempt,
+          remainingMs,
+          random,
+        });
+        // eslint-disable-next-line no-await-in-loop -- backoff wait between targeted polls
+        await sleep(delayMs);
+        waitedMs += delayMs;
+        if (!isLocalScopeCurrent(expectedScopeKey)) {
+          break;
+        }
+        try {
+          // eslint-disable-next-line no-await-in-loop -- one targeted status read per poll tick
+          const status = await fetchSessionStatus(input.answeredKiloSessionId);
+          settled = !isNeedsInputAttentionKind(status);
+        } catch {
+          break;
+        }
+      }
+    }
+
+    if (settled && isLocalScopeCurrent(expectedScopeKey)) {
+      const finalRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
+      if (finalRows !== null) {
+        await hydrationSettled;
+        publisher.handleSessions(resolveAnsweredRaises(finalRows), ctx);
+      }
+    }
+    // The surface reads the ask's request binding at draw time, and the select
+    // above starts that read. The headless caller ends with this promise, so wait
+    // for it and draw again only when that read actually recorded a binding:
+    // the card left behind must offer Approve for the ask it names, not the
+    // frame written before the binding landed.
+    await whenAskBindingSettled();
+    if (didBindingLand()) {
+      publisher.redraw?.();
+    }
+  } finally {
+    unsubscribeAskBound();
   }
-  // The surface reads the ask's request binding at draw time, and the select
-  // above starts that read. The headless caller ends with this promise, so wait
-  // for it and draw again: the card left behind must offer Approve for the ask
-  // it names, not the frame written before the binding landed.
-  await whenAskBindingSettled();
-  publisher.redraw?.();
 }

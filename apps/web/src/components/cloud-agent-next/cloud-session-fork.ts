@@ -10,6 +10,11 @@
 import type { ModelSelection, SessionConfig, StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { parseGitLabBaseUrl, parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import {
+  detectGitPlatform,
+  parseGitRemoteUrl,
+  stripGitSuffix,
+} from '@kilocode/app-shared/git-url-project';
+import {
   githubRepoPathSchema,
   gitlabProjectPathSchema,
 } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -231,7 +236,7 @@ function deriveReadOnlyRepository(
 }
 
 export function isGitHubForkUrl(gitUrl: string): boolean {
-  return gitHostOf(gitUrl) === 'github.com';
+  return detectGitPlatform(gitUrl.trim()) === 'github';
 }
 
 function deriveRepository(runtime: CloudRuntimeConfig): RepositoryResult {
@@ -277,77 +282,25 @@ function resolvePlatform(
   if (runtime.githubRepo) {
     return 'github';
   }
-  if (!runtime.gitUrl) {
+  const gitUrl = runtime.gitUrl?.trim();
+  if (!gitUrl) {
     return undefined;
   }
-  const host = gitHostOf(runtime.gitUrl);
-  if (host === 'github.com') return 'github';
-  if (host === 'bitbucket.org') return 'bitbucket';
-  if (host !== null && (host === 'gitlab.com' || host.endsWith('.gitlab.com'))) return 'gitlab';
-  return undefined;
+  return detectGitPlatform(gitUrl);
 }
 
-function gitHostOf(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) {
+function parseCloneUrl(url: string) {
+  const parsed = parseGitRemoteUrl(url.trim());
+  if (!parsed) return null;
+  if (
+    parsed.protocol !== 'https:' &&
+    parsed.protocol !== 'http:' &&
+    parsed.protocol !== 'ssh:' &&
+    parsed.protocol !== 'scp'
+  ) {
     return null;
   }
-  const scpStyle = /^[^@/]+@([^:]+):.+$/.exec(trimmed);
-  if (scpStyle) {
-    return scpStyle[1].toLowerCase();
-  }
-  try {
-    return new URL(trimmed).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/** Extract the raw repository path from a supported clone URL. */
-function cloneUrlPath(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const scpStyle = /^[^@/]+@[^:]+:(.+)$/.exec(trimmed);
-  if (scpStyle) {
-    return scpStyle[1];
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
-    return null;
-  }
-  // Read the raw path from the URL's own authority so URL normalization cannot
-  // hide `.`/`..` segments, while malformed inputs the parser silently rewrites
-  // (missing slashes, backslash separators) are rejected instead of remapped.
-  if (/[\s\\]/.test(trimmed)) {
-    return null;
-  }
-  const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(trimmed);
-  if (!scheme) {
-    return null;
-  }
-  const rest = trimmed.slice(scheme[0].length);
-  const authorityEndMatch = /[/?#]/.exec(rest);
-  const authorityLength = authorityEndMatch ? authorityEndMatch.index : rest.length;
-  if (authorityLength === 0) {
-    return null;
-  }
-  const rawAuthority = rest.slice(0, authorityLength);
-  try {
-    if (new URL(`${parsed.protocol}//${rawAuthority}`).host !== parsed.host) {
-      return null;
-    }
-  } catch {
-    return null;
-  }
-  const rawPath = rest.slice(authorityLength).split(/[?#]/, 1)[0];
-  return rawPath.replace(/^\/+/, '');
+  return parsed;
 }
 
 /**
@@ -356,12 +309,14 @@ function cloneUrlPath(url: string): string | null {
  * the path is not exactly two segments.
  */
 export function parseGitHubRepoFromGitUrl(url: string): string | null {
-  const path = cloneUrlPath(url);
-  if (path === null) {
+  const parsed = parseCloneUrl(url);
+  if (!parsed || parsed.hasEmptySegment || parsed.rawSegments.length !== 2) {
     return null;
   }
-  const repo = path.replace(/\.git$/i, '').replace(/\/+$/, '');
-  return githubRepoPathSchema.safeParse(repo).success ? repo : null;
+  const [owner, rawRepo] = parsed.rawSegments;
+  if (!owner || !rawRepo) return null;
+  const fullName = `${owner}/${stripGitSuffix(rawRepo)}`;
+  return githubRepoPathSchema.safeParse(fullName).success ? fullName : null;
 }
 
 /**
@@ -370,11 +325,11 @@ export function parseGitHubRepoFromGitUrl(url: string): string | null {
  * Returns `null` when the path does not contain at least a `group/project`.
  */
 export function parseGitLabProjectPath(url: string): string | null {
-  const path = cloneUrlPath(url);
-  if (path === null) {
+  const parsed = parseCloneUrl(url);
+  if (!parsed || parsed.hasEmptySegment) {
     return null;
   }
-  const projectPath = path.replace(/\.git$/i, '').replace(/\/+$/, '');
+  const projectPath = stripGitSuffix(parsed.rawSegments.join('/')).replace(/\/+$/, '');
   return gitlabProjectPathSchema.safeParse(projectPath).success ? projectPath : null;
 }
 

@@ -10,6 +10,10 @@ import { LegacyMessageBubble } from './LegacyMessageBubble';
 import { MessageErrorBoundary } from './MessageErrorBoundary';
 import { convertToCloudMessages } from './legacy-session-types';
 import type { CloudMessage } from './legacy-session-types';
+import {
+  SessionDollarVisibilityProvider,
+  useSessionDollarVisibility,
+} from './session-dollar-visibility';
 
 type LegacySessionViewerProps = {
   sessionId: string;
@@ -29,6 +33,7 @@ export function LegacySessionViewer({ sessionId, organizationId }: LegacySession
   const { data: messagesData, isLoading: isMessagesLoading } = useQuery(
     trpc.cliSessions.getSessionMessages.queryOptions({ session_id: sessionId })
   );
+  const hideDollarValues = useSessionDollarVisibility(session?.organization_id);
 
   const messages: CloudMessage[] = useMemo(() => {
     if (!messagesData?.messages) return [];
@@ -97,11 +102,13 @@ export function LegacySessionViewer({ sessionId, organizationId }: LegacySession
               No messages found in this session.
             </p>
           ) : (
-            messages.map((msg, index) => (
-              <MessageErrorBoundary key={`${msg.ts}-${index}`}>
-                <LegacyMessageBubble message={msg} />
-              </MessageErrorBoundary>
-            ))
+            <SessionDollarVisibilityProvider hideDollarValues={hideDollarValues}>
+              {messages.map((msg, index) => (
+                <MessageErrorBoundary key={`${msg.ts}-${index}`}>
+                  <LegacyMessageBubble message={msg} />
+                </MessageErrorBoundary>
+              ))}
+            </SessionDollarVisibilityProvider>
           )}
         </div>
       </div>

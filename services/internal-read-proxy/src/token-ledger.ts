@@ -36,6 +36,7 @@ import {
 import { verifyDoRpcAuth, type DoRpcAuthResult } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
 import { DB_MAX_HARD_BUDGET_MS } from './db/query';
+import type { WorkloadDataService } from './routes';
 import * as schema from './token-ledger/sqlite-schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -287,11 +288,6 @@ function readStoredR2Binding(row: TokenRow): StoredR2Binding | undefined {
   return parseStoredR2Binding(row.allowedResources);
 }
 
-function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefined {
-  const binding = readStoredR2Binding(row);
-  return binding === undefined ? undefined : allowedBucketsFromGrants(binding.grants);
-}
-
 /**
  * Returns `null` for rows with an unknown service or a legacy R2 binding whose buckets are no
  * longer allowed (matching `auth`'s all-or-nothing binding check and keeping every
@@ -464,7 +460,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
             )
           )
           .all()
-          .filter(row => row.service !== 'r2' || readAllowedBuckets(row) !== undefined);
+          .filter(row => row.service !== 'r2' || readStoredR2Binding(row) !== undefined);
         if (currentActive.length >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE) {
           return 'limit_reached';
         }
@@ -1264,7 +1260,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async admitWorkloadExecution(
     input: {
       workload: string;
-      service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      service: WorkloadDataService;
       notAfterMs?: number;
       admittedEvent?: AuditEvent;
       nowMs?: number;
@@ -1313,7 +1309,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: {
       workload: string;
       leaseId: string;
-      service?: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      service?: WorkloadDataService;
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;
@@ -1563,7 +1559,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
     service: InternalReadProxyKnownService,
     storedBinding: StoredR2Binding | undefined
   ): Extract<AuthenticateTokenOutcome, { status: 'ok' }> {
-    const allowedBuckets = readAllowedBuckets(row);
+    const allowedBuckets =
+      storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
     return {
       status: 'ok',
       tokenId: row.tokenId,

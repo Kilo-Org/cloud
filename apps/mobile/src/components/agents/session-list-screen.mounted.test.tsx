@@ -1009,63 +1009,70 @@ describe('AgentSessionListScreen live presentation', () => {
       state.refetch.mockReturnValue(pending.promise);
       await renderScreen();
       if (cached) {
-        // With cached rows the reserved status line owns the retry: no
-        // disabled button, and the second tap must not start a second fetch.
-        expect(text()).toContain("Couldn't refresh");
-        act(() => {
-          press('Retry');
-          press('Retry');
-        });
-        expect(state.refetch).toHaveBeenCalledTimes(1);
-        expect(state.announcements).toContain('Updating');
-      } else {
-        act(() => {
-          press('Retry');
-          press('Retry');
-        });
-        expect(action('Retry').props.disabled).toBe(true);
-        expect(action('Retry').props.accessibilityState).toMatchObject({
-          busy: true,
-          disabled: true,
-        });
-        expect(state.refetch).toHaveBeenCalledTimes(1);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       }
-      if (cached) {
-        expect(action('Retry connection').props.disabled).toBe(false);
-      } else {
-        // Without cached rows the whole-surface load-failure block owns
-        // recovery, so the connection row yields rather than stacking a second
-        // Retry above the card (device defect uxs1). It returns once the load
-        // lands again (asserted at the end of this case).
-        expect(
-          nodes('Pressable').some(node => node.props.accessibilityLabel === 'Retry connection')
-        ).toBe(false);
-      }
-      const queryRetry = cached ? undefined : action('Retry');
-      const socketRetry = cached ? action('Retry connection') : undefined;
-      expect(
-        nodes('View').filter(
-          view =>
-            view.props.accessible === true &&
-            view.findAll(node => node === queryRetry || node === socketRetry).length > 0
-        )
-      ).toHaveLength(0);
-      await act(async () => {
-        pending.resolve(false);
-        await pending.promise;
-      });
-      if (cached) {
-        // A rejected pull holds the in-flight feedback through the anti-flicker
-        // beat before the failure line takes over.
-        await act(async () => {
-          await new Promise(resolve => {
-            setTimeout(resolve, PULL_FEEDBACK_MIN_BEAT_MS + 100);
+      try {
+        if (cached) {
+          // With cached rows the reserved status line owns the retry: no
+          // disabled button, and the second tap must not start a second fetch.
+          expect(text()).toContain("Couldn't refresh");
+          act(() => {
+            press('Retry');
+            press('Retry');
           });
+          expect(state.refetch).toHaveBeenCalledTimes(1);
+          expect(state.announcements).toContain('Updating');
+        } else {
+          act(() => {
+            press('Retry');
+            press('Retry');
+          });
+          expect(action('Retry').props.disabled).toBe(true);
+          expect(action('Retry').props.accessibilityState).toMatchObject({
+            busy: true,
+            disabled: true,
+          });
+          expect(state.refetch).toHaveBeenCalledTimes(1);
+        }
+        if (cached) {
+          expect(action('Retry connection').props.disabled).toBe(false);
+        } else {
+          // Without cached rows the whole-surface load-failure block owns
+          // recovery, so the connection row yields rather than stacking a second
+          // Retry above the card (device defect uxs1). It returns once the load
+          // lands again (asserted at the end of this case).
+          expect(
+            nodes('Pressable').some(node => node.props.accessibilityLabel === 'Retry connection')
+          ).toBe(false);
+        }
+        const queryRetry = cached ? undefined : action('Retry');
+        const socketRetry = cached ? action('Retry connection') : undefined;
+        expect(
+          nodes('View').filter(
+            view =>
+              view.props.accessible === true &&
+              view.findAll(node => node === queryRetry || node === socketRetry).length > 0
+          )
+        ).toHaveLength(0);
+        await act(async () => {
+          pending.resolve(false);
+          await pending.promise;
         });
-      } else {
-        expect(action('Retry').props.disabled).toBe(false);
+        if (cached) {
+          // A rejected pull holds the in-flight feedback through the anti-flicker
+          // beat before the failure line takes over.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(PULL_FEEDBACK_MIN_BEAT_MS + 100);
+          });
+        } else {
+          expect(action('Retry').props.disabled).toBe(false);
+        }
+        expect(text()).toContain(cached ? "Couldn't refresh" : 'Could not load active sessions');
+      } finally {
+        if (cached) {
+          vi.useRealTimers();
+        }
       }
-      expect(text()).toContain(cached ? "Couldn't refresh" : 'Could not load active sessions');
       state.refetch.mockImplementation(async () => {
         await Promise.resolve();
         state.live.terminalError = null;
@@ -1142,27 +1149,30 @@ describe('AgentSessionListScreen live presentation', () => {
       nodes('FlashList')[0]?.props.refreshControl as {
         props: { refreshing: boolean; onRefresh: () => void };
       };
-    act(() => {
-      refresh().props.onRefresh();
-    });
-    expect(refresh().props.refreshing).toBe(true);
-    state.live.terminalError = failure;
-    await act(async () => {
-      pending.resolve(false);
-      await pending.promise;
-    });
-    // The rejected pull holds the in-flight feedback through the beat before
-    // the failure line takes over (device defect e1-updating).
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, PULL_FEEDBACK_MIN_BEAT_MS + 100);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        refresh().props.onRefresh();
       });
-    });
-    expect(refresh().props.refreshing).toBe(false);
-    // The pull-failed state speaks through the reserved status line: the
-    // scenario copy with its Retry action, announced exactly once.
-    expect(text()).toContain("Couldn't refresh");
-    expect(state.announcements.filter(message => message === "Couldn't refresh")).toHaveLength(1);
+      expect(refresh().props.refreshing).toBe(true);
+      state.live.terminalError = failure;
+      await act(async () => {
+        pending.resolve(false);
+        await pending.promise;
+      });
+      // The rejected pull holds the in-flight feedback through the beat before
+      // the failure line takes over (device defect e1-updating).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PULL_FEEDBACK_MIN_BEAT_MS + 100);
+      });
+      expect(refresh().props.refreshing).toBe(false);
+      // The pull-failed state speaks through the reserved status line: the
+      // scenario copy with its Retry action, announced exactly once.
+      expect(text()).toContain("Couldn't refresh");
+      expect(state.announcements.filter(message => message === "Couldn't refresh")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 15_000);
 
   it('retires the pull-failure line when a later foreground refresh lands an accepted result', async () => {
@@ -1174,32 +1184,35 @@ describe('AgentSessionListScreen live presentation', () => {
       nodes('FlashList')[0]?.props.refreshControl as {
         props: { refreshing: boolean; onRefresh: () => void };
       };
-    act(() => {
-      refresh().props.onRefresh();
-    });
-    await act(async () => {
-      rejected.resolve(false);
-      await rejected.promise;
-    });
-    await act(async () => {
-      await new Promise(resolve => {
-        setTimeout(resolve, PULL_FEEDBACK_MIN_BEAT_MS + 100);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        refresh().props.onRefresh();
       });
-    });
-    expect(text()).toContain("Couldn't refresh");
+      await act(async () => {
+        rejected.resolve(false);
+        await rejected.promise;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PULL_FEEDBACK_MIN_BEAT_MS + 100);
+      });
+      expect(text()).toContain("Couldn't refresh");
 
-    // A refresh outside the pull lifecycle (app foreground) lands an accepted
-    // result afterwards: the list is up to date, so the stale failure line
-    // must retire instead of claiming "Couldn't refresh" indefinitely.
-    await act(async () => {
-      foreground();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(text()).not.toContain("Couldn't refresh");
-    expect(refresh().props.refreshing).toBe(false);
-    expect(state.refetch).toHaveBeenCalledTimes(2);
+      // A refresh outside the pull lifecycle (app foreground) lands an accepted
+      // result afterwards: the list is up to date, so the stale failure line
+      // must retire instead of claiming "Couldn't refresh" indefinitely.
+      await act(async () => {
+        foreground();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(text()).not.toContain("Couldn't refresh");
+      expect(refresh().props.refreshing).toBe(false);
+      expect(state.refetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 15_000);
 
   it('announces only the in-flight Updating on a successful pull with cached rows', async () => {

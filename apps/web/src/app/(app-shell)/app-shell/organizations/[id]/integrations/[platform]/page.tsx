@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requireAppShellUser } from '@/lib/app-shell/session';
-import { loadAppShellOrganization } from '@/lib/app-shell/guards';
+import {
+  APP_SHELL_ORGANIZATION_AUTH_FAILURE_COPY,
+  authorizeAppShellOrganization,
+} from '@/lib/app-shell/guards';
 import { resolveAppShellIntegrationOutcome } from '@/lib/app-shell/integration-outcome';
 import {
   APP_SHELL_PLATFORM_LABELS,
@@ -29,28 +31,13 @@ export default async function AppShellOrganizationIntegrationPage({
   const { id, platform } = await params;
   if (!isAppShellPlatform(platform)) notFound();
   const search = await searchParams;
-  const user = await requireAppShellUser();
-  if (!user) {
-    return (
-      <ShellOutcome
-        kind="failure"
-        title="Start again from the Kilo App"
-        description="This page's session has ended. Close this window and start again from the Kilo App."
-      />
-    );
+  const authorization = await authorizeAppShellOrganization(id);
+  if (!authorization.ok) {
+    const copy = APP_SHELL_ORGANIZATION_AUTH_FAILURE_COPY[authorization.reason];
+    return <ShellOutcome kind="failure" title={copy.title} description={copy.description} />;
   }
 
-  const access = await loadAppShellOrganization(user, id);
-  if (!access) {
-    return (
-      <ShellOutcome
-        kind="failure"
-        title="No access to this organization"
-        description="You are not a member of this organization. Close this window and start again from the Kilo App."
-      />
-    );
-  }
-
+  const { access } = authorization;
   const outcome = resolveAppShellIntegrationOutcome({
     platform,
     search,

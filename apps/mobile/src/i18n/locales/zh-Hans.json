@@ -5432,7 +5432,14 @@
     "billingDateRenewsAt": "续订于",
     "attentionPastDue": "需在 {{date}} 前恢复付款。",
     "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
-    "staleRefresh": "无法刷新你的编程计划。"
+    "staleRefresh": "无法刷新你的编程计划。",
+    "cancelDialogTitle": "取消 {{plan}}？",
+    "cancelDialogMessage": "你的 {{plan}} 订阅将继续生效至 {{date}}。届时将停止计费，如果你尚未替换已安装的 {{provider}} 密钥，Kilo 会将其删除，并撤销为此订阅颁发的凭据。",
+    "cancelAtPeriodEnd": "在周期结束时取消",
+    "keepSubscription": "保留订阅",
+    "cancelled": "编程计划订阅将在周期结束时取消",
+    "detailEmptyTitle": "未找到订阅",
+    "detailEmptyDescription": "此编程计划订阅已不可用。"
   },
   "ssh": {
     "title": "SSH",

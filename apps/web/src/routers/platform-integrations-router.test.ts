@@ -101,6 +101,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: false,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is suspended',
       },
@@ -209,6 +210,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -230,6 +232,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration requires reauthorization',
       },
@@ -253,6 +256,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is disconnected',
       },
@@ -278,6 +282,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -314,6 +319,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'No GitHub integration found for this organization',
       },
@@ -375,6 +381,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'workflow' },
       },
     ]);

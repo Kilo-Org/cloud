@@ -1688,6 +1688,13 @@ describe('repository path schemas', () => {
     expect(githubRepoPathSchema.safeParse('repo').success).toBe(false);
   });
 
+  it('bounds each GitHub repository path segment to 100 characters', () => {
+    const segment = 'a'.repeat(100);
+    expect(githubRepoPathSchema.safeParse(`${segment}/${segment}`).success).toBe(true);
+    expect(githubRepoPathSchema.safeParse(`${segment}a/${segment}`).success).toBe(false);
+    expect(githubRepoPathSchema.safeParse(`${segment}/${segment}a`).success).toBe(false);
+  });
+
   it('accepts nested GitLab project paths', () => {
     expect(gitlabProjectPathSchema.safeParse('group/project').success).toBe(true);
     expect(gitlabProjectPathSchema.safeParse('group/subgroup/project').success).toBe(true);

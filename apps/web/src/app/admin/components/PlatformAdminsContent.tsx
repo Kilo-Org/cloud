@@ -32,7 +32,15 @@ import {
 import { UserAvatarLink } from './UserAvatarLink';
 import { UserSearchInput } from './UserSearchInput';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
+import {
+  ADMIN_PERMISSION_FIELD_BY_KEY,
+  ADMIN_PERMISSION_FIELDS,
+  SUBORDINATE_ADMIN_PERMISSION_FIELDS,
+  diffAdminPermissionValues,
+  readAdminPermissions,
+} from '@/lib/admin/admin-permission-fields';
 import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 // Both procedures share the same server-side column projection
@@ -51,9 +59,10 @@ type KFactoryConfirmAction = {
 };
 
 type PermissionValues = RouterOutputs['admin']['getPermissions'];
+const SUPERADMIN_PERMISSION_FIELD = ADMIN_PERMISSION_FIELD_BY_KEY.isSuperadmin;
 
 function AccountStatusBadge({ user }: { user: PlatformAdminUser }) {
-  if (user.blocked_reason) {
+  if (isBlockedAccount(user)) {
     return <Badge variant="destructive">Blocked</Badge>;
   }
   return <Badge variant="secondary">Active</Badge>;
@@ -241,14 +250,7 @@ export function PlatformAdminsContent() {
   ) {
     openerRef.current = event.currentTarget;
     setPermissionTarget(user);
-    setPermissionValues({
-      isSuperadmin: user.is_super_admin,
-      canViewSessions: user.can_view_sessions,
-      canManageCredits: user.can_manage_credits,
-      canExportApiRequestLogs: user.can_export_api_request_logs,
-      canUseInternalReadProxy: user.can_use_internal_read_proxy,
-      canAccessFactory: user.can_access_factory,
-    });
+    setPermissionValues(readAdminPermissions(user));
     setSuperadminAcknowledged(false);
   }
 
@@ -259,28 +261,7 @@ export function PlatformAdminsContent() {
     if (!permissionTarget || !permissionValues) return;
     if (requiresSuperadminConfirmation && !superadminAcknowledged) return;
 
-    const permissions = {
-      ...(permissionValues.isSuperadmin !== permissionTarget.is_super_admin && {
-        isSuperadmin: permissionValues.isSuperadmin,
-      }),
-      ...(permissionValues.canViewSessions !== permissionTarget.can_view_sessions && {
-        canViewSessions: permissionValues.canViewSessions,
-      }),
-      ...(permissionValues.canManageCredits !== permissionTarget.can_manage_credits && {
-        canManageCredits: permissionValues.canManageCredits,
-      }),
-      ...(permissionValues.canExportApiRequestLogs !==
-        permissionTarget.can_export_api_request_logs && {
-        canExportApiRequestLogs: permissionValues.canExportApiRequestLogs,
-      }),
-      ...(permissionValues.canUseInternalReadProxy !==
-        permissionTarget.can_use_internal_read_proxy && {
-        canUseInternalReadProxy: permissionValues.canUseInternalReadProxy,
-      }),
-      ...(permissionValues.canAccessFactory !== permissionTarget.can_access_factory && {
-        canAccessFactory: permissionValues.canAccessFactory,
-      }),
-    };
+    const permissions = diffAdminPermissionValues(permissionValues, permissionTarget);
 
     if (Object.keys(permissions).length === 0) {
       setPermissionTarget(null);
@@ -362,30 +343,17 @@ export function PlatformAdminsContent() {
                       </TableCell>
                       <TableCell>
                         <div className="flex min-w-40 flex-wrap gap-1.5">
-                          {admin.is_super_admin && <Badge variant="warning">Superadmin</Badge>}
-                          {admin.can_view_sessions && (
-                            <Badge variant="secondary">Session viewer</Badge>
+                          {ADMIN_PERMISSION_FIELDS.map(
+                            field =>
+                              admin[field.column] && (
+                                <Badge key={field.key} variant={field.badgeVariant}>
+                                  {field.label}
+                                </Badge>
+                              )
                           )}
-                          {admin.can_manage_credits && (
-                            <Badge variant="secondary">Credit manager</Badge>
+                          {!ADMIN_PERMISSION_FIELDS.some(field => admin[field.column]) && (
+                            <span className="text-muted-foreground text-sm">None</span>
                           )}
-                          {admin.can_export_api_request_logs && (
-                            <Badge variant="secondary">API request log exporter</Badge>
-                          )}
-                          {admin.can_use_internal_read_proxy && (
-                            <Badge variant="secondary">Read Proxy</Badge>
-                          )}
-                          {admin.can_access_factory && (
-                            <Badge variant="secondary">KFactory access</Badge>
-                          )}
-                          {!admin.is_super_admin &&
-                            !admin.can_view_sessions &&
-                            !admin.can_manage_credits &&
-                            !admin.can_export_api_request_logs &&
-                            !admin.can_use_internal_read_proxy &&
-                            !admin.can_access_factory && (
-                              <span className="text-muted-foreground text-sm">None</span>
-                            )}
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
@@ -816,146 +784,46 @@ export function PlatformAdminsContent() {
                 </Label>
               </div>
 
-              <div className="flex min-h-11 items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="permission-session-viewer">Session viewer</Label>
-                  <p id="permission-session-viewer-help" className="text-muted-foreground text-sm">
-                    Can inspect customer Session Traces and raw conversation history.
-                  </p>
-                </div>
-                <Label
-                  htmlFor="permission-session-viewer"
-                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
-                >
-                  <Switch
-                    id="permission-session-viewer"
-                    aria-describedby="permission-session-viewer-help"
-                    checked={permissionValues.canViewSessions}
-                    disabled={setPermissionsMutation.isPending}
-                    onCheckedChange={canViewSessions =>
-                      setPermissionValues(values => values && { ...values, canViewSessions })
-                    }
-                  />
-                </Label>
-              </div>
-
-              <div className="flex min-h-11 items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="permission-credit-manager">Credit manager</Label>
-                  <p id="permission-credit-manager-help" className="text-muted-foreground text-sm">
-                    Can grant, nullify, and otherwise manage customer credits.
-                  </p>
-                </div>
-                <Label
-                  htmlFor="permission-credit-manager"
-                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
-                >
-                  <Switch
-                    id="permission-credit-manager"
-                    aria-describedby="permission-credit-manager-help"
-                    checked={permissionValues.canManageCredits}
-                    disabled={setPermissionsMutation.isPending}
-                    onCheckedChange={canManageCredits =>
-                      setPermissionValues(values => values && { ...values, canManageCredits })
-                    }
-                  />
-                </Label>
-              </div>
-
-              <div className="flex min-h-11 items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="permission-api-request-log-exporter">
-                    API request log exporter
+              {SUBORDINATE_ADMIN_PERMISSION_FIELDS.map(field => (
+                <div key={field.key} className="flex min-h-11 items-center justify-between gap-4">
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor={field.controlId}>{field.label}</Label>
+                    <p id={`${field.controlId}-help`} className="text-muted-foreground text-sm">
+                      {field.description}
+                    </p>
+                  </div>
+                  <Label
+                    htmlFor={field.controlId}
+                    className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
+                  >
+                    <Switch
+                      id={field.controlId}
+                      aria-describedby={`${field.controlId}-help`}
+                      checked={permissionValues[field.key]}
+                      disabled={setPermissionsMutation.isPending}
+                      onCheckedChange={checked =>
+                        setPermissionValues(values => values && { ...values, [field.key]: checked })
+                      }
+                    />
                   </Label>
-                  <p
-                    id="permission-api-request-log-exporter-help"
-                    className="text-muted-foreground text-sm"
-                  >
-                    Can export logged API requests and responses of opted-in accounts and
-                    organizations, and provider metadata of any account or organization.
-                  </p>
                 </div>
-                <Label
-                  htmlFor="permission-api-request-log-exporter"
-                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
-                >
-                  <Switch
-                    id="permission-api-request-log-exporter"
-                    aria-describedby="permission-api-request-log-exporter-help"
-                    checked={permissionValues.canExportApiRequestLogs}
-                    disabled={setPermissionsMutation.isPending}
-                    onCheckedChange={canExportApiRequestLogs =>
-                      setPermissionValues(
-                        values => values && { ...values, canExportApiRequestLogs }
-                      )
-                    }
-                  />
-                </Label>
-              </div>
-
-              <div className="flex min-h-11 items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="permission-internal-read-proxy-user">Read Proxy</Label>
-                  <p
-                    id="permission-internal-read-proxy-user-help"
-                    className="text-muted-foreground text-sm"
-                  >
-                    Mint temporary read-only internal proxy tokens (DB replica).
-                  </p>
-                </div>
-                <Label
-                  htmlFor="permission-internal-read-proxy-user"
-                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
-                >
-                  <Switch
-                    id="permission-internal-read-proxy-user"
-                    aria-describedby="permission-internal-read-proxy-user-help"
-                    checked={permissionValues.canUseInternalReadProxy}
-                    disabled={setPermissionsMutation.isPending}
-                    onCheckedChange={canUseInternalReadProxy =>
-                      setPermissionValues(
-                        values => values && { ...values, canUseInternalReadProxy }
-                      )
-                    }
-                  />
-                </Label>
-              </div>
-
-              <div className="flex min-h-11 items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="permission-kfactory-access">KFactory access</Label>
-                  <p id="permission-kfactory-access-help" className="text-muted-foreground text-sm">
-                    Can open KFactory in Personal and organization workspaces when enabled.
-                  </p>
-                </div>
-                <Label
-                  htmlFor="permission-kfactory-access"
-                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
-                >
-                  <Switch
-                    id="permission-kfactory-access"
-                    aria-describedby="permission-kfactory-access-help"
-                    checked={permissionValues.canAccessFactory}
-                    disabled={setPermissionsMutation.isPending}
-                    onCheckedChange={canAccessFactory =>
-                      setPermissionValues(values => values && { ...values, canAccessFactory })
-                    }
-                  />
-                </Label>
-              </div>
+              ))}
 
               <div className="border-status-warning-border border-t pt-5">
                 <div className="border-status-warning-border bg-status-warning-surface flex flex-col gap-4 rounded-lg border p-4">
                   <div className="flex min-h-11 items-start justify-between gap-4">
                     <div className="flex flex-col gap-1.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Label htmlFor="permission-superadmin">Superadmin</Label>
+                        <Label htmlFor={SUPERADMIN_PERMISSION_FIELD.controlId}>
+                          {SUPERADMIN_PERMISSION_FIELD.label}
+                        </Label>
                         <Badge variant="warning">Super user</Badge>
                       </div>
-                      <p id="permission-superadmin-help" className="text-muted-foreground text-sm">
-                        SUPER USER credential: can grant and revoke admin access and every
-                        permission above. Grant only to the small set of people who administer
-                        admins. Most admins should NOT have this.
+                      <p
+                        id={`${SUPERADMIN_PERMISSION_FIELD.controlId}-help`}
+                        className="text-muted-foreground text-sm"
+                      >
+                        {SUPERADMIN_PERMISSION_FIELD.description}
                       </p>
                       {permissionTarget.id === currentUserId && (
                         <p className="text-muted-foreground text-xs">
@@ -964,12 +832,12 @@ export function PlatformAdminsContent() {
                       )}
                     </div>
                     <Label
-                      htmlFor="permission-superadmin"
+                      htmlFor={SUPERADMIN_PERMISSION_FIELD.controlId}
                       className="mt-0.5 flex size-11 shrink-0 cursor-pointer items-center justify-center"
                     >
                       <Switch
-                        id="permission-superadmin"
-                        aria-describedby="permission-superadmin-help"
+                        id={SUPERADMIN_PERMISSION_FIELD.controlId}
+                        aria-describedby={`${SUPERADMIN_PERMISSION_FIELD.controlId}-help`}
                         checked={permissionValues.isSuperadmin}
                         disabled={
                           setPermissionsMutation.isPending || permissionTarget.id === currentUserId

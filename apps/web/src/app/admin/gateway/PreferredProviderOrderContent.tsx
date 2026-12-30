@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -11,7 +11,6 @@ import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { Input } from '@/components/ui/input';
 import {
   PreferredProviderOrderConfigSchema,
-  type PreferredProviderOrderConfig,
   type PreferredProviderOrderRule,
 } from '@kilocode/db/schema-types';
 import {
@@ -19,28 +18,14 @@ import {
   findPreferredProviderOrderRuleIndex,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { ProviderOrderRoutingDiagram } from '@/app/admin/gateway/ProviderOrderRoutingDiagram';
-import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
+import {
+  createJsonConfigParser,
+  GatewayConfigLoadError,
+  useJsonConfigDraft,
+} from '@/app/admin/gateway/json-config-editor';
 
-const StrictPreferredProviderOrderConfigSchema = deepStrict(PreferredProviderOrderConfigSchema);
-
-function toJson(config: PreferredProviderOrderConfig): string {
-  return JSON.stringify(config, null, 2);
-}
-
-function parseConfig(json: string): { config: PreferredProviderOrderConfig } | { error: string } {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(json);
-  } catch {
-    return { error: 'Invalid JSON syntax' };
-  }
-  const strict = StrictPreferredProviderOrderConfigSchema.safeParse(raw);
-  if (!strict.success) return { error: formatZodError(strict.error) };
-  const result = PreferredProviderOrderConfigSchema.safeParse(raw);
-  if (!result.success) return { error: formatZodError(result.error) };
-  return { config: result.data };
-}
+const parseConfig = createJsonConfigParser(PreferredProviderOrderConfigSchema);
 
 function PreviewResult({ rule }: { rule: PreferredProviderOrderRule | undefined }) {
   if (!rule) {
@@ -111,23 +96,22 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
 export function PreferredProviderOrderContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(trpc.admin.preferredProviderOrder.get.queryOptions());
+  const { data, isLoading, error, refetch } = useQuery(
+    trpc.admin.preferredProviderOrder.get.queryOptions()
+  );
 
-  const [json, setJson] = useState('');
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
-
-  useEffect(() => {
-    if (data) {
-      setJson(toJson(data.config ?? EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG));
-      setValidationError(null);
-      setHasChanges(false);
-    }
-  }, [data]);
+  const { json, hasChanges, validationError, handleChange, reset, parseForSave } =
+    useJsonConfigDraft({
+      saved: data?.config,
+      fallback: EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      parse: parseConfig,
+    });
 
   const mutation = useMutation(
     trpc.admin.preferredProviderOrder.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.preferredProviderOrder.get.queryKey(), result);
+        reset();
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.preferredProviderOrder.get.queryKey(),
         });
@@ -144,12 +128,9 @@ export function PreferredProviderOrderContent() {
   );
 
   function handleSave() {
-    const parsed = parseConfig(json);
-    if ('error' in parsed) {
-      setValidationError(parsed.error);
-      return;
-    }
-    mutation.mutate({ config: parsed.config });
+    const config = parseForSave();
+    if (!config) return;
+    mutation.mutate({ config });
   }
 
   function handleClear() {
@@ -160,7 +141,17 @@ export function PreferredProviderOrderContent() {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  const hasStoredConfig = Boolean(data?.config);
+  if (error || !data) {
+    return (
+      <GatewayConfigLoadError
+        resource="Provider order configuration"
+        error={error}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+
+  const hasStoredConfig = Boolean(data.config);
 
   return (
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
@@ -182,11 +173,7 @@ export function PreferredProviderOrderContent() {
           )}
           <JsonConfigEditor
             value={json}
-            onChange={value => {
-              setJson(value);
-              setValidationError(null);
-              setHasChanges(true);
-            }}
+            onChange={handleChange}
             height="560px"
             ariaLabel="Preferred provider order configuration JSON"
           />

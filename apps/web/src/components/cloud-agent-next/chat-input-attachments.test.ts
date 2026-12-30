@@ -2,7 +2,9 @@ import type { SlashCommand } from '@/lib/cloud-agent/slash-commands';
 import {
   acceptedSubmissionAttachmentIdsToRemove,
   getChatInputPresentationCommands,
+  isSubmittableAttachment,
   isWorktreeNewChatCommand,
+  parseSlashCommand,
   shouldRejectAttachedSlashCommand,
 } from './chat-input-attachments';
 
@@ -63,6 +65,31 @@ describe('getChatInputPresentationCommands', () => {
   });
 });
 
+describe('parseSlashCommand', () => {
+  it('parses a recognized trigger and trims its arguments', () => {
+    expect(parseSlashCommand('  /compact  keep the summary  ', slashCommands)).toEqual({
+      command: 'compact',
+      args: 'keep the summary',
+    });
+    expect(parseSlashCommand('/review', slashCommands)).toEqual({
+      command: 'review',
+      args: '',
+    });
+  });
+
+  it('returns null for unknown triggers and non-command text', () => {
+    expect(parseSlashCommand('/unknown now', slashCommands)).toBeNull();
+    expect(parseSlashCommand('/compact', [])).toBeNull();
+    expect(parseSlashCommand('summarize this', slashCommands)).toBeNull();
+  });
+
+  it('does not mutate the supplied catalog', () => {
+    const commands = slashCommands.map(command => ({ ...command }));
+    parseSlashCommand('/compact now', commands);
+    expect(commands).toEqual(slashCommands);
+  });
+});
+
 describe('isWorktreeNewChatCommand', () => {
   it('intercepts only exact trimmed lowercase /new for a grouped web session', () => {
     expect(isWorktreeNewChatCommand('/new', true)).toBe(true);
@@ -91,6 +118,19 @@ describe('shouldRejectAttachedSlashCommand', () => {
     expect(shouldRejectAttachedSlashCommand('summarize this', slashCommands, true)).toBe(false);
     expect(shouldRejectAttachedSlashCommand('/unknown', slashCommands, true)).toBe(false);
     expect(shouldRejectAttachedSlashCommand('/review', slashCommands, false)).toBe(false);
+  });
+});
+
+describe('isSubmittableAttachment', () => {
+  it('requires complete status and a key', () => {
+    expect(
+      isSubmittableAttachment({ id: 'ok', status: 'complete', r2Key: 'prompts/file.pdf' })
+    ).toBe(true);
+    expect(isSubmittableAttachment({ id: 'empty-key', status: 'complete', r2Key: '' })).toBe(false);
+    expect(isSubmittableAttachment({ id: 'missing-key', status: 'complete' })).toBe(false);
+    expect(isSubmittableAttachment({ id: 'uploading', status: 'uploading', r2Key: 'a/b' })).toBe(
+      false
+    );
   });
 });
 

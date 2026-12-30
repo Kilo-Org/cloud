@@ -39,6 +39,7 @@ import {
   type KiloPassPaymentProvider,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
+  computeCurrentPeriodBonusModel,
   computeUsageProgressModel,
   computeRenewInfoRowModel,
 } from '@/components/profile/kilo-pass/KiloPassActiveSubscriptionCard.logic';
@@ -438,13 +439,16 @@ function BonusStreakContent({
 }) {
   const { view } = useKiloPassSubscriptionInfo();
 
-  const model = computeUsageProgressModel({
-    baseUsd: subscription.currentPeriodBaseCreditsUsd,
-    usageUsd: subscription.currentPeriodUsageUsd,
-    bonusUsd: subscription.currentPeriodBonusCreditsUsd,
-    isBonusUnlocked: subscription.isBonusUnlocked,
-    isBonusAvailableToUnlock: subscription.isBonusAvailableToUnlock,
-  });
+  const bonus = computeCurrentPeriodBonusModel(subscription.currentPeriodBonus);
+  const model = bonus
+    ? computeUsageProgressModel({
+        baseUsd: subscription.currentPeriodBaseCreditsUsd,
+        usageUsd: subscription.currentPeriodUsageUsd,
+        bonusUsd: bonus.amountUsd,
+        isBonusUnlocked: subscription.isBonusUnlocked,
+        isBonusAvailableToUnlock: subscription.isBonusAvailableToUnlock,
+      })
+    : null;
 
   const renewRows = computeRenewInfoRowModel({
     subscription,
@@ -462,7 +466,7 @@ function BonusStreakContent({
 
   return (
     <div className="space-y-4">
-      {model ? (
+      {model && bonus ? (
         <div className="bg-muted/20 border-border/60 grid gap-3 rounded-lg border p-3">
           <div className="flex items-center justify-between gap-3 text-sm">
             <span className="text-muted-foreground">This month&apos;s usage</span>
@@ -521,7 +525,7 @@ function BonusStreakContent({
               </div>
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-sm bg-emerald-400/80" />
-                Free bonus
+                {bonus.label}
               </div>
             </div>
           </div>

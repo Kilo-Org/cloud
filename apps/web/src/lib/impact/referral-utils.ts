@@ -15,6 +15,14 @@ export {
   IMPACT_UTM_QUERY_PARAMS,
 } from '@/lib/impact/query-params';
 
+export const IMPACT_REFERRAL_PRODUCT_LABELS: Record<
+  ImpactReferralProduct,
+  { label: string; retired?: boolean }
+> = {
+  [ImpactReferralProduct.KiloClaw]: { label: 'KiloClaw', retired: true },
+  [ImpactReferralProduct.KiloPass]: { label: 'Kilo Pass' },
+};
+
 export const IMPACT_OPAQUE_TRACKING_VALUE_MAX_LENGTH = 512;
 export const IMPACT_REFERRAL_TOUCH_VALIDITY_MS = 30 * 24 * 60 * 60 * 1000;
 export const IMPACT_CUSTOM_PROFILE_ID_STORAGE_KEY = 'impact_custom_profile_id';

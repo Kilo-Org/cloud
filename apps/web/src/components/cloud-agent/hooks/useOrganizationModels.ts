@@ -14,6 +14,8 @@ const MODEL_CATALOG_CACHE_OPTIONS = {
 type UseOrganizationModelsReturn = {
   modelOptions: ModelOption[];
   isLoadingModels: boolean;
+  /** True once the enabled catalog request has produced data. */
+  isCatalogLoaded: boolean;
   defaultModel: string | undefined;
 };
 
@@ -45,6 +47,7 @@ export function useOrganizationModels(
     // Before React Query starts fetching, isLoading can still be false while data is absent.
     isLoadingModels:
       enabled && (isLoadingOpenRouter || (openRouterModels === undefined && !catalogError)),
+    isCatalogLoaded: enabled && openRouterModels !== undefined,
     defaultModel: defaultsData?.defaultModel,
   };
 }

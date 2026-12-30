@@ -18,25 +18,23 @@ import {
   type InstanceNetworkState,
   type ProxyControlAws,
 } from './proxy-aws.js';
+import {
+  DEFAULT_CLAIM_CONFIRMED_FILE,
+  DEFAULT_CLAIM_YIELDED_FILE,
+  DEFAULT_EXPECTED_EGRESS_IP_FILE,
+  DEFAULT_READY_FILE,
+  DEFAULT_SIGNAL_MARKER_FILE,
+} from './proxy-paths.js';
+
+export {
+  DEFAULT_CLAIM_CONFIRMED_FILE,
+  DEFAULT_CLAIM_YIELDED_FILE,
+  DEFAULT_EXPECTED_EGRESS_IP_FILE,
+  DEFAULT_READY_FILE,
+  DEFAULT_SIGNAL_MARKER_FILE,
+};
 
 const execFileAsync = promisify(execFile);
-
-export const DEFAULT_EXPECTED_EGRESS_IP_FILE = '/run/kilo-proxy/expected-egress-ip';
-export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
-export const DEFAULT_SIGNAL_MARKER_FILE = '/var/lib/kilo-proxy/signal-complete';
-/**
- * Written by reconciliation after it confirms this ENI owns both addresses. The claim unit runs
- * again only because the proxy start pulls in its failed unit; the marker makes that retry skip
- * the takeover claim so it cannot take the address back from a replacement.
- */
-export const DEFAULT_CLAIM_CONFIRMED_FILE = '/run/kilo-proxy/claim-confirmed';
-/**
- * Written when the proxy yields .10 to another ENI. It lives on persistent storage alongside the
- * signal marker because the release updater restarts the proxy and a host reboot wipes /run; this
- * marker makes every later boot exit before the takeover claim, so a displaced proxy cannot take
- * .10 and the Elastic IP back from a healthy replacement.
- */
-export const DEFAULT_CLAIM_YIELDED_FILE = '/var/lib/kilo-proxy/claim-yielded';
 
 export interface ProxyClaimConfig {
   installationId: string;

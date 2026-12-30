@@ -52,7 +52,7 @@ const KNOWN_FAMILIES = new Set([
 const STATE_RANK = { proven: 0, unproven: 1, missing: 2, inconclusive: 3, failed: 4 };
 export const FULL_SELECTION_STEP = 'Enforce full selection v1';
 const SETUP_STEP_RE =
-  /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install |Cache |Save |Populate |Restore |Compute |Plan |Create the identity-store|Create the manual|Build the SSH test server|Probe |Download |Resolve |Post |Stop containers|Complete )/;
+  /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install |Cache |Save |Populate |Restore |Compute |Plan |Create the identity-store|Create the manual|Prepare the session-sync|Clone the manual|Build the SSH test server|Probe |Download |Resolve |Post |Stop containers|Complete )/;
 
 const stepSchema = z.object({
   name: z.string().min(1),

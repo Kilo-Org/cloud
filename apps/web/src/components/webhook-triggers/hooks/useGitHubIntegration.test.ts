@@ -53,12 +53,17 @@ function renderHook(organizationId?: string) {
   return result;
 }
 
-function githubStatus(installed: boolean, errorMessage?: string): PlatformIntegrationSetupStatus {
+function githubStatus(
+  installed: boolean,
+  errorMessage?: string,
+  workflowAvailable?: boolean
+): PlatformIntegrationSetupStatus {
   return {
     platform: 'github',
     installed,
     installation: null,
     ...(errorMessage === undefined ? {} : { errorMessage }),
+    ...(workflowAvailable === undefined ? {} : { workflowAvailable }),
   };
 }
 
@@ -114,6 +119,32 @@ describe('useGitHubIntegration', () => {
       isLoading: false,
       isIntegrationMissing: true,
       errorMessage: 'GitHub integration requires reauthorization',
+    });
+  });
+
+  it('treats an explicit workflowAvailable false as missing even when installed without error', () => {
+    useQuery.mockReturnValue({
+      isLoading: false,
+      data: [githubStatus(true, undefined, false)],
+    });
+
+    expect(renderHook()).toEqual({
+      isLoading: false,
+      isIntegrationMissing: true,
+      errorMessage: 'No GitHub integration found for this user',
+    });
+  });
+
+  it('treats an explicit workflowAvailable true as available regardless of installed or error', () => {
+    useQuery.mockReturnValue({
+      isLoading: false,
+      data: [githubStatus(false, 'GitHub integration requires reauthorization', true)],
+    });
+
+    expect(renderHook()).toEqual({
+      isLoading: false,
+      isIntegrationMissing: false,
+      errorMessage: undefined,
     });
   });
 

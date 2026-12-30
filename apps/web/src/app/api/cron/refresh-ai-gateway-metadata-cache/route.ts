@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
   });
 
   try {
-    const summary = await refreshMetadataCache();
+    const summary = await refreshMetadataCache({ skipFresh: true });
     emitScheduledJobEvent(buildScheduledJobSuccessEvent(run, summary));
     return NextResponse.json(summary);
   } catch (error) {

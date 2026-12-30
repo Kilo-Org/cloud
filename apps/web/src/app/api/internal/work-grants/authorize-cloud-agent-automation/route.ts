@@ -149,7 +149,9 @@ export async function POST(request: Request): Promise<Response> {
         scope: source.scope,
         target: source.target,
       };
-      linkOrTrigger = security ? activeFinding(link, input) : activeReview(link, input);
+      linkOrTrigger = security
+        ? activeFinding(link, input)
+        : activeReview(link, input, request.signal);
     } else {
       // The Worker checks the exact captured request and active grant on the Trigger DO. Web
       // independently verifies the configured payer's namespace and its declared target.
@@ -197,6 +199,18 @@ export async function POST(request: Request): Promise<Response> {
       | { ok: true; value: Awaited<ReturnType<typeof getWorkerTrigger>> }
       | { ok: false; reason: unknown }
     > | null = null;
+    const modelAndEligibility =
+      modelId === undefined
+        ? undefined
+        : (() => {
+            const [modelCheck, eligibilityCheck] = startModelAndEligibilityChecks({
+              modelId,
+              organizationId: source.organizationId,
+              modelPayer: { kiloUserId: source.subject, organizationId: source.organizationId },
+              eligibilityUser: { id: source.subject },
+            });
+            return Promise.allSettled([modelCheck, eligibilityCheck] as const);
+          })();
     if (workerTrigger !== null) {
       const abort = new AbortController();
       workerAbort = abort;
@@ -274,17 +288,8 @@ export async function POST(request: Request): Promise<Response> {
       if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
         return admissionOutcome(204);
       const organizationId = source.organizationId;
-      if (modelId !== undefined) {
-        const [modelCheck, eligibilityCheck] = startModelAndEligibilityChecks({
-          modelId,
-          organizationId,
-          modelPayer: { kiloUserId: source.subject, organizationId },
-          eligibilityUser: payer,
-        });
-        const [modelResult, eligibilityResult] = await Promise.allSettled([
-          modelCheck,
-          eligibilityCheck,
-        ] as const);
+      if (modelAndEligibility !== undefined) {
+        const [modelResult, eligibilityResult] = await modelAndEligibility;
         return await resolveModelAndBalanceAdmission({
           modelResult,
           eligibilityResult,

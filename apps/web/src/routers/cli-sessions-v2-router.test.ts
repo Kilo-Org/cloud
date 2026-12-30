@@ -1,12 +1,13 @@
 import React from 'react';
 import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/PrefetchedCloudChat';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCContext, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import type * as TRPCInit from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createBearerCallerForUser,
-  createCallerForUser,
-  createSessionCallerForUser,
-} from '@/routers/test-utils';
+  createBearerCallerForRouter,
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type RouterCaller,
+} from '@/routers/router-test-caller';
 import {
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
@@ -39,7 +40,7 @@ import {
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
-import { rootRouter } from '@/routers/root-router';
+
 import {
   SESSION_MESSAGES_WAIT_POLL_MS,
   cliSessionsV2Router,
@@ -72,6 +73,8 @@ import {
   SessionIngestCredentialUnavailableError,
   isExpectedSessionIngestCredentialFailure,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+
+const testRouter = createTRPCRouter({ cliSessionsV2: cliSessionsV2Router });
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
@@ -439,7 +442,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('returns validated snapshot info together with messages', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessionsV2.getSessionMessages({
         session_id: sessionId,
@@ -551,7 +554,7 @@ describe('cli-sessions-v2-router', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessionsV2.getSessionMessages({ session_id: sessionId });
 
@@ -680,7 +683,7 @@ describe('cli-sessions-v2-router', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const result = await caller.cliSessionsV2.getSessionMessages({ session_id: sessionId });
 
@@ -732,7 +735,7 @@ describe('cli-sessions-v2-router', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           )
         );
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessages({ session_id: sessionId });
 
         expect(result.messages[0].parts[0]).toMatchObject({
@@ -768,7 +771,7 @@ describe('cli-sessions-v2-router', () => {
           headers: { 'Content-Type': 'application/json' },
         })
       );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessages({ session_id: sessionId })
@@ -781,7 +784,7 @@ describe('cli-sessions-v2-router', () => {
         .set({ cloud_agent_worktree_id: 'worktree_12345678-1234-4234-9234-123456789abc' })
         .where(eq(cli_sessions_v2.session_id, sessionId));
       fetchSpy.mockResolvedValueOnce(new Response(null, { status: 404 }));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessages({ session_id: sessionId })
@@ -789,7 +792,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('does not fetch a snapshot for a session owned by another user', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessages({ session_id: sessionId })
@@ -940,7 +943,7 @@ describe('cli-sessions-v2-router', () => {
         history,
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getSessionMessagesPage({
         session_id: sessionId,
         limit: 50,
@@ -967,7 +970,7 @@ describe('cli-sessions-v2-router', () => {
         kiloSessionId: sessionId,
         history: { messages: [], nextCursor: null, omittedItemCount: 0 },
       });
-      const caller = await createCallerForUser(regularUser.id, {
+      const caller = await createCallerForRouter(testRouter, regularUser.id, {
         controlPlaneStartedAt: performance.now() - 7_000,
       });
 
@@ -1029,7 +1032,7 @@ describe('cli-sessions-v2-router', () => {
             kiloSessionId: sessionId,
             history: null,
           });
-          const caller = await createCallerForUser(regularUser.id);
+          const caller = await createCallerForRouter(testRouter, regularUser.id);
           jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
           try {
             const pending = caller.cliSessionsV2.getSessionMessagesPage(input);
@@ -1048,7 +1051,7 @@ describe('cli-sessions-v2-router', () => {
           kiloSessionId: sessionId,
           history: persistedHistory,
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
           const pending = caller.cliSessionsV2.getSessionMessagesPage({
@@ -1073,7 +1076,7 @@ describe('cli-sessions-v2-router', () => {
             return { kiloSessionId: sessionId, history: null };
           })
           .mockResolvedValueOnce({ kiloSessionId: sessionId, history: persistedHistory });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
           const pending = caller.cliSessionsV2.getSessionMessagesPage({
@@ -1098,7 +1101,7 @@ describe('cli-sessions-v2-router', () => {
           initialReadStarted.resolve();
           return { kiloSessionId: sessionId, history: null };
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
           const pending = caller.cliSessionsV2.getSessionMessagesPage({
@@ -1125,7 +1128,7 @@ describe('cli-sessions-v2-router', () => {
           initialReadStarted.resolve();
           return { kiloSessionId: sessionId, history: null };
         });
-        const caller = await createCallerForUser(regularUser.id, {
+        const caller = await createCallerForRouter(testRouter, regularUser.id, {
           controlPlaneStartedAt: performance.now() - 3_000,
         });
         jest.useFakeTimers({
@@ -1157,7 +1160,9 @@ describe('cli-sessions-v2-router', () => {
         });
         const controller = new AbortController();
         const reason = new Error('snapshot cancelled');
-        const caller = await createCallerForUser(regularUser.id, { signal: controller.signal });
+        const caller = await createCallerForRouter(testRouter, regularUser.id, {
+          signal: controller.signal,
+        });
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
           const pending = caller.cliSessionsV2
@@ -1205,7 +1210,7 @@ describe('cli-sessions-v2-router', () => {
               history: { messages: [], nextCursor: null, omittedItemCount: 0 },
               ...nextMetadata,
             });
-          const caller = await createCallerForUser(regularUser.id);
+          const caller = await createCallerForRouter(testRouter, regularUser.id);
           jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
           try {
             const pending = caller.cliSessionsV2.getSessionMessagesPage({
@@ -1261,7 +1266,7 @@ describe('cli-sessions-v2-router', () => {
             kiloSessionId: sessionId,
             history: persistedHistory,
           });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
           const pending = caller.cliSessionsV2.getSessionMessagesPage({
@@ -1286,7 +1291,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('rejects a wait outside the shared maximum', async () => {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.getSessionMessagesPage({
             session_id: sessionId,
@@ -1303,7 +1308,7 @@ describe('cli-sessions-v2-router', () => {
         new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
@@ -1319,7 +1324,7 @@ describe('cli-sessions-v2-router', () => {
         throw abort;
       });
       try {
-        const caller = await createCallerForUser(regularUser.id, {
+        const caller = await createCallerForRouter(testRouter, regularUser.id, {
           signal: controller.signal,
         });
 
@@ -1396,7 +1401,7 @@ describe('cli-sessions-v2-router', () => {
             fetchRequestHandler({
               endpoint: '/api/trpc',
               req: new Request(url, { headers: headersList }),
-              router: rootRouter,
+              router: testRouter,
               createContext: () => ({ user: regularUser, headersList }),
             });
           jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
@@ -1505,7 +1510,7 @@ describe('cli-sessions-v2-router', () => {
         const pending = fetchRequestHandler({
           endpoint: '/api/trpc',
           req: new Request(url, { headers: headersList }),
-          router: rootRouter,
+          router: testRouter,
           createContext: () => ({ user: regularUser, headersList }),
         });
         let settled = false;
@@ -1566,7 +1571,7 @@ describe('cli-sessions-v2-router', () => {
         history: { messages: [], nextCursor: null, omittedItemCount: 0 },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
       ).resolves.toEqual({
@@ -1597,7 +1602,7 @@ describe('cli-sessions-v2-router', () => {
           omittedItemCount: 2,
         },
       });
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const publicDirectory = `/cloud-agent/sessions/${sessionId}`;
 
       const result = await caller.cliSessionsV2.getSessionMessagesPage({
@@ -1661,7 +1666,7 @@ describe('cli-sessions-v2-router', () => {
           kiloSessionId: sessionId,
           history: { messages: [message], nextCursor: null, omittedItemCount: 0 },
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId });
         const publicDirectory = `/cloud-agent/sessions/${sessionId}`;
 
@@ -1690,7 +1695,7 @@ describe('cli-sessions-v2-router', () => {
       const message = privateAssistantMessage();
       const history = { messages: [message], nextCursor: null, omittedItemCount: 0 };
       fetchSessionMessagesPage.mockResolvedValueOnce({ kiloSessionId: sessionId, history });
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
@@ -1711,7 +1716,7 @@ describe('cli-sessions-v2-router', () => {
           .set({ cloud_agent_worktree_id: 'worktree_12345678-1234-4234-9234-123456789abc' })
           .where(eq(cli_sessions_v2.session_id, sessionId));
         fetchSessionMessagesPage.mockResolvedValueOnce({ kiloSessionId: sessionId, history });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
 
         await expect(
           caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
@@ -1731,7 +1736,7 @@ describe('cli-sessions-v2-router', () => {
         history: { messages: [], nextCursor: null, omittedItemCount: 0 },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const validCursor = btoa(JSON.stringify({ id: 'msg_user_01', time: 1761000000100 })).replace(
         /=+$/,
         ''
@@ -1755,7 +1760,7 @@ describe('cli-sessions-v2-router', () => {
         history: { messages: [], nextCursor: null, omittedItemCount: 0 },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await caller.cliSessionsV2.getSessionMessagesPage({
         session_id: sessionId,
       });
@@ -1775,7 +1780,7 @@ describe('cli-sessions-v2-router', () => {
         history: { messages: [], nextCursor: null, omittedItemCount: 0 },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const validCursor = btoa(JSON.stringify({ id: 'msg_user_01', time: 1761000000100 })).replace(
         /=+$/,
         ''
@@ -1800,7 +1805,7 @@ describe('cli-sessions-v2-router', () => {
         sessionMetadata: { 'kilo.goal': goal, 'kilo.somethingPrivate': '/srv/secret' },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getSessionMessagesPage({
         session_id: sessionId,
         limit: 50,
@@ -1827,7 +1832,7 @@ describe('cli-sessions-v2-router', () => {
         history,
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getSessionMessagesPage({
         session_id: sessionId,
         limit: 10,
@@ -1856,7 +1861,7 @@ describe('cli-sessions-v2-router', () => {
           kiloSessionId: sessionId,
           history,
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessagesPage({
           session_id: sessionId,
           limit: 10,
@@ -1877,7 +1882,7 @@ describe('cli-sessions-v2-router', () => {
         history: { messages: [], nextCursor: null, omittedItemCount: 0 },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getSessionMessagesPage({
         session_id: sessionId,
         limit: 50,
@@ -1893,7 +1898,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects a session owned by another user before calling the client', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -1929,7 +1934,7 @@ describe('cli-sessions-v2-router', () => {
             )
           );
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.getSessionMessagesPage({
             session_id: orgSessionId,
@@ -1943,7 +1948,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects a positive limit above the shared maximum before calling the client', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -1955,7 +1960,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects limit=0 (the generic endpoint is always bounded) before calling the client', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -1967,7 +1972,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects limit=0 even when a cursor is supplied', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const validCursor = btoa(JSON.stringify({ id: 'msg_user_01', time: 1761000000100 })).replace(
         /=+$/,
         ''
@@ -1989,7 +1994,7 @@ describe('cli-sessions-v2-router', () => {
       );
       fetchSessionMessagesPage.mockRejectedValueOnce(clientError);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const rejection = await caller.cliSessionsV2
         .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
         .catch(err => err);
@@ -2011,7 +2016,7 @@ describe('cli-sessions-v2-router', () => {
       const timeoutError = new ServiceFetchTimeoutError(8000);
       fetchSessionMessagesPage.mockRejectedValueOnce(timeoutError);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const rejection = await caller.cliSessionsV2
         .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
         .catch(err => err);
@@ -2032,7 +2037,7 @@ describe('cli-sessions-v2-router', () => {
       const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const rejection = await caller.cliSessionsV2
           .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
           .catch(err => err);
@@ -2061,7 +2066,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects a continuation cursor without a positive limit', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -2073,7 +2078,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects a malformed continuation cursor before calling the client', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -2086,7 +2091,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects an over-length continuation cursor before calling the client', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -2099,7 +2104,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects a session id that matches no owned row before calling the client', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionMessagesPage({
@@ -2120,7 +2125,7 @@ describe('cli-sessions-v2-router', () => {
     ])(
       'rejects the session id %j at the tRPC boundary before calling the client',
       async session_id => {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
 
         await expect(
           caller.cliSessionsV2.getSessionMessagesPage({ session_id, limit: 50 })
@@ -2143,7 +2148,7 @@ describe('cli-sessions-v2-router', () => {
             kiloSessionId: stored_id,
             history: null,
           });
-          const caller = await createCallerForUser(regularUser.id);
+          const caller = await createCallerForRouter(testRouter, regularUser.id);
 
           await expect(
             caller.cliSessionsV2.getSessionMessagesPage({ session_id: stored_id, limit: 50 })
@@ -2191,7 +2196,7 @@ describe('cli-sessions-v2-router', () => {
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessagesPage({
           session_id: watermarkSessionId,
           limit: 50,
@@ -2216,7 +2221,7 @@ describe('cli-sessions-v2-router', () => {
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessagesPage({
           session_id: watermarkSessionId,
           limit: 50,
@@ -2238,7 +2243,7 @@ describe('cli-sessions-v2-router', () => {
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessagesPage({
           session_id: watermarkSessionId,
           limit: 50,
@@ -2270,7 +2275,7 @@ describe('cli-sessions-v2-router', () => {
           kiloSessionId: watermarkSessionId,
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const read = () =>
           caller.cliSessionsV2.getSessionMessagesPage({
             session_id: watermarkSessionId,
@@ -2300,7 +2305,7 @@ describe('cli-sessions-v2-router', () => {
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getSessionMessagesPage({
           session_id: watermarkSessionId,
           limit: 50,
@@ -2322,7 +2327,7 @@ describe('cli-sessions-v2-router', () => {
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const validCursor = btoa(
           JSON.stringify({ id: 'msg_user_01', time: 1761000000100 })
         ).replace(/=+$/, '');
@@ -2350,7 +2355,7 @@ describe('cli-sessions-v2-router', () => {
             history: { messages: [], nextCursor: null, omittedItemCount: 0 },
           };
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
         try {
           const pending = caller.cliSessionsV2.getSessionMessagesPage({
@@ -2391,7 +2396,7 @@ describe('cli-sessions-v2-router', () => {
           };
         });
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const resultPromise = caller.cliSessionsV2.getSessionMessagesPage({
           session_id: watermarkSessionId,
           limit: 50,
@@ -2436,7 +2441,7 @@ describe('cli-sessions-v2-router', () => {
         );
         fetchSessionMessagesPage.mockRejectedValueOnce(new Error('worker down'));
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const rejection = await caller.cliSessionsV2
           .getSessionMessagesPage({ session_id: watermarkSessionId, limit: 50 })
           .catch(err => err);
@@ -2475,7 +2480,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('does not read the diff of a session owned by another user', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })).rejects.toThrow(
         'Session not found'
@@ -2495,7 +2500,7 @@ describe('cli-sessions-v2-router', () => {
       fetchSessionDiff
         .mockResolvedValueOnce({ kind: 'value', files })
         .mockResolvedValueOnce({ kind: 'too_large', maximumBytes: 1 });
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })).resolves.toEqual(
         { kind: 'files', files }
@@ -2509,7 +2514,7 @@ describe('cli-sessions-v2-router', () => {
       fetchSessionDiff
         .mockResolvedValueOnce({ kind: 'retryable_failure' })
         .mockResolvedValueOnce({ kind: 'invalid_data' });
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
@@ -2527,7 +2532,7 @@ describe('cli-sessions-v2-router', () => {
 
     it('rejects a permanently missing stored diff as NOT_FOUND', async () => {
       fetchSessionDiff.mockResolvedValueOnce({ kind: 'missing' });
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
@@ -2539,7 +2544,7 @@ describe('cli-sessions-v2-router', () => {
 
     it('maps a budget expiry to the retryable SERVICE_UNAVAILABLE', async () => {
       fetchSessionDiff.mockRejectedValueOnce(new ServiceFetchTimeoutError(8000));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
@@ -2590,7 +2595,7 @@ describe('cli-sessions-v2-router', () => {
       ],
     ])('retains ownership for retry when Cloud Agent %s', async (_, failDeletion) => {
       failDeletion();
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
@@ -2612,7 +2617,7 @@ describe('cli-sessions-v2-router', () => {
           data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
         })
       );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const input = { session_id: sessionId };
       const ingestUrl = `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`;
 
@@ -2644,7 +2649,7 @@ describe('cli-sessions-v2-router', () => {
       fetchSpy.mockResolvedValueOnce(
         Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
       );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
         success: true,
         session_id: sessionId,
@@ -2664,7 +2669,7 @@ describe('cli-sessions-v2-router', () => {
             await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
           return Response.json({ success: false, error: 'session_not_found' }, { status: 404 });
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = caller.cliSessionsV2.delete({ session_id: sessionId });
         if (removed) {
           await expect(result).resolves.toEqual({
@@ -2697,7 +2702,7 @@ describe('cli-sessions-v2-router', () => {
           await jest.mocked(sessionIngestUserCredential).withImplementation(
             async () => ({ token: 'scoped-fixture' }),
             async () => {
-              const caller = await createCallerForUser(regularUser.id);
+              const caller = await createCallerForRouter(testRouter, regularUser.id);
               await expect(
                 caller.cliSessionsV2.delete({ session_id: sessionId })
               ).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -2738,7 +2743,7 @@ describe('cli-sessions-v2-router', () => {
           await jest.mocked(sessionIngestUserCredential).withImplementation(
             async () => (scoped ? { token: 'scoped-fixture' } : regularUser.id),
             async () => {
-              const caller = await createCallerForUser(regularUser.id);
+              const caller = await createCallerForRouter(testRouter, regularUser.id);
               await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual(
                 { success: true, session_id: sessionId, cleanup: 'pending' }
               );
@@ -2761,7 +2766,7 @@ describe('cli-sessions-v2-router', () => {
         },
       });
       mockDeleteCloudAgentSession.mockRejectedValueOnce(error);
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
         success: true,
@@ -2786,7 +2791,7 @@ describe('cli-sessions-v2-router', () => {
           headers: { 'content-type': 'application/json' },
         })
       );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
         code: 'CONFLICT',
@@ -2800,7 +2805,7 @@ describe('cli-sessions-v2-router', () => {
       // not as an internal defect. `fetchWithinBudget` rejects with this error
       // when the hop outlives `CONTROL_PLANE_UPSTREAM_BUDGET_MS`.
       fetchSpy.mockRejectedValueOnce(new ServiceFetchTimeoutError(8000));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
@@ -2813,7 +2818,7 @@ describe('cli-sessions-v2-router', () => {
         .update(cli_sessions_v2)
         .set({ cloud_agent_session_id: 'agent_12345678-1234-4234-9234-123456789abc' })
         .where(eq(cli_sessions_v2.session_id, sessionId));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
         success: true,
@@ -3112,7 +3117,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const beforeRemoval = await caller.cliSessionsV2.list({});
         expect(beforeRemoval.cliSessions.map(session => session.session_id)).toEqual(
           expect.arrayContaining([organizationSessionId, personalSessionId])
@@ -3133,7 +3138,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('omits soft-deleted organizations in listings and hides their worktrees', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       try {
         await db
@@ -3211,9 +3216,7 @@ describe('cli-sessions-v2-router', () => {
         expect(sessionIds).not.toContain(organizationSessionId);
       }
 
-      async function expectOrdinaryDefaultView(
-        caller: Awaited<ReturnType<typeof createCallerForUser>>
-      ) {
+      async function expectOrdinaryDefaultView(caller: RouterCaller<typeof testRouter>) {
         const listed = await caller.cliSessionsV2.list({});
         expectOrdinaryRows(listed.cliSessions.map(session => session.session_id));
 
@@ -3229,13 +3232,15 @@ describe('cli-sessions-v2-router', () => {
       }
 
       it('keeps the membership predicate for a bearer caller', async () => {
-        await expectOrdinaryDefaultView(await createBearerCallerForUser(adminUser.id));
+        await expectOrdinaryDefaultView(
+          await createBearerCallerForRouter(testRouter, adminUser.id)
+        );
       });
 
       it('serves the ordinary default view to an off-network browser session without a proof', async () => {
         await withEnforcedAdminNetwork(() =>
           withAdminStepUpEnabled(async () => {
-            const caller = await createSessionCallerForUser(adminUser.id, {
+            const caller = await createSessionCallerForRouter(testRouter, adminUser.id, {
               headers: OFF_NETWORK_ADDRESS,
             });
             await expectOrdinaryDefaultView(caller);
@@ -3244,12 +3249,14 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('serves the same ordinary default view with support access on', async () => {
-        await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
+        await expectOrdinaryDefaultView(
+          await createSessionCallerForRouter(testRouter, adminUser.id)
+        );
       });
 
       it('refuses an explicit organization view from an off-network browser session', async () => {
         await withEnforcedAdminNetwork(async () => {
-          const caller = await createSessionCallerForUser(adminUser.id, {
+          const caller = await createSessionCallerForRouter(testRouter, adminUser.id, {
             headers: OFF_NETWORK_ADDRESS,
           });
           const refusal = {
@@ -3272,7 +3279,7 @@ describe('cli-sessions-v2-router', () => {
 
       it('refuses an explicit organization view without a support grant', async () => {
         await withAdminStepUpEnabled(async () => {
-          const caller = await createSessionCallerForUser(adminUser.id);
+          const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
           await expect(
             caller.cliSessionsV2.list({ organizationId: testOrganization.id })
           ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -3280,7 +3287,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('refuses an explicit organization view from a bearer caller', async () => {
-        const caller = await createBearerCallerForUser(adminUser.id);
+        const caller = await createBearerCallerForRouter(testRouter, adminUser.id);
 
         await expect(
           caller.cliSessionsV2.list({ organizationId: testOrganization.id })
@@ -3292,7 +3299,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rejects a search row offset beyond the bounded page window', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.search({ search_string: 'bounded', cursor: 1_000_000 })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -3305,7 +3312,7 @@ describe('cli-sessions-v2-router', () => {
         .where(eq(cli_sessions_v2.session_id, organizationSessionId));
       await removeCreatorMembership();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: 'removed-member-search-result',
       });
@@ -3331,7 +3338,7 @@ describe('cli-sessions-v2-router', () => {
       try {
         await removeCreatorMembership();
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.recentRepositories({
           updatedSince: '2026-01-01T00:00:00.000Z',
         });
@@ -3355,7 +3362,7 @@ describe('cli-sessions-v2-router', () => {
       try {
         await removeCreatorMembership();
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.delete({ session_id: organizationSessionId })
         ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -3366,7 +3373,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rename permits a current organization member', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.rename({
         session_id: organizationSessionId,
         title: 'renamed by current member',
@@ -3376,7 +3383,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('rename always overwrites the title, whether it is still the creation placeholder or an existing (e.g. agent-generated) title', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Session starts with title NULL (the creation placeholder) — rename must succeed.
       const [beforeAnyTitle] = await db
@@ -3408,7 +3415,7 @@ describe('cli-sessions-v2-router', () => {
     it('rename accepts the shared maximum title length and rejects one character more', async () => {
       expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.rename({
@@ -3433,7 +3440,7 @@ describe('cli-sessions-v2-router', () => {
         .where(eq(cli_sessions_v2.session_id, organizationSessionId));
       await removeCreatorMembership();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.rename({
           session_id: organizationSessionId,
@@ -3459,7 +3466,7 @@ describe('cli-sessions-v2-router', () => {
       try {
         await removeCreatorMembership();
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.share({ session_id: organizationSessionId })
         ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -3472,7 +3479,7 @@ describe('cli-sessions-v2-router', () => {
     it('get rejects an organization session after its creator loses membership', async () => {
       await removeCreatorMembership();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.get({ session_id: organizationSessionId })
@@ -3482,7 +3489,7 @@ describe('cli-sessions-v2-router', () => {
     it('get answers a spent mobile budget retryably instead of reading the session', async () => {
       // The mobile procedure budget must not be consumed by this read: the
       // caller sees a retryable answer instead of an opaque internal error.
-      const caller = await createCallerForUser(regularUser.id, {
+      const caller = await createCallerForRouter(testRouter, regularUser.id, {
         controlPlaneStartedAt: performance.now() - 9_900,
       });
 
@@ -3500,7 +3507,7 @@ describe('cli-sessions-v2-router', () => {
       // missing row. The session-resume gate and the mobile session route
       // render these two denials with different copy, so the lookup must say
       // which one happened.
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
 
       await expect(
         caller.cliSessionsV2.get({ session_id: organizationSessionId })
@@ -3542,7 +3549,7 @@ describe('cli-sessions-v2-router', () => {
       ]);
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const session = await caller.cliSessionsV2.get({ session_id: organizationSessionId });
 
         expect(session.kilo_user_id).toBe(regularUser.id);
@@ -3557,7 +3564,7 @@ describe('cli-sessions-v2-router', () => {
     it('getByCloudAgentSessionId rejects an organization session after its creator loses membership', async () => {
       await removeCreatorMembership();
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.getByCloudAgentSessionId({
@@ -3577,7 +3584,7 @@ describe('cli-sessions-v2-router', () => {
       try {
         await removeCreatorMembership();
 
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
 
         await expect(
           caller.cliSessionsV2.getSessionMessages({
@@ -3598,7 +3605,7 @@ describe('cli-sessions-v2-router', () => {
         'cloud_agent_session_id',
       ]);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const target = await caller.cliSessionsV2.getResumeTarget({
         session_id: organizationSessionId,
       });
@@ -3611,12 +3618,12 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('getResumeTarget preserves NOT_FOUND, UNAUTHORIZED and tenant refusals', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getResumeTarget({ session_id: 'ses_never_ingested_unknown_id' })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-      const otherCaller = await createCallerForUser(otherUser.id);
+      const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
       await expect(
         otherCaller.cliSessionsV2.getResumeTarget({ session_id: organizationSessionId })
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -3653,7 +3660,7 @@ describe('cli-sessions-v2-router', () => {
         },
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getResumeTarget({ session_id: hostedSessionId })
       ).resolves.toEqual({
@@ -3798,7 +3805,7 @@ describe('cli-sessions-v2-router', () => {
           created_on_platform: 'cloud-agent',
           cloud_agent_session_id: cloudAgentSessionId,
         });
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
         expect(result).toMatchObject({
           session_id: sessionId,
@@ -3819,7 +3826,7 @@ describe('cli-sessions-v2-router', () => {
           cloud_agent_session_id: `${prefix}_11111111-1111-4111-8111-111111111111`,
         });
         mockGetSession.mockRejectedValue(new Error('Runtime unavailable'));
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
         ).rejects.toMatchObject({
@@ -3887,7 +3894,7 @@ describe('cli-sessions-v2-router', () => {
     ])('reports %s as temporarily unavailable', async (_label, createError) => {
       await insertWorkspaceSession();
       mockGetSession.mockRejectedValue(createError());
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).rejects.toMatchObject({
@@ -3913,7 +3920,7 @@ describe('cli-sessions-v2-router', () => {
     ])('keeps %s as an internal error', async (_label, createError) => {
       await insertWorkspaceSession();
       mockGetSession.mockRejectedValue(createError());
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).rejects.toMatchObject({
@@ -3925,7 +3932,7 @@ describe('cli-sessions-v2-router', () => {
     it('returns metadata without runtime state when the worker no longer keeps the session', async () => {
       await insertWorkspaceSession();
       mockGetSessionIfPresent.mockResolvedValueOnce(null);
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
@@ -3935,7 +3942,7 @@ describe('cli-sessions-v2-router', () => {
     it('returns metadata without runtime state when the worker reports NOT_FOUND', async () => {
       await insertWorkspaceSession();
       mockGetSessionIfPresent.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
@@ -3957,7 +3964,7 @@ describe('cli-sessions-v2-router', () => {
           message
         );
         jest.mocked(createControlTokenForRequest).mockRejectedValueOnce(delegationError);
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
         ).rejects.toMatchObject({ code, message });
@@ -3968,7 +3975,7 @@ describe('cli-sessions-v2-router', () => {
     it('checks ownership before reading runtime state', async () => {
       await insertWorkspaceSession();
       mockGetSession.mockRejectedValue(workerTrpcError('SERVICE_UNAVAILABLE', 503, true));
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).rejects.toMatchObject({
@@ -4057,7 +4064,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('returns associatedPr when the session has its own verified link', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionWithPr,
       });
@@ -4097,7 +4104,7 @@ describe('cli-sessions-v2-router', () => {
             eq(github_branch_pull_requests.owned_by_user_id, regularUser.id)
           )
         );
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr });
       expect(result.associatedPr?.observations).toEqual({
         checks: {
@@ -4117,7 +4124,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('returns null associatedPr when the session has no stored link', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionWithoutPr,
       });
@@ -4125,7 +4132,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('shows no PR for a session with no link even when its branch has a cache row', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionBranchOnly,
       });
@@ -4133,7 +4140,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('shows no PR for a stored link that has not been verified', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionUnverified,
       });
@@ -4154,7 +4161,7 @@ describe('cli-sessions-v2-router', () => {
         git_branch: 'feature/x',
       });
       try {
-        const caller = await createCallerForUser(otherUser.id);
+        const caller = await createCallerForRouter(testRouter, otherUser.id);
         const result = await caller.cliSessionsV2.getWithRuntimeState({
           session_id: crossTenantSessionId,
         });
@@ -4192,7 +4199,7 @@ describe('cli-sessions-v2-router', () => {
         pr_head_sha: 'other',
       });
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.getWithRuntimeState({
           session_id: sessionBranchOnly,
         });
@@ -4206,7 +4213,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('distinguishes a session owned by another user from a missing one', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr })
       ).rejects.toMatchObject({
@@ -4237,7 +4244,7 @@ describe('cli-sessions-v2-router', () => {
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.getWithRuntimeState({
             session_id: sessionWithPr,
@@ -4263,7 +4270,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionWithPr,
       });
@@ -4290,7 +4297,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionWithPr,
       });
@@ -4318,7 +4325,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionWithPr,
       });
@@ -4344,7 +4351,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionWithPr,
       });
@@ -4365,7 +4372,7 @@ describe('cli-sessions-v2-router', () => {
     it('shows no PR for a session with no link even when its branch has a cache row', async () => {
       // sessionBranchOnly sits on feature/x, which has a cache row (pull/42),
       // but has no verified link of its own: no branch-name fallback.
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.getWithRuntimeState({
         session_id: sessionBranchOnly,
       });
@@ -4457,7 +4464,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list returns associatedPr per row: live for a verified link, nothing for an unverified one', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
 
       const withPr = result.cliSessions.find(s => s.session_id === sessionWithPr);
@@ -4490,7 +4497,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('search and get emit the same candidate key as list without displaying an unverified PR', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const list = await caller.cliSessionsV2.list({});
       const search = await caller.cliSessionsV2.search({
         search_string: 'session unverified link',
@@ -4517,7 +4524,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
 
       const row = result.cliSessions.find(s => s.session_id === sessionWithPr);
@@ -4540,7 +4547,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: 'session',
       });
@@ -4554,7 +4561,7 @@ describe('cli-sessions-v2-router', () => {
       'ssh://git@github.com/Kilo/Repo.git',
       'https://token@github.com/Kilo/Repo.git',
     ])('list normalizes git URL filter %s', async gitUrl => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({ gitUrl });
 
       expect(result.cliSessions.map(session => session.session_id)).toEqual(
@@ -4563,7 +4570,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('search normalizes git URL filters', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: 'session',
         gitUrl: 'git@github.com:Kilo/Repo.git',
@@ -4586,7 +4593,7 @@ describe('cli-sessions-v2-router', () => {
           )
         );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
       const withPr = result.cliSessions.find(s => s.session_id === sessionWithPr);
 
@@ -4605,7 +4612,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list exposes reviewDecisionPending so the client can poll while a fetch is in flight', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       // Default cache row has review_decision_pending=false.
       const beforeFlag = await caller.cliSessionsV2.list({});
@@ -4651,7 +4658,7 @@ describe('cli-sessions-v2-router', () => {
         title: 'cross-tenant session',
       });
       try {
-        const caller = await createCallerForUser(otherUser.id);
+        const caller = await createCallerForRouter(testRouter, otherUser.id);
         const result = await caller.cliSessionsV2.list({});
         const row = result.cliSessions.find(s => s.session_id === crossTenantSessionId);
         expect(row?.associatedPr).toBeNull();
@@ -4663,7 +4670,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('search returns associatedPr per row matching the search string', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: 'session',
       });
@@ -4686,7 +4693,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
 
       const row = result.cliSessions.find(s => s.session_id === sessionWithPr);
@@ -4714,7 +4721,7 @@ describe('cli-sessions-v2-router', () => {
         })
         .where(eq(cli_sessions_v2.session_id, sessionWithPr));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: 'session',
       });
@@ -4760,7 +4767,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.list({});
 
         const ids = result.cliSessions.map(s => s.session_id);
@@ -4806,7 +4813,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.search({ search_string: 'session' });
 
         expect(
@@ -4834,7 +4841,7 @@ describe('cli-sessions-v2-router', () => {
         title: 'other repo same branch',
       });
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         const result = await caller.cliSessionsV2.list({});
         expect(
           result.cliSessions.find(s => s.session_id === otherRepoSessionId)?.associatedPr
@@ -4917,49 +4924,49 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('matches by git_url substring', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: 'alpha-repo' });
       expect(result.results.map(s => s.session_id)).toEqual([sessionByUrl]);
     });
 
     it('matches by git_branch substring', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: 'awesome-work' });
       expect(result.results.map(s => s.session_id)).toEqual([sessionByBranch]);
     });
 
     it('matches by pr_title substring', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: 'Searchable PR' });
       expect(result.results.map(s => s.session_id)).toEqual([sessionByPr]);
     });
 
     it('matches by exact pr_number 42', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '42' });
       expect(result.results.map(s => s.session_id)).toEqual([sessionByPr]);
     });
 
     it('matches by #42 after stripping one leading hash', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '#42' });
       expect(result.results.map(s => s.session_id)).toEqual([sessionByPr]);
     });
 
     it('does not match a title-only session with no provenance for 42', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '42' });
       expect(result.results.map(s => s.session_id)).not.toContain(sessionTitleOnly);
     });
 
     it('returns no matches for a hash-only needle', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '#' });
       expect(result.results).toEqual([]);
     });
 
     it('returns no matches for a whitespace-only needle', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '  ' });
       expect(result.results).toEqual([]);
     });
@@ -5013,7 +5020,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('matches the decoded branch the row paints, and the stored branch', async () => {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
 
         // The row paints `fix/請求書`, so both the branch text a person reads
         // and the stored percent-encoded ref must find the row.
@@ -5034,7 +5041,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('matches a stored escape of an ASCII character the row paints decoded', async () => {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
 
         // The row paints `fix/a&b` while the ref stores `fix/a%26b`, so the
         // encoded arm must be the decoder's inverse, not `encodeURI`, which
@@ -5159,7 +5166,7 @@ describe('cli-sessions-v2-router', () => {
       const fetched = ownPrFacts();
       mockedFetchPullRequestByNumber.mockResolvedValue(fetched);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
         sessionId,
       });
@@ -5254,7 +5261,7 @@ describe('cli-sessions-v2-router', () => {
         reviewDecisionFetched: true,
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr?.observations).toEqual({
@@ -5304,7 +5311,7 @@ describe('cli-sessions-v2-router', () => {
         reviewDecisionFetched: false,
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr?.reviewDecision).toBe('approved');
@@ -5320,7 +5327,7 @@ describe('cli-sessions-v2-router', () => {
         ownPrFacts({ headRepoFullName: 'forkowner/repo' })
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr).toBeNull();
@@ -5337,7 +5344,7 @@ describe('cli-sessions-v2-router', () => {
         ownPrFacts({ headRef: 'someone-elses-branch' })
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr).toBeNull();
@@ -5350,7 +5357,7 @@ describe('cli-sessions-v2-router', () => {
         .set({ pr_url: 'https://github.com/other/thing/pull/7' })
         .where(eq(cli_sessions_v2.session_id, sessionId));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(mockedFetchPullRequestByNumber).not.toHaveBeenCalled();
@@ -5367,7 +5374,7 @@ describe('cli-sessions-v2-router', () => {
         ownPrFacts({ headSha: 'other-head', commitShas: ['a', 'b'] })
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr).toBeNull();
@@ -5383,7 +5390,7 @@ describe('cli-sessions-v2-router', () => {
         ownPrFacts({ headSha: 'other-head', commitShas: ['a', 'session-sha'] })
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr).toMatchObject({ number: 7, state: 'open' });
@@ -5402,7 +5409,7 @@ describe('cli-sessions-v2-router', () => {
         ownPrFacts({ headRef: pushedBranch, headSha: 'abc123' })
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       expect(result.associatedPr).toMatchObject({ number: 7, state: 'open' });
@@ -5420,7 +5427,7 @@ describe('cli-sessions-v2-router', () => {
         .set({ platform: 'gitlab' })
         .where(eq(cli_sessions_v2.session_id, sessionId));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
         sessionId,
       });
@@ -5435,7 +5442,7 @@ describe('cli-sessions-v2-router', () => {
         .set({ git_url: null, git_branch: null })
         .where(eq(cli_sessions_v2.session_id, sessionId));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
         sessionId,
       });
@@ -5448,7 +5455,7 @@ describe('cli-sessions-v2-router', () => {
     it('keeps one cache row per PR identity across repeated refreshes', async () => {
       mockedFetchPullRequestByNumber.mockResolvedValue(ownPrFacts({ headSha: 's1' }));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId });
 
       // Move pr_last_synced_at back so the throttle releases, then refresh again.
@@ -5486,7 +5493,7 @@ describe('cli-sessions-v2-router', () => {
 
       mockedFetchPullRequestByNumber.mockResolvedValue(ownPrFacts());
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
         sessionId,
       });
@@ -5522,7 +5529,7 @@ describe('cli-sessions-v2-router', () => {
         pr_head_sha: 'fresh',
       });
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
         sessionId,
       });
@@ -5553,7 +5560,7 @@ describe('cli-sessions-v2-router', () => {
 
       mockedFetchPullRequestByNumber.mockResolvedValue(ownPrFacts({ headSha: 'new-sha' }));
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
         sessionId,
       });
@@ -5575,7 +5582,7 @@ describe('cli-sessions-v2-router', () => {
         new githubAdapter.GitHubRateLimitError(resetAt)
       );
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       await expect(
         caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId })
       ).rejects.toMatchObject({
@@ -5584,7 +5591,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('throws NOT_FOUND when the session belongs to a different user', async () => {
-      const caller = await createCallerForUser(otherUser.id);
+      const caller = await createCallerForRouter(testRouter, otherUser.id);
       await expect(
         caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId })
       ).rejects.toThrow('Session not found');
@@ -5608,7 +5615,7 @@ describe('cli-sessions-v2-router', () => {
         .where(eq(cli_sessions_v2.session_id, sessionId));
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           caller.cliSessionsV2.refreshAssociatedPullRequest({ sessionId })
         ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -5653,7 +5660,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         // Must throw UNAUTHORIZED — the throttle must not bypass the org
         // membership re-check, even when cached PR metadata is available.
         await expect(
@@ -5705,7 +5712,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('defaults search to updated_at descending', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: searchableTitle,
       });
@@ -5717,7 +5724,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('orders search by created_at descending when requested', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: searchableTitle,
         orderBy: 'created_at',
@@ -5768,7 +5775,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('returns the first page with nextCursor pointing at the remaining rows', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: needle, limit: 2 });
 
       expect(result.results).toHaveLength(2);
@@ -5779,7 +5786,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('returns the remaining row with nextCursor null on the cursor page', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const page1 = await caller.cliSessionsV2.search({ search_string: needle, limit: 2 });
       const page1Ids = new Set(page1.results.map(s => s.session_id));
 
@@ -5797,7 +5804,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('prefers cursor over legacy offset when both arrive', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: needle,
         limit: 2,
@@ -5810,7 +5817,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('offsets from zero when only legacy offset is supplied', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: needle,
         limit: 2,
@@ -5824,7 +5831,7 @@ describe('cli-sessions-v2-router', () => {
     it('returns null nextCursor on a page past the last row', async () => {
       // A cursor beyond the result set yields an empty page. `hasMore` is
       // false there, so paging stops instead of handing back the same cursor.
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: needle,
         limit: 2,
@@ -5906,7 +5913,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list omits bare placeholder rows', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
       const ids = result.cliSessions.map(session => session.session_id);
 
@@ -5914,7 +5921,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list returns a row with a title even when platform is still unknown', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
       const ids = result.cliSessions.map(session => session.session_id);
 
@@ -5922,7 +5929,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list returns a row with a status even when title is null and platform is unknown', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
       const ids = result.cliSessions.map(session => session.session_id);
 
@@ -5930,7 +5937,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list returns a row with only total_cost_microdollars set (including zero)', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({});
       const ids = result.cliSessions.map(session => session.session_id);
 
@@ -5940,7 +5947,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list returns a normal cli session and keeps pagination stable with placeholders interleaved', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       // Fixtures are ordered by created_at; placeholders sit between visible
       // rows. limit=2 over created_at should page only visible rows.
       const page1 = await caller.cliSessionsV2.list({
@@ -5965,7 +5972,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('search by exact session_id does not return a bare placeholder', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: placeholderId,
       });
@@ -6004,7 +6011,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('list with sharedOnly returns only sessions that have a public_id', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.list({ sharedOnly: true });
       const ids = result.cliSessions.map(session => session.session_id);
 
@@ -6016,7 +6023,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('search with sharedOnly returns only sessions that have a public_id', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.search({
         search_string: 'session',
         sharedOnly: true,
@@ -6058,7 +6065,7 @@ describe('cli-sessions-v2-router', () => {
         )
       );
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(caller.cliSessionsV2.share({ session_id: sessionId })).resolves.toEqual({
           share_token: 'test.share.token',
           public_id: '22222222-2222-4222-8222-222222222222',
@@ -6082,7 +6089,7 @@ describe('cli-sessions-v2-router', () => {
 
     it('maps retryable unavailability to SERVICE_UNAVAILABLE with its Retry-After', async () => {
       fetchSharedSession.mockRejectedValueOnce(new SessionIngestUnavailableError(7));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const rejection = await caller.cliSessionsV2
         .getSharedSession({ share_token: 'share.jwt.token' })
@@ -6098,7 +6105,7 @@ describe('cli-sessions-v2-router', () => {
 
     it('maps an upstream timeout to SERVICE_UNAVAILABLE', async () => {
       fetchSharedSession.mockRejectedValueOnce(new ServiceFetchTimeoutError(8000));
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       const rejection = await caller.cliSessionsV2
         .getSharedSession({ share_token: 'share.jwt.token' })
@@ -6133,7 +6140,7 @@ describe('cli-sessions-v2-router', () => {
         })
       );
       try {
-        const caller = await createCallerForUser(regularUser.id);
+        const caller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(caller.cliSessionsV2.share({ session_id: sessionId })).rejects.toMatchObject({
           code: 'PAYLOAD_TOO_LARGE',
           message: 'Session details are too large to share. Existing links are unchanged.',
@@ -6170,7 +6177,7 @@ describe('cli-sessions-v2-router', () => {
       );
 
       try {
-        const otherCaller = await createCallerForUser(otherUser.id);
+        const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
         await expect(
           otherCaller.cliSessionsV2.unshare({ session_id: sessionId })
         ).rejects.toMatchObject({
@@ -6178,7 +6185,7 @@ describe('cli-sessions-v2-router', () => {
         });
         expect(fetchSpy).not.toHaveBeenCalled();
 
-        const ownerCaller = await createCallerForUser(regularUser.id);
+        const ownerCaller = await createCallerForRouter(testRouter, regularUser.id);
         await expect(
           ownerCaller.cliSessionsV2.unshare({ session_id: sessionId })
         ).rejects.toMatchObject({
@@ -6211,7 +6218,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('notifies session-ingest with the renamed sessionId, title, and user after success', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.rename({
         session_id: sessionId,
         title: 'web renamed title',
@@ -6235,7 +6242,7 @@ describe('cli-sessions-v2-router', () => {
       const notifyError = new Error('ingest unavailable');
       mockedNotifyCliSessionRenamed.mockRejectedValue(notifyError);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.rename({
         session_id: sessionId,
         title: 'still renamed',
@@ -6270,7 +6277,7 @@ describe('cli-sessions-v2-router', () => {
       const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
       jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
 
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
       const result = await caller.cliSessionsV2.rename({
         session_id: sessionId,
         title: 'rate limited rename',
@@ -6299,7 +6306,7 @@ describe('cli-sessions-v2-router', () => {
     });
 
     it('does not notify when the session is not found', async () => {
-      const caller = await createCallerForUser(regularUser.id);
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
 
       await expect(
         caller.cliSessionsV2.rename({

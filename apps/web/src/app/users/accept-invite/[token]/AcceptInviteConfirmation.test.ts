@@ -15,6 +15,7 @@ jest.mock('./actions', () => ({
 jest.mock('@/lib/auth/browser-sign-out', () => ({
   signOutBrowser: jest.fn(async () => undefined),
   useBrowserSessionMode: () => 'uts',
+  useBrowserSignOut: () => jest.fn(async () => true),
 }));
 
 jest.mock('react', () => {

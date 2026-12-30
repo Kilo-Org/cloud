@@ -21,6 +21,7 @@ import {
   hasSecurityReviewPermission,
   isOrganizationOnlyGithubAppPermissions,
   stsGithubAppRelayInstallationByClientId,
+  stsGithubAppRelayUrl,
   summarizeGithubAccessTokenReplyShape,
   validateGithubAccessTokenReply,
   type GithubAppPermissionName,
@@ -126,6 +127,15 @@ describe('GitHub App token timing contracts', () => {
   it('pins the installation-token expiry tolerance alongside the one-hour cap', () => {
     expect(GITHUB_APP_TOKEN_MAX_TTL_SECONDS).toBe(3600);
     expect(GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS).toBe(120);
+  });
+
+  it('derives the relay URL from the origin regardless of a trailing slash', () => {
+    expect(stsGithubAppRelayUrl('https://relay.example.test')).toBe(
+      'https://relay.example.test/sts-github-app'
+    );
+    expect(stsGithubAppRelayUrl('https://relay.example.test/')).toBe(
+      stsGithubAppRelayUrl('https://relay.example.test')
+    );
   });
 });
 

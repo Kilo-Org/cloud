@@ -35,6 +35,7 @@ jest.mock('@/lib/code-reviews/manual-code-review-jobs', () => {
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getGitHubConnectionStatusForOwner: (...args: unknown[]) =>
     mockGetGitHubConnectionStatusForOwner(...args),
+  getGitLabConnectionStatusRowForOwner: (...args: unknown[]) => mockGetIntegrationForOwner(...args),
   getIntegrationForOwner: (...args: unknown[]) => mockGetIntegrationForOwner(...args),
   updateIntegrationMetadataForOwner: (...args: unknown[]) =>
     mockUpdateIntegrationMetadataForOwner(...args),

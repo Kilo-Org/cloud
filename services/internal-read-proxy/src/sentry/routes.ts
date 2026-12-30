@@ -18,6 +18,7 @@ import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition } from '.
 import { sha256Hex } from '../token-ledger';
 import {
   hasCredentialPrefix,
+  readRequiredProxySecret,
   redactSensitive,
   UPSTREAM_UNAVAILABLE,
   utf8ByteLength,
@@ -26,10 +27,10 @@ import {
   connectSentry,
   connectSentryArray,
   encodeSentryArrayResponse,
-  lookupSentryJson,
   parseSentryJson,
   prepareSentryRequests,
   readSentryResponse,
+  resolveSentryProjectIds,
   SENTRY_FULL_UPSTREAM_MAX_BYTES,
   SENTRY_MAX_BYTES,
   SENTRY_ORG,
@@ -148,88 +149,6 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
   };
 }
 
-export type SentryStatsProjectIdCacheValue =
-  | { id: string; slug: string }
-  | { id: null; slug: null };
-
-type SentryStatsProjectIdCacheEntry = {
-  org: string;
-  slug: string;
-  value: SentryStatsProjectIdCacheValue;
-  expiresAt: number;
-};
-
-const SENTRY_STATS_PROJECT_ID_CACHE_MAX_ENTRIES = 64;
-export const SENTRY_STATS_PROJECT_ID_CACHE_TTL_MS = 5 * 60 * 1000;
-
-export class SentryStatsProjectIdCache {
-  private readonly entries = new Map<string, SentryStatsProjectIdCacheEntry>();
-  private generation = 0;
-
-  constructor(
-    private readonly maxEntries: number = SENTRY_STATS_PROJECT_ID_CACHE_MAX_ENTRIES,
-    private readonly ttlMs: number = SENTRY_STATS_PROJECT_ID_CACHE_TTL_MS,
-    private readonly now: () => number = () => Date.now()
-  ) {}
-
-  private key(org: string, slug: string): string {
-    return `${org}\u0000${slug}`;
-  }
-
-  snapshotGeneration(): number {
-    return this.generation;
-  }
-
-  get(org: string, slug: string): SentryStatsProjectIdCacheValue | undefined {
-    const key = this.key(org, slug);
-    const entry = this.entries.get(key);
-    if (entry === undefined) return undefined;
-    if (this.now() >= entry.expiresAt) {
-      this.entries.delete(key);
-      return undefined;
-    }
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-    return entry.value;
-  }
-
-  set(org: string, slug: string, value: SentryStatsProjectIdCacheValue, generation: number): void {
-    if (generation !== this.generation) return;
-    const key = this.key(org, slug);
-    this.entries.delete(key);
-    this.entries.set(key, {
-      org,
-      slug,
-      value,
-      expiresAt: this.now() + this.ttlMs,
-    });
-    while (this.entries.size > this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.entries.delete(oldestKey);
-    }
-  }
-
-  invalidate(slug?: string, org?: string): void {
-    this.generation += 1;
-    if (slug === undefined && org === undefined) {
-      this.entries.clear();
-      return;
-    }
-    for (const [key, entry] of this.entries) {
-      if (slug !== undefined && entry.slug !== slug) continue;
-      if (org !== undefined && entry.org !== org) continue;
-      this.entries.delete(key);
-    }
-  }
-}
-
-const sentryStatsProjectIdCache = new SentryStatsProjectIdCache();
-
-export function invalidateSentryStatsProjectIdCache(slug?: string, org?: string): void {
-  sentryStatsProjectIdCache.invalidate(slug, org);
-}
-
 export function sentryRoutes(
   defineRoute: <Body>(route: ProxyRouteDefinition<'sentry', Body>) => ProxyRoute
 ): [string, ProxyRoute][] {
@@ -240,6 +159,7 @@ export function sentryRoutes(
   ) =>
     defineRoute({
       service: 'sentry',
+      allowWorkload: true,
       operation,
       bodySchema,
       invalidBodyMessage: `invalid Sentry ${operation} body`,
@@ -435,71 +355,29 @@ export function sentryRoutes(
     [
       INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
       route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
-        // Internal project-ID resolution: resolve only the fixed allowlist via concurrent direct
-        // per-slug lookups; never page through every project in the organization. Static per-slug
-        // IDs are cached in a bounded isolate-level LRU + TTL cache.
-        const projectLookupSchema = z.object({ id: z.string(), slug: z.string() });
-        const projectLookups = await prepareSentryRequests(
-          env,
-          deps,
-          waitUntil,
-          INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.map(slug => ({
-            segments: ['projects', SENTRY_ORG, slug],
-          }))
-        );
-        if (!Array.isArray(projectLookups)) return projectLookups;
+        // Internal project-ID resolution: resolve only the fixed allowlist via direct per-slug
+        // lookups; never page through every project in the organization. The shared isolate-level
+        // cache resolves only missing slugs and preserves fail-closed credential validation.
+        const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
+        if (!secret.ok) return secret.refusal;
+        const token = secret.value;
+        const fetchImpl = deps.fetch ?? fetch;
+        const allowedProjects = new Set<string>(INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS);
         return async ({ hardDeadlineMs }) => {
           const startedAt = Date.now();
-          const generation = sentryStatsProjectIdCache.snapshotGeneration();
-          const resolvedBySlug = new Map<string, SentryStatsProjectIdCacheValue>();
-          const missing: { slug: string; prepared: (typeof projectLookups)[number] }[] = [];
-          for (const [index, slug] of INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.entries()) {
-            const cached = sentryStatsProjectIdCache.get(SENTRY_ORG, slug);
-            if (cached !== undefined) {
-              resolvedBySlug.set(slug, cached);
-              continue;
-            }
-            const prepared = projectLookups[index];
-            if (prepared === undefined) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-            missing.push({ slug, prepared });
-          }
-          const resolved = await Promise.all(
-            missing.map(({ prepared }) =>
-              lookupSentryJson(prepared, projectLookupSchema, hardDeadlineMs)
-            )
-          );
-          const pendingWrites: { slug: string; value: SentryStatsProjectIdCacheValue }[] = [];
-          for (const [index, { slug }] of missing.entries()) {
-            const result = resolved[index];
-            if (result === undefined) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-            if (!result.ok) {
-              // An absent allowlisted project is negatively cached; every other failure fails
-              // closed without committing cache writes from this batch.
-              if (result.refusal.status === 'not_found') {
-                const value: SentryStatsProjectIdCacheValue = { id: null, slug: null };
-                resolvedBySlug.set(slug, value);
-                pendingWrites.push({ slug, value });
-                continue;
-              }
-              return encodeRouteOutput(result.refusal);
-            }
-            const value: SentryStatsProjectIdCacheValue = isAllowedSentryProjectSlug(
-              result.data.slug
-            )
-              ? { id: result.data.id, slug: result.data.slug }
-              : { id: null, slug: null };
-            resolvedBySlug.set(slug, value);
-            pendingWrites.push({ slug, value });
-          }
-          for (const { slug, value } of pendingWrites) {
-            sentryStatsProjectIdCache.set(SENTRY_ORG, slug, value, generation);
-          }
+          const resolved = await resolveSentryProjectIds({
+            allowedProjects,
+            cacheNegative: true,
+            deadlineMs: hardDeadlineMs,
+            fetchImpl,
+            outerSignal: new AbortController().signal,
+            token,
+          });
+          if (!resolved.ok) return encodeRouteOutput(resolved.error);
           const slugById = new Map<string, string>();
           for (const slug of INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS) {
-            const value = resolvedBySlug.get(slug);
-            if (value !== undefined && value.id !== null && value.slug !== null) {
-              slugById.set(value.id, value.slug);
-            }
+            const id = resolved.idsBySlug.get(slug);
+            if (id !== undefined) slugById.set(id, slug);
           }
 
           const projectIds = [...slugById.keys()];

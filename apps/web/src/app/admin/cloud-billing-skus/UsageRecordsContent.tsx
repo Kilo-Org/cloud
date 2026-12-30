@@ -28,7 +28,13 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useTRPC } from '@/lib/trpc/utils';
-import { formatMicrodollars, STALE_OPEN_INTERVAL_MINUTES } from '@/lib/cloud-billing-sku';
+import {
+  formatMicrodollars,
+  MAX_USAGE_SEARCH_ID_LENGTH,
+  MAX_USAGE_SUBJECT_ID_LENGTH,
+  STALE_OPEN_INTERVAL_MINUTES,
+  validateUsageWindowBounds,
+} from '@/lib/cloud-billing-sku';
 import {
   CONTAINER_USAGE_CLOSE_REASONS,
   CONTAINER_USAGE_INTERVAL_STATUSES,
@@ -429,14 +435,15 @@ export default function UsageRecordsContent() {
               if (kind === 'user' || kind === 'org' || kind === 'session') {
                 const start = new Date(summaryStart);
                 const end = new Date(summaryEnd);
-                const windowMs = end.getTime() - start.getTime();
-                if (
-                  Number.isNaN(start.getTime()) ||
-                  Number.isNaN(end.getTime()) ||
-                  windowMs <= 0 ||
-                  windowMs > 31 * 24 * 60 * 60 * 1_000
-                ) {
-                  setSummaryInputError('Choose a valid window of no more than 31 days.');
+                const startMs = start.getTime();
+                const endMs = end.getTime();
+                if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+                  setSummaryInputError('Choose valid From and To dates.');
+                  return;
+                }
+                const windowError = validateUsageWindowBounds(startMs, endMs);
+                if (windowError) {
+                  setSummaryInputError(windowError);
                   return;
                 }
                 summaryWindow = {
@@ -509,7 +516,11 @@ export default function UsageRecordsContent() {
                   id="usage-search-value"
                   value={value}
                   required
-                  maxLength={kind === 'interval' || kind === 'session' ? 512 : 256}
+                  maxLength={
+                    kind === 'interval' || kind === 'session'
+                      ? MAX_USAGE_SEARCH_ID_LENGTH
+                      : MAX_USAGE_SUBJECT_ID_LENGTH
+                  }
                   placeholder={
                     kind === 'interval'
                       ? 'service:instance:startEpochMs'

@@ -43,7 +43,14 @@ const env = {
 } as unknown as Env;
 
 function message(body: unknown = usage) {
-  return { id: 'queue-1', timestamp: new Date(), attempts: 1, body, ack: vi.fn(), retry: vi.fn() };
+  return {
+    id: 'queue-92',
+    timestamp: new Date(),
+    attempts: 1,
+    body,
+    ack: vi.fn(),
+    retry: vi.fn(),
+  };
 }
 function batch(messages: Message<unknown>[]) {
   return {
@@ -367,6 +374,28 @@ describe('usage consumer', () => {
     expect(logs[1]).not.toHaveProperty('slot_wait_ms');
   });
 
+  it('logs handler entry for every delivery while retaining every processing outcome', async () => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockResolvedValue(acknowledgement());
+    const first = { ...message(), id: 'queue-92', attempts: 1 };
+    const second = { ...message(), id: 'queue-1', attempts: 1 };
+    await worker.queue(batch([first, second]), env);
+    const logs = processingLogs();
+    expect(logs.filter(log => log.event === 'usage_ingest_handler_entry')).toEqual([
+      expect.objectContaining({
+        queue_message_id: 'queue-92',
+        delivery_attempts: 1,
+      }),
+      expect.objectContaining({
+        queue_message_id: 'queue-1',
+        delivery_attempts: 1,
+      }),
+    ]);
+    expect(
+      logs.filter(log => log.event === 'usage_ingest_processing').map(log => log.queue_message_id)
+    ).toEqual(['queue-92', 'queue-1']);
+  });
+
   it('selects a slow queue wait even when its components are below the threshold', async () => {
     const { fetch, processingLogs } = setup();
     let monotonic = 100;
@@ -583,6 +612,7 @@ describe('usage consumer', () => {
           payload: { secret: 'sensitive-bouncer-payload' },
         },
       });
+      msg.id = 'queue-36';
       msg.attempts = 3;
       if (isTimeout) {
         await warmWriterToken();
@@ -625,6 +655,8 @@ describe('usage consumer', () => {
           queue_message_id: msg.id,
           delivery_attempts: 3,
           queue_wait_ms: expect.any(Number),
+          handler_entry_queue_age_ms: expect.any(Number),
+          slot_wait_ms: expect.any(Number),
           retry_class: 'conservative',
           retry_delay_seconds: 60,
           writer_duration_ms: 40,
@@ -2181,6 +2213,8 @@ describe('tagged Enkrypt usage messages', () => {
       'queue_message_id',
       'delivery_attempts',
       'queue_wait_ms',
+      'handler_entry_queue_age_ms',
+      'slot_wait_ms',
       'usage_id',
       'event_age_ms',
       'writer_duration_ms',

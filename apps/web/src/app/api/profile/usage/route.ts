@@ -12,12 +12,12 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { captureException } from '@sentry/nextjs';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
-  loadEffectiveMembershipRows,
-  loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipSsoRows,
+  type EffectiveMembershipSsoRow,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
-  resolveEffectiveOrganizationSsoPolicy,
-  resolveEffectiveOrganizationSsoPolicies,
+  resolveEffectiveOrganizationSsoPoliciesFromRows,
+  type OrganizationSsoPreloadedRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -67,6 +67,40 @@ function reportScopeLookupError(error: unknown, operation: string): void {
 
 function refusal(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: refusalHeaders });
+}
+
+/**
+ * Deduplicate membership rows by canonical organization id, keeping the first row: direct rows
+ * precede inherited rows, so a soft-deleted parent stays classified by its direct row. The
+ * resulting ids and rows line up for the combined SSO policy decision.
+ */
+function dedupeMembershipSsoRows(rows: readonly EffectiveMembershipSsoRow[]): {
+  organizationIds: string[];
+  policyRows: OrganizationSsoPreloadedRow[];
+} {
+  const seen = new Set<string>();
+  const organizationIds: string[] = [];
+  const policyRows: OrganizationSsoPreloadedRow[] = [];
+  for (const row of rows) {
+    const organizationId = row.organizationId.toLowerCase();
+    if (seen.has(organizationId)) continue;
+    seen.add(organizationId);
+    organizationIds.push(organizationId);
+    policyRows.push({
+      id: organizationId,
+      deletedAt: row.deletedAt,
+      domains: row.domains,
+      parentOrganizationId: row.parentOrganizationId,
+      parentId: row.parentId,
+      parentDeletedAt: row.parentDeletedAt,
+      parentDomains: row.parentDomains,
+      parentParentOrganizationId: row.parentParentOrganizationId,
+      workosOrganizationId: row.workosOrganizationId,
+      parentWorkosOrganizationId: row.parentWorkosOrganizationId,
+      authorityRows: row.authorityRows,
+    });
+  }
+  return { organizationIds, policyRows };
 }
 
 export async function GET(request: NextRequest) {
@@ -134,22 +168,23 @@ export async function GET(request: NextRequest) {
       // including one the user has since left.
       if (isUtsBearer) return { kind: 'personal' };
 
-      let memberships: { organizationId: string }[];
+      let rows: EffectiveMembershipSsoRow[];
       try {
-        memberships = await loadEffectiveMembershipRowsForUser(user.id);
+        rows = await loadEffectiveMembershipSsoRows(user.id);
       } catch (error) {
         reportScopeLookupError(error, 'load_user_memberships');
         return refusal('Organization membership is unavailable', 503);
       }
-      const organizationIds = [
-        ...new Set(memberships.map(row => row.organizationId.toLowerCase())),
-      ];
+      const { organizationIds, policyRows } = dedupeMembershipSsoRows(rows);
       let policies: Map<string, EffectiveOrganizationSsoPolicy>;
       if (organizationIds.length === 0) {
         policies = new Map();
       } else {
         try {
-          policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
+          policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+            policyRows,
+            organizationIds
+          );
         } catch (error) {
           reportScopeLookupError(error, 'resolve_organization_sso_policies');
           return refusal('Organization SSO policy is unavailable', 503);
@@ -173,18 +208,25 @@ export async function GET(request: NextRequest) {
       return { kind: 'organization', organizationId: viewType };
     }
 
-    let memberships: { organizationId: string }[];
+    let rows: EffectiveMembershipSsoRow[];
     try {
-      memberships = await loadEffectiveMembershipRows(user.id, viewType);
+      rows = await loadEffectiveMembershipSsoRows(user.id, viewType);
     } catch (error) {
       reportScopeLookupError(error, 'load_organization_membership');
       return refusal('Organization membership is unavailable', 503);
     }
-    if (memberships.length === 0) return refusal('Access denied', 403);
+    if (rows.length === 0) return refusal('Access denied', 403);
 
+    const { organizationIds, policyRows } = dedupeMembershipSsoRows(rows);
     let policy: EffectiveOrganizationSsoPolicy;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(viewType);
+      const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+        policyRows,
+        organizationIds
+      );
+      const resolved = policies.get(viewType);
+      if (resolved === undefined) throw new Error('Missing SSO policy for organization');
+      policy = resolved;
     } catch (error) {
       reportScopeLookupError(error, 'resolve_organization_sso_policy');
       return refusal('Organization SSO policy is unavailable', 503);

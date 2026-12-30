@@ -287,7 +287,7 @@ describe('device_session_realtime_closes partial indexes', () => {
       `coalesce("device_session_realtime_closes"."next_attempt_at", '-infinity'::timestamptz) <= now()`
     );
     expect(claimSql).toContain(
-      `order by "device_session_realtime_closes"."created_at" asc, "device_session_realtime_closes"."id" asc`
+      `order by coalesce("device_session_realtime_closes"."next_attempt_at", '-infinity'::timestamptz) asc, "device_session_realtime_closes"."created_at" asc, "device_session_realtime_closes"."id" asc`
     );
 
     const reclaimFake = createFakeDatabase();

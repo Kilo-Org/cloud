@@ -109,7 +109,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
   ListFindingsInputSchema,
@@ -127,6 +127,7 @@ import {
   GetCommandStatusesInputSchema,
   DeleteFindingsByRepoInputSchema,
   GetDashboardStatsInputSchema,
+  GetRepositoriesInputSchema,
   TrackSecurityAgentUiInteractionInputSchema,
   type SaveSecurityConfigInput,
   type ListFindingsInput,
@@ -144,6 +145,7 @@ import {
   type GetCommandStatusesInput,
   type DeleteFindingsByRepoInput,
   type GetDashboardStatsInput,
+  type GetRepositoriesInput,
   type TrackSecurityAgentUiInteractionInput,
 } from '@/lib/security-agent/core/schemas';
 import {
@@ -937,8 +939,12 @@ type RemediationTimelineEvent = {
   occurredAt: string;
 };
 
+const REMEDIATION_TIMELINE_LIMIT = 100;
+
 async function getRemediationTimeline(findingId: string): Promise<RemediationTimelineEvent[]> {
   const effectiveAt = sql<string>`COALESCE(${security_audit_log.occurred_at}, ${security_audit_log.created_at})`;
+  // Read the bounded newest window, then restore chronological order for the
+  // timeline consumer.
   const rows = await db
     .select({
       action: security_audit_log.action,
@@ -951,9 +957,10 @@ async function getRemediationTimeline(findingId: string): Promise<RemediationTim
         inArray(security_audit_log.action, [...REMEDIATION_TIMELINE_ACTIONS])
       )
     )
-    .orderBy(asc(effectiveAt));
+    .orderBy(desc(effectiveAt), desc(security_audit_log.created_at), desc(security_audit_log.id))
+    .limit(REMEDIATION_TIMELINE_LIMIT);
 
-  return rows.map(row => ({
+  return rows.reverse().map(row => ({
     action: row.action,
     occurredAt: new Date(row.occurredAt).toISOString(),
   }));
@@ -1600,55 +1607,68 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       },
     },
 
-    getRepositories: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
-      const extra = toExtra(input);
-      const owner = deps.resolveOwner(ctx, extra);
-      const integration = await deps.getIntegration(ctx, extra);
+    getRepositories: {
+      inputSchema: GetRepositoriesInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: TRPCContext;
+        input?: GetRepositoriesInput & TExtra;
+      }) => {
+        const input = rawInput ?? ({} as GetRepositoriesInput & TExtra);
+        const owner = deps.resolveOwner(ctx, input);
+        const integration = await deps.getIntegration(ctx, input);
 
-      if (!integration || integration.integration_status !== 'active') {
-        return [];
-      }
+        if (!integration || integration.integration_status !== 'active') {
+          return [];
+        }
 
-      const repos = await loadRepositoriesForIntegration(owner, integration);
+        const repos = await loadRepositoriesForIntegration(owner, integration);
 
-      const repositoryDetails = repos.map(repo => ({
-        id: repo.id,
-        fullName: repo.full_name,
-        name: repo.name,
-        private: repo.private,
-      }));
-      const installationId = integration.platform_installation_id;
-      if (!installationId || !hasSecurityReviewPermissions(integration)) {
+        const repositoryDetails = repos.map(repo => ({
+          id: repo.id,
+          fullName: repo.full_name,
+          name: repo.name,
+          private: repo.private,
+        }));
+        const installationId = integration.platform_installation_id;
+        if (
+          input.includeDependabotAlerts === false ||
+          !installationId ||
+          !hasSecurityReviewPermissions(integration)
+        ) {
+          return repositoryDetails.map(repository => ({
+            ...repository,
+            dependabotAlerts: 'unknown' as const,
+          }));
+        }
+
+        const appType = integration.github_app_type || 'standard';
+        let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
+        try {
+          availability = await checkDependabotAlertsAvailability(
+            installationId,
+            appType,
+            repositoryDetails,
+            integration.id
+          );
+        } catch (error) {
+          console.error('Failed to check Dependabot alerts availability', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return repositoryDetails.map(repository => ({
+            ...repository,
+            dependabotAlerts: 'unknown' as const,
+          }));
+        }
+        const availabilityById = new Map(availability.map(result => [result.id, result.status]));
+
         return repositoryDetails.map(repository => ({
           ...repository,
-          dependabotAlerts: 'unknown' as const,
+          dependabotAlerts: availabilityById.get(repository.id) ?? ('unknown' as const),
         }));
-      }
-
-      const appType = integration.github_app_type || 'standard';
-      let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
-      try {
-        availability = await checkDependabotAlertsAvailability(
-          installationId,
-          appType,
-          repositoryDetails,
-          integration.id
-        );
-      } catch (error) {
-        console.error('Failed to check Dependabot alerts availability', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return repositoryDetails.map(repository => ({
-          ...repository,
-          dependabotAlerts: 'unknown' as const,
-        }));
-      }
-      const availabilityById = new Map(availability.map(result => [result.id, result.status]));
-
-      return repositoryDetails.map(repository => ({
-        ...repository,
-        dependabotAlerts: availabilityById.get(repository.id) ?? ('unknown' as const),
-      }));
+      },
     },
 
     getRepositoryCount: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
@@ -2332,7 +2352,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         }
 
         const owner = deps.resolveOwner(ctx, input);
-        const [configWithStatus, integration, remediationAttempts, remediationTimeline] =
+        const [configWithStatus, integration, remediationAttemptHistory, remediationTimeline] =
           await Promise.all([
             getSecurityAgentConfigWithStatus(owner),
             deps.getIntegration(ctx, input),
@@ -2364,7 +2384,8 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           cliSessionId: finding.cli_session_id,
           remediationSummary: decoratedFinding.remediationSummary ?? null,
           remediationCapability: decoratedFinding.remediationCapability,
-          remediationAttempts,
+          remediationAttempts: remediationAttemptHistory.attempts,
+          remediationAttemptsHasMore: remediationAttemptHistory.hasMore,
           remediationTimeline,
         };
       },

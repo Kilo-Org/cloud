@@ -105,6 +105,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     byokProviderIds: userByokProviderIds,
   });
   if (upstreamErrorResponse) {
+    void response.body?.cancel().catch(() => undefined);
     emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: metricsParams.ttfbMs });
     recordTerminalNoChargeReceipt(usageContext, response.status, logMicrodollarUsage, after);
     return upstreamErrorResponse;

@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket के लिए Code Reviewer बंद कर दिया गया था, इसलिए यह समीक्षा रद्द हो गई। इसे फिर से चालू करें, फिर समीक्षा दोबारा करें।",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket पुल रिक्वेस्ट बदल गई, इसलिए यह समीक्षा बदल दी गई।",
       "cancelReasonCancelled": "यह समीक्षा रद्द हो गई।",
-      "cancelReasonInterrupted": "यह समीक्षा बाधित हो गई।"
+      "cancelReasonInterrupted": "यह समीक्षा बाधित हो गई।",
+      "gitlabCredentialRejected": "इस समीक्षा को तैयार करते समय GitLab ने कनेक्ट किए गए क्रेडेंशियल को अस्वीकार कर दिया।"
     },
     "reviewList": {
       "configureProvider": "प्रदाता कॉन्फ़िगर करें",
@@ -1137,7 +1138,7 @@
       "title_one": "कोड समीक्षक सक्षम करते समय {{count}} रिपॉज़िटरी बंद कर दी गई"
     },
     "compute": {
-      "description": "वह मशीन चुनें जिस पर हर कोड समीक्षा चलती है। Kilo डिफ़ॉल्ट समर्पित समीक्षा कंप्यूट का उपयोग करता है।",
+      "description": "हर कोड समीक्षा किस मशीन पर चलती है, उसे चुनें। $t(organization.auditLog.detail.dataCollection.followSetting) समर्पित समीक्षा कंप्यूटर का उपयोग करता है।",
       "kiloDefaultDescription": "समर्पित समीक्षा कंप्यूट",
       "rowTitle": "आवंटन",
       "rowLabel": "कंप्यूट: {{value}}",
@@ -5290,6 +5291,7 @@
     "triggers": {
       "title": "ट्रिगर और वेबहुक",
       "subtitle": "वेबहुक कॉल या शेड्यूल से Cloud Agent रन स्वचालित करें।",
+      "capped": "सबसे हाल के ट्रिगर दिखाए जा रहे हैं।",
       "new": "नया ट्रिगर",
       "create": "ट्रिगर बनाएँ",
       "emptyTitle": "अभी कोई ट्रिगर नहीं है",

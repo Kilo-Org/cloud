@@ -136,7 +136,9 @@ export function useSessionEnvironment({
         { environmentIds: environmentIdsChunk, ...scope },
         {
           enabled: environmentIdsChunk.length > 0,
-          staleTime: 0,
+          // A cached failure is fresh by time but still has no usable poll
+          // state; refetch on mount so remounting recovers without a manual retry.
+          refetchOnMount: query => (query.state.status === 'error' ? 'always' : true),
         }
       )
     ),

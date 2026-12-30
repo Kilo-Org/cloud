@@ -18,7 +18,7 @@ jobs:
       github.event.comment.user.login == 'kilo-code-bot[bot]' &&
       github.event.comment.user.type == 'Bot' &&
       contains(github.event.comment.body, '<!-- meta-janitor-approve:v1 head=')
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 5
     # The STS policy pins this workflow file, refs/heads/main, this environment
     # and the issue_comment event, and grants only a Kilo-Org/cloud pull_requests:

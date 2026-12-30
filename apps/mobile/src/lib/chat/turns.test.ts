@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { getMessageDetailsContent } from '@/components/agents/message-details-content';
 import { type LocalImage } from '@/lib/agent-attachments/local-image';
 
-import { askedMessageId, asMessages, displacedMessageId, partialAnswerMessageId } from './turns';
+import {
+  askedMessageId,
+  asMessages,
+  asTranscript,
+  displacedMessageId,
+  liveAnswerMessage,
+  partialAnswerMessageId,
+} from './turns';
 import { answerParts } from './answer-parts';
 
 const turn = (id: string, role: Turn['role'], parts: Turn['parts']): Turn => ({
@@ -733,5 +740,74 @@ describe('asMessages', () => {
     });
     expect(resolved[1]).toBe(initial[1]);
     expect(resolved[2]).toBe(grown[2]);
+  });
+});
+
+describe('asTranscript and the live answer', () => {
+  const base = {
+    sessionId: 's1',
+    turns: [turn('t1', 'user', [text('p1', 'first')])],
+    asked: 'second',
+    askedImages: [],
+    waiting: [{ text: 'queued', images: [] }],
+  };
+
+  it('splits the live answer out before queued questions while keeping asMessages order', () => {
+    const answering = answerParts({
+      sessionId: 's1',
+      parts: [],
+      event: { kind: 'delta', text: 'streaming' },
+      now: 0,
+    });
+    const transcript = asTranscript({ ...base, answering });
+    expect(transcript.base.map(message => message.info.id)).toEqual(['t1', 's1:asked']);
+    expect(transcript.answering?.info.id).toBe('s1:answering');
+    expect(transcript.answering?.parts).toMatchObject([{ type: 'text', text: 'streaming' }]);
+    expect(transcript.waiting.map(message => message.info.id)).toEqual(['s1:waiting:0']);
+    expect(asMessages({ ...base, answering }).map(message => message.info.id)).toEqual([
+      't1',
+      's1:asked',
+      's1:answering',
+      's1:waiting:0',
+    ]);
+  });
+
+  it('draws no live bubble for reasoning alone but includes it with visible content', () => {
+    const reasoning = answerParts({
+      sessionId: 's1',
+      parts: [],
+      event: { kind: 'reasoning', text: 'thinking' },
+      now: 0,
+    });
+    expect(liveAnswerMessage('s1', reasoning)).toBeNull();
+    expect(asTranscript({ ...base, answering: reasoning }).answering).toBeNull();
+
+    const withText = answerParts({
+      sessionId: 's1',
+      parts: reasoning,
+      event: { kind: 'delta', text: 'answer' },
+      now: 1,
+    });
+    expect(liveAnswerMessage('s1', withText)?.parts).toMatchObject([
+      { type: 'reasoning', text: 'thinking' },
+      { type: 'text', text: 'answer' },
+    ]);
+  });
+
+  it('keeps a live tool-only answer before queued questions', () => {
+    const answering = answerParts({
+      sessionId: 's1',
+      parts: [],
+      event: { kind: 'toolCall', call: { id: 'c1', name: 'time', arguments: '{}' } },
+      now: 1,
+    });
+    const transcript = asTranscript({ ...base, answering });
+    expect(transcript.answering?.parts).toMatchObject([{ type: 'tool' }]);
+    expect(asMessages({ ...base, answering }).map(message => message.info.id)).toEqual([
+      't1',
+      's1:asked',
+      's1:answering',
+      's1:waiting:0',
+    ]);
   });
 });

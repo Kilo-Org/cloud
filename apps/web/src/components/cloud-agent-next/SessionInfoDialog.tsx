@@ -102,11 +102,11 @@ export function SessionInfoDialog({
           ) {
             return false;
           }
-          if (sessionActive) return 15_000;
+          if (sessionActive) return 60_000;
           const charges = query.state.data;
           if (!charges) return false;
           const hasActiveRun = charges.runs.some(isComputeRunActive);
-          return hasActiveRun ? 15_000 : false;
+          return hasActiveRun ? 60_000 : false;
         },
         retry: shouldRetryFailureQuery,
       }

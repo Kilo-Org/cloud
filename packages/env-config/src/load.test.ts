@@ -73,7 +73,7 @@ vars:
       - worker:bouncer
   RUNNER_LABEL:
     description: Default CI runner.
-    value: blacksmith-4vcpu-ubuntu-2404
+    value: ubuntu-latest
     targets:
       - github:repo
 `,
@@ -86,7 +86,7 @@ vars:
       'enforce'
     );
     expect(manifest.targets.get('github:repo')?.production.get('RUNNER_LABEL')?.value).toBe(
-      'blacksmith-4vcpu-ubuntu-2404'
+      'ubuntu-latest'
     );
   });
 

@@ -1,9 +1,10 @@
-import { partialMatchKey, useQueryClient } from '@tanstack/react-query';
+import { partialMatchKey, type Query, useQueryClient } from '@tanstack/react-query';
 import { useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 
 import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
+import { isReconcilableInfiniteQuery, reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 /**
  * Invalidates the given tRPC path-prefix query keys when the route regains
@@ -16,7 +17,8 @@ import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
  *
  * Keys are tRPC path-prefix arrays (e.g. `[['securityAgent']]`), which match
  * every procedure and scope variant under the prefix; only mounted observers
- * refetch.
+ * refetch. Active enabled infinite queries with retained pages are reconciled
+ * from page one so a refresh does not fan out over every retained page.
  *
  * The keys double as the route's render-recovery scope unless the caller is a
  * mount whose keys are app-wide rather than the render payloads of one route
@@ -86,16 +88,58 @@ export function useRouteForegroundRefresh(
       return;
     }
     const excludeQueryKeys = excludeQueryKeysRef.current ?? [];
-    for (const queryKey of queryKeysRef.current) {
-      void queryClient.invalidateQueries({
-        queryKey,
-        ...(excludeQueryKeys.length > 0
-          ? {
-              predicate: (query: { queryKey: readonly unknown[] }) =>
-                !excludeQueryKeys.some(excluded => partialMatchKey(query.queryKey, excluded)),
-            }
-          : {}),
-      });
+    const prefixes = queryKeysRef.current;
+    const isExcluded = (queryKey: readonly unknown[]) =>
+      excludeQueryKeys.some(excluded => partialMatchKey(queryKey, excluded));
+
+    // Active enabled infinite queries are refreshed from page one through the
+    // reconciler, which keeps their retained rows on screen until page one
+    // arrives. Deduplicate by query so overlapping prefixes reconcile an entry
+    // once. Finite, inactive, and disabled entries keep plain invalidation.
+    const infiniteQueries = new Set<Query>();
+    const prefixMatches = prefixes.map(prefix => ({ prefix, any: false, plain: false }));
+    for (const query of queryClient.getQueryCache().findAll()) {
+      const excluded = isExcluded(query.queryKey);
+      const reconcile =
+        !excluded &&
+        query.observers.length > 0 &&
+        !query.isDisabled() &&
+        isReconcilableInfiniteQuery(query);
+      const plain = !excluded && !reconcile;
+      let matched = false;
+      for (const match of prefixMatches) {
+        if (partialMatchKey(query.queryKey, match.prefix)) {
+          matched = true;
+          match.any = true;
+          if (plain) {
+            match.plain = true;
+          }
+        }
+      }
+      if (matched && reconcile) {
+        infiniteQueries.add(query);
+      }
+    }
+
+    for (const match of prefixMatches) {
+      // When the cache has matches for this key but all of them are active
+      // infinite entries, the reconciler below owns their refresh; running a
+      // predicate invalidation would only scan the cache to skip every entry.
+      if (!(match.any && !match.plain)) {
+        const needsPredicate = excludeQueryKeys.length > 0 || infiniteQueries.size > 0;
+        void queryClient.invalidateQueries({
+          queryKey: match.prefix,
+          ...(needsPredicate
+            ? {
+                predicate: (query: Query) =>
+                  !infiniteQueries.has(query) && !isExcluded(query.queryKey),
+              }
+            : {}),
+        });
+      }
+    }
+    for (const query of infiniteQueries) {
+      void reconcileFirstPage(queryClient, query.queryKey, { exact: true });
     }
   }, [queryClient]);
 

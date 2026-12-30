@@ -5,6 +5,7 @@ import type { KFactoryBlobStore } from './blob-store';
 import {
   assertKFactoryContentReadyBatch,
   discardPendingKFactoryContent,
+  hasReadyKFactoryContent,
   invalidateKFactoryContentCacheForOwner,
   KFACTORY_CONTENT_CLEANUP_CONCURRENCY,
   KFACTORY_CONTENT_INSERT_BATCH_SIZE,
@@ -787,6 +788,23 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
     await expect(
       db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [randomUUID()]))
     ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
+  });
+
+  it('checks ready content metadata by owner without touching blob storage', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const [readyId] = await stageKFactoryContentBatch(db, store, ownerId, ['ready content']);
+    const [pendingId] = await stageKFactoryContentBatch(db, store, ownerId, ['pending content']);
+    const [foreignId] = await stageKFactoryContentBatch(db, store, otherOwnerId, ['foreign']);
+    if (!readyId || !pendingId || !foreignId) throw new Error('Expected staged content ids');
+    await db.transaction(tx => publishKFactoryContentBatch(tx, ownerId, [readyId]));
+    await db.transaction(tx => publishKFactoryContentBatch(tx, otherOwnerId, [foreignId]));
+
+    await expect(hasReadyKFactoryContent(db, ownerId, readyId)).resolves.toBe(true);
+    await expect(hasReadyKFactoryContent(db, ownerId, pendingId)).resolves.toBe(false);
+    await expect(hasReadyKFactoryContent(db, ownerId, foreignId)).resolves.toBe(false);
+    await expect(hasReadyKFactoryContent(db, ownerId, randomUUID())).resolves.toBe(false);
   });
 });
 

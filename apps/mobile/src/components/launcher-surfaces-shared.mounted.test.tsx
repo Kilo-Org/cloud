@@ -273,8 +273,11 @@ describe('shared launcher and tab session state', () => {
     rerender(first);
     expect(secureStore.getItemAsync).toHaveBeenCalledTimes(afterFailure);
 
-    // A new subscription is a meaningful lifecycle event: retry once, restore
-    // the record, and notify the mounted launcher.
+    // Past the cooldown a new subscription retries once, restores the record,
+    // and notifies the mounted launcher.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
     act(() => {
       first.unmount();
     });

@@ -56,17 +56,20 @@ export function OrganizationGitHubInstallations({
   const input = { organizationId };
   const query = useQuery(trpc.githubApps.listOrganizationInstallations.queryOptions(input));
   const organization = query.data?.organization;
-  const installations = query.data?.installations ?? [];
-  const hasConnectedWorkflowInstallation = installations.some(
-    installation =>
-      installation.status === 'connected' && installation.connectionRole === 'workflow'
-  );
   const githubAppName = getGitHubAppName(
     organization?.githubAppType === 'lite' ? 'lite' : 'standard'
   );
+  const installations = query.data?.installations ?? [];
+  const hasWorkflowModelSelector =
+    !query.isLoading &&
+    !query.isError &&
+    installations.some(
+      installation =>
+        installation.status === 'connected' && installation.connectionRole === 'workflow'
+    );
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
-    hasConnectedWorkflowInstallation
+    hasWorkflowModelSelector
   );
   const modelOptions = useMemo<ModelOption[]>(
     () =>

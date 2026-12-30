@@ -854,7 +854,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer è stato disattivato per Bitbucket, quindi questa revisione è stata annullata. Riattivalo, quindi esegui di nuovo la revisione.",
       "cancelReasonBitbucketPullRequestChanged": "La pull request di Bitbucket è cambiata, quindi questa revisione è stata sostituita.",
       "cancelReasonCancelled": "Questa revisione è stata annullata.",
-      "cancelReasonInterrupted": "Questa revisione è stata interrotta."
+      "cancelReasonInterrupted": "Questa revisione è stata interrotta.",
+      "gitlabCredentialRejected": "GitLab ha rifiutato la credenziale connessa durante la preparazione di questa revisione."
     },
     "reviewList": {
       "configureProvider": "Configura la piattaforma",
@@ -1111,7 +1112,7 @@
       "title_one": "{{count}} repository è stato disattivato durante l'abilitazione del Revisore del codice"
     },
     "compute": {
-      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'opzione predefinita di Kilo usa le risorse di calcolo dedicate alle revisioni.",
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. $t(organization.auditLog.detail.dataCollection.followSetting) usa la risorsa di calcolo dedicata alle revisioni.",
       "kiloDefaultDescription": "Risorse di calcolo dedicate alle revisioni",
       "rowTitle": "Allocazione",
       "rowLabel": "Calcolo: {{value}}",
@@ -5388,6 +5389,7 @@
     "triggers": {
       "title": "Attivatori e webhook",
       "subtitle": "Automatizza le esecuzioni di Cloud Agent da una chiamata webhook o da una pianificazione.",
+      "capped": "Vengono mostrati gli attivatori più recenti.",
       "new": "Nuovo attivatore",
       "create": "Crea attivatore",
       "emptyTitle": "Nessun attivatore per ora",

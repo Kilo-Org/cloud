@@ -1,6 +1,6 @@
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { type TFunction } from 'i18next';
 import { useEffect, useRef, useState } from 'react';
@@ -30,6 +30,7 @@ import {
   useBriefingDismissals,
   useBriefingInvalidation,
 } from '@/lib/agent-briefing';
+import { rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
 import {
   briefingAccessDenied,
   briefingReportMissing,
@@ -39,7 +40,7 @@ import { openExternalUrl } from '@/lib/external-link';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { parseParam } from '@/lib/route-params';
-import { useTRPC } from '@/lib/trpc';
+import { trpcClient, useTRPC } from '@/lib/trpc';
 
 const SOURCE_LABEL_KEYS = {
   activity: 'agentBriefing.sourceActivity',
@@ -87,9 +88,35 @@ export function BriefingDetailScreen() {
   const dismissals = useBriefingDismissals();
   const [goneReportId, setGoneReportId] = useState<string | null>(null);
   const gone = goneReportId === reportId;
+  const mounted = useRef(true);
+  const announcedFailureFor = useRef(new Set<string>());
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Loading and marking read share one authorized pass under the read query's
+  // key, so the persisted read cache and its report shape stay unchanged while
+  // offline pauses the call on React Query's default online network mode.
   const query = useQuery({
-    ...trpc.agentBriefing.get.queryOptions({ reportId }),
+    queryKey: trpc.agentBriefing.get.queryKey({ reportId }),
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.agentBriefing.open.mutate({ reportId }, { signal });
+      if (
+        result.readMarkFailed &&
+        !signal.aborted &&
+        mounted.current &&
+        !announcedFailureFor.current.has(reportId)
+      ) {
+        rememberAnnouncedDismissal(announcedFailureFor.current, reportId);
+        announcingToast.error(t('agentBriefing.readMarkFailed'));
+      }
+      return result.report;
+    },
     enabled: access.enabled && Boolean(reportId) && !gone,
+    // A cached unread report must still attempt its read mark on reopen.
+    staleTime: 0,
     refetchInterval: state =>
       state.state.data?.summary.status === 'pending' ||
       state.state.data?.summary.status === 'running'
@@ -116,34 +143,6 @@ export function BriefingDetailScreen() {
     access.canRead(query.data.context.organizationId)
       ? query.data
       : undefined;
-  const announcedFailureFor = useRef<string | null>(null);
-  const read = useMutation(
-    trpc.agentBriefing.read.mutationOptions({
-      onError: (_error, variables) => {
-        // The mark retries on a later payload, so a brief whose summary is still
-        // generating polls and can fail more than once; the person hears the
-        // failure once per report in this visit.
-        if (announcedFailureFor.current === variables.reportId) {
-          return;
-        }
-        announcedFailureFor.current = variables.reportId;
-        announcingToast.error(t('agentBriefing.readMarkFailed'));
-      },
-    })
-  );
-  // One attempt per fetched payload. A keyed-by-report-id attempt made a failure
-  // sticky for the rest of the visit; keying by the payload generation tries the
-  // mark again on the next fetch or the next visit, without a retry timer or a
-  // counter that could loop. The failure itself is announced once per report, so
-  // a poll while the summary is still generating does not repeat it.
-  const attemptedAt = useRef<number | null>(null);
-  useEffect(() => {
-    if (!report || offline || report.readAt || attemptedAt.current === query.dataUpdatedAt) {
-      return;
-    }
-    attemptedAt.current = query.dataUpdatedAt;
-    read.mutate({ reportId: report.id });
-  }, [offline, query.dataUpdatedAt, read, report]);
   const phase = selectBriefingDetailPhase({
     hasReport: report !== undefined,
     offline,

@@ -41,6 +41,7 @@ import { clearLauncherSurfaces } from '@/lib/native-launcher-surfaces';
 import { clearSystemSearchIndex } from '@/lib/native-system-search';
 import { clearNeedsInputPresentationState } from '@/lib/needs-input-presentation';
 import { clearAllNeedsInputReplyDrafts } from '@/lib/needs-input-reply-draft';
+import { clearReplyDraftCache } from '@/lib/persist/reply-draft-cache';
 import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
 import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
 import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
@@ -266,6 +267,10 @@ export async function clearSessionScopedState(): Promise<void> {
     clearDiffFileSliceCache,
     clearSideBySideRowCache,
     clearAllNeedsInputReplyDrafts,
+    // Reply drafts are cached decrypted in memory, so the account boundary drops
+    // the cache and invalidates active readers rather than waiting for a later
+    // load to notice the auth-epoch change.
+    clearReplyDraftCache,
     resetSelectedBranchOverrides,
     clearAllRouteSlots,
     clearSessionAutoApprove,

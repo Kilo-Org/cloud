@@ -77,7 +77,7 @@ function Probe(): null {
   useVoiceInput({
     disabled: false,
     getDraft: () => '',
-    onDraftChange: () => undefined,
+    onTranscript: () => undefined,
   });
   return null;
 }

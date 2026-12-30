@@ -15,8 +15,8 @@ permissions:
 
 jobs:
   cancel:
-    # Pure GitHub API shell work: the free GitHub-hosted runner avoids both Blacksmith billing and KWF pool capacity.
-    runs-on: ubuntu-latest
+    # Calls api.github.com against Kilo-Org, which enforces an org IP allow list; route canonical merge_group runs onto allowlisted KWF fast runners.
+    runs-on: ${{ github.event_name == 'merge_group' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 5
     steps:
       - name: Cancel in-flight runs for destroyed merge group

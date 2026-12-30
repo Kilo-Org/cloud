@@ -461,10 +461,11 @@ function EnterpriseModelAccess({
     return row ?? null;
   }, [providerRows, state.infoProviderSlug]);
 
+  const infoProviderSlug = infoProvider?.providerSlug ?? null;
   const infoProviderModels = useMemo((): ProviderModelRow[] => {
-    if (!infoProvider) return [];
+    if (!infoProviderSlug) return [];
     const provider = openRouterProviders.find(
-      p => normalizeInferenceProviderId(p.slug) === infoProvider.providerSlug
+      p => normalizeInferenceProviderId(p.slug) === infoProviderSlug
     );
     if (!provider) return [];
 
@@ -479,7 +480,7 @@ function EnterpriseModelAccess({
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         openRouterRequired: model.endpoint.openrouter_required === true,
-        kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProvider.providerSlug),
+        kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProviderSlug),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),
@@ -489,7 +490,7 @@ function EnterpriseModelAccess({
     rows.sort(compareModelRows);
 
     return rows;
-  }, [infoProvider, isKiloByokOnlyOffering, openRouterProviders, preferredIndexByModelId]);
+  }, [infoProviderSlug, isKiloByokOnlyOffering, openRouterProviders, preferredIndexByModelId]);
 
   const changeActions = {
     isSaving: updateOrganizationSettings.isPending,

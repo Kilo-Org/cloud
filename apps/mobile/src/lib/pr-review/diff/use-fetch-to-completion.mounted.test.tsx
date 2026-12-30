@@ -265,6 +265,36 @@ describe('useFetchToCompletion failure phase', () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 
+  it('stops at the page ceiling even while hasNextPage stays true', async () => {
+    const fetchNextPage = vi.fn(async () => {
+      await Promise.resolve();
+      return { data: PAGE, hasNextPage: true, error: null, dataUpdatedAt: 100 };
+    });
+    const pages = Array.from({ length: 59 }, () => ({ files: [{ path: 'a.ts' }] }));
+    const { holder } = await mountProbe({ fetchNextPage, data: { pages } });
+
+    await act(async () => {
+      await current(holder).run();
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(current(holder).feedback.status).toBe('succeeded');
+    expect(current(holder).failure).toBeNull();
+  });
+
+  it('does not fetch when the page ceiling is already reached', async () => {
+    const fetchNextPage = vi.fn();
+    const pages = Array.from({ length: 60 }, () => ({ files: [{ path: 'a.ts' }] }));
+    const { holder } = await mountProbe({ fetchNextPage, data: { pages } });
+
+    await act(async () => {
+      await current(holder).run();
+    });
+
+    expect(fetchNextPage).not.toHaveBeenCalled();
+    expect(current(holder).failure).toBeNull();
+  });
+
   it('admits one run at a time: a second run while the first is pending issues one request', async () => {
     const gate = Promise.withResolvers<undefined>();
     const fetchNextPage = vi.fn(async () => {

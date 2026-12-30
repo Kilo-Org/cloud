@@ -223,10 +223,11 @@ export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
 export {
+  getStepFinishRoutedModel,
+  getTaskToolSessionId,
   isSnapshotProgressPart,
   shouldEmitToolAttachment,
   stripPartContentIfFile,
-  getStepFinishRoutedModel,
 } from './part-utils';
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';

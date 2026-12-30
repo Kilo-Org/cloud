@@ -426,6 +426,7 @@ function analysisData(
     findingStatus?: string;
     remediationSummary?: unknown;
     remediationAttempts?: unknown[];
+    remediationAttemptsHasMore?: boolean;
   } = {}
 ): Record<string, unknown> {
   return {
@@ -453,6 +454,7 @@ function analysisData(
       cancelAttemptId: null,
     },
     remediationAttempts: overrides.remediationAttempts ?? [],
+    remediationAttemptsHasMore: overrides.remediationAttemptsHasMore ?? false,
     remediationTimeline: [],
   };
 }
@@ -754,4 +756,22 @@ describe('FindingDetailDialog status polling', () => {
       findingIds: [DIALOG_FINDING_ID],
     });
   });
+
+  it.each([
+    { hasMore: true, expectedCount: '50+' },
+    { hasMore: false, expectedCount: '50' },
+  ])(
+    'labels remediation attempt history with truncation metadata (hasMore: $hasMore)',
+    ({ hasMore, expectedCount }) => {
+      mockAnalysisData = analysisData({
+        remediationAttempts: Array.from({ length: 50 }, (_, index) =>
+          attempt({ id: `attempt-${index + 1}`, attemptNumber: index + 1, status: 'completed' })
+        ),
+        remediationAttemptsHasMore: hasMore,
+      });
+      renderDialog();
+
+      expect(dom.container.textContent).toContain(`Remediation attempt history (${expectedCount})`);
+    }
+  );
 });

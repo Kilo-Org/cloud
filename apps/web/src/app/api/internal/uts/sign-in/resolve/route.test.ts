@@ -679,6 +679,30 @@ it('keeps the plain collision answer when the colliding account can enroll its m
       )
     ).json()
   ).toEqual({ outcome: 'email_in_use' });
+  expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
+
+  const misconfigured = await seed('google');
+  mockSsoAuthority.mockClear();
+  mockSsoAuthority.mockResolvedValueOnce({
+    status: 'misconfigured',
+    domain: 'gmail.com',
+    reason: 'ambiguous_domain',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'github', subject: randomUUID(), emailHint: misconfigured.email },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('collision_sso_required'));
+    expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it('refuses a non-step-up collision on a quarantined account or a proof that fails closed', async () => {

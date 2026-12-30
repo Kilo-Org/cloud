@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer imezimwa kwa Bitbucket, kwa hivyo ukaguzi huu umeghairiwa. Washa tena, kisha endesha ukaguzi tena.",
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
-      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa."
+      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
+      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu."
     },
     "reviewMemory": {
       "title": "Kumbukumbu ya ukaguzi",
@@ -1699,7 +1700,7 @@
       "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
     },
     "compute": {
-      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. $t(organization.auditLog.detail.dataCollection.followSetting) hutumia kompyuta maalum ya ukaguzi.",
       "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
       "rowTitle": "Ugawaji",
       "rowLabel": "Kompyuta: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Vichocheo na ndoano za wavuti",
       "subtitle": "Endesha utekelezaji wa Cloud Agent kiotomatiki kutoka kwa mwito wa ndoano ya wavuti au kwa ratiba.",
+      "capped": "Inaonyesha vichocheo vya hivi karibuni.",
       "new": "Kichocheo kipya",
       "create": "Unda kichocheo",
       "emptyTitle": "Hakuna vichocheo bado",

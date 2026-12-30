@@ -11,6 +11,7 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import {
+  briefingListItemSchema,
   briefingReportSchema,
   type briefingSummarySchema,
   DEFAULT_BRIEFING_SCHEDULE,
@@ -453,7 +454,7 @@ async function sourceSessionsById(
 // row.captured_at. If any source fails this check, the entire report is withheld (never
 // partially disclosed or refreshed).
 function sourcesRemainAccessible(
-  row: BriefingReportRow,
+  row: Pick<BriefingReportRow, 'captured_at' | 'organization_id'>,
   ids: readonly string[],
   sessions: ReadonlyMap<string, BriefingSourceSession>
 ): boolean {
@@ -547,12 +548,15 @@ export type BriefingSnapshotTarget = {
  * selects only the context keys and the caller's direct organization session
  * access role, never snapshot facts, summaries, or source sessions.
  */
-export async function getBriefingSnapshotTarget(
+export async function getBriefingSnapshotTargets(
   userId: string,
-  reportId: string
-): Promise<BriefingSnapshotTarget> {
-  const [row] = await db
+  reportIds: readonly string[]
+): Promise<Map<string, BriefingSnapshotTarget>> {
+  const uniqueIds = [...new Set(reportIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const rows = await db
     .select({
+      id: agent_briefing_snapshots.id,
       contextKey: agent_briefing_snapshots.context_key,
       organizationId: agent_briefing_snapshots.organization_id,
       liveOrganizationId: organizations.id,
@@ -572,33 +576,49 @@ export async function getBriefingSnapshotTarget(
     )
     .where(
       and(
-        eq(agent_briefing_snapshots.id, reportId),
+        inArray(agent_briefing_snapshots.id, uniqueIds),
         eq(agent_briefing_snapshots.kilo_user_id, userId),
         isNotNull(agent_briefing_snapshots.published_at),
         gt(agent_briefing_snapshots.expires_at, new Date().toISOString())
       )
     );
-  if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
-  return {
-    contextKey: row.contextKey,
-    organizationId: row.organizationId,
-    organizationIsLive:
-      row.organizationId === null ||
-      (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
-    membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
-  };
+  return new Map(
+    rows.map((row): [string, BriefingSnapshotTarget] => [
+      row.id.toLowerCase(),
+      {
+        contextKey: row.contextKey,
+        organizationId: row.organizationId,
+        organizationIsLive:
+          row.organizationId === null ||
+          (row.liveOrganizationId !== null && row.organizationDeletedAt === null),
+        membershipRole: row.organizationId === null ? null : (row.membershipRole ?? null),
+      },
+    ])
+  );
 }
 
-export async function getBriefingReport(
+export async function getBriefingSnapshotTarget(
+  userId: string,
+  reportId: string
+): Promise<BriefingSnapshotTarget> {
+  const targets = await getBriefingSnapshotTargets(userId, [reportId]);
+  const target = targets.get(reportId.toLowerCase());
+  if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
+  return target;
+}
+
+type BriefingReportAuthorizationOptions = {
+  authorize?: (access: {
+    context: BriefingContext;
+    membershipRole: OrganizationRole | null;
+  }) => Promise<void>;
+};
+
+async function loadAuthorizedBriefingReport(
   userId: string,
   reportId: string,
-  options?: {
-    authorize?: (access: {
-      context: BriefingContext;
-      membershipRole: OrganizationRole | null;
-    }) => Promise<void>;
-  }
-): Promise<BriefingReport> {
+  options?: BriefingReportAuthorizationOptions
+): Promise<{ row: BriefingReportRow; report: BriefingReport }> {
   const [row] = await db
     .select()
     .from(agent_briefing_snapshots)
@@ -642,7 +662,69 @@ export async function getBriefingReport(
       message: 'Briefing sources are no longer accessible',
     });
   await authorization;
+  return { row, report };
+}
+
+export async function getBriefingReport(
+  userId: string,
+  reportId: string,
+  options?: BriefingReportAuthorizationOptions
+): Promise<BriefingReport> {
+  const { report } = await loadAuthorizedBriefingReport(userId, reportId, options);
   return report;
+}
+
+export type OpenBriefingReportResult = {
+  report: BriefingReport;
+  readMarkFailed: boolean;
+};
+
+/**
+ * Loads an authorized briefing and marks an unread snapshot as read in the
+ * same pass. Already-read snapshots perform no write; a failed write returns
+ * the loaded report with `readMarkFailed` so viewing is never blocked.
+ */
+export async function openBriefingReport(
+  userId: string,
+  reportId: string,
+  options?: BriefingReportAuthorizationOptions
+): Promise<OpenBriefingReportResult> {
+  const { row, report } = await loadAuthorizedBriefingReport(userId, reportId, options);
+  if (row.read_at !== null) {
+    return { report, readMarkFailed: false };
+  }
+  try {
+    const [updated] = await db
+      .update(agent_briefing_snapshots)
+      .set({ read_at: new Date().toISOString() })
+      .where(
+        and(
+          eq(agent_briefing_snapshots.id, row.id),
+          eq(agent_briefing_snapshots.kilo_user_id, userId),
+          isNull(agent_briefing_snapshots.read_at)
+        )
+      )
+      .returning({ read_at: agent_briefing_snapshots.read_at });
+    if (updated?.read_at) {
+      return {
+        report: { ...report, readAt: new Date(updated.read_at).toISOString() },
+        readMarkFailed: false,
+      };
+    }
+    const [current] = await db
+      .select({ read_at: agent_briefing_snapshots.read_at })
+      .from(agent_briefing_snapshots)
+      .where(eq(agent_briefing_snapshots.id, row.id));
+    return {
+      report: current?.read_at
+        ? { ...report, readAt: new Date(current.read_at).toISOString() }
+        : report,
+      readMarkFailed: false,
+    };
+  } catch {
+    console.error('Agent briefing read mark failed', { reportId: row.id });
+    return { report, readMarkFailed: true };
+  }
 }
 
 function briefingReportPayload(row: BriefingReportRow, context: BriefingContext) {
@@ -670,6 +752,88 @@ function briefingReportPayload(row: BriefingReportRow, context: BriefingContext)
 function parseBriefingReport(row: BriefingReportRow, context: BriefingContext): BriefingReport {
   return briefingReportSchema.parse(briefingReportPayload(row, context));
 }
+
+type BriefingListItemRow = Pick<
+  BriefingReportRow,
+  | 'id'
+  | 'created_at'
+  | 'captured_at'
+  | 'timezone'
+  | 'context_key'
+  | 'organization_id'
+  | 'local_date'
+  | 'night_start_at'
+  | 'cutoff_at'
+  | 'morning_end_at'
+  | 'published_at'
+  | 'dismissed_at'
+  | 'summary'
+> & {
+  scorecard: unknown;
+  sourceIds: string[] | null;
+};
+
+function briefingListItemPayload(row: BriefingListItemRow, context: BriefingContext) {
+  const iso = (value: string) => new Date(value).toISOString();
+  return {
+    id: row.id,
+    createdAt: iso(row.created_at),
+    capturedAt: iso(row.captured_at),
+    timezone: row.timezone,
+    context,
+    localDate: row.local_date,
+    nightStartAt: iso(row.night_start_at),
+    cutoffAt: iso(row.cutoff_at),
+    morningEndAt: iso(row.morning_end_at),
+    publishedAt: row.published_at ? iso(row.published_at) : null,
+    dismissedAt: row.dismissed_at ? iso(row.dismissed_at) : null,
+    scorecard: row.scorecard,
+    summary: row.summary,
+    expiresAt: iso(row.morning_end_at),
+  };
+}
+
+/**
+ * Extracts the deduplicated source session IDs from snapshot facts in SQL.
+ * Returns NULL when any container or element is malformed so the row is
+ * skipped without failing the whole page or selecting the facts blob.
+ */
+const briefingSourceIdsSql = sql<string[] | null>`case
+  when jsonb_typeof(${agent_briefing_snapshots.facts}) is distinct from 'object' then null
+  when jsonb_typeof(${agent_briefing_snapshots.facts}->'sessions') is distinct from 'array' then null
+  when jsonb_typeof(${agent_briefing_snapshots.facts}->'sources') is distinct from 'array' then null
+  when exists (
+    select 1 from jsonb_array_elements(${agent_briefing_snapshots.facts}->'sessions') as s(value)
+    where jsonb_typeof(s.value) is distinct from 'object'
+      or jsonb_typeof(s.value->'sessionId') is distinct from 'string'
+      or jsonb_typeof(s.value->'sources') is distinct from 'array'
+  ) then null
+  when exists (
+    select 1 from jsonb_array_elements(${agent_briefing_snapshots.facts}->'sources') as src(value)
+    where jsonb_typeof(src.value) is distinct from 'object'
+      or jsonb_typeof(src.value->'sessionId') is distinct from 'string'
+  ) then null
+  when exists (
+    select 1
+    from jsonb_array_elements(${agent_briefing_snapshots.facts}->'sessions') as s(value),
+         jsonb_array_elements(s.value->'sources') as nested(value)
+    where jsonb_typeof(nested.value) is distinct from 'object'
+      or jsonb_typeof(nested.value->'sessionId') is distinct from 'string'
+  ) then null
+  else array(
+    select distinct source_id from (
+      select s.value->>'sessionId' as source_id
+      from jsonb_array_elements(${agent_briefing_snapshots.facts}->'sessions') as s(value)
+      union
+      select src.value->>'sessionId' as source_id
+      from jsonb_array_elements(${agent_briefing_snapshots.facts}->'sources') as src(value)
+      union
+      select nested.value->>'sessionId' as source_id
+      from jsonb_array_elements(${agent_briefing_snapshots.facts}->'sessions') as s(value),
+           jsonb_array_elements(s.value->'sources') as nested(value)
+    ) ids
+  )
+end`;
 export async function listBriefings(
   userId: string,
   input: {
@@ -690,7 +854,23 @@ export async function listBriefings(
   const now = new Date().toISOString();
   const limit = Math.max(1, Math.min(30, Math.trunc(input.limit ?? 20)));
   const rows = await db
-    .select()
+    .select({
+      id: agent_briefing_snapshots.id,
+      created_at: agent_briefing_snapshots.created_at,
+      captured_at: agent_briefing_snapshots.captured_at,
+      timezone: agent_briefing_snapshots.timezone,
+      context_key: agent_briefing_snapshots.context_key,
+      organization_id: agent_briefing_snapshots.organization_id,
+      local_date: agent_briefing_snapshots.local_date,
+      night_start_at: agent_briefing_snapshots.night_start_at,
+      cutoff_at: agent_briefing_snapshots.cutoff_at,
+      morning_end_at: agent_briefing_snapshots.morning_end_at,
+      published_at: agent_briefing_snapshots.published_at,
+      dismissed_at: agent_briefing_snapshots.dismissed_at,
+      summary: agent_briefing_snapshots.summary,
+      scorecard: sql<unknown>`${agent_briefing_snapshots.facts}->'scorecard'`,
+      sourceIds: briefingSourceIdsSql,
+    })
     .from(agent_briefing_snapshots)
     .where(
       and(
@@ -707,7 +887,12 @@ export async function listBriefings(
           ? and(
               gt(agent_briefing_snapshots.morning_end_at, now),
               isNull(agent_briefing_snapshots.dismissed_at),
-              sql`(${agent_briefing_snapshots.facts}->'scorecard'->>'sessions')::int > 0`
+              sql`case
+                when jsonb_typeof(${agent_briefing_snapshots.facts}->'scorecard') = 'object'
+                  and jsonb_typeof(${agent_briefing_snapshots.facts}->'scorecard'->'sessions') = 'number'
+                then (${agent_briefing_snapshots.facts}->'scorecard'->>'sessions')::numeric > 0
+                else false
+              end`
             )
           : undefined,
         input.cursor
@@ -720,9 +905,10 @@ export async function listBriefings(
   const candidates = rows.slice(0, limit).flatMap(row => {
     const context = contexts.get(row.context_key);
     if (!context || context.organizationId !== row.organization_id) return [];
-    const parsed = briefingReportSchema.safeParse(briefingReportPayload(row, context));
+    if (row.sourceIds === null) return [];
+    const parsed = briefingListItemSchema.safeParse(briefingListItemPayload(row, context));
     if (!parsed.success) return [];
-    return [{ row, report: parsed.data, ids: briefingSourceIds(parsed.data) }];
+    return [{ row, report: parsed.data, ids: row.sourceIds }];
   });
   const ids = [...new Set(candidates.flatMap(candidate => candidate.ids))];
   const sessions = await sourceSessionsById(userId, ids);

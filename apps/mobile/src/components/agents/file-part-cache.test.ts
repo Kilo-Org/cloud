@@ -14,6 +14,7 @@ import {
   isUsableFilePartUrl,
   listDueFilePartCacheEntries,
   listFilePartCacheEntries,
+  markFilePartRenewFailed,
   markFilePartRenewing,
   markFilePartResolveFailed,
   overwriteFilePartCacheEntry,
@@ -702,6 +703,60 @@ describe('renewable deadline index', () => {
     for (const renderer of renderers) {
       renderer.unmount();
     }
+  });
+
+  it('indexes retry backoff without replacing the actual expiry or hiding siblings', async () => {
+    const renderers: TestRenderer.ReactTestRenderer[] = [];
+    cacheRenewable('part-a', 'a.png', 1_000);
+    renderers.push(await mountProbe('part-a'));
+    cacheRenewable('part-b', 'b.png', 2_500);
+    renderers.push(await mountProbe('part-b'));
+
+    markFilePartRenewFailed('part-a', 1, 5_000);
+
+    const failed = getFilePartCacheEntry('part-a');
+    expect(failed?.urlExpiresAt).toBe(1_000);
+    expect(failed?.renewRetryAt).toBe(5_000);
+    expect(failed?.renewFailureCount).toBe(1);
+    expect(failed).not.toHaveProperty('renewing');
+    expect(getEarliestRenewableExpiresAt()).toBe(2_500);
+    expect(listDueFilePartCacheEntries(3_000).map(({ partId }) => partId)).toEqual(['part-b']);
+    expect(
+      listDueFilePartCacheEntries(5_000 + 120_000)
+        .map(({ partId }) => partId)
+        .toSorted()
+    ).toEqual(['part-a', 'part-b']);
+
+    overwriteFilePartCacheEntry('part-a', {
+      url: `${R2_URL}/a-fresh.png`,
+      mime: 'image/png',
+      filename: 'a.png',
+      urlExpiresAt: 9_000,
+    });
+    const renewed = getFilePartCacheEntry('part-a');
+    expect(renewed).not.toHaveProperty('renewRetryAt');
+    expect(renewed).not.toHaveProperty('renewFailureCount');
+    expect(getEarliestRenewableExpiresAt()).toBe(2_500);
+    for (const renderer of renderers) {
+      renderer.unmount();
+    }
+  });
+
+  it('drops retry metadata when the cache entry expires', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    cacheRenewable('part-retry-ttl', 'retry.png', 5_000_000);
+    const renderer = await mountProbe('part-retry-ttl');
+    markFilePartRenewFailed('part-retry-ttl', 2, 1_100_000);
+    expect(getFilePartCacheEntry('part-retry-ttl')?.renewRetryAt).toBe(1_100_000);
+    renderer.unmount();
+
+    now.mockReturnValue(1_000_000 + 30 * 60 * 1000 + 1);
+    expect(getFilePartCacheEntry('part-retry-ttl')).toBeUndefined();
+
+    cacheRenewable('part-retry-ttl', 'retry.png', 5_000_000);
+    const fresh = getFilePartCacheEntry('part-retry-ttl');
+    expect(fresh).not.toHaveProperty('renewRetryAt');
+    expect(fresh).not.toHaveProperty('renewFailureCount');
   });
 });
 describe('isUsableFilePartUrl', () => {

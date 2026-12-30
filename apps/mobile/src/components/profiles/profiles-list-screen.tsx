@@ -3,6 +3,7 @@ import { type Href, useRouter } from 'expo-router';
 import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import {
@@ -53,9 +54,8 @@ type ProfileItem = Extract<ProfileListItem<AgentProfileListItem>, { kind: 'profi
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
 /**
- * The row's leading icon names its owner, the same split the web list row
- * makes (`ProfilesListDialog.tsx:372-376`): a building for an organization
- * profile, a person for a personal one.
+ * The row's leading icon names its owner, as the web list row does: a building
+ * for an organization profile, a person for a personal one.
  */
 function ownerIcon(profile: AgentProfileListItem): LucideIcon {
   return profileOwnerType(profile) === 'organization' ? Building2 : User;
@@ -74,7 +74,6 @@ function ProfileListSkeleton() {
     </RowGroup>
   );
 }
-
 const ProfileRowCell = memo(function ProfileRowCell({
   item,
   primaryColor,
@@ -114,11 +113,7 @@ const RepoDefaultsRowCell = memo(function RepoDefaultsRowCell({
   title,
   accessibilityLabel,
   onPress,
-}: Readonly<{
-  title: string;
-  accessibilityLabel: string;
-  onPress: () => void;
-}>) {
+}: Readonly<{ title: string; accessibilityLabel: string; onPress: () => void }>) {
   return (
     <View className="px-4">
       <RowGroupItem position="only" leadingTile>
@@ -134,10 +129,6 @@ const RepoDefaultsRowCell = memo(function RepoDefaultsRowCell({
     </View>
   );
 });
-
-function ProfilesListFooter() {
-  return <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />;
-}
 
 export function ProfilesListScreen({
   stack,
@@ -164,7 +155,7 @@ export function ProfilesListScreen({
     error,
     isRefetching,
     refetch,
-  } = useAgentProfileList(organizationId ?? undefined);
+  } = useAgentProfileList(organizationId ?? undefined, { enabled: isLoaded });
   // Reactive: a connectivity commit re-renders the error variant selection.
   const committedConnectivity = useCommittedConnectivityStatus();
   // An access outcome is terminal: naming it keeps the screen from reporting a
@@ -184,9 +175,13 @@ export function ProfilesListScreen({
   );
   // Wait for the stored organization before choosing the list context, so a
   // personal list never flashes before the organization list.
-  const isListLoading = !isLoaded || isLoading;
-
-  const retry = useCallback(() => void refetch(), [refetch]);
+  // A manual refetch bypasses `enabled`, so both refresh gestures stay inert
+  // until the organization selection settles.
+  const refreshList = useCallback(() => {
+    if (isLoaded) {
+      void refetch();
+    }
+  }, [isLoaded, refetch]);
 
   const openNewProfile = useCallback(() => {
     router.push(getNewProfilePath(stack));
@@ -266,7 +261,7 @@ export function ProfilesListScreen({
       className="pt-0"
       title={listError.titleKey ? t(listError.titleKey) : undefined}
       message={listError.descriptionKey ? t(listError.descriptionKey) : undefined}
-      onRetry={listError.showRetry ? retry : undefined}
+      onRetry={listError.showRetry ? refreshList : undefined}
       isRetrying={isRefetching}
     />
   ) : null;
@@ -274,13 +269,11 @@ export function ProfilesListScreen({
   const refreshControl = (
     <RefreshControl
       refreshing={isRefetching}
-      onRefresh={retry}
+      onRefresh={refreshList}
       colors={[colors.mutedForeground]}
       tintColor={colors.mutedForeground}
     />
   );
-
-  const hasRows = !isListLoading && sections.length > 0;
 
   return (
     <View className="flex-1 bg-background">
@@ -293,8 +286,8 @@ export function ProfilesListScreen({
           </IconButton>
         }
       />
-      {hasRows ? (
-        <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+      {isLoaded && !isLoading && sections.length > 0 ? (
+        <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
           <FlashList
             style={listStyle}
             data={items}
@@ -311,9 +304,11 @@ export function ProfilesListScreen({
                 <View className="pt-3" />
               )
             }
-            ListFooterComponent={<ProfilesListFooter />}
+            ListFooterComponent={
+              <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
+            }
           />
-        </View>
+        </Animated.View>
       ) : (
         <TabScreenScrollView
           className="flex-1"
@@ -327,8 +322,8 @@ export function ProfilesListScreen({
               is never reported as a server fault, and a terminal code offers
               no Retry action. */}
           {errorBanner}
-          {!isError && isListLoading && <ProfileListSkeleton />}
-          {!isError && !isListLoading && sections.length === 0 && (
+          {!isError && (!isLoaded || isLoading) && <ProfileListSkeleton />}
+          {!isError && isLoaded && !isLoading && sections.length === 0 && (
             <EmptyState
               icon={SlidersHorizontal}
               title={t('profiles.emptyTitle')}

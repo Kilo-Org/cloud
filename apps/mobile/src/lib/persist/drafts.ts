@@ -2,7 +2,7 @@
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { awaitSaveChain, chainSave, hasInFlightSave } from '@/lib/hooks/save-chain';
 import { utf8ByteLength } from '@/lib/utf8-utils';
 import { forgetShapeMismatch, reportShapeMismatch } from '@/lib/persist/draft-read-report';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
@@ -277,6 +277,33 @@ type PendingSave = {
 
 const pendingSaves = new Map<string, PendingSave>();
 
+type DraftChange = {
+  userId: string;
+  entityKey: string;
+};
+
+type DraftChangeListener = (change: DraftChange) => void;
+
+const draftChangeListeners = new Set<DraftChangeListener>();
+
+/**
+ * Subscribes to draft mutations for derived read caches (such as the batched
+ * reply-draft cache). Listeners run synchronously as mutations are scheduled
+ * and settled so an in-flight reader can discard its result before publishing.
+ */
+export function subscribeDraftChanges(listener: DraftChangeListener): () => void {
+  draftChangeListeners.add(listener);
+  return () => {
+    draftChangeListeners.delete(listener);
+  };
+}
+
+function notifyDraftChange(change: DraftChange): void {
+  for (const listener of draftChangeListeners) {
+    listener(change);
+  }
+}
+
 function fullKey(userId: string, entityKey: string): string {
   return `${draftScope(userId)}\u0000${entityKey}`;
 }
@@ -360,6 +387,84 @@ async function decodeDraft<T>({
   return { ok: true, value: parsed.value };
 }
 
+type PendingDraftLoad = {
+  entityKey: string;
+  isValid: DraftShapeValidator<unknown>;
+  resolve: (value: unknown) => void;
+};
+
+const pendingDraftLoads = new Map<string, PendingDraftLoad[]>();
+
+function enqueueDraftLoad(userId: string, request: PendingDraftLoad): void {
+  const queued = pendingDraftLoads.get(userId);
+  if (queued) {
+    queued.push(request);
+    return;
+  }
+  pendingDraftLoads.set(userId, [request]);
+  // Drain on the next microtask so every caller in this turn joins the batch;
+  // the queue entry is deleted before any store read, leaving no state behind.
+  queueMicrotask(() => {
+    void flushDraftLoads(userId);
+  });
+}
+
+async function resolveDraftLoad(
+  userId: string,
+  request: PendingDraftLoad,
+  raw: string | null
+): Promise<void> {
+  if (raw === null) {
+    request.resolve(null);
+    return;
+  }
+  const decoded = await decodeDraft({
+    userId,
+    entityKey: request.entityKey,
+    raw,
+    isValid: request.isValid,
+  });
+  request.resolve(decoded.ok ? decoded.value : null);
+}
+
+async function flushDraftLoads(userId: string): Promise<void> {
+  const requests = pendingDraftLoads.get(userId);
+  if (!requests) {
+    return;
+  }
+  pendingDraftLoads.delete(userId);
+  const scope = draftScope(userId);
+  if (requests.length === 1) {
+    const request = requests[0] as PendingDraftLoad;
+    let raw: string | null = null;
+    try {
+      raw = await encryptedKv.getItem(scope, request.entityKey);
+    } catch (error) {
+      reportDraftFailure(error, 'read');
+      request.resolve(null);
+      return;
+    }
+    await resolveDraftLoad(userId, request, raw);
+    return;
+  }
+  const entityKeys = [...new Set(requests.map(request => request.entityKey))];
+  let values: Map<string, string> = new Map<string, string>();
+  try {
+    values = await encryptedKv.getItems(scope, entityKeys);
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    for (const request of requests) {
+      request.resolve(null);
+    }
+    return;
+  }
+  await Promise.all(
+    requests.map(request =>
+      resolveDraftLoad(userId, request, values.get(request.entityKey) ?? null)
+    )
+  );
+}
+
 /**
  * Loads one draft. Returns the parsed JSON value, or null when the key is
  * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
@@ -369,27 +474,70 @@ async function decodeDraft<T>({
  * and reports at most once per process per key. The value shape is the
  * caller's contract: composer text stores a JSON string, and pending-review
  * stores a JSON `PendingReviewItem[]`.
+ *
+ * Calls that arrive in the same turn for one user scope are coalesced into a
+ * single batched store read so mounting many reply inputs reads every draft
+ * with one IN query; a lone call keeps the single-key read path.
  */
-export async function loadDraft<T>(
+export function loadDraft<T>(
   userId: string,
   entityKey: string,
   isValid: DraftShapeValidator<T>
 ): Promise<T | null> {
   if (!userId) {
-    return null;
+    return Promise.resolve(null);
   }
-  let raw: string | null = null;
+  return new Promise<T | null>(resolve => {
+    enqueueDraftLoad(userId, {
+      entityKey,
+      isValid,
+      resolve: value => {
+        resolve(value as T | null);
+      },
+    });
+  });
+}
+
+/**
+ * Result of a batched draft read. A failed store read is distinct from a
+ * successful read whose requested keys are all absent, so callers that cache
+ * results never persist a transient failure as a missing draft.
+ */
+export type DraftBatchLoadResult<T> = { ok: true; values: Map<string, T> } | { ok: false };
+
+/**
+ * Loads many drafts in one scope with a single batched store read, reporting
+ * whether the store read itself succeeded. Per-entry decode cleanup and
+ * reporting are shared with {@link loadDraft}.
+ */
+export async function loadDraftsChecked<T>(
+  userId: string,
+  entityKeys: readonly string[],
+  isValid: DraftShapeValidator<T>
+): Promise<DraftBatchLoadResult<T>> {
+  const decoded = new Map<string, T>();
+  if (!userId || entityKeys.length === 0) {
+    return { ok: true, values: decoded };
+  }
+  let values: Map<string, string> = new Map<string, string>();
   try {
-    raw = await encryptedKv.getItem(draftScope(userId), entityKey);
+    values = await encryptedKv.getItems(draftScope(userId), entityKeys);
   } catch (error) {
     reportDraftFailure(error, 'read');
-    return null;
+    return { ok: false };
   }
-  if (raw === null) {
-    return null;
+  const results = await Promise.all(
+    [...values].map(async ([entityKey, raw]) => ({
+      entityKey,
+      result: await decodeDraft({ userId, entityKey, raw, isValid }),
+    }))
+  );
+  for (const { entityKey, result } of results) {
+    if (result.ok) {
+      decoded.set(entityKey, result.value);
+    }
   }
-  const decoded = await decodeDraft({ userId, entityKey, raw, isValid });
-  return decoded.ok ? decoded.value : null;
+  return { ok: true, values: decoded };
 }
 
 /**
@@ -404,29 +552,8 @@ export async function loadDrafts<T>(
   entityKeys: readonly string[],
   isValid: DraftShapeValidator<T>
 ): Promise<Map<string, T>> {
-  const decoded = new Map<string, T>();
-  if (!userId || entityKeys.length === 0) {
-    return decoded;
-  }
-  let values: Map<string, string> = new Map<string, string>();
-  try {
-    values = await encryptedKv.getItems(draftScope(userId), entityKeys);
-  } catch (error) {
-    reportDraftFailure(error, 'read');
-    return decoded;
-  }
-  const results = await Promise.all(
-    [...values].map(async ([entityKey, raw]) => ({
-      entityKey,
-      result: await decodeDraft({ userId, entityKey, raw, isValid }),
-    }))
-  );
-  for (const { entityKey, result } of results) {
-    if (result.ok) {
-      decoded.set(entityKey, result.value);
-    }
-  }
-  return decoded;
+  const result = await loadDraftsChecked(userId, entityKeys, isValid);
+  return result.ok ? result.values : new Map();
 }
 
 async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {
@@ -435,18 +562,22 @@ async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload
     return;
   }
   const key = fullKey(userId, entityKey);
-  await chainSave(key, async () => {
-    // The authoritative fence lives inside the chained run: a write queued
-    // before a sign-out/sign-in must never land after the epoch moved.
-    if (!isCurrentAuthEpoch(epoch)) {
-      return;
-    }
-    await encryptedKv.setItem(draftScope(userId), entityKey, serialized);
-    // A write replaces whatever could not be read, so the next mismatch on
-    // this key is a new value rather than a repeat.
-    forgetShapeMismatch(draftScope(userId), entityKey);
-    await evictOldestBeyondCap(draftScope(userId));
-  });
+  try {
+    await chainSave(key, async () => {
+      // The authoritative fence lives inside the chained run: a write queued
+      // before a sign-out/sign-in must never land after the epoch moved.
+      if (!isCurrentAuthEpoch(epoch)) {
+        return;
+      }
+      await encryptedKv.setItem(draftScope(userId), entityKey, serialized);
+      // A write replaces whatever could not be read, so the next mismatch on
+      // this key is a new value rather than a repeat.
+      forgetShapeMismatch(draftScope(userId), entityKey);
+      await evictOldestBeyondCap(draftScope(userId), userId);
+    });
+  } finally {
+    notifyDraftChange({ userId, entityKey });
+  }
 }
 
 /**
@@ -483,7 +614,7 @@ function holdsNoVisibleText(raw: string): boolean {
   return isStringDraft(parsed) && !hasVisibleComposerText(parsed);
 }
 
-async function evictOldestBeyondCap(scope: string): Promise<void> {
+async function evictOldestBeyondCap(scope: string, userId: string): Promise<void> {
   // One covering-index count answers the common at-cap case without reading
   // table rows or decrypting any stored draft.
   const count = await encryptedKv.countEntries(scope);
@@ -546,6 +677,7 @@ async function evictOldestBeyondCap(scope: string): Promise<void> {
   await encryptedKv.removeItems(scope, evictedKeys);
   for (const key of evictedKeys) {
     forgetShapeMismatch(scope, key);
+    notifyDraftChange({ userId, entityKey: key });
   }
 }
 
@@ -605,6 +737,32 @@ export function saveDraft(userId: string, entityKey: string, value: unknown): vo
     void writeDraftSafely({ epoch, userId, entityKey, value });
   }, DRAFT_DEBOUNCE_MS);
   pendingSaves.set(key, { timer, epoch, userId, entityKey, value });
+  notifyDraftChange({ userId, entityKey });
+}
+
+/**
+ * Waits for any pending debounced write for the key to flush and for every
+ * already-chained write or clear on the key to settle before a reader touches
+ * storage. Reads use this on remount so a stale batch result never wins over a
+ * newer edit or deletion.
+ */
+export async function awaitDraftSettled(userId: string, entityKey: string): Promise<void> {
+  if (!userId) {
+    return;
+  }
+  const key = fullKey(userId, entityKey);
+  for (;;) {
+    if (pendingSaves.has(key)) {
+      // eslint-disable-next-line no-await-in-loop -- a save scheduled while settling restarts the loop
+      await flushDraft(userId, entityKey);
+    } else {
+      // eslint-disable-next-line no-await-in-loop -- chains can be added while awaiting an earlier one
+      await awaitSaveChain(key);
+      if (!pendingSaves.has(key) && !hasInFlightSave(key)) {
+        return;
+      }
+    }
+  }
 }
 
 /**
@@ -665,6 +823,7 @@ export async function clearDraft(userId: string, entityKey: string): Promise<boo
     clearTimeout(pending.timer);
     pendingSaves.delete(key);
   }
+  notifyDraftChange({ userId, entityKey });
   try {
     await chainSave(key, async () => {
       await encryptedKv.removeItem(draftScope(userId), entityKey);
@@ -674,6 +833,8 @@ export async function clearDraft(userId: string, entityKey: string): Promise<boo
   } catch (error) {
     reportDraftFailure(error, 'clear');
     return false;
+  } finally {
+    notifyDraftChange({ userId, entityKey });
   }
 }
 
@@ -699,6 +860,7 @@ export async function clearDraftIfStill(
     return;
   }
   const key = fullKey(userId, entityKey);
+  notifyDraftChange({ userId, entityKey });
   try {
     await chainSave(key, async () => {
       const current = await encryptedKv.getItem(draftScope(userId), entityKey);
@@ -709,6 +871,8 @@ export async function clearDraftIfStill(
     });
   } catch (error) {
     reportDraftFailure(error, 'clear');
+  } finally {
+    notifyDraftChange({ userId, entityKey });
   }
 }
 

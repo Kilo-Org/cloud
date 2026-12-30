@@ -7,7 +7,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendUserDataExportReadyEmail } from '@kilocode/web-shared/lib/email';
 import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/uts-contracts';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
-import { markDelivery, markRetryableDelivery } from './delivery-state';
+import { markDelivery } from './delivery-state';
 
 const BodySchema = z.object({ exportId: z.string().uuid() }).strict();
 const executeDeliveryState = (query: ReturnType<typeof sql>) =>
@@ -50,12 +50,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   `);
   const claimed = rows[0];
   if (!claimed) return NextResponse.json({ outcome: 'cancelled' });
-  const finishDelivery = (status: 'sent' | 'failed') =>
+  const updateDelivery = (status: 'sent' | 'failed' | 'retryable') =>
     markDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token, status);
-  const retryDelivery = () =>
-    markRetryableDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token);
   if (!claimed.email) {
-    if (!(await finishDelivery('failed'))) return NextResponse.json({ outcome: 'cancelled' });
+    if (!(await updateDelivery('failed'))) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json(
       { outcome: 'permanent_failure', reason: 'no_usable_email' },
       { status: 422 }
@@ -69,10 +67,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     });
     stage = 'state_update';
     if (result.sent) {
-      if (!(await finishDelivery('sent'))) return NextResponse.json({ outcome: 'cancelled' });
+      if (!(await updateDelivery('sent'))) return NextResponse.json({ outcome: 'cancelled' });
       return NextResponse.json({ outcome: 'sent' });
     }
-    if (!(await retryDelivery())) return NextResponse.json({ outcome: 'cancelled' });
+    if (!(await updateDelivery('retryable'))) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch (error) {
     const sanitizedError = sanitizeErrorForTelemetry(error, [
@@ -100,7 +98,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       },
       extra: { exportId: claimed.id },
     });
-    if (!(await retryDelivery())) return NextResponse.json({ outcome: 'cancelled' });
+    if (!(await updateDelivery('retryable'))) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   }
 }

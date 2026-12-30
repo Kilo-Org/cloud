@@ -4,10 +4,11 @@ import { act, createElement, useEffect, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { useAuditLogsFilters as UseAuditLogsFilters } from '../useAuditLogsFilters';
 
-const mockReplace = jest.fn();
+const mockRouterReplace = jest.fn();
+const mockHistoryReplaceState = jest.fn();
 let mockSearchParams = new URLSearchParams();
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: mockReplace }),
+  useRouter: () => ({ replace: mockRouterReplace }),
   useSearchParams: () => mockSearchParams,
 }));
 
@@ -21,10 +22,14 @@ const mockOnFiltersChange = jest.fn();
 type HookResult = ReturnType<typeof UseAuditLogsFilters>;
 let hookResult!: HookResult;
 let debouncedUpdates = 0;
+let firstRenderFilters: HookResult['filters'] | undefined;
 
 function Probe() {
   const result = useAuditLogsFiltersHook({ onFiltersChange: mockOnFiltersChange });
   hookResult = result;
+  if (firstRenderFilters === undefined) {
+    firstRenderFilters = result.filters;
+  }
   const isFirstRender = useRef(true);
   useEffect(() => {
     if (isFirstRender.current) {
@@ -36,7 +41,7 @@ function Probe() {
   return null;
 }
 
-function installDom(): { container: HTMLElement; cleanup: () => void } {
+function installDom(initialSearch: string): { container: HTMLElement; cleanup: () => void } {
   const requireFromHere = createRequire(__filename);
   let linkedom: LinkedomModule;
   try {
@@ -50,8 +55,22 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   const { window, document } = linkedom.parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
+  const location = {
+    href: `https://app.kilo.ai/organizations/org-1/audit-logs${initialSearch ? `?${initialSearch}` : ''}`,
+  };
   Object.defineProperty(window, 'location', {
-    value: { href: 'https://app.kilo.ai/organizations/org-1/audit-logs' },
+    value: location,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(window, 'history', {
+    value: {
+      state: { navigationState: 1 },
+      replaceState: (state: unknown, title: string, url: string) => {
+        mockHistoryReplaceState(state, title, url);
+        location.href = new URL(url, 'https://app.kilo.ai').href;
+      },
+    },
     configurable: true,
     writable: true,
   });
@@ -97,7 +116,8 @@ let mounted: Mounted | undefined;
 
 function mountHook(initialSearch = ''): Mounted {
   mockSearchParams = new URLSearchParams(initialSearch);
-  const dom = installDom();
+  firstRenderFilters = undefined;
+  const dom = installDom(initialSearch);
   const root = createRoot(dom.container);
   const entry: Mounted = {
     root,
@@ -110,19 +130,19 @@ function mountHook(initialSearch = ''): Mounted {
   act(() => {
     root.render(createElement(Probe));
   });
-  debouncedUpdates = 0;
   mounted = entry;
   return entry;
 }
 
-describe('useAuditLogsFilters debouncing', () => {
+describe('useAuditLogsFilters', () => {
   beforeAll(async () => {
     ({ useAuditLogsFilters: useAuditLogsFiltersHook } = await import('../useAuditLogsFilters'));
   });
 
   beforeEach(() => {
     jest.useFakeTimers();
-    mockReplace.mockClear();
+    mockRouterReplace.mockClear();
+    mockHistoryReplaceState.mockClear();
     mockOnFiltersChange.mockClear();
     debouncedUpdates = 0;
   });
@@ -133,14 +153,36 @@ describe('useAuditLogsFilters debouncing', () => {
     jest.useRealTimers();
   });
 
-  it('updates text inputs immediately and coalesces debounced navigation and query updates', () => {
+  it('hydrates filters from URL params on the first render without a second update', () => {
+    mountHook('action=organization.user.login&actorEmail=user%40example.com&fuzzySearch=login');
+
+    expect(firstRenderFilters).toEqual({
+      action: ['organization.user.login'],
+      actorEmail: 'user@example.com',
+      fuzzySearch: 'login',
+    });
+    expect(hookResult.filters).toEqual(firstRenderFilters);
+    expect(hookResult.debouncedFilters).toEqual(firstRenderFilters);
+    expect(debouncedUpdates).toBe(0);
+    expect(mockOnFiltersChange).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(mockHistoryReplaceState).not.toHaveBeenCalled();
+  });
+
+  it('commits filter changes immediately and atomically', () => {
     mountHook();
 
     act(() => {
-      hookResult.setFilter('fuzzySearch', 'a');
-      hookResult.setFilter('fuzzySearch', 'ab');
       hookResult.setFilter('fuzzySearch', 'abc');
-      hookResult.setFilter('actorEmail', 'u');
+    });
+
+    expect(hookResult.filters).toEqual({ fuzzySearch: 'abc' });
+    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'abc' });
+    expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(1);
+    expect(debouncedUpdates).toBe(1);
+
+    act(() => {
       hookResult.setFilter('actorEmail', 'user@example.com');
     });
 
@@ -148,149 +190,104 @@ describe('useAuditLogsFilters debouncing', () => {
       fuzzySearch: 'abc',
       actorEmail: 'user@example.com',
     });
-    expect(hookResult.debouncedFilters).toEqual({});
-    expect(mockReplace).not.toHaveBeenCalled();
-    expect(mockOnFiltersChange).not.toHaveBeenCalled();
-    expect(debouncedUpdates).toBe(0);
+    expect(hookResult.debouncedFilters).toEqual(hookResult.filters);
+    expect(mockOnFiltersChange).toHaveBeenCalledTimes(2);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(2);
 
     act(() => {
-      jest.advanceTimersByTime(299);
+      jest.advanceTimersByTime(600);
     });
-    expect(hookResult.debouncedFilters).toEqual({});
-    expect(mockReplace).not.toHaveBeenCalled();
-
-    act(() => {
-      jest.advanceTimersByTime(1);
-    });
-
-    expect(hookResult.debouncedFilters).toEqual({
-      fuzzySearch: 'abc',
-      actorEmail: 'user@example.com',
-    });
-    expect(mockReplace).toHaveBeenCalledTimes(1);
-    expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
-    expect(debouncedUpdates).toBe(1);
-    expect(mockReplace.mock.calls[0]?.[0]).toContain('fuzzySearch=abc');
-    expect(mockReplace.mock.calls[0]?.[0]).toContain('actorEmail=user%40example.com');
+    expect(mockOnFiltersChange).toHaveBeenCalledTimes(2);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(2);
   });
 
-  it('skips all work when a debounced input reverts to the last committed value', () => {
-    mountHook();
+  it('updates URL params with history.replaceState instead of router.replace', () => {
+    mountHook('page=3&fuzzySearch=old&action=organization.user.login');
 
     act(() => {
-      hookResult.setFilter('fuzzySearch', 'abc');
-      hookResult.setFilter('fuzzySearch', '');
+      hookResult.setFilter('fuzzySearch', 'new search');
     });
 
-    expect(hookResult.filters).toEqual({ fuzzySearch: '' });
-    expect(hookResult.debouncedFilters).toEqual({});
-    expect(mockReplace).not.toHaveBeenCalled();
-    expect(mockOnFiltersChange).not.toHaveBeenCalled();
-    expect(debouncedUpdates).toBe(0);
-
-    act(() => {
-      jest.advanceTimersByTime(300);
-    });
-    expect(hookResult.debouncedFilters).toEqual({});
-    expect(mockReplace).not.toHaveBeenCalled();
-    expect(mockOnFiltersChange).not.toHaveBeenCalled();
-    expect(debouncedUpdates).toBe(0);
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState).toHaveBeenCalledWith(
+      { navigationState: 1 },
+      '',
+      '/organizations/org-1/audit-logs?page=3&action=organization.user.login&fuzzySearch=new+search'
+    );
   });
 
-  it('commits discrete filters, clear, and state updates immediately, cancelling timers', () => {
-    mountHook();
-
-    act(() => {
-      hookResult.setFilter('fuzzySearch', 'typed');
-      hookResult.setFilter('action', ['organization.user.login']);
+  it('still updates filters and resets pagination when history.replaceState throws', () => {
+    mountHook('fuzzySearch=old');
+    mockHistoryReplaceState.mockImplementationOnce(() => {
+      throw new Error('history rate limit exceeded');
     });
 
-    expect(hookResult.debouncedFilters).toEqual({
-      fuzzySearch: 'typed',
-      action: ['organization.user.login'],
-    });
-    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(() => {
+      act(() => {
+        hookResult.setFilter('fuzzySearch', 'new');
+      });
+    }).not.toThrow();
+
+    expect(hookResult.filters).toEqual({ fuzzySearch: 'new' });
+    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'new' });
     expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores no-op filter updates', () => {
+    mountHook('fuzzySearch=existing');
 
     act(() => {
-      jest.advanceTimersByTime(300);
+      hookResult.setFilter('fuzzySearch', 'existing');
     });
-    expect(mockReplace).toHaveBeenCalledTimes(1);
-    expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
-    expect(debouncedUpdates).toBe(1);
+
+    expect(mockHistoryReplaceState).not.toHaveBeenCalled();
+    expect(mockOnFiltersChange).not.toHaveBeenCalled();
+  });
+
+  it('clears filters and resets pagination', () => {
+    mountHook('fuzzySearch=initial&action=organization.user.login');
 
     act(() => {
-      hookResult.setFilter('fuzzySearch', 'pending');
       hookResult.clearFilters();
     });
+
+    expect(hookResult.filters).toEqual({});
     expect(hookResult.debouncedFilters).toEqual({});
-    expect(mockReplace).toHaveBeenCalledTimes(2);
-    expect(mockOnFiltersChange).toHaveBeenCalledTimes(2);
+    expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState).toHaveBeenCalledWith(
+      { navigationState: 1 },
+      '',
+      '/organizations/org-1/audit-logs'
+    );
+  });
+
+  it('updates filters and URL without resetting pagination through setFiltersState', () => {
+    mountHook();
 
     act(() => {
-      hookResult.setFilter('fuzzySearch', 'pending-again');
       hookResult.setFiltersState({ fuzzySearch: 'forced' });
     });
+
     expect(hookResult.filters).toEqual({ fuzzySearch: 'forced' });
     expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'forced' });
-    expect(mockReplace).toHaveBeenCalledTimes(3);
-    expect(mockOnFiltersChange).toHaveBeenCalledTimes(2);
-
-    act(() => {
-      jest.advanceTimersByTime(300);
-    });
-    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'forced' });
-    expect(mockReplace).toHaveBeenCalledTimes(3);
-    expect(mockOnFiltersChange).toHaveBeenCalledTimes(2);
-  });
-
-  it('cancels a pending debounce timer on unmount', () => {
-    const entry = mountHook();
-
-    act(() => {
-      hookResult.setFilter('fuzzySearch', 'pending');
-    });
-    expect(hookResult.filters).toEqual({ fuzzySearch: 'pending' });
-
-    entry.cleanup();
-    mounted = undefined;
-
-    act(() => {
-      jest.advanceTimersByTime(300);
-    });
-    expect(mockReplace).not.toHaveBeenCalled();
     expect(mockOnFiltersChange).not.toHaveBeenCalled();
-    expect(debouncedUpdates).toBe(0);
+    expect(mockHistoryReplaceState).toHaveBeenCalledWith(
+      { navigationState: 1 },
+      '',
+      '/organizations/org-1/audit-logs?fuzzySearch=forced'
+    );
   });
 
-  it('syncs external searchParams when idle without clobbering in-progress typing', () => {
+  it('syncs external searchParams changes into hook state', () => {
     const entry = mountHook('fuzzySearch=initial');
 
     expect(hookResult.filters).toEqual({ fuzzySearch: 'initial' });
-    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'initial' });
 
-    act(() => {
-      hookResult.setFilter('fuzzySearch', 'typing');
-    });
-
-    mockSearchParams = new URLSearchParams('fuzzySearch=external');
-    act(() => {
-      entry.root.render(createElement(Probe));
-    });
-
-    expect(hookResult.filters).toEqual({ fuzzySearch: 'typing' });
-    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'initial' });
-    expect(mockReplace).not.toHaveBeenCalled();
-    expect(mockOnFiltersChange).not.toHaveBeenCalled();
-
-    act(() => {
-      jest.advanceTimersByTime(300);
-    });
-    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'typing' });
-    expect(mockReplace).toHaveBeenCalledTimes(1);
-    expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
-
-    mockSearchParams = new URLSearchParams('fuzzySearch=external&action=organization.user.login');
+    mockSearchParams = new URLSearchParams(
+      'fuzzySearch=external&action=organization.user.login&actorEmail=user%40example.com'
+    );
     act(() => {
       entry.root.render(createElement(Probe));
     });
@@ -298,11 +295,19 @@ describe('useAuditLogsFilters debouncing', () => {
     expect(hookResult.filters).toEqual({
       fuzzySearch: 'external',
       action: ['organization.user.login'],
+      actorEmail: 'user@example.com',
     });
-    expect(hookResult.debouncedFilters).toEqual({
-      fuzzySearch: 'external',
-      action: ['organization.user.login'],
+    expect(hookResult.debouncedFilters).toEqual(hookResult.filters);
+    expect(mockHistoryReplaceState).not.toHaveBeenCalled();
+    expect(mockOnFiltersChange).not.toHaveBeenCalled();
+
+    mockSearchParams = new URLSearchParams('');
+    act(() => {
+      entry.root.render(createElement(Probe));
     });
+
+    expect(hookResult.filters).toEqual({});
+    expect(hookResult.debouncedFilters).toEqual({});
   });
 
   it('drops invalid action values when hydrating filters from searchParams', () => {

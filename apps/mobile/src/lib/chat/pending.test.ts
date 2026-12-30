@@ -320,6 +320,16 @@ describe('titledByAsked', () => {
     expect(kvReads.chunkSizes).toEqual([5, 3, 2]);
   });
 
+  it('keeps pagination fields on a row while naming it', async () => {
+    await rememberFirstQuestion('paged', 'the first question');
+    const paged = {
+      ...row('paged', ''),
+      cursor: { updatedAt: 7, rowId: 3 },
+    };
+
+    expect(await titledByAsked([paged])).toEqual([{ ...paged, title: 'the first question' }]);
+  });
+
   it('names a chat whose only question failed with that question', async () => {
     await rememberAsked('failed', {
       text: 'what is a monad',

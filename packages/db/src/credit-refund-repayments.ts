@@ -10,6 +10,7 @@ import {
   isNotNull,
   isNull,
   lte,
+  or,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -177,28 +178,23 @@ export async function outstandingRefundDebtsForOwners(
       else debtsByOwner.set(key, [debt]);
     }
   };
+  const scopes: SQL[] = [];
   if (organizationIds.length > 0) {
-    collect(
-      await loadOutstandingRefundDebts(
-        tx,
-        and(
-          inArray(credit_transactions.organization_id, organizationIds),
-          isNotNull(credit_transactions.organization_id)
-        )
-      )
+    const organizationScope = and(
+      inArray(credit_transactions.organization_id, organizationIds),
+      isNotNull(credit_transactions.organization_id)
     );
+    if (organizationScope) scopes.push(organizationScope);
   }
   if (userIds.length > 0) {
-    collect(
-      await loadOutstandingRefundDebts(
-        tx,
-        and(
-          inArray(credit_transactions.kilo_user_id, userIds),
-          isNull(credit_transactions.organization_id)
-        )
-      )
+    const userScope = and(
+      inArray(credit_transactions.kilo_user_id, userIds),
+      isNull(credit_transactions.organization_id)
     );
+    if (userScope) scopes.push(userScope);
   }
+  if (scopes.length === 0) return debtsByOwner;
+  collect(await loadOutstandingRefundDebts(tx, scopes.length === 1 ? scopes[0] : or(...scopes)));
   return debtsByOwner;
 }
 

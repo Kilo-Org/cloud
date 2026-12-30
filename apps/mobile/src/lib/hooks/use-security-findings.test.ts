@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as OperationKeyModule from '@/lib/operation-key';
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
+import type * as ReactModule from 'react';
 import type * as ReactI18nextModule from 'react-i18next';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import type * as SecurityAgentCommandsModule from './use-security-agent-commands';
@@ -27,6 +28,7 @@ import {
   dismissFindingIntentFingerprint,
   type ListFindingsFilters,
   useDismissSecurityFinding,
+  useSecurityAnalysis,
   useStartSecurityAnalysis,
 } from './use-security-findings';
 
@@ -37,7 +39,20 @@ const hoistedKeys = vi.hoisted(() => ({
 
 const trackCommandMock = vi.hoisted(() => vi.fn());
 const invalidateQueriesMock = vi.hoisted(() => vi.fn());
+const useQueryMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.fn();
+
+// Real effects need a rendering context; run them synchronously so the status
+// change effect can be observed when the hook is called as a plain function.
+vi.mock('react', async importOriginal => {
+  const actual = await importOriginal<typeof ReactModule>();
+  return {
+    ...actual,
+    useEffect: vi.fn((effect: () => unknown) => {
+      effect();
+    }),
+  };
+});
 
 vi.mock('expo-crypto', () => ({
   randomUUID: () => 'not-used',
@@ -79,7 +94,6 @@ vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
     ...actual,
     isPersonalSecurityScope: (scope: string) => scope === 'personal',
     getRemediationUnavailableCopy: () => undefined,
-    isActiveRemediationStatus: () => false,
   };
 });
 
@@ -158,21 +172,43 @@ vi.mock('@tanstack/react-query', () => ({
     cancelQueries: vi.fn(),
   }),
   useInfiniteQuery: vi.fn(),
-  useQuery: vi.fn(),
+  useQuery: useQueryMock,
 }));
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     securityAgent: {
       getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
-      getAnalysis: { queryKey: () => ['securityAgent', 'getAnalysis'] },
+      getAnalysis: {
+        queryKey: () => ['securityAgent', 'getAnalysis'],
+        queryOptions: (input: unknown) => ({
+          queryKey: ['securityAgent', 'getAnalysis', input],
+        }),
+      },
+      getFindingStatuses: {
+        queryKey: () => ['securityAgent', 'getFindingStatuses'],
+        queryOptions: (input: unknown) => ({
+          queryKey: ['securityAgent', 'getFindingStatuses', input],
+        }),
+      },
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
       getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
     },
     organizations: {
       securityAgent: {
         getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
-        getAnalysis: { queryKey: () => ['securityAgent', 'getAnalysis'] },
+        getAnalysis: {
+          queryKey: () => ['securityAgent', 'getAnalysis'],
+          queryOptions: (input: unknown) => ({
+            queryKey: ['organizations', 'securityAgent', 'getAnalysis', input],
+          }),
+        },
+        getFindingStatuses: {
+          queryKey: () => ['securityAgent', 'getFindingStatuses'],
+          queryOptions: (input: unknown) => ({
+            queryKey: ['organizations', 'securityAgent', 'getFindingStatuses', input],
+          }),
+        },
         listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
         getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
       },
@@ -509,6 +545,238 @@ describe('buildSecurityFindingsQueryOptions (retention-safe pagination)', () => 
 
     // Page 6 was fetched with offset 250; the next offset must be 300, not 250.
     expect(getNextPageParam(makeFindingsPage(50), trimmedPages, 250)).toBe(300);
+  });
+});
+
+type CapturedQueryOptions = {
+  queryKey: readonly unknown[];
+  enabled?: boolean;
+  refetchInterval?: (query: {
+    state: { data?: unknown[]; dataUpdatedAt?: number };
+  }) => number | false;
+};
+
+const activeAnalysis = {
+  findingState: { status: 'open' },
+  status: 'running',
+  remediationSummary: null,
+  remediationAttempts: [],
+};
+
+function mockSecurityAnalysisQueries(params: {
+  analysisData?: unknown;
+  statusData?: unknown;
+  analysisUpdatedAt?: number;
+  statusUpdatedAt?: number;
+  refetch?: ReturnType<typeof vi.fn>;
+}) {
+  const refetch = params.refetch ?? vi.fn();
+  const analysisUpdatedAt = params.analysisUpdatedAt ?? 1;
+  const statusUpdatedAt =
+    params.statusUpdatedAt ?? (params.statusData === undefined ? 0 : analysisUpdatedAt + 1);
+  useQueryMock.mockImplementation((options: { queryKey: readonly unknown[] }) => {
+    if (options.queryKey.includes('getAnalysis')) {
+      return { data: params.analysisData, refetch, dataUpdatedAt: analysisUpdatedAt };
+    }
+    return { data: params.statusData, refetch: vi.fn(), dataUpdatedAt: statusUpdatedAt };
+  });
+  return { refetch };
+}
+
+describe('useSecurityAnalysis (status polling)', () => {
+  afterEach(() => {
+    useQueryMock.mockReset();
+  });
+
+  it('polls getFindingStatuses while active and leaves getAnalysis without refetchInterval', () => {
+    mockSecurityAnalysisQueries({
+      analysisData: activeAnalysis,
+      statusData: [{ status: 'open', analysisStatus: 'running', remediationStatus: null }],
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID);
+
+    const calls = useQueryMock.mock.calls.map(([options]) => options as CapturedQueryOptions);
+    const analysisCalls = calls.filter(options => options.queryKey.includes('getAnalysis'));
+    const statusCalls = calls.filter(options => options.queryKey.includes('getFindingStatuses'));
+
+    expect(analysisCalls).toHaveLength(2);
+    for (const options of analysisCalls) {
+      expect(options).not.toHaveProperty('refetchInterval');
+    }
+
+    const personalStatus = statusCalls.find(options => options.queryKey[0] === 'securityAgent');
+    const orgStatus = statusCalls.find(options => options.queryKey[0] === 'organizations');
+    expect(personalStatus?.enabled).toBe(true);
+    expect(orgStatus?.enabled).toBe(false);
+
+    const refetchInterval = personalStatus?.refetchInterval;
+    expect(refetchInterval).toBeTypeOf('function');
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [{ analysisStatus: 'running', remediationStatus: null }],
+          dataUpdatedAt: 2,
+        },
+      })
+    ).toBe(3000);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [{ analysisStatus: 'completed', remediationStatus: 'pr_opened' }],
+          dataUpdatedAt: 2,
+        },
+      })
+    ).toBe(false);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: undefined,
+          dataUpdatedAt: 0,
+        },
+      })
+    ).toBe(3000);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [],
+          dataUpdatedAt: 2,
+        },
+      })
+    ).toBe(false);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [],
+          dataUpdatedAt: 0,
+        },
+      })
+    ).toBe(3000);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [],
+          dataUpdatedAt: 1,
+        },
+      })
+    ).toBe(3000);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [{ analysisStatus: 'completed', remediationStatus: 'pr_opened' }],
+          dataUpdatedAt: 0,
+        },
+      })
+    ).toBe(3000);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [{ analysisStatus: 'completed', remediationStatus: 'pr_opened' }],
+          dataUpdatedAt: 1,
+        },
+      })
+    ).toBe(3000);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: [{ analysisStatus: 'completed', remediationStatus: 'queued' }],
+          dataUpdatedAt: 2,
+        },
+      })
+    ).toBe(3000);
+  });
+
+  it.each([
+    [
+      'finding status',
+      activeAnalysis,
+      { status: 'fixed', analysisStatus: 'running', remediationStatus: null },
+    ],
+    [
+      'analysis status',
+      activeAnalysis,
+      { status: 'open', analysisStatus: 'completed', remediationStatus: null },
+    ],
+    [
+      'remediation status',
+      {
+        ...activeAnalysis,
+        remediationSummary: { status: 'queued', latestAttempt: null },
+      },
+      { status: 'open', analysisStatus: 'running', remediationStatus: 'failed' },
+    ],
+  ])('refetches getAnalysis when %s changes', (_field, analysisData, statusData) => {
+    const { refetch } = mockSecurityAnalysisQueries({
+      analysisData,
+      statusData: [statusData],
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID);
+
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refetch getAnalysis when status fields are unchanged', () => {
+    const { refetch } = mockSecurityAnalysisQueries({
+      analysisData: activeAnalysis,
+      statusData: [{ status: 'open', analysisStatus: 'running', remediationStatus: null }],
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID);
+
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it('refetches getAnalysis once when a newer successful status response is empty', () => {
+    const { refetch } = mockSecurityAnalysisQueries({
+      analysisData: activeAnalysis,
+      statusData: [],
+      analysisUpdatedAt: 1,
+      statusUpdatedAt: 2,
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID);
+
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refetch getAnalysis while disabled', () => {
+    const { refetch } = mockSecurityAnalysisQueries({
+      analysisData: activeAnalysis,
+      statusData: [{ status: 'fixed', analysisStatus: 'completed', remediationStatus: null }],
+      analysisUpdatedAt: 1,
+      statusUpdatedAt: 2,
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID, false);
+
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it('does not refetch from a status snapshot older than the analysis', () => {
+    const { refetch } = mockSecurityAnalysisQueries({
+      analysisData: activeAnalysis,
+      statusData: [{ status: 'fixed', analysisStatus: 'completed', remediationStatus: null }],
+      analysisUpdatedAt: 2,
+      statusUpdatedAt: 1,
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID);
+
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it('does not refetch from a stale empty status response', () => {
+    const { refetch } = mockSecurityAnalysisQueries({
+      analysisData: activeAnalysis,
+      statusData: [],
+      analysisUpdatedAt: 2,
+      statusUpdatedAt: 1,
+    });
+
+    useSecurityAnalysis('personal', FINDING_ID);
+
+    expect(refetch).not.toHaveBeenCalled();
   });
 });
 

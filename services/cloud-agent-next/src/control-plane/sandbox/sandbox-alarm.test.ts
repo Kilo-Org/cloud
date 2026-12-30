@@ -5,9 +5,10 @@ import {
   notifyWorkspacePreparationSettled,
   type RouteContext,
 } from './routes.js';
-import { runSandboxAlarm } from './sandbox-alarm.js';
-import { routes as routesTable } from './sqlite-schema.js';
+import { armSandboxAlarm, runSandboxAlarm, type SandboxAlarmBackoff } from './sandbox-alarm.js';
+import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import { SANDBOX_ALARM_OBLIGATIONS } from '../alarm-failure-backoff.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -39,12 +40,19 @@ function conditionValue(condition: unknown): string | undefined {
 
 type RouteRow = Record<string, unknown>;
 
-function fakeDb(initialRows: RouteRow[] = []) {
+function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
   const rows = [...initialRows];
+  let routeSelects = 0;
   const selectQuery = (table: unknown, condition?: unknown) => {
     const selected = () => {
+      if (table === workspaceDiskAllocation) {
+        return diskAllocation === undefined ? [] : [{ id: 'current', data: diskAllocation }];
+      }
       if (table !== routesTable) return [];
-      if (condition === undefined) return rows;
+      if (condition === undefined) {
+        routeSelects += 1;
+        return rows;
+      }
       const id = conditionValue(condition);
       return rows.filter(row => row.session_id === id);
     };
@@ -59,6 +67,7 @@ function fakeDb(initialRows: RouteRow[] = []) {
     return query;
   };
   const db = {
+    $client: {},
     select: () => ({
       from: (table: unknown) => selectQuery(table),
     }),
@@ -77,10 +86,20 @@ function fakeDb(initialRows: RouteRow[] = []) {
     transaction: (fn: (tx: unknown) => void) => fn(db),
     transactionSync: (fn: () => void) => fn(),
   };
-  return { db: db as never, rows };
+  return {
+    db: db as never,
+    rows,
+    get routeSelects() {
+      return routeSelects;
+    },
+  };
 }
 
-function alarmHarness(stateOverrides: Partial<AllocationState> = {}) {
+function alarmHarness(
+  stateOverrides: Partial<AllocationState> = {},
+  routeRows: RouteRow[] = [],
+  diskAllocation?: RouteRow
+) {
   const state: AllocationState = {
     ...initialAllocationState(),
     kind: 'disconnected',
@@ -142,7 +161,8 @@ function alarmHarness(stateOverrides: Partial<AllocationState> = {}) {
     reschedule: vi.fn(async () => {}),
     armBy: vi.fn(async () => {}),
   };
-  const db = fakeDb().db;
+  const fake = fakeDb(routeRows, diskAllocation);
+  const db = fake.db;
   const adapter: Record<string, unknown> = {};
   const owners = {
     allocation: { read: vi.fn(async () => state) },
@@ -242,6 +262,12 @@ function alarmHarness(stateOverrides: Partial<AllocationState> = {}) {
     db,
     pending,
     events,
+    get rows() {
+      return fake.rows;
+    },
+    get routeSelects() {
+      return fake.routeSelects;
+    },
     get queueDepth() {
       return queueDepth;
     },
@@ -683,5 +709,135 @@ describe('expired route notifications', () => {
     ]);
     for (const entry of pending.splice(0)) entry.resolve();
     await running;
+  });
+
+  it('releases the queue while expired-route notifications are pending', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
+    h.owners.credentials.nextRenewalAt.mockReturnValue(now + 60_000);
+    const notification = deferred<void>();
+    const failedStarted = deferred<void>();
+    const states: string[] = [];
+    const notify = vi.fn((sessionId: string, update: { state: string }) => {
+      states.push(`${sessionId}:${update.state}`);
+      if (update.state === 'failed') {
+        failedStarted.resolve();
+        return notification.promise;
+      }
+      return Promise.resolve();
+    });
+    const context = h.owners.routes.context;
+    h.owners.routes.context = () => ({ ...context(), notify });
+
+    const running = runAlarm(h);
+    await failedStarted.promise;
+    let progressed = false;
+    const queued = h.platform.enqueue(async () => {
+      progressed = true;
+    });
+    await flushMicrotasks();
+    expect(progressed).toBe(true);
+    notification.resolve();
+    await running;
+    await queued;
+    await Promise.all(h.pending);
+    expect(states).toEqual([
+      'workspace_expired:failed',
+      'workspace_expired:workspace-preparation-settled',
+    ]);
+    expect(h.storage.setAlarm).toHaveBeenCalled();
+  });
+
+  it('skips settled notifications when a new preparing route appears during a failed notification', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
+    const notification = deferred<void>();
+    const failedStarted = deferred<void>();
+    const states: string[] = [];
+    const notify = vi.fn((sessionId: string, update: { state: string }) => {
+      states.push(`${sessionId}:${update.state}`);
+      if (update.state === 'failed') {
+        failedStarted.resolve();
+        return notification.promise;
+      }
+      return Promise.resolve();
+    });
+    const context = h.owners.routes.context;
+    h.owners.routes.context = () => ({ ...context(), notify });
+
+    const running = runAlarm(h);
+    await failedStarted.promise;
+    h.rows.push(routeRow('workspace_new', now + 60_000));
+    notification.resolve();
+    await running;
+    await Promise.all(h.pending);
+    expect(states).toEqual(['workspace_expired:failed']);
+  });
+
+  it('backs off and re-arms when an expired-route notification fails', async () => {
+    const now = Date.now();
+    const h = alarmHarness({}, [routeRow('workspace_expired', now - 1_000)]);
+    h.owners.credentials.nextRenewalAt.mockReturnValue(now + 60_000);
+    const failure = new Error('expired route notification failed');
+    const notify = vi.fn(async () => {
+      throw failure;
+    });
+    const context = h.owners.routes.context;
+    h.owners.routes.context = () => ({ ...context(), notify });
+    const backoff: SandboxAlarmBackoff = new Map();
+
+    await runSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      backoff
+    );
+    await Promise.all(h.pending);
+    expect(notify).toHaveBeenCalledWith(
+      'workspace_expired',
+      expect.objectContaining({ state: 'failed' })
+    );
+    expect(backoff.get(SANDBOX_ALARM_OBLIGATIONS.expiredRoutes)).toBeGreaterThan(now);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sandbox alarm route snapshot', () => {
+  it('loads routes once and shares them across alarm candidate consumers', async () => {
+    const now = Date.now();
+    const routeDeadline = now + 30_000;
+    const createDeadline = now + 60_000;
+    const diskAllocation = {
+      allocationId: 'alloc-1',
+      runtimeIdentity: 'runtime-1',
+      owner: {
+        sandboxId: 'sbx-alarm-test',
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+        directory: '/workspace',
+        userId: 'user-1',
+      },
+      lastMutationAt: now,
+    };
+    const h = alarmHarness(
+      { kind: 'creating', createDeadlineAt: createDeadline },
+      [routeRow('workspace_route', routeDeadline)],
+      diskAllocation
+    );
+
+    await armSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      new Map(),
+      h.state
+    );
+
+    expect(h.routeSelects).toBe(1);
+    expect(h.owners.credentials.nextRenewalAt).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ sessionId: 'workspace_route' })])
+    );
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(routeDeadline);
   });
 });

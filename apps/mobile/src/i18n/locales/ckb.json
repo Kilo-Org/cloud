@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer بۆ Bitbucket کوژایەوە، بۆیە ئەم پێداچوونەوەیە هەڵوەشێنرایەوە. دیسان چالاکی بکە، پاشان دووبارە هەوڵی پێداچوونەوە بدە.",
       "cancelReasonBitbucketPullRequestChanged": "pull requestی Bitbucket گۆڕا، بۆیە ئەم پێداچوونەوەیە گۆڕدرا.",
       "cancelReasonCancelled": "ئەم پێداچوونەوەیە هەڵوەشێنرایەوە.",
-      "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا."
+      "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا.",
+      "gitlabCredentialRejected": "GitLab بڕوانامەی پەیوەستکراوی ڕەتکردەوە لە کاتی ئامادەکردنی ئەم پێداچوونەوەیە."
     },
     "reviewMemory": {
       "title": "بیرگەی پێداچوونەوە",
@@ -1699,7 +1700,7 @@
       "title_one": "{{count}} کۆگا لە کاتی چالاککردنی پشکنەری کۆد ناچالاک کرا"
     },
     "compute": {
-      "description": "ئەو ئامێرە هەڵبژێرە کە هەر پێداچوونەوەیەکی کۆد لەسەری ئەنجام دەدرێت. بنەڕەتی Kilo کۆمپیوتی تایبەت بە پێداچوونەوە بەکاردەهێنێت.",
+      "description": "ئەو ئامێرە هەڵبژێرە کە هەر پێداچوونەوەیەکی کۆد لەسەری ئەنجام دەدرێت. $t(organization.auditLog.detail.dataCollection.followSetting) ژمێرکاری تایبەت بە پێداچوونەوە بەکاردەهێنێت.",
       "kiloDefaultDescription": "کۆمپیوتی تایبەت بە پێداچوونەوە",
       "rowTitle": "تەرخانکردن",
       "rowLabel": "کۆمپیوت: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "چالاککەرەکان و وێبهووکەکان",
       "subtitle": "ڕاکردنەکانی Cloud Agent خۆکار بکە لە بانگەوازی وێبهووک یان خشتەیەکەوە۔",
+      "capped": "نوێترین چالاککەرەکان پیشان دەدرێن.",
       "new": "چالاککەری نوێ",
       "create": "چالاککەر دروست بکە",
       "emptyTitle": "هێشتا هیچ چالاککەرێک نییە",

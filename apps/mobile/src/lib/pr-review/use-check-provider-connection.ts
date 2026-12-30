@@ -5,12 +5,14 @@
 // Bitbucket have no per-user GitHub authorization to check — their
 // connectivity is the integration status the s4 endpoints expose
 // (`getGitLabStatus` personal + org, `getBitbucketReadiness` org), so this
-// hook force-refetches that status and invalidates `providerReview` once the
-// provider answers connected.
+// hook force-refetches that status and, once the provider answers connected,
+// reconciles page one of that provider's `providerReview` queries.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
+import * as z from 'zod';
 
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 type ProviderConnectionPlatform = 'gitlab' | 'bitbucket';
@@ -32,6 +34,23 @@ export type ProviderConnectionStatus = {
   readonly connected: boolean;
   readonly instanceUrl: string | null;
 };
+
+const providerPlatformSchema = z.enum(['gitlab', 'bitbucket']);
+const wrappedProviderDescriptorSchema = z.looseObject({
+  input: z.looseObject({ platform: providerPlatformSchema }),
+});
+const bareProviderDescriptorSchema = z.looseObject({ platform: providerPlatformSchema });
+
+/** The provider a cached `providerReview` query belongs to, read from its input. */
+function readProviderPlatform(queryKey: readonly unknown[]): ProviderConnectionPlatform | null {
+  const descriptor = queryKey[1];
+  const wrapped = wrappedProviderDescriptorSchema.safeParse(descriptor);
+  if (wrapped.success) {
+    return wrapped.data.input.platform;
+  }
+  const bare = bareProviderDescriptorSchema.safeParse(descriptor);
+  return bare.success ? bare.data.platform : null;
+}
 
 /**
  * Force-fresh provider connection check. Bitbucket Cloud is
@@ -84,7 +103,17 @@ export function useCheckProviderConnection() {
     mutationFn: async (input: CheckProviderConnectionInput) => {
       const status = await fetchProviderStatus(input);
       if (status.connected) {
-        await queryClient.invalidateQueries(trpc.providerReview.pathFilter());
+        const providerPrefix = trpc.providerReview.pathFilter().queryKey;
+        const excludeQueryKeys = queryClient
+          .getQueryCache()
+          .findAll({ queryKey: providerPrefix })
+          .map(query => query.queryKey)
+          .filter(queryKey => readProviderPlatform(queryKey) !== input.platform);
+        await reconcileFirstPage(
+          queryClient,
+          providerPrefix,
+          excludeQueryKeys.length > 0 ? { excludeQueryKeys } : {}
+        );
       }
       return status;
     },

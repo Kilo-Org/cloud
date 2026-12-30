@@ -10,12 +10,15 @@ import { toolInputFields } from './tool-input-fields';
  * `*** Move to:` destinations; a moved file is still one patched file, so
  * drop destinations that remain visible in the shortened input.
  */
-export function markerPatchFilePaths(part: ToolPart): string[] | undefined {
+export function markerPatchFilePaths(
+  part: ToolPart,
+  patchTextOverride?: string
+): string[] | undefined {
   const paths = readToolDetailMarker(part)?.summary?.paths;
   if (!paths || paths.length === 0) {
     return paths;
   }
-  const patchText = toolInputFields(part).patchText;
+  const patchText = patchTextOverride ?? toolInputFields(part).patchText;
   if (!patchText) {
     return paths;
   }

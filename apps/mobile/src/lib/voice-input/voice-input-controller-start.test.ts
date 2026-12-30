@@ -48,7 +48,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -98,7 +97,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -136,7 +134,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -164,7 +161,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -192,7 +188,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -232,7 +227,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -263,7 +257,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const started = await controller.start({
-        baseDraft: 'hello ',
         languageTag: 'fr-FR',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,
@@ -309,7 +302,6 @@ describe('createVoiceInputController - start and permission', () => {
       const fb = recordFeedback();
 
       const result = await controller.start({
-        baseDraft: '',
         languageTag: 'en-US',
         onDraftChange: (): void => undefined,
         onFeedback: fb.onFeedback,

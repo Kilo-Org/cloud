@@ -53,7 +53,7 @@ async function postUtsTokenHandler(request: Request) {
   // Authentication comes first: an unauthenticated caller learns nothing about the body contract,
   // and the installed clients' 401 expectation survives the browser arm.
   const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, utsBrowserSession } =
-    await getUserFromAuth({ adminOnly: false });
+    await getUserFromAuth({ adminOnly: false, requestHeaders: request.headers });
   if (authFailedResponse) {
     authFailedResponse.headers.set('Cache-Control', 'no-store');
     return authFailedResponse;
@@ -124,12 +124,30 @@ async function postUtsTokenHandler(request: Request) {
   );
 }
 
+type ParsedJsonBody = { ok: true; body: unknown } | { ok: false };
+
+async function parseJsonBody(request: Request): Promise<ParsedJsonBody> {
+  try {
+    return { ok: true, body: await request.json() };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function postBearerTokenHandler(request: Request) {
+  // Parse the body after stateless bearer verification and before the primary auth read so an
+  // unauthenticated caller never gets its body read, while a block, pepper rotation or
+  // device-session revocation during parsing is observed by that single read. Authentication
+  // still answers before any body-validation error.
+  let parsedBody: ParsedJsonBody | undefined;
   const auth = await getUserFromAuth({
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: '/api/cloud-agent-next/token',
     verifyBearerForPolicy: true,
+    beforeVerifiedBearerPolicyRead: async () => {
+      parsedBody = await parseJsonBody(request);
+    },
   });
   if (auth.authFailedResponse) {
     auth.authFailedResponse.headers.set('Cache-Control', 'no-store');
@@ -138,13 +156,11 @@ async function postBearerTokenHandler(request: Request) {
   const { user, organizationId } = auth;
   const preverified = auth.verifiedBearer;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
+  const bodyResult = parsedBody ?? (await parseJsonBody(request));
+  if (!bodyResult.ok) {
     return errorResponse(400, 'Invalid JSON body');
   }
-  const input = bearerRequestSchema.safeParse(body);
+  const input = bearerRequestSchema.safeParse(bodyResult.body);
   if (!input.success) {
     return errorResponse(400, 'Expected an object with an optional organizationId');
   }
@@ -165,6 +181,7 @@ async function postBearerTokenHandler(request: Request) {
       tokenSource: 'cloud-agent',
       expiresIn: 15 * 60,
       verifiedBearer: preverified,
+      verifiedCloudAgentAuth: auth.verifiedCloudAgentAuth,
     });
     return NextResponse.json({ token, expiresAt }, { headers: responseHeaders });
   } catch (error) {

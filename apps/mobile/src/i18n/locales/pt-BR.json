@@ -856,7 +856,8 @@
       "cancelReasonBitbucketReviewerDisabled": "O Code Reviewer foi desativado para o Bitbucket, então esta revisão foi cancelada. Ative-o novamente e execute a revisão novamente.",
       "cancelReasonBitbucketPullRequestChanged": "O pull request do Bitbucket mudou, então esta revisão foi substituída.",
       "cancelReasonCancelled": "Esta revisão foi cancelada.",
-      "cancelReasonInterrupted": "Esta revisão foi interrompida."
+      "cancelReasonInterrupted": "Esta revisão foi interrompida.",
+      "gitlabCredentialRejected": "O GitLab rejeitou a credencial conectada ao preparar esta revisão."
     },
     "reviewList": {
       "configureProvider": "Configurar provedor",
@@ -1119,7 +1120,7 @@
       "description_zero": "O Code Reviewer está ativado para seus outros repositórios selecionados. Os repositórios abaixo não puderam ser configurados e foram removidos da sua seleção:"
     },
     "compute": {
-      "description": "Escolha a máquina em que cada revisão de código será executada. O padrão do Kilo usa a computação dedicada para revisões.",
+      "description": "Escolha a máquina em que cada revisão de código é executada. $t(organization.auditLog.detail.dataCollection.followSetting) usa a computação dedicada de revisão.",
       "kiloDefaultDescription": "Computação dedicada para revisões",
       "rowTitle": "Alocação",
       "rowLabel": "Computação: {{value}}",
@@ -5487,6 +5488,7 @@
     "triggers": {
       "title": "Gatilhos e webhooks",
       "subtitle": "Automatize execuções do Cloud Agent a partir de uma chamada de webhook ou de um agendamento.",
+      "capped": "Mostrando os gatilhos mais recentes.",
       "new": "Novo gatilho",
       "create": "Criar gatilho",
       "emptyTitle": "Ainda não há gatilhos",

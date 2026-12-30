@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer đã bị tắt cho Bitbucket nên phiên rà soát này đã bị hủy. Hãy bật lại, sau đó chạy lại phiên rà soát.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request trên Bitbucket đã thay đổi nên phiên rà soát này đã được thay thế.",
       "cancelReasonCancelled": "Phiên rà soát này đã bị hủy.",
-      "cancelReasonInterrupted": "Phiên rà soát này đã bị gián đoạn."
+      "cancelReasonInterrupted": "Phiên rà soát này đã bị gián đoạn.",
+      "gitlabCredentialRejected": "GitLab đã từ chối thông tin xác thực được kết nối trong khi chuẩn bị rà soát này."
     },
     "reviewList": {
       "configureProvider": "Cấu hình nhà cung cấp",
@@ -1137,7 +1138,7 @@
       "description_one": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:"
     },
     "compute": {
-      "description": "Chọn máy mà mỗi lượt rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
+      "description": "Chọn máy mà mỗi lần rà soát mã sẽ chạy trên đó. $t(organization.auditLog.detail.dataCollection.followSetting) sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
       "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",
       "rowTitle": "Phân bổ",
       "rowLabel": "Tài nguyên tính toán: {{value}}",
@@ -5289,6 +5290,7 @@
     "triggers": {
       "title": "Trình kích hoạt và webhook",
       "subtitle": "Tự động hóa các lần chạy Cloud Agent từ một lệnh gọi webhook hoặc theo lịch.",
+      "capped": "Đang hiển thị các trình kích hoạt gần đây nhất.",
       "new": "Trình kích hoạt mới",
       "create": "Tạo trình kích hoạt",
       "emptyTitle": "Chưa có trình kích hoạt nào",

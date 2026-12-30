@@ -1497,7 +1497,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Trowyd Code Reviewer i ffwrdd ar gyfer Bitbucket, felly cafodd yr adolygiad hwn ei ganslo. Galluogwch ef eto, yna ail-redegwch yr adolygiad.",
       "cancelReasonBitbucketPullRequestChanged": "Cafodd ceisiad tynnu Bitbucket ei newid, felly disodlwyd yr adolygiad hwn.",
       "cancelReasonCancelled": "Cafodd yr adolygiad hwn ei ganslo.",
-      "cancelReasonInterrupted": "Cafodd yr adolygiad hwn ei darfu arno."
+      "cancelReasonInterrupted": "Cafodd yr adolygiad hwn ei darfu arno.",
+      "gitlabCredentialRejected": "Gwrthododd GitLab y tystlythyr cysylltiedig wrth baratoi'r adolygiad hwn."
     },
     "reviewMemory": {
       "title": "Cof adolygu",
@@ -1835,7 +1836,7 @@
       "title_one": "Cafodd {{count}} ystorfa ei diffodd wrth alluogi'r Adolygydd cod"
     },
     "compute": {
-      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio'r cyfrifiant adolygu pwrpasol.",
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae $t(organization.auditLog.detail.dataCollection.followSetting) yn defnyddio'r cyfrifiad adolygu pwrpasol.",
       "kiloDefaultDescription": "Cyfrifiant adolygu pwrpasol",
       "rowTitle": "Dyraniad",
       "rowLabel": "Cyfrifiant: {{value}}",
@@ -5685,6 +5686,7 @@
     "triggers": {
       "title": "Sbardunau a bachynnau gwe",
       "subtitle": "Awtomeiddio rhediadau Cloud Agent o alwad bachyn gwe neu o atodlen.",
+      "capped": "Yn dangos y sbardunau diweddaraf.",
       "new": "Sbardun newydd",
       "create": "Crëwch sbardun",
       "emptyTitle": "Dim sbardunau eto",

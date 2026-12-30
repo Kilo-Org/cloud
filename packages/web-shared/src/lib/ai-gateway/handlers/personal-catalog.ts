@@ -3,6 +3,8 @@ import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
   getEnabledByokProviders,
+  type ByokOwner,
+  type DirectByokCatalogServing,
   type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
@@ -10,13 +12,17 @@ import {
   prepareClaudeBillingByokEligibility,
   tagClaudeBillingByokModels,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import type { GrantedClaudeBillingConnectionLoader } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
   prepareOpenAiChatGptByokEligibility,
   tagOpenAiChatGptByokModels,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import type { OpenAiChatGptStoredConnectionLoader } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   getDirectByokCatalogServingForKeys,
   getDirectByokModels,
+  type DirectByokModelListing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import type {
@@ -31,6 +37,24 @@ import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { usableCustomRouters } from './organization-catalog';
+
+/**
+ * Lazy, request-scoped loaders an authorization check can share between the
+ * personal catalog and the balance-check eligibility read. Every loader is
+ * optional: callers that omit them keep the original reads and replica policies.
+ */
+export type PersonalCatalogSharedReads = {
+  loadEnabledByokProviders?: (owner: ByokOwner) => Promise<EnabledByokProvider[]>;
+  loadDirectByokModels?: (
+    keys: readonly EnabledByokProvider[]
+  ) => Promise<DirectByokModelListing[]>;
+  loadDirectByokCatalogServing?: (
+    keys: readonly EnabledByokProvider[],
+    policy?: EffectiveOrganizationModelPolicy
+  ) => Promise<DirectByokCatalogServing>;
+  loadGrantedClaudeBillingConnection?: GrantedClaudeBillingConnectionLoader;
+  loadOpenAiChatGptStoredConnection?: OpenAiChatGptStoredConnectionLoader;
+};
 
 /**
  * Merges the ChatGPT and Claude tagging passes in one traversal. Either pass
@@ -51,18 +75,39 @@ function mergeConnectionTaggedModels<T>(base: T[], chatGptTagged: T[], claudeTag
 export async function tagPersonalByokAvailability(
   userId: string,
   models: OpenRouterCatalogModel[],
-  enabledKeys?: readonly EnabledByokProvider[]
+  enabledKeys?: readonly EnabledByokProvider[],
+  sharedReads?: PersonalCatalogSharedReads
 ) {
-  const keys = enabledKeys ?? (await getEnabledByokProviders(readDb, { type: 'user', id: userId }));
+  const keys =
+    enabledKeys ??
+    (sharedReads?.loadEnabledByokProviders
+      ? await sharedReads.loadEnabledByokProviders({ type: 'user', id: userId })
+      : await getEnabledByokProviders(readDb, { type: 'user', id: userId }));
   const providerIds = keys.map(key => key.providerId);
   const [modelsWithKeys, directServing] = await Promise.all([
     addUserByokAvailability(models, providerIds),
-    getDirectByokCatalogServingForKeys(keys),
+    sharedReads?.loadDirectByokCatalogServing
+      ? sharedReads.loadDirectByokCatalogServing(keys)
+      : getDirectByokCatalogServingForKeys(keys),
   ]);
   const withKeys = addDirectByokCatalogAvailability(modelsWithKeys, directServing);
+  const chatGptOwner = { kiloUserId: userId, organizationId: null };
+  const claudeOwner = { kind: 'personal' as const, kiloUserId: userId };
   const [withChatGpt, withClaude] = await Promise.all([
-    tagOpenAiChatGptByokModels({ kiloUserId: userId, organizationId: null }, withKeys),
-    tagClaudeBillingByokModels({ kind: 'personal', kiloUserId: userId }, withKeys),
+    sharedReads?.loadOpenAiChatGptStoredConnection
+      ? tagOpenAiChatGptByokModels(
+          chatGptOwner,
+          withKeys,
+          sharedReads.loadOpenAiChatGptStoredConnection.bind(sharedReads)
+        )
+      : tagOpenAiChatGptByokModels(chatGptOwner, withKeys),
+    sharedReads?.loadGrantedClaudeBillingConnection
+      ? tagClaudeBillingByokModels(
+          claudeOwner,
+          withKeys,
+          sharedReads.loadGrantedClaudeBillingConnection.bind(sharedReads)
+        )
+      : tagClaudeBillingByokModels(claudeOwner, withKeys),
   ]);
   return mergeConnectionTaggedModels(withKeys, withChatGpt, withClaude);
 }

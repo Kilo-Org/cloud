@@ -62,7 +62,6 @@ const REPO_FULL_NAME = `${REPO_OWNER}/${REPO_NAME}`;
 
 import { ContributorChampionTier } from '@kilocode/db/schema-types';
 import { parseContributorTier, TIER_CREDIT_USD, type DrillInWindow } from './constants';
-import { isEnrolledContributorRow, isReviewQueueContributorRow } from './leaderboard';
 
 const CREDIT_EXPIRY_HOURS = 30 * 24; // 30 days
 
@@ -894,7 +893,45 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
   };
 }
 
-export async function getContributorChampionLeaderboard(): Promise<LeaderboardRow[]> {
+type LeaderboardScope = 'all' | 'review_queue' | 'enrolled';
+
+async function queryContributorChampionLeaderboard(
+  scope: LeaderboardScope
+): Promise<LeaderboardRow[]> {
+  const eventScopeFilter =
+    scope === 'enrolled'
+      ? sql`
+          WHERE EXISTS (
+            SELECT 1
+            FROM contributor_champion_memberships em
+            WHERE em.contributor_id = e.contributor_id
+              AND (em.enrolled_tier IS NOT NULL OR em.enrolled_at IS NOT NULL)
+          )
+        `
+      : scope === 'review_queue'
+        ? sql`
+            WHERE NOT EXISTS (
+              SELECT 1
+              FROM contributor_champion_memberships em
+              WHERE em.contributor_id = e.contributor_id
+                AND (em.enrolled_tier IS NOT NULL OR em.enrolled_at IS NOT NULL)
+            )
+          `
+        : sql``;
+
+  const outerScopeFilter =
+    scope === 'enrolled'
+      ? sql`
+          WHERE m.enrolled_tier IS NOT NULL OR m.enrolled_at IS NOT NULL
+        `
+      : scope === 'review_queue'
+        ? sql`
+            WHERE m.enrolled_tier IS NULL
+              AND m.enrolled_at IS NULL
+              AND COALESCE(es.contributions_90d, 0) > 0
+          `
+        : sql``;
+
   const rows = await db.execute<{
     contributor_id: string;
     github_login: string;
@@ -914,37 +951,32 @@ export async function getContributorChampionLeaderboard(): Promise<LeaderboardRo
     membership_linked_kilo_user_id: string | null;
     has_github_integration: boolean;
   }>(sql`
-    WITH last_email AS (
-      SELECT DISTINCT ON (contributor_id)
-        contributor_id,
-        github_author_email
-      FROM contributor_champion_events
-      WHERE github_author_email IS NOT NULL
-      ORDER BY contributor_id, merged_at DESC
-    ),
-    counts_30d AS (
-      SELECT contributor_id, count(*)::int AS contribution_count
-      FROM contributor_champion_events
-      WHERE merged_at >= now() - interval '30 days'
-      GROUP BY contributor_id
-    ),
-    counts_90d AS (
-      SELECT contributor_id, count(*)::int AS contribution_count
-      FROM contributor_champion_events
-      WHERE merged_at >= now() - interval '90 days'
-      GROUP BY contributor_id
+    WITH event_stats AS (
+      SELECT DISTINCT ON (e.contributor_id)
+        e.contributor_id,
+        e.github_author_email,
+        count(*) FILTER (WHERE e.merged_at >= now() - interval '30 days')
+          OVER (PARTITION BY e.contributor_id)::int AS contributions_30d,
+        count(*) FILTER (WHERE e.merged_at >= now() - interval '90 days')
+          OVER (PARTITION BY e.contributor_id)::int AS contributions_90d
+      FROM contributor_champion_events e
+      ${eventScopeFilter}
+      ORDER BY
+        e.contributor_id,
+        (e.github_author_email IS NULL),
+        e.merged_at DESC
     )
     SELECT
       c.id AS contributor_id,
       c.github_login,
       c.github_profile_url,
-      COALESCE(le.github_author_email, c.manual_email) AS email,
+      COALESCE(es.github_author_email, c.manual_email) AS email,
       COALESCE(u.id, mu.id) AS linked_user_id,
       COALESCE(u.google_user_name, mu.google_user_name) AS linked_user_name,
       COALESCE(u.google_user_image_url, mu.google_user_image_url) AS linked_user_image_url,
       c.all_time_contributions AS contributions_all_time,
-      COALESCE(c30.contribution_count, 0) AS contributions_30d,
-      COALESCE(c90.contribution_count, 0) AS contributions_90d,
+      COALESCE(es.contributions_30d, 0) AS contributions_30d,
+      COALESCE(es.contributions_90d, 0) AS contributions_90d,
       m.selected_tier,
       m.enrolled_tier,
       m.enrolled_at,
@@ -958,14 +990,13 @@ export async function getContributorChampionLeaderboard(): Promise<LeaderboardRo
           AND pi.integration_status = 'active'
       ) AS has_github_integration
     FROM contributor_champion_contributors c
-    LEFT JOIN last_email le ON le.contributor_id = c.id
-    LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(le.github_author_email)
-    LEFT JOIN counts_30d c30 ON c30.contributor_id = c.id
-    LEFT JOIN counts_90d c90 ON c90.contributor_id = c.id
+    LEFT JOIN event_stats es ON es.contributor_id = c.id
+    LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(es.github_author_email)
     LEFT JOIN contributor_champion_memberships m ON m.contributor_id = c.id
     LEFT JOIN kilocode_users mu ON mu.id = m.linked_kilo_user_id
+    ${outerScopeFilter}
     ORDER BY
-      COALESCE(c30.contribution_count, 0) DESC,
+      COALESCE(es.contributions_30d, 0) DESC,
       c.all_time_contributions DESC,
       c.github_login ASC
   `);
@@ -1002,6 +1033,10 @@ export async function getContributorChampionLeaderboard(): Promise<LeaderboardRo
         hasGithubIntegration: row.has_github_integration,
       };
     });
+}
+
+export async function getContributorChampionLeaderboard(): Promise<LeaderboardRow[]> {
+  return queryContributorChampionLeaderboard('all');
 }
 
 export async function getContributorContributionDrillIn(input: {
@@ -1064,8 +1099,7 @@ export async function upsertContributorSelectedTier(input: {
 }
 
 export async function getContributorChampionReviewQueue(): Promise<LeaderboardRow[]> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(isReviewQueueContributorRow);
+  return queryContributorChampionLeaderboard('review_queue');
 }
 
 type ContributorChampionTarget = {
@@ -1278,8 +1312,7 @@ export async function upgradeContributorChampionTier(input: {
 }
 
 export async function getEnrolledContributorChampions(): Promise<LeaderboardRow[]> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(isEnrolledContributorRow);
+  return queryContributorChampionLeaderboard('enrolled');
 }
 
 export async function refreshContributorChampionCredits(): Promise<CreditRefreshSummary> {

@@ -253,6 +253,60 @@ describe('ToolPartDetailBody routing', () => {
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
   });
 
+  it('forwards result sheet header content to a result-row body that owns the viewport', () => {
+    getToolImageAttachments.mockReturnValue([makeFilePart('img-1', 'image/png')]);
+    getToolFileAttachments.mockReturnValue([makeFilePart('file-1', 'application/pdf')]);
+    const resultModel = {
+      caption: 'Found 1 match',
+      rows: [{ text: 'src/a.ts:', emphasis: true }],
+      truncated: false,
+    };
+    const root = renderBody({
+      part: makeToolPart('grep', runningState),
+      resultModel,
+      previewNotice: React.createElement('Text', null, 'preview notice'),
+    });
+    const body = findByType(root, GrepToolCardBody)[0];
+    if (!body) {
+      throw new Error('result body not found');
+    }
+    expect(orderedTypes((body.props as { header?: React.ReactNode }).header)).toEqual([
+      'View',
+      'Text',
+      'Text',
+      'ToolCardImageAttachments',
+      'ToolCardFileAttachments',
+    ]);
+  });
+
+  it('forwards a shared read display and todo model to their bodies including cached nulls', () => {
+    const readDisplay = {
+      path: 'src/main.ts',
+      text: 'const x = 1;',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    };
+    const readRoot = renderBody({
+      part: makeToolPart('read', completedState),
+      readDisplay,
+    });
+    const readBodies = findByType(readRoot, ReadToolCardBody);
+    expect(readBodies).toHaveLength(1);
+    const readProps = readBodies[0]?.props as { readDisplay?: unknown } | undefined;
+    expect(readProps?.readDisplay).toBe(readDisplay);
+
+    const todoRoot = renderBody({
+      part: makeToolPart('todoread', completedState),
+      todoModel: null,
+    });
+    const todoBodies = findByType(todoRoot, TodoToolCardBody);
+    expect(todoBodies).toHaveLength(1);
+    const todoProps = todoBodies[0]?.props as { todoModel?: unknown } | undefined;
+    expect(todoProps?.todoModel).toBeNull();
+  });
+
   it('forwards a todo model to the todo body', () => {
     const todoModel = { tasks: [], truncated: false };
     const root = renderBody({ part: makeToolPart('todoread', completedState), todoModel });

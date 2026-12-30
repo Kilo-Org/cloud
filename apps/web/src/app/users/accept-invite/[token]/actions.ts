@@ -12,6 +12,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
 import { ensureHasValidStytch } from '@/lib/user';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { buildAcceptInviteCallbackPath, buildAcceptInviteSignInUrl } from './paths';
 
 function configuredProtocol(hostname: string): string | null {
   try {
@@ -112,10 +113,8 @@ export async function acceptInviteAction(
     throw new Error('Invitation acceptance must be a same-origin form submission');
   }
 
-  const callbackPath = `/users/accept-invite/${encodeURIComponent(token)}`;
-  const { user, authentication } = await invitationSignIn(
-    `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`
-  );
+  const callbackPath = buildAcceptInviteCallbackPath(token);
+  const { user, authentication } = await invitationSignIn(buildAcceptInviteSignInUrl(callbackPath));
 
   const result = await acceptOrganizationInvite(user.id, token, authentication);
 

@@ -27,6 +27,9 @@ const kvMock = vi.hoisted(() => ({
     Promise.resolve(undefined)
   ),
   clearScope: vi.fn<(scope: string) => Promise<void>>(() => Promise.resolve(undefined)),
+  listEntries: vi.fn<(scope: string) => Promise<{ k: string; updatedAt: number }[]>>(() =>
+    Promise.resolve([])
+  ),
 }));
 
 vi.mock('expo-secure-store', () => ({
@@ -86,7 +89,36 @@ beforeEach(() => {
       }
     }
   });
+  kvMock.listEntries.mockImplementation(async scope => {
+    await Promise.resolve();
+    const prefix = `${scope}\u0000`;
+    return [...kvStore.keys()]
+      .filter(key => key.startsWith(prefix))
+      .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
+  });
 });
+
+function rejectNextRecentsKvRead(): void {
+  let rejected = false;
+  kvMock.getItem.mockImplementation(async (scope, k) => {
+    if (scope === SCOPE && k === ENTRY_KEY && !rejected) {
+      rejected = true;
+      throw new Error('database locked');
+    }
+    await Promise.resolve();
+    return kvStore.get(kvKey(scope, k)) ?? null;
+  });
+}
+
+function rejectLegacySecureStoreRead(): void {
+  vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => {
+    if (key === SCOPE) {
+      throw new Error('keychain locked');
+    }
+    await Promise.resolve();
+    return store.get(key) ?? null;
+  });
+}
 
 function makeRecent(overrides: Partial<RecentPr> = {}): RecentPr {
   return {
@@ -115,7 +147,7 @@ describe('recent-prs with an unreadable store', () => {
     // assertion pins the abort that `getRecentPrs()` alone reads past.
     const storedBefore = storedKvRecents();
 
-    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+    rejectNextRecentsKvRead();
     await expect(
       upsertRecentPr(makeRecent({ owner: 'octocat', repo: 'hello', number: 2, title: 'Two' }))
     ).resolves.toBeUndefined();
@@ -130,7 +162,7 @@ describe('recent-prs with an unreadable store', () => {
     // A remove that read the failed read as "no recents" would persist `[]`.
     const storedBefore = storedKvRecents();
 
-    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+    rejectNextRecentsKvRead();
     await expect(
       removeRecentPr({ owner: 'octocat', repo: 'hello', number: 1 })
     ).resolves.toBeUndefined();
@@ -146,7 +178,7 @@ describe('recent-prs with an unreadable store', () => {
     await upsertRecentPr(makeRecent({ owner: 'octocat', repo: 'hello', number: 1, title: 'One' }));
     const storedBefore = storedKvRecents();
 
-    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+    rejectNextRecentsKvRead();
     await expect(
       markRecentPrFailed({ owner: 'octocat', repo: 'hello', number: 1 })
     ).resolves.toBeUndefined();
@@ -158,7 +190,7 @@ describe('recent-prs with an unreadable store', () => {
     store.set(SCOPE, JSON.stringify([makeRecent({ number: 1, title: 'Legacy' })]));
     kvStore.set(kvKey(SCOPE, ENTRY_KEY), JSON.stringify([makeRecent({ number: 2, title: 'KV' })]));
     const storedBefore = storedKvRecents();
-    vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
+    rejectLegacySecureStoreRead();
 
     await expect(
       upsertRecentPr(makeRecent({ owner: 'octocat', repo: 'hello', number: 3, title: 'Three' }))
@@ -170,8 +202,11 @@ describe('recent-prs with an unreadable store', () => {
 
   it('never falls back to SecureStore when the encrypted KV read fails', async () => {
     store.set(SCOPE, JSON.stringify([makeRecent({ number: 1, title: 'Legacy' })]));
-    vi.mocked(SecureStore.getItemAsync).mockResolvedValueOnce(null);
-    kvMock.getItem.mockRejectedValue(new Error('database locked'));
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => {
+      await Promise.resolve();
+      return key === SCOPE ? null : (store.get(key) ?? null);
+    });
+    rejectNextRecentsKvRead();
 
     await expect(getRecentPrs()).resolves.toEqual([]);
     expect(kvMock.setItem).not.toHaveBeenCalled();
@@ -185,14 +220,14 @@ describe('recent-prs with an unreadable store', () => {
 describe('getRecentPrsForIndex with an unreadable store', () => {
   it('resolves undefined when the KV read fails, so no recents scope is claimed', async () => {
     kvStore.set(kvKey(SCOPE, ENTRY_KEY), JSON.stringify([makeRecent()]));
-    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+    rejectNextRecentsKvRead();
 
     await expect(getRecentPrsForIndex()).resolves.toBeUndefined();
   });
 
   it('resolves undefined when the legacy SecureStore read fails', async () => {
     store.set(SCOPE, JSON.stringify([makeRecent()]));
-    vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
+    rejectLegacySecureStoreRead();
 
     await expect(getRecentPrsForIndex()).resolves.toBeUndefined();
   });

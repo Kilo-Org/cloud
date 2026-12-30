@@ -28,6 +28,9 @@ const kvMock = vi.hoisted(() => ({
     Promise.resolve(undefined)
   ),
   clearScope: vi.fn<(scope: string) => Promise<void>>(() => Promise.resolve(undefined)),
+  listEntries: vi.fn<(scope: string) => Promise<{ k: string; updatedAt: number }[]>>(() =>
+    Promise.resolve([])
+  ),
 }));
 
 vi.mock('expo-secure-store', () => ({
@@ -59,6 +62,23 @@ function seedStoredRecents(entries: unknown[]): void {
   kvStore.set(kvKey(SCOPE, ENTRY_KEY), JSON.stringify(entries));
 }
 
+function rejectNextRecentsKvRead(): void {
+  let failed = false;
+  kvMock.getItem.mockImplementation(async (scope, k) => {
+    if (!failed && scope === SCOPE && k === ENTRY_KEY) {
+      failed = true;
+      throw new Error('database locked');
+    }
+    await Promise.resolve();
+    return kvStore.get(kvKey(scope, k)) ?? null;
+  });
+}
+
+function recentsReadCalls(): number {
+  return kvMock.getItem.mock.calls.filter(([scope, key]) => scope === SCOPE && key === ENTRY_KEY)
+    .length;
+}
+
 // The source scope the collector's own read of the list enumerates for the
 // stored entry's provider (GitHub).
 const RECENTS_SCOPE = recentsSourceScope('github');
@@ -84,6 +104,13 @@ beforeEach(() => {
       }
     }
   });
+  kvMock.listEntries.mockImplementation(async scope => {
+    await Promise.resolve();
+    const prefix = `${scope}\u0000`;
+    return [...kvStore.keys()]
+      .filter(key => key.startsWith(prefix))
+      .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
+  });
 });
 
 describe('collectSystemSearchDocuments over the stored PR recents', () => {
@@ -102,7 +129,7 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
     seedStoredRecents([storedRecent]);
     const indexed = recentPrSearchDocument(storedRecent);
 
-    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+    rejectNextRecentsKvRead();
     const { documents, observedSources } = await collectSystemSearchDocuments(new QueryClient());
 
     // A read that did not happen is not evidence that the entry is gone: the
@@ -129,7 +156,7 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
     const first = await collectSystemSearchDocuments(client);
     const second = await collectSystemSearchDocuments(client);
 
-    expect(kvMock.getItem).toHaveBeenCalledTimes(1);
+    expect(recentsReadCalls()).toBe(1);
     expect(second.documents.map(document => document.id)).toEqual(
       first.documents.map(document => document.id)
     );
@@ -176,11 +203,11 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
       const client = new QueryClient();
       await collectSystemSearchDocuments(client);
       await collectSystemSearchDocuments(client);
-      expect(kvMock.getItem).toHaveBeenCalledTimes(1);
+      expect(recentsReadCalls()).toBe(1);
 
       dateNow.mockReturnValue(1_000_000 + RECENT_PRS_CACHE_TTL_MS);
       await collectSystemSearchDocuments(client);
-      expect(kvMock.getItem).toHaveBeenCalledTimes(2);
+      expect(recentsReadCalls()).toBe(2);
     } finally {
       dateNow.mockRestore();
     }
@@ -190,7 +217,7 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
     seedStoredRecents([storedRecent]);
     const client = new QueryClient();
 
-    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+    rejectNextRecentsKvRead();
     const failed = await collectSystemSearchDocuments(client);
     expect(failed.observedSources.has(RECENTS_SCOPE)).toBe(false);
 

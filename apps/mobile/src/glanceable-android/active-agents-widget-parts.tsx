@@ -6,13 +6,7 @@ import { type AndroidWidgetHomeCopy } from './home-copy';
 import { BASELINE, LATIN_LINE, lineBox, lineMetrics, wideAdvance } from './script-metrics';
 import { type AndroidWidgetProps } from './widget-props';
 
-export type {
-  Palette,
-  SceneChild,
-  SceneColor,
-  SceneNode,
-  SceneStyle,
-} from './active-agents-widget-scene';
+export type { SceneChild, SceneColor, SceneNode } from './active-agents-widget-scene';
 
 /**
  * Every layout here draws on one absolute canvas: the library renders the whole

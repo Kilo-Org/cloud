@@ -511,15 +511,17 @@ jobs:
             normalized=(armeabi-v7a arm64-v8a x86 x86_64)
           fi
           abis="$(IFS=,; echo "${normalized[*]}")"
+          abis_key="$(IFS=_; echo "${normalized[*]}")"
           echo "ndk=$ndk_version" >> "$GITHUB_OUTPUT"
           echo "abis=$abis" >> "$GITHUB_OUTPUT"
-          echo "Android Rust cache key inputs: NDK $ndk_version, ABIs $abis"
+          echo "abis_key=$abis_key" >> "$GITHUB_OUTPUT"
+          echo "Android Rust cache key inputs: NDK $ndk_version, ABIs $abis (key segment $abis_key)"
 
       # The module's Rust task writes the four ABI libraries and the generated
       # Kotlin bindings into the module tree. Those outputs are a pure function
-      # of the Rust sources, toolchain, build script, module build.gradle, ABIs
-      # and NDK, so an exact hit skips the cross-compile entirely. No
-      # restore-keys: a partial or stale tree must never be reused.
+      # of the Rust sources, uniffi config, toolchain, build script, module
+      # build.gradle, ABIs and NDK, so an exact hit skips the cross-compile
+      # entirely. No restore-keys: a partial or stale tree must never be reused.
       - name: Restore the Android SSH Rust core
         id: android_rust_cache
         if: steps.published.outputs.published != 'true'
@@ -528,7 +530,7 @@ jobs:
           path: |
             apps/mobile/modules/kilo-ssh/android/src/main/jniLibs
             apps/mobile/modules/kilo-ssh/android/src/generated/java
-          key: ${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/build-android.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis_key }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust/**/uniffi*.toml', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/*.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}
 
       # The Gradle build runs the SSH module's Rust task, which cross-compiles
       # libssh_core.so for the app's ABIs before the variant's preBuild. That

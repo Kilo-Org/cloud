@@ -2114,8 +2114,8 @@ test('mobile-native-build restores the exact Android SSH Rust artifact tree and 
   );
   assert.equal(
     cache.with.key,
-    "${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/build-android.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}",
-    'the key carries OS, arch, NDK, ABIs and every Rust/build input'
+    "${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis_key }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust/**/uniffi*.toml', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/*.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}",
+    'the key carries OS, arch, NDK, comma-free ABIs and every Rust/uniffi/build input'
   );
   const prebuild = steps.findIndex(step => step.name === 'Expo prebuild');
   const keyIndex = steps.indexOf(keyStep);
@@ -2170,18 +2170,24 @@ test('mobile-native-build restores the exact Android SSH Rust artifact tree and 
     assert.equal(keyed.status, 0, keyed.stderr);
     assert.equal(
       readFileSync(output, 'utf8'),
-      'ndk=27.1.12297006\nabis=arm64-v8a,x86\n',
-      'the key step reads the NDK version and trims the generated ABI list'
+      'ndk=27.1.12297006\nabis=arm64-v8a,x86\nabis_key=arm64-v8a_x86\n',
+      'the key step reads the NDK version, trims the ABI list and emits a comma-free key segment'
     );
 
     rmSync(join(androidDir, 'gradle.properties'));
     writeFileSync(output, '');
     const defaulted = spawnSync('bash', ['-c', keyStep.run], { cwd: root, env, encoding: 'utf8' });
     assert.equal(defaulted.status, 0, defaulted.stderr);
+    const defaultedOutput = readFileSync(output, 'utf8');
     assert.match(
-      readFileSync(output, 'utf8'),
+      defaultedOutput,
       /abis=armeabi-v7a,arm64-v8a,x86,x86_64/,
       'a missing property falls back to the four packaged ABIs'
+    );
+    assert.match(
+      defaultedOutput,
+      /abis_key=armeabi-v7a_arm64-v8a_x86_x86_64/,
+      'the four-ABI cache key segment contains no commas (actions/cache rejects commas)'
     );
 
     const gradlew = join(androidDir, 'gradlew');

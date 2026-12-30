@@ -14,6 +14,7 @@ import {
   isTerminalToolDetailError,
   removeToolDetailQueries,
   shouldRetryToolDetail,
+  TOOL_DETAIL_ROOT,
   toolDetailQueryKey,
   type ToolDetailScope,
   type ToolDetailState,
@@ -84,7 +85,7 @@ function PreviewToolPart({
   const query = useQuery({
     queryKey: scope
       ? toolDetailQueryKey(scope, preview, marker.revision)
-      : ['cloud-agent-tool-detail', 'unscoped'],
+      : [TOOL_DETAIL_ROOT, 'unscoped'],
     queryFn: async () => {
       if (!scope) throw new Error('Tool detail scope is missing');
       const input = {

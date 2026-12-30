@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_INSTANCE_TYPES,
-} from '../../../../packages/worker-utils/src/aws-ec2-instance-types.ts';
+} from '../../../../packages/app-shared/src/aws-ec2-instance-types.ts';
 import { AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN } from '../../../../packages/worker-utils/src/aws-patterns.ts';
 import {
   AWS_STACK_PROXY_VM_ADDRESS,

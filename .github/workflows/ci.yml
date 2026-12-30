@@ -1800,9 +1800,9 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs `--findRelatedTests` (1 shard when the predicted
-  # test step fits one job, otherwise 2-16 shards sized by the filter helper,
+  # test step fits one job, otherwise 2-24 shards sized by the filter helper,
   # plus source-guard suites); on main push, core hubs, or shared-input
-  # changes, fans out across 36 parallel shards.
+  # changes, fans out across 56 parallel shards.
   web-test:
     needs: changes
     if: >-

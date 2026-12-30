@@ -29,7 +29,7 @@ import { splitSuiteProblems } from './ci/split-suite-guard.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
-for (const count of [1, 2, 3, 4, 5, 6, 7, 8]) {
+for (const count of [1, 2, 3, 4, 5, 6, 7, 8, WIRING_SHARD_COUNT]) {
   test(`every suite and extra lands in exactly one of ${count} shards`, () => {
     const shards = wiringShards(count);
     const expected = wiringSuites.flatMap(file => {

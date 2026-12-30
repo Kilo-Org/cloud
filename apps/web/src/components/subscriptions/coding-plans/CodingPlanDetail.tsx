@@ -122,8 +122,6 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
 
   const subscription = detailQuery.data;
   const isActive = subscription.status === 'active';
-  const isPastDue = subscription.status === 'past_due';
-  const isCanceled = subscription.status === 'canceled';
   const displayStatus = getCodingPlanDisplayStatus(subscription);
   const billingDate = getCodingPlanBillingDate(subscription);
   const formattedBillingDate = formatCodingPlanBillingDate({
@@ -163,7 +161,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
             <DetailRow label={billingDate.label} value={formattedBillingDate} numeric />
           </div>
 
-          {subscription.cancelAtPeriodEnd ? (
+          {billingDate.kind === 'access-ends' ? (
             <Alert variant="warning">
               <CalendarClock />
               <AlertDescription>
@@ -172,7 +170,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
                 credential when billing ends.
               </AlertDescription>
             </Alert>
-          ) : isPastDue ? (
+          ) : billingDate.kind === 'grace' ? (
             <Alert variant="warning">
               <CalendarClock />
               <AlertDescription>
@@ -182,7 +180,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
                 not deleted.
               </AlertDescription>
             </Alert>
-          ) : isCanceled ? (
+          ) : billingDate.kind === 'ended' ? (
             <Alert>
               <CalendarClock />
               <AlertDescription>

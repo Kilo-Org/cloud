@@ -1,8 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
 import { PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/getSignInCallbackUrl';
+import { ImpactReferralProduct } from '@kilocode/db/schema-types';
 import {
   IMPACT_AFFILIATE_QUERY_PARAMS,
   IMPACT_OPAQUE_TRACKING_VALUE_MAX_LENGTH,
+  IMPACT_REFERRAL_PRODUCT_LABELS,
   IMPACT_REFERRAL_QUERY_PARAMS,
   IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
   IMPACT_UTM_QUERY_PARAMS,
@@ -143,6 +145,19 @@ describe('impact referral utils', () => {
     expect(touch?.trackingId).toBeNull();
     expect(touch?.trackingValueLength).toBe(tooLongValue.length);
     expect(touch?.isTrackingValueAccepted).toBe(false);
+  });
+
+  it('defines labels and retirement metadata for every referral product', () => {
+    expect(Object.keys(IMPACT_REFERRAL_PRODUCT_LABELS).sort()).toEqual(
+      Object.values(ImpactReferralProduct).sort()
+    );
+    expect(IMPACT_REFERRAL_PRODUCT_LABELS[ImpactReferralProduct.KiloPass]).toEqual({
+      label: 'Kilo Pass',
+    });
+    expect(IMPACT_REFERRAL_PRODUCT_LABELS[ImpactReferralProduct.KiloClaw]).toEqual({
+      label: 'KiloClaw',
+      retired: true,
+    });
   });
 
   it('reads every UTM attribution parameter from its canonical query key', () => {

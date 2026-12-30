@@ -6,25 +6,27 @@ import {
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   type KnownOrganizationSeatPurchaseSubscriptionStatus,
 } from '@kilocode/app-shared/commerce';
+import { formatSubscriptionStatusLabel } from '@/lib/subscriptions/status-metadata';
 
 type AdminStripeSubscriptionStatus = KnownOrganizationSeatPurchaseSubscriptionStatus;
 
-const STRIPE_SUBSCRIPTION_STATUS_METADATA = {
-  active: { label: 'Active', style: 'bg-green-100 text-green-800' },
-  past_due: { label: 'Past due', style: 'bg-yellow-100 text-yellow-800' },
-  canceled: { label: 'Canceled', style: 'bg-red-100 text-red-800' },
-  incomplete: { label: 'Incomplete', style: 'bg-orange-100 text-orange-800' },
-  incomplete_expired: { label: 'Incomplete expired', style: 'bg-red-100 text-red-700' },
-  trialing: { label: 'Trialing', style: 'bg-blue-100 text-blue-800' },
-  unpaid: { label: 'Unpaid', style: 'bg-red-100 text-red-800' },
-  paused: { label: 'Paused', style: 'bg-purple-100 text-purple-800' },
-  ended: { label: 'Ended', style: 'bg-gray-100 text-gray-700' },
-} as const satisfies Record<AdminStripeSubscriptionStatus, { label: string; style: string }>;
+const STRIPE_SUBSCRIPTION_STATUS_STYLES = {
+  active: 'bg-green-100 text-green-800',
+  past_due: 'bg-yellow-100 text-yellow-800',
+  canceled: 'bg-red-100 text-red-800',
+  incomplete: 'bg-orange-100 text-orange-800',
+  incomplete_expired: 'bg-red-100 text-red-700',
+  trialing: 'bg-blue-100 text-blue-800',
+  unpaid: 'bg-red-100 text-red-800',
+  paused: 'bg-purple-100 text-purple-800',
+  ended: 'bg-gray-100 text-gray-700',
+} as const satisfies Record<AdminStripeSubscriptionStatus, string>;
 
 export const STRIPE_SUBSCRIPTION_STATUSES = ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES.map(
   value => ({
     value,
-    ...STRIPE_SUBSCRIPTION_STATUS_METADATA[value],
+    label: formatSubscriptionStatusLabel(value),
+    style: STRIPE_SUBSCRIPTION_STATUS_STYLES[value],
   })
 ) as readonly {
   readonly value: AdminStripeSubscriptionStatus;
@@ -43,7 +45,7 @@ const stripeStatusByValue = new Map<string, (typeof STRIPE_SUBSCRIPTION_STATUSES
 );
 
 export function getStripeStatusLabel(value: string): string {
-  return stripeStatusByValue.get(value)?.label ?? value.replace(/_/g, ' ');
+  return formatSubscriptionStatusLabel(value);
 }
 
 export function getStripeStatusStyle(value: string): string {

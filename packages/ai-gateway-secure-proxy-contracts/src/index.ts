@@ -42,6 +42,18 @@ export function buildUpstreamOutputHeaders(response: Response): Headers {
   return outputHeaders;
 }
 
+/** The most bytes a body can have, and the longest its whole upload can take. */
+export type RequestBodyLimit = { maxBytes: number; deadlineMs: number };
+
+/** Inference bodies carry inline images, documents and audio, also over a slow connection. */
+export const INFERENCE_BODY_LIMIT: RequestBodyLimit = {
+  maxBytes: 64 * 1024 * 1024,
+  deadlineMs: 120_000,
+};
+
+/** The gateway caps an inference body at the same size and adds only the small relay config. */
+export const SECURE_PROXY_MAX_REQUEST_BYTES = INFERENCE_BODY_LIMIT.maxBytes + 1024 * 1024;
+
 export const SecureProxyUpstreamUrlSchema = z.url({ protocol: /^https$/ });
 
 /** `url` is the full upstream URL and `headers` are all upstream request headers. */

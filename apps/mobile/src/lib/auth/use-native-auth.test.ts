@@ -16,6 +16,9 @@ import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
 const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
+const platformMock = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
+const appIntegrityMock = vi.hoisted(() => ({ isSupported: false }));
+const mockSignInWithNativeGoogle = vi.hoisted(() => vi.fn());
 
 // Mock @/lib/config to avoid pulling in react-native at module import time.
 vi.mock('@/lib/config', () => ({
@@ -26,7 +29,11 @@ vi.mock('@/lib/config', () => ({
 
 // Mock react-native Platform for admission module import.
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: platformMock,
+}));
+
+vi.mock('@/lib/auth/google-signin-client', () => ({
+  signInWithNativeGoogle: mockSignInWithNativeGoogle,
 }));
 
 vi.mock('expo-application', () => ({
@@ -36,7 +43,9 @@ vi.mock('expo-application', () => ({
 // The admission module is imported for real (importOriginal), and these native
 // modules would pull in expo-modules-core, which needs a device runtime.
 vi.mock('@expo/app-integrity', () => ({
-  isSupported: false,
+  get isSupported() {
+    return appIntegrityMock.isSupported;
+  },
   generateKeyAsync: vi.fn(),
   attestKeyAsync: vi.fn(),
   generateAssertionAsync: vi.fn(),
@@ -133,7 +142,7 @@ const { i18n } = await import('@/i18n');
 
 const mockGetAdmission = vi.mocked(getAdmission);
 
-const { useNativeAuth } = await import('@/lib/auth/use-native-auth');
+const { abortPendingNativeSignIn, useNativeAuth } = await import('@/lib/auth/use-native-auth');
 const { authenticateWithPasskey } = await import('@/lib/auth/passkey-client');
 const mockAuthenticateWithPasskey = vi.mocked(authenticateWithPasskey);
 const { requestNativeChallenge, completeNativeSignIn, startNativeEmailSignIn } =
@@ -411,14 +420,100 @@ describe('useNativeAuth apple sign-in', () => {
 });
 
 describe('useNativeAuth google sign-in', () => {
+  const GOOGLE_CHALLENGE: UtsNativeChallengeResponse = {
+    method: 'google',
+    challenge_id: 'google-challenge-id-1',
+    challenge: 'google-challenge-1',
+    nonce: 'google-oidc-nonce-1',
+    expires_in: 300,
+  };
+
   afterEach(() => {
     vi.clearAllMocks();
+    platformMock.OS = 'ios';
+    appIntegrityMock.isSupported = false;
   });
 
-  it('starts the browser authorization, because the native SDK cannot carry the nonce', async () => {
-    authMock.signInWithUts.mockResolvedValue(undefined);
-    const resultRef = await mountNativeAuth();
+  it('completes native Google sign-in with the issuer OIDC nonce on supported iOS', async () => {
+    platformMock.OS = 'ios';
+    appIntegrityMock.isSupported = true;
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'token', idToken: 'google-id-token-ios' });
+    mockCompleteSignIn.mockResolvedValue(SESSION);
+    authMock.signInWithUtsSession.mockResolvedValue(undefined);
 
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(mockRequestChallenge).toHaveBeenCalledExactlyOnceWith('google');
+    expect(mockSignInWithNativeGoogle).toHaveBeenCalledExactlyOnceWith({
+      webClientId: 'web-client-id',
+      iosClientId: 'ios-client-id',
+      nonce: 'google-oidc-nonce-1',
+    });
+    expect(mockCompleteSignIn).toHaveBeenCalledExactlyOnceWith(
+      { method: 'google', idToken: 'google-id-token-ios' },
+      GOOGLE_CHALLENGE,
+      expect.any(AbortSignal)
+    );
+    expect(authMock.signInWithUtsSession).toHaveBeenCalledExactlyOnceWith(
+      SESSION,
+      expect.any(AbortSignal)
+    );
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+  });
+
+  it('completes native Google sign-in with the issuer OIDC nonce on Android', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({
+      kind: 'token',
+      idToken: 'google-id-token-android',
+    });
+    mockCompleteSignIn.mockResolvedValue(SESSION);
+    authMock.signInWithUtsSession.mockResolvedValue(undefined);
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(mockSignInWithNativeGoogle).toHaveBeenCalledExactlyOnceWith({
+      webClientId: 'web-client-id',
+      iosClientId: 'ios-client-id',
+      nonce: 'google-oidc-nonce-1',
+    });
+    expect(authMock.signInWithUtsSession).toHaveBeenCalledExactlyOnceWith(
+      SESSION,
+      expect.any(AbortSignal)
+    );
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+  });
+
+  it('stays silent and does not open the browser when native Google sign-in is canceled', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'canceled' });
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('falls back to browser Google sign-in when native Google is unavailable (GrapheneOS / non-Play)', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'unavailable' });
+    authMock.signInWithUts.mockResolvedValue(undefined);
+
+    const resultRef = await mountNativeAuth();
     await act(async () => {
       await mounted(resultRef).signInWithGoogle();
     });
@@ -427,26 +522,149 @@ describe('useNativeAuth google sign-in', () => {
       kind: 'provider',
       provider: 'google',
     });
-    // The pinned native Google SDK cannot inject the issuer's OpenID Connect nonce.
-    expect(mockCompleteSignIn).not.toHaveBeenCalled();
-    expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it('stays silent when the browser sheet is dismissed', async () => {
+  it('falls back to browser Google sign-in on Android Play Integrity refusal (GrapheneOS Sandboxed Play)', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({
+      kind: 'token',
+      idToken: 'google-id-token-graphene',
+    });
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('device_attestation_refused'));
     authMock.signInWithUts.mockResolvedValue(undefined);
-    const resultRef = await mountNativeAuth();
 
+    const resultRef = await mountNativeAuth();
     await act(async () => {
       await mounted(resultRef).signInWithGoogle();
     });
 
+    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'provider',
+      provider: 'google',
+    });
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it('reports a failed browser attempt with the refusal copy', async () => {
-    authMock.signInWithUts.mockRejectedValue(new Error('network'));
-    const resultRef = await mountNativeAuth();
+  it('does NOT fall back to browser on supported iOS App Attest refusal', async () => {
+    platformMock.OS = 'ios';
+    appIntegrityMock.isSupported = true;
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'token', idToken: 'google-id-token-ios' });
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('device_attestation_refused'));
 
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('authErrors.admissionRequired'));
+  });
+
+  it('falls back to browser Google sign-in when UTS returns link_required for a new or unlinked account', async () => {
+    platformMock.OS = 'ios';
+    appIntegrityMock.isSupported = true;
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'token', idToken: 'google-id-token-new' });
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('link_required'));
+    authMock.signInWithUts.mockResolvedValue(undefined);
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'provider',
+      provider: 'google',
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('uses browser Google sign-in directly on unsupported iOS without App Attest', async () => {
+    platformMock.OS = 'ios';
+    appIntegrityMock.isSupported = false;
+    authMock.signInWithUts.mockResolvedValue(undefined);
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(mockRequestChallenge).not.toHaveBeenCalled();
+    expect(mockSignInWithNativeGoogle).not.toHaveBeenCalled();
+    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'provider',
+      provider: 'google',
+    });
+  });
+
+  it('reports native Google failure without opening the browser', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({ kind: 'failed' });
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
+  });
+
+  it('activates SSO recovery when native Google exchange returns sso_required', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    mockSignInWithNativeGoogle.mockResolvedValue({
+      kind: 'token',
+      idToken: 'google-id-token-sso',
+    });
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('sso_required'));
+
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(mounted(resultRef).ssoRecovery).not.toBeNull();
+  });
+
+  it('ignores a stale native Google token when aborted mid-ceremony', async () => {
+    platformMock.OS = 'android';
+    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
+    const { promise: nativePromise, resolve: resolveNative } = Promise.withResolvers<{
+      kind: 'token';
+      idToken: string;
+    }>();
+    mockSignInWithNativeGoogle.mockReturnValue(nativePromise);
+
+    const resultRef = await mountNativeAuth();
+    let signInPromise: Promise<void> = Promise.resolve();
+    await act(() => {
+      signInPromise = mounted(resultRef).signInWithGoogle();
+    });
+    abortPendingNativeSignIn();
+    await act(async () => {
+      resolveNative({ kind: 'token', idToken: 'stale-google-token' });
+      await signInPromise;
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(authMock.signInWithUts).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed browser fallback attempt with the refusal copy', async () => {
+    platformMock.OS = 'ios';
+    appIntegrityMock.isSupported = false;
+    authMock.signInWithUts.mockRejectedValue(new Error('network'));
+
+    const resultRef = await mountNativeAuth();
     await act(async () => {
       await mounted(resultRef).signInWithGoogle();
     });

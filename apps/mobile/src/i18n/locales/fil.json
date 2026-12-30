@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Mag-renew sa",
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
-    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan.",
+    "cancelDialogTitle": "Kanselahin ang {{plan}}?",
+    "cancelDialogMessage": "Mananatiling aktibo ang iyong subscription sa {{plan}} hanggang {{date}}. Sa puntong iyon, hihinto ang pagsingil, tatanggalin ng Kilo ang naka-install na {{provider}} key kung hindi mo pa ito napapalitan, at babawiin ang credential na inisyu para sa subscription na ito.",
+    "cancelAtPeriodEnd": "Kanselahin sa katapusan ng periodo",
+    "keepSubscription": "Panatilihin ang subscription",
+    "cancelled": "Makakansela ang subscription sa Coding Plan sa katapusan ng periodo",
+    "detailEmptyTitle": "Hindi natagpuan ang subscription",
+    "detailEmptyDescription": "Hindi na available ang subscription sa Coding Plan na ito."
   },
   "ssh": {
     "title": "SSH",

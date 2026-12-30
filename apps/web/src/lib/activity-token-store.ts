@@ -45,9 +45,38 @@ export function widgetRetirementSession(userId: string): string {
   return `${WIDGET_RETIREMENT_SESSION_PREFIX}:${userId}`;
 }
 
+/**
+ * Match `buildWidgetOwnershipPredicate`'s SQL `coalesce(predicate, false)` semantics for a
+ * single loaded row across claim and retire modes.
+ */
+export function widgetOwnershipAllows(
+  row: Pick<
+    StoredActivityTokenRow,
+    'grantId' | 'grantRevision' | 'retiredAt' | 'operationSequence'
+  >,
+  grantId: string | null,
+  grantRevision: number | null,
+  sequence: number,
+  mode: 'claim' | 'retire'
+): boolean {
+  const allowsSequence =
+    mode === 'retire'
+      ? row.operationSequence <= sequence
+      : row.retiredAt === null
+        ? row.operationSequence <= sequence
+        : row.operationSequence < sequence;
+  if (grantId === null) {
+    return row.grantId === null && allowsSequence;
+  }
+  if (row.grantId === null) return true;
+  if (row.grantId === grantId) return allowsSequence;
+  if (grantRevision === null) return false;
+  return row.grantRevision === null || row.grantRevision < grantRevision;
+}
+
 type ActivityTokenKind = (typeof user_activity_tokens.$inferSelect)['kind'];
 
-type StoredActivityTokenRow = {
+export type StoredActivityTokenRow = {
   id: string;
   userId: string;
   token: string;
@@ -89,6 +118,71 @@ function outranksStoredActivityTokenRow(
   return left.id.localeCompare(right.id) > 0;
 }
 
+export type LoadedStoredActivityTokenRows = {
+  rows: StoredActivityTokenRow[];
+  complete: boolean;
+};
+
+const ACTIVITY_TOKEN_COLUMNS = {
+  id: user_activity_tokens.id,
+  userId: user_activity_tokens.user_id,
+  token: user_activity_tokens.token,
+  kind: user_activity_tokens.kind,
+  sessionId: user_activity_tokens.session_id,
+  grantId: user_activity_tokens.grant_id,
+  grantRevision: user_activity_tokens.grant_revision,
+  retiredAt: user_activity_tokens.retired_at,
+  operationSequence: user_activity_tokens.operation_sequence,
+  updatedAt: user_activity_tokens.updated_at,
+};
+
+/**
+ * Load one token row set once. `LIMIT 10001` distinguishes a complete scan from a truncated
+ * one; truncated scans discard the ignored row prefix so callers fall back to targeted reads.
+ * With `stopAtForeignUserId`, a token held by another account's non-widget row returns just
+ * that row so the conflict is rejected without scanning a large row set.
+ */
+export async function loadStoredActivityTokenRows(
+  tx: DrizzleTransaction,
+  token: string,
+  options: { stopAtForeignUserId?: string } = {}
+): Promise<LoadedStoredActivityTokenRows> {
+  const canonical = canonicalizeApnsDeviceToken(token);
+  if (!isApnsDeviceToken(canonical)) return { rows: [], complete: true };
+  const tokenMatch = storedActivityTokenMatches(canonical);
+  const filters: SQL[] = [tokenMatch];
+  if (options.stopAtForeignUserId !== undefined) {
+    const foreignUserId = options.stopAtForeignUserId;
+    const foreignWhere = sql`
+      lower(foreign_row.token) = ${canonical}
+      and foreign_row.user_id <> ${foreignUserId}
+      and foreign_row.kind <> 'ios_widget'
+    `;
+    filters.push(
+      sql`(
+        not exists (
+          select 1 from "user_activity_tokens" as foreign_row where ${foreignWhere}
+        )
+        or ${user_activity_tokens.id} = (
+          select foreign_row.id
+          from "user_activity_tokens" as foreign_row
+          where ${foreignWhere}
+          limit 1
+        )
+      )`
+    );
+  }
+  const fetched = await tx
+    .select(ACTIVITY_TOKEN_COLUMNS)
+    .from(user_activity_tokens)
+    .where(and(...filters))
+    .limit(LEGACY_TOKEN_ROW_LIMIT + 1);
+  if (fetched.length > LEGACY_TOKEN_ROW_LIMIT) {
+    return { rows: [], complete: false };
+  }
+  return { rows: fetched, complete: true };
+}
+
 /**
  * Fold legacy mixed-case spellings of one hex token into its canonical lowercase form.
  * One row survives per session: a grant-bound row beats a legacy row, a tombstone keeps
@@ -108,14 +202,11 @@ export type CanonicalizeStoredActivityTokensOptions = {
   widgetRetirementUserId?: string;
 };
 
-export async function canonicalizeStoredActivityTokens(
+async function selectActivityTokenRows(
   tx: DrizzleTransaction,
-  token: string,
-  options: CanonicalizeStoredActivityTokensOptions = {}
-): Promise<number> {
-  const canonical = canonicalizeApnsDeviceToken(token);
-  if (!isApnsDeviceToken(canonical)) return 0;
-
+  canonical: string,
+  options: CanonicalizeStoredActivityTokensOptions
+): Promise<StoredActivityTokenRow[]> {
   const filters: SQL[] = [storedActivityTokenMatches(canonical)];
   if (options.userId !== undefined) {
     filters.push(eq(user_activity_tokens.user_id, options.userId));
@@ -123,23 +214,68 @@ export async function canonicalizeStoredActivityTokens(
   if (options.kind !== undefined) {
     filters.push(eq(user_activity_tokens.kind, options.kind));
   }
-  const rows = await tx
-    .select({
-      id: user_activity_tokens.id,
-      userId: user_activity_tokens.user_id,
-      token: user_activity_tokens.token,
-      kind: user_activity_tokens.kind,
-      sessionId: user_activity_tokens.session_id,
-      grantId: user_activity_tokens.grant_id,
-      grantRevision: user_activity_tokens.grant_revision,
-      retiredAt: user_activity_tokens.retired_at,
-      operationSequence: user_activity_tokens.operation_sequence,
-      updatedAt: user_activity_tokens.updated_at,
-    })
+  return tx
+    .select(ACTIVITY_TOKEN_COLUMNS)
     .from(user_activity_tokens)
     .where(and(...filters))
     .limit(LEGACY_TOKEN_ROW_LIMIT);
-  if (rows.length === 0) return 0;
+}
+
+export async function canonicalizeStoredActivityTokens(
+  tx: DrizzleTransaction,
+  token: string,
+  options: CanonicalizeStoredActivityTokensOptions = {}
+): Promise<number> {
+  const canonical = canonicalizeApnsDeviceToken(token);
+  if (!isApnsDeviceToken(canonical)) return 0;
+  const rows = await selectActivityTokenRows(tx, canonical, options);
+  const { foldedCount } = await canonicalizeActivityTokenRows(
+    tx,
+    canonical,
+    rows,
+    options,
+    undefined
+  );
+  return foldedCount;
+}
+
+/**
+ * Canonicalize a previously loaded row set without re-reading the table when the scan was
+ * complete. When truncated, fall back to the existing targeted query and null-session probe.
+ */
+export async function canonicalizeLoadedActivityTokens(
+  tx: DrizzleTransaction,
+  token: string,
+  loaded: LoadedStoredActivityTokenRows,
+  options: CanonicalizeStoredActivityTokensOptions = {}
+): Promise<{ foldedCount: number; survivors: StoredActivityTokenRow[] }> {
+  const canonical = canonicalizeApnsDeviceToken(token);
+  if (!isApnsDeviceToken(canonical)) return { foldedCount: 0, survivors: [] };
+
+  let rows: StoredActivityTokenRow[];
+  let knownNullSessionOccupied: boolean | undefined;
+  if (loaded.complete) {
+    rows = loaded.rows.filter(
+      row =>
+        (options.userId === undefined || row.userId === options.userId) &&
+        (options.kind === undefined || row.kind === options.kind)
+    );
+    knownNullSessionOccupied = loaded.rows.some(row => row.sessionId === null);
+  } else {
+    rows = await selectActivityTokenRows(tx, canonical, options);
+    knownNullSessionOccupied = undefined;
+  }
+  return canonicalizeActivityTokenRows(tx, canonical, rows, options, knownNullSessionOccupied);
+}
+
+async function canonicalizeActivityTokenRows(
+  tx: DrizzleTransaction,
+  canonical: string,
+  rows: StoredActivityTokenRow[],
+  options: CanonicalizeStoredActivityTokensOptions,
+  knownNullSessionOccupied: boolean | undefined
+): Promise<{ foldedCount: number; survivors: StoredActivityTokenRow[] }> {
+  if (rows.length === 0) return { foldedCount: 0, survivors: [] };
 
   // One row survives per session key: null sessions are distinct from every string
   // session, and duplicate spellings of an installation row fold together regardless
@@ -186,12 +322,16 @@ export async function canonicalizeStoredActivityTokens(
 
   let nullSessionOccupied = false;
   if (plans.some(plan => plan.clearCandidate)) {
-    const [occupied] = await tx
-      .select({ id: user_activity_tokens.id })
-      .from(user_activity_tokens)
-      .where(and(storedActivityTokenMatches(canonical), isNull(user_activity_tokens.session_id)))
-      .limit(1);
-    nullSessionOccupied = occupied !== undefined;
+    if (knownNullSessionOccupied !== undefined) {
+      nullSessionOccupied = knownNullSessionOccupied;
+    } else {
+      const [occupied] = await tx
+        .select({ id: user_activity_tokens.id })
+        .from(user_activity_tokens)
+        .where(and(storedActivityTokenMatches(canonical), isNull(user_activity_tokens.session_id)))
+        .limit(1);
+      nullSessionOccupied = occupied !== undefined;
+    }
   }
   const planned = plans.map(plan => ({
     ...plan,
@@ -226,10 +366,17 @@ export async function canonicalizeStoredActivityTokens(
     maxSequence: number;
     clearSession: boolean;
   }> = [];
+  const survivors: StoredActivityTokenRow[] = [];
   for (const plan of planned) {
     const { survivor, maxSequence, clearSession } = plan;
     const finalToken =
       options.preserveSpelling || skipRenameIds.has(survivor.id) ? survivor.token : canonical;
+    survivors.push({
+      ...survivor,
+      token: finalToken,
+      sessionId: clearSession ? null : survivor.sessionId,
+      operationSequence: maxSequence,
+    });
     if (finalToken !== survivor.token || clearSession || survivor.operationSequence < maxSequence) {
       updates.push({ id: survivor.id, targetToken: finalToken, maxSequence, clearSession });
     }
@@ -254,5 +401,5 @@ export async function canonicalizeStoredActivityTokens(
       where token_row.id = planned.id
     `);
   }
-  return rows.length;
+  return { foldedCount: rows.length, survivors };
 }

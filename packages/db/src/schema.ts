@@ -610,6 +610,9 @@ export const credit_transactions = pgTable(
         sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
       )
       .concurrently(),
+    index('IDX_credit_transactions_category_stats_cover')
+      .on(table.credit_category, table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .concurrently(),
   ]
 );
 
@@ -15278,6 +15281,12 @@ export const external_side_effect_outbox = pgTable(
       .concurrently(),
     index('IDX_external_side_effect_outbox_failed_purge')
       .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Per-minute erasure re-arm updates target one operation's failed rows;
+    // this partial index avoids scanning failed rows from every operation.
+    index('IDX_external_side_effect_outbox_failed_operation')
+      .on(table.operation)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
   ]

@@ -291,6 +291,26 @@ if [[ "$LAUNCH_BUILDER_PURPOSE" != "$MANAGE_BUILDER_PURPOSE" ]]; then
 fi
 BUILDER_PURPOSE="$LAUNCH_BUILDER_PURPOSE"
 
+if ! PRUNE_OLD_EGRESS_AMIS_PURPOSE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "PruneOldEgressAmis")
+      | .Condition? | select(type == "object")
+      | .StringEquals? | select(type == "object")
+      | .["ec2:ResourceTag/Purpose"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid image Purpose in CiDeployRole PruneOldEgressAmis: ${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
+fi
+
 # CI runs the scripts from a sparse checkout that omits the candidate template, which is checked
 # out at the workspace root. Fall back to the repository-relative candidate path when the sibling
 # template is not present.
@@ -307,15 +327,16 @@ if [[ ! -f "$TEMPLATE_PATH" ]]; then
   die "template not found at ${TEMPLATE_PATH}"
 fi
 
-# The published AMI Purpose tag lives in the template metadata so baking, reuse discovery and
-# pruning cannot drift from the CI bootstrap IAM condition. Legacy templates without the metadata
-# keep the old value.
+# The published AMI Purpose tag lives in the template metadata and must match the CI bootstrap
+# pruning condition so baking, reuse discovery and pruning cannot drift. Legacy templates without
+# the metadata derive the value from the validated bootstrap condition.
 IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
 if [[ -z "$IMAGE_PURPOSE" ]]; then
-  IMAGE_PURPOSE="github-egress"
-fi
-if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  IMAGE_PURPOSE="$PRUNE_OLD_EGRESS_AMIS_PURPOSE"
+elif [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+elif [[ "$IMAGE_PURPOSE" != "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" ]]; then
+  die "AMI Purpose mismatch in ${TEMPLATE_PATH}: Metadata.KiloImagePurpose=${IMAGE_PURPOSE} PruneOldEgressAmis=${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
 fi
 
 ACTUAL_BUNDLE_SHA256="$(sha256_file "$BUNDLE_PATH")"

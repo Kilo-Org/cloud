@@ -92,10 +92,12 @@
     // client secrets (SIGNIN_<PROVIDER>_CLIENT_SECRET, SIGNIN_APPLE_PRIVATE_KEY,
     // SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY) sit in production's /workloads/uts bundle, the only
     // source of runtime secrets; rolling back a provider removes all of its plain vars: its client
-    // id alone for single-var providers, or every credential var (Apple's client id, team id and
-    // key id) for multi-var providers (README, "Production sign-in providers").
+    // id alone for single-var providers, or every plain var (Google's `SIGNIN_GOOGLE_CLIENT_ID`
+    // and `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS`; Apple's client id, team id and key id) for multi-var
+    // providers (README, "Production sign-in providers").
     "SIGNIN_GITHUB_CLIENT_ID": "Ov23lie6u5czgxYlcfcO",
     "SIGNIN_GOOGLE_CLIENT_ID": "1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com",
+    "SIGNIN_GOOGLE_NATIVE_CLIENT_IDS": "1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleusercontent.com,1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4.apps.googleusercontent.com",
     "SIGNIN_GITLAB_CLIENT_ID": "1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56",
     "SIGNIN_DISCORD_CLIENT_ID": "1576007028156006440",
     "SIGNIN_LINKEDIN_CLIENT_ID": "78089xi7ptev4z",

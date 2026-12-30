@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 
 import { ImpactReferralProduct } from '@kilocode/db/schema-types';
+import { IMPACT_REFERRAL_PRODUCT_LABELS } from '@/lib/impact/referral-utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -26,12 +27,15 @@ type ReferralCursor = NonNullable<InvestigationResult['nextCursor']>;
 
 const REFERRAL_PAGE_SIZE = 50;
 
-// KiloClaw referrals are retired. The option stays so support can still read the
-// retained historical records; no new KiloClaw referral state is ever produced.
-const PRODUCT_OPTIONS: Array<{ value: ImpactReferralProduct; label: string }> = [
-  { value: ImpactReferralProduct.KiloPass, label: 'Kilo Pass' },
-  { value: ImpactReferralProduct.KiloClaw, label: 'KiloClaw (retired)' },
-];
+// Retired products stay in the selector so support can still read retained
+// historical records; active products are listed first.
+const PRODUCT_OPTIONS = Object.values(ImpactReferralProduct)
+  .map(value => {
+    const { label, retired } = IMPACT_REFERRAL_PRODUCT_LABELS[value];
+    return { value, label: retired ? `${label} (retired)` : label, retired: Boolean(retired) };
+  })
+  .sort((a, b) => Number(a.retired) - Number(b.retired))
+  .map(({ value, label }) => ({ value, label }));
 
 type ResultsProps = {
   result: InvestigationResult;

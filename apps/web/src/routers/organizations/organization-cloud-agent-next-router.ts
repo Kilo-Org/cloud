@@ -1201,10 +1201,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'expectedWorktreeId is required',
         });
       }
-      const scopedBrowserRead =
-        ctx.scopedUtsBrowserSession === true &&
-        ctx.authViaToken !== true &&
-        ctx.cloudAgentAuthority === undefined;
+      const scopedBrowserRead = isScopedOrganizationBrowserRead(ctx);
       let authToken: string;
       if (scopedBrowserRead) {
         await assertOrganizationOwnsSession({

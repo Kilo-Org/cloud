@@ -710,6 +710,87 @@ LIMIT $3`,
 } as const satisfies SourceQueryDefinition;
 
 /**
+ * User-authored to-do lists. User-only: a list may name an organization workspace as
+ * its origin, but it belongs to the individual whose account owns it, and organization
+ * exports never expose a member's private to-dos. See `USER_ONLY_SOURCES`.
+ */
+const TODO_LISTS_FIELDS = {
+  name: warehouseText,
+  emoji: warehouseText,
+  git_url: warehouseText,
+  mode: warehouseText,
+  model: warehouseText,
+  variant: warehouseText,
+  position: warehouseText,
+  archived_at: value => optionalTimestamp(value, 'archived_at'),
+} satisfies FieldReaderMap;
+
+const TODO_LISTS_COLUMNS = ['id', ...Object.keys(TODO_LISTS_FIELDS)];
+
+const todoListQuery = {
+  query: `SELECT ${TODO_LISTS_COLUMNS.join(', ')}
+FROM todo_lists
+WHERE kilo_user_id = $1
+  AND ($2::text IS NULL OR id::text > $2::text)
+ORDER BY id::text
+LIMIT $3`,
+  scope: ownerScopePredicate('user'),
+  table: 'todo_lists',
+  columns: TODO_LISTS_COLUMNS,
+} as const satisfies SourceQueryDefinition;
+
+/**
+ * User-authored to-do items, including their bounded free-form notes. User-only: the
+ * table has no organization column. See `USER_ONLY_SOURCES`.
+ */
+const TODO_ITEMS_FIELDS = {
+  list_id: warehouseText,
+  title: warehouseText,
+  notes: warehouseText,
+  done_at: value => optionalTimestamp(value, 'done_at'),
+  position: warehouseText,
+} satisfies FieldReaderMap;
+
+const TODO_ITEMS_COLUMNS = ['id', ...Object.keys(TODO_ITEMS_FIELDS)];
+
+const todoItemQuery = {
+  query: `SELECT ${TODO_ITEMS_COLUMNS.join(', ')}
+FROM todo_items
+WHERE kilo_user_id = $1
+  AND ($2::text IS NULL OR id::text > $2::text)
+ORDER BY id::text
+LIMIT $3`,
+  scope: ownerScopePredicate('user'),
+  table: 'todo_items',
+  columns: TODO_ITEMS_COLUMNS,
+} as const satisfies SourceQueryDefinition;
+
+/**
+ * Links between a user's to-do items and their Cloud Agent sessions. User-only: the
+ * table has no organization column. See `USER_ONLY_SOURCES`.
+ */
+const TODO_ITEM_SESSIONS_FIELDS = {
+  todo_item_id: warehouseText,
+  session_id: warehouseText,
+  origin: warehouseText,
+  linked_at: value => optionalTimestamp(value, 'linked_at'),
+} satisfies FieldReaderMap;
+
+const TODO_ITEM_SESSIONS_KEY_COLUMNS = ['session_id', 'kilo_user_id'] as const;
+
+const TODO_ITEM_SESSIONS_COLUMNS = [
+  ...Object.keys(TODO_ITEM_SESSIONS_FIELDS),
+  ...TODO_ITEM_SESSIONS_KEY_COLUMNS,
+];
+
+const todoItemSessionQuery = compositeTextPageQuery({
+  table: 'todo_item_sessions',
+  columns: TODO_ITEM_SESSIONS_COLUMNS,
+  keyColumns: TODO_ITEM_SESSIONS_KEY_COLUMNS,
+  scope: 'user',
+});
+
+/**
  * Every stored contributor-champion field relevant to the person, paired with its reader.
  * The owner/scope columns are omitted from the returned fields: `linked_kilo_user_id` is
  * only read to scope memberships, and `created_at`/`updated_at` are bookkeeping like the
@@ -1822,6 +1903,14 @@ const USER_FEEDBACK_PAGE_SIZE = 10;
 const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 
 /**
+ * A to-do item carries notes capped at 10,000 characters
+ * (`todo_items_notes_check` in `packages/db/src/schema.ts`). Fifty rows of multibyte
+ * notes stay inside the 2 MB page budget, where the 4,000-row narrow-table default can
+ * exceed it.
+ */
+const TODO_ITEMS_PAGE_SIZE = 50;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -1963,6 +2052,12 @@ type ImpactAdvocateParticipantRow = {
 type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
+};
+type TodoListRow = { id: string } & FieldValues<typeof TODO_LISTS_FIELDS>;
+type TodoItemRow = { id: string } & FieldValues<typeof TODO_ITEMS_FIELDS>;
+type TodoItemSessionRow = FieldValues<typeof TODO_ITEM_SESSIONS_FIELDS> & {
+  session_id: string;
+  kilo_user_id: string;
 };
 type DeploymentEventRow = FieldValues<typeof DEPLOYMENT_EVENT_FIELDS> & {
   event_id: string;
@@ -2308,6 +2403,18 @@ export const SOURCE_MANIFEST = {
       ['apiRequestLogOrgQuery', apiRequestLogQueries.organization],
     ],
   },
+  todo_lists: {
+    warehouseTable: 'todo_lists',
+    queries: [['todoListUserQuery', todoListQuery]],
+  },
+  todo_items: {
+    warehouseTable: 'todo_items',
+    queries: [['todoItemUserQuery', todoItemQuery]],
+  },
+  todo_item_sessions: {
+    warehouseTable: 'todo_item_sessions',
+    queries: [['todoItemSessionUserQuery', todoItemSessionQuery]],
+  },
 } as const satisfies Record<string, SourceManifestEntry>;
 
 type SourceManifestQueryPairs<Manifest extends Record<string, SourceManifestEntry>> =
@@ -2363,6 +2470,8 @@ const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinit
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
  * no organization column. `app_reported_messages` is the same shape: reported chat
  * messages owned only by the submitting Kilo user.
+ * `todo_lists`, `todo_items` and `todo_item_sessions` are the same shape: user-authored
+ * to-do data owned by one Kilo user, even when a list names an organization workspace.
  *
  * The three contributor-champion tables likewise describe an individual only: contributor
  * profiles, pull requests and program memberships, joined to the requester by an explicit
@@ -3517,6 +3626,106 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             ];
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('todo_lists'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. A list may name an organization workspace, but it
+        // belongs to the individual whose account owns it.
+        if (input.subject.type !== 'user') {
+          throw new Error('todo_lists has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: TodoListRow[] = await warehouseQuery(todoListQuery.query, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(TODO_LISTS_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'todo_lists',
+              fields: TODO_LISTS_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('todo_items'),
+      pageSize: TODO_ITEMS_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. todo_items has no organization column.
+        if (input.subject.type !== 'user') {
+          throw new Error('todo_items has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: TodoItemRow[] = await warehouseQuery(todoItemQuery.query, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(TODO_ITEMS_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'todo_items',
+              fields: TODO_ITEMS_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('todo_item_sessions'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. todo_item_sessions has no organization column.
+        if (input.subject.type !== 'user') {
+          throw new Error('todo_item_sessions has no organization scope');
+        }
+        const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
+        const rows: TodoItemSessionRow[] = await warehouseQuery(todoItemSessionQuery.query, [
+          subjectScopeValue(input.subject),
+          afterSession,
+          afterUser,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            ...readFields(TODO_ITEM_SESSIONS_FIELDS, row),
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'todo_item_sessions',
+              fields: TODO_ITEM_SESSIONS_FIELDS,
+              id: row.session_id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
         };
       },
     },

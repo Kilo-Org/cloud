@@ -5,6 +5,7 @@ import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  KILO_PASS_CADENCES,
   KILO_PASS_ORG_AGREEMENT_STATES,
   KILO_PASS_ORG_BONUS_MODES,
   KILO_PASS_ORG_BONUS_STATES,
@@ -79,7 +80,7 @@ const SummaryOutputSchema = z.object({
   agreement: z
     .object({
       tier: TierSchema,
-      cadence: z.enum(['monthly', 'yearly']),
+      cadence: z.enum(KILO_PASS_CADENCES),
       paidSeatCount: z.number().int().nonnegative(),
       planVersion: z.number().int().nonnegative(),
       paidThrough: TimestampSchema.nullable(),
@@ -89,7 +90,7 @@ const SummaryOutputSchema = z.object({
 });
 const SetupOutputSchema = z.object({
   paidSeatCount: z.number().int().nonnegative(),
-  cadence: z.enum(['monthly', 'yearly']),
+  cadence: z.enum(KILO_PASS_CADENCES),
   renewalAt: TimestampSchema,
   planVersion: z.number().int().nonnegative(),
   children: z.array(z.object({ id: z.uuid(), name: z.string().min(1) })),
@@ -120,7 +121,7 @@ const DetailOutputSchema = z.object({
   commercialState: CommercialStateSchema,
   processingCondition: ProcessingConditionSchema,
   tier: TierSchema,
-  cadence: z.enum(['monthly', 'yearly']),
+  cadence: z.enum(KILO_PASS_CADENCES),
   terms: TermsSchema,
   paidSeatCount: z.number().int().nonnegative(),
   nextPaidSeatCount: z.number().int().nonnegative(),

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
 import type { Organization, User } from '@kilocode/db/schema';
 import {
   kilo_pass_org_agreements,
@@ -34,6 +35,11 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
   createOrganizationKiloPassCheckout: jest.fn(),
   resumeOrganizationKiloPassCancellation: jest.fn(),
   scheduleOrganizationKiloPassCancellation: jest.fn(),
+}));
+
+jest.mock('@kilocode/app-shared/commerce', () => ({
+  ...jest.requireActual<typeof AppSharedCommerce>('@kilocode/app-shared/commerce'),
+  KILO_PASS_CADENCES: ['monthly', 'yearly', 'quarterly'],
 }));
 
 jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
@@ -231,6 +237,51 @@ describe('organization Kilo Pass router', () => {
     createCheckout.mockResolvedValue({ kind: 'payment_action', clientSecret: 'pi_secret_1' });
     updateAllocation.mockResolvedValue({ planVersion: 2, nextWindowStartsAt: NOW });
     cancel.mockResolvedValue({ state: 'cancel_at_period_end', effectiveAt: NOW });
+  });
+
+  it('validates cadence output fields using canonical KILO_PASS_CADENCES', async () => {
+    const detail = await getDetail({ organizationId: parent.id });
+    const setup = await getSetup({ organizationId: parent.id });
+    const mockCadence = (cadence: string) => {
+      getDetail.mockResolvedValue({ ...detail, cadence: cadence as never });
+      getSetup.mockResolvedValue({ ...setup, cadence: cadence as never });
+      getSummary.mockResolvedValue({
+        state: 'active',
+        commercialState: 'active',
+        processingCondition: 'ready',
+        agreement: {
+          tier: detail.tier,
+          cadence: cadence as never,
+          paidSeatCount: detail.paidSeatCount,
+          planVersion: detail.planVersion,
+          paidThrough: detail.paidThrough,
+          terms: detail.terms,
+        },
+      });
+    };
+    const caller = await createCallerForUser(owner.id);
+
+    mockCadence('quarterly');
+    await expect(
+      caller.organizations.kiloPass.summary({ organizationId: parent.id })
+    ).resolves.toMatchObject({ agreement: { cadence: 'quarterly' } });
+    await expect(
+      caller.organizations.kiloPass.setup({ organizationId: parent.id })
+    ).resolves.toMatchObject({ cadence: 'quarterly' });
+    await expect(
+      caller.organizations.kiloPass.detail({ organizationId: parent.id })
+    ).resolves.toMatchObject({ cadence: 'quarterly' });
+
+    mockCadence('weekly');
+    await expect(
+      caller.organizations.kiloPass.summary({ organizationId: parent.id })
+    ).rejects.toThrow();
+    await expect(
+      caller.organizations.kiloPass.setup({ organizationId: parent.id })
+    ).rejects.toThrow();
+    await expect(
+      caller.organizations.kiloPass.detail({ organizationId: parent.id })
+    ).rejects.toThrow();
   });
 
   it('allows an owner and billing manager to read parent agreement data', async () => {

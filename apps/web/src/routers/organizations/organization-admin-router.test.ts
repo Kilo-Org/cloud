@@ -80,6 +80,7 @@ jest.mock('@/lib/workos', () => {
 
 const { __getGroup: getWorkOsGroup } = jest.requireMock<{ __getGroup: jest.Mock }>('@/lib/workos');
 
+import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassOrgBonusMode, OrganizationPlanSchema } from '@kilocode/db/schema-types';
 import { fetchExpiringTransactionsForOrganization } from '@kilocode/web-shared/lib/creditExpiration';
@@ -91,8 +92,15 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
   syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('@kilocode/app-shared/commerce', () => ({
+  ...jest.requireActual<typeof AppSharedCommerce>('@kilocode/app-shared/commerce'),
+  KILO_PASS_CADENCES: ['monthly', 'yearly', 'quarterly'],
+}));
+
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+
+import { AdminOrganizationKiloPassSummarySchema } from './organization-admin-router';
 
 const testRouter = createTRPCRouter({ organizations: organizationsRouter });
 const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
@@ -204,6 +212,28 @@ describe('organization admin router', () => {
 
   afterAll(async () => {
     await db.delete(organizations).where(eq(organizations.id, testOrganization.id));
+  });
+
+  it('validates Kilo Pass cadence against canonical KILO_PASS_CADENCES', () => {
+    const parseCadence = (cadence: string) =>
+      AdminOrganizationKiloPassSummarySchema.safeParse({
+        managedByOrganization: { id: crypto.randomUUID(), name: 'Parent organization' },
+        agreement: {
+          state: 'active',
+          processingCondition: 'ready',
+          tier: 'tier_19',
+          tierName: 'Starter',
+          cadence,
+          purchasedPassCapacity: 1,
+          paidUntil: null,
+          providerSubscriptionId: null,
+          providerSeatAddOnItemId: null,
+        },
+      });
+
+    const accepted = parseCadence('quarterly');
+    expect(accepted.success && accepted.data.agreement?.cadence).toBe('quarterly');
+    expect(parseCadence('weekly').success).toBe(false);
   });
 
   describe('admin action audit logging', () => {

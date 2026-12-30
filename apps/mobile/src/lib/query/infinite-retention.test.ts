@@ -3,6 +3,7 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/rea
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  hasInFlightFirstPageFetch,
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
   isReconcilableInfiniteQuery,
@@ -115,6 +116,8 @@ describe('reconcileFirstPage', () => {
     await observer.fetchNextPage();
     await observer.fetchNextPage();
     expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    const retained = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true });
+    expect(retained && hasInFlightFirstPageFetch(retained)).toBe(false);
 
     calls.length = 0;
     hold = true;
@@ -126,9 +129,11 @@ describe('reconcileFirstPage', () => {
     // The reader's rows are still on screen while page one is in flight.
     expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
     expect(queryClient.getQueryState(fullKey)?.fetchStatus).toBe('fetching');
+    expect(retained && hasInFlightFirstPageFetch(retained)).toBe(true);
 
     gate.release?.();
     await reconcile;
+    expect(retained && hasInFlightFirstPageFetch(retained)).toBe(false);
 
     // One request, from page one, replacing the pages only when it arrives.
     expect(calls).toEqual([0]);

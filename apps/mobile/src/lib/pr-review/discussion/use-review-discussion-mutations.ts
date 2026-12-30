@@ -98,7 +98,7 @@ import {
   mapPrOperationError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { hasInFlightFirstPageFetch, reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { withUiDeadline } from '@/lib/ui-deadline';
 
 import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
@@ -279,6 +279,12 @@ function isFirstPageFetch(query: Query): boolean {
   // would discard the pages already retained before the load-more completes.
   if (query.state.fetchMeta?.fetchMore) {
     return false;
+  }
+  // `reconcileFirstPage` passes its one-page override per fetch without writing
+  // `pages` back to `query.options`. Tracked intent keeps a page-one reconcile
+  // over retained pages from looking like a multi-page background refetch.
+  if (hasInFlightFirstPageFetch(query)) {
+    return true;
   }
   const fetchOptions = firstPageFetchOptionsSchema.safeParse(query.options);
   if (fetchOptions.success) {

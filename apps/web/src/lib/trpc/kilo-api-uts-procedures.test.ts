@@ -975,6 +975,17 @@ describe('policy table against the router', () => {
     );
   });
 
+  test.each([
+    'securityAgent.getAnalysisCapacity',
+    'organizations.securityAgent.getAnalysisCapacity',
+  ])('%s is a narrow query withheld from the MCP catalog', path => {
+    expect(leaves.get(path)).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(KILO_API_UTS_SCOPES.securityAgentRead);
+  });
+
   test('only the two consented global queries accept the delegated read scope', () => {
     const permitted = [...leaves.values()].filter(leaf => {
       if (leaf.type !== 'query') return false;

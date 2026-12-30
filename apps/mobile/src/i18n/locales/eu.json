@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "hornitzailearen errorea",
     "metadataFailureTool": "tresnaren errorea",
     "metadataStopped": "Azken txanda gelditu egin da",
-    "metadataFailureOther": "zehaztu gabeko errorea"
+    "metadataFailureOther": "zehaztu gabeko errorea",
+    "capped": "Azken txostenak erakusten dira."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ezin izan da bilaketa-emaitza hau ireki"

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "szolgáltatói hiba",
     "metadataFailureTool": "eszközhiba",
     "metadataStopped": "Az utolsó kör leállítva",
-    "metadataFailureOther": "meghatározatlan hiba"
+    "metadataFailureOther": "meghatározatlan hiba",
+    "capped": "A legutóbbi jelentések láthatók."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nem sikerült megnyitni ezt a keresési találatot"

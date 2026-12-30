@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "ପ୍ରୋଭାଇଡର୍ ତ୍ରୁଟି",
     "metadataFailureTool": "ଟୁଲ୍ ତ୍ରୁଟି",
     "metadataStopped": "ଶେଷ ଟର୍ଣ୍ଣ ଅଟକାଗଲା",
-    "metadataFailureOther": "ଅନିର୍ଦ୍ଦିଷ୍ଟ ତ୍ରୁଟି"
+    "metadataFailureOther": "ଅନିର୍ଦ୍ଦିଷ୍ଟ ତ୍ରୁଟି",
+    "capped": "ସର୍ବାଧିକ ନୂଆ ରିପୋର୍ଟଗୁଡ଼ିକ ଦେଖାଯାଉଛି।"
   },
   "systemSearch": {
     "couldNotOpenResult": "ଏହି ଖୋଜା ଫଳାଫଳ ଖୋଲିହେଲା ନାହିଁ"

@@ -99,7 +99,8 @@
     "metadataFailureProvider": "provider error",
     "metadataFailureTool": "tool error",
     "metadataStopped": "Last turn was stopped",
-    "metadataFailureOther": "unspecified error"
+    "metadataFailureOther": "unspecified error",
+    "capped": "Showing the most recent briefs."
   },
   "nativeRemote": {
     "title": "Native remote demo",

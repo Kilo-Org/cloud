@@ -1,5 +1,8 @@
 import { type Tool } from '@kilocode/harness-sdk';
-import { type RemoteMcpOfferedTool } from '@kilocode/harness-sdk/plugins/remote-mcp';
+import {
+  type RemoteMcpClientDeps,
+  type RemoteMcpOfferedTool,
+} from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
 
@@ -22,6 +25,11 @@ export type RemoteMcpDiscovery = {
   readonly views: ReadonlyMap<string, RemoteMcpToolView>;
   /** The tools as the server names them, which is what a view calls them by. */
   readonly serverTools: readonly string[];
+  /**
+   * The exact deps this discovery ran with, reused by views and bridges so
+   * they share the discovery's pooled session instead of opening another.
+   */
+  readonly deps?: RemoteMcpClientDeps;
   /**
    * Why the discovery answered as it did. Only `ready` contributes tools,
    * views or reusable answers; `signIn` asks the person for credentials and
@@ -170,7 +178,8 @@ export function remoteServerToolsFor(
  */
 export function discoveryOf(
   serverId: string,
-  tools: readonly RemoteMcpOfferedTool[]
+  tools: readonly RemoteMcpOfferedTool[],
+  deps?: RemoteMcpClientDeps
 ): RemoteMcpDiscovery {
   const views = new Map<string, RemoteMcpToolView>();
   for (const tool of tools) {
@@ -183,7 +192,13 @@ export function discoveryOf(
       });
     }
   }
-  return { outcome: 'ready', tools, views, serverTools: tools.map(tool => tool.serverToolName) };
+  return {
+    outcome: 'ready',
+    tools,
+    views,
+    serverTools: tools.map(tool => tool.serverToolName),
+    ...(deps === undefined ? {} : { deps }),
+  };
 }
 
 /**

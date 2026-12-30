@@ -13,8 +13,12 @@ import {
   forwardsSnapshot,
   handleForwardError,
   resetSessionForwards,
+  sessionForwardsSnapshot,
   startForward,
+  stopForward,
   stopForwardEverywhere,
+  subscribeForwards,
+  subscribeSessionForwards,
 } from './forwards-runtime';
 
 const captureEvent = vi.hoisted(() => vi.fn());
@@ -58,6 +62,17 @@ function waitForLocalStart(): Promise<void> {
   return vi.waitFor(() => {
     expect(native.startLocalForward).toHaveBeenCalled();
   });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 it('stops the previous native listener when adopting a different listener over it', async () => {
@@ -359,4 +374,222 @@ it('stops an auto-started listener that resolves after account teardown', async 
   expect(stop).toHaveBeenCalledOnce();
   expect(forwardsSnapshot().size).toBe(0);
   expect(forwardsSnapshot().get('a')).toBeUndefined();
+});
+
+it('scopes snapshot identity and notifications to the changed session', async () => {
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+  adoptForwards('b', 'native-b', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
+  const aBefore = sessionForwardsSnapshot('a');
+  const bBefore = sessionForwardsSnapshot('b');
+  const aggregateBefore = forwardsSnapshot();
+  const aListener = vi.fn<() => void>();
+  const bListener = vi.fn<() => void>();
+  const globalListener = vi.fn<() => void>();
+  const unsubscribeA = subscribeSessionForwards('a', aListener);
+  const unsubscribeB = subscribeSessionForwards('b', bListener);
+  const unsubscribeGlobal = subscribeForwards(globalListener);
+
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'row', nativeForwardId: 'listener-a2', port: 8082 },
+  ]);
+
+  expect(sessionForwardsSnapshot('a')).not.toBe(aBefore);
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8082 });
+  expect(sessionForwardsSnapshot('b')).toBe(bBefore);
+  expect(forwardsSnapshot().get('b')).toBe(bBefore);
+  expect(forwardsSnapshot().get('a')).toBe(sessionForwardsSnapshot('a'));
+  expect(aggregateBefore.get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).not.toHaveBeenCalled();
+  expect(globalListener).toHaveBeenCalledTimes(1);
+
+  await resetSessionForwards('a');
+  expect(aListener).toHaveBeenCalledTimes(2);
+  expect(bListener).not.toHaveBeenCalled();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
+
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'row', nativeForwardId: 'listener-a3', port: 8083 },
+  ]);
+  expect(aListener).toHaveBeenCalledTimes(3);
+
+  unsubscribeA();
+  unsubscribeB();
+  unsubscribeGlobal();
+});
+
+it('unsubscribes a session listener without disturbing other subscribers', () => {
+  const first = vi.fn<() => void>();
+  const second = vi.fn<() => void>();
+  const unsubscribeFirst = subscribeSessionForwards('a', first);
+  const unsubscribeSecond = subscribeSessionForwards('a', second);
+
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).toHaveBeenCalledTimes(1);
+
+  unsubscribeFirst();
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).toHaveBeenCalledTimes(2);
+  unsubscribeSecond();
+});
+
+it('publishes one starting snapshot and coalesces settled auto-starts', async () => {
+  adoptForwards(
+    'other',
+    'native-other',
+    Array.from({ length: 20 }, (_, index) => ({
+      forwardId: `other-${index}`,
+      nativeForwardId: `other-listener-${index}`,
+      port: 9000 + index,
+    }))
+  );
+  native.startLocalForward.mockImplementation(() =>
+    Promise.resolve({
+      forwardId: 'started',
+      port: 8080,
+      stop: vi.fn().mockResolvedValue(undefined),
+    })
+  );
+  const forwards = Array.from({ length: 8 }, (_, index) => ({
+    ...localForward(`row-${index}`),
+    autoStart: true,
+  }));
+  const sessionListener = vi.fn<() => void>();
+  const globalListener = vi.fn<() => void>();
+  const globalSnapshots: ReadonlyMap<string, ReadonlyMap<string, unknown>>[] = [];
+  const unsubscribeGlobal = subscribeForwards(() => {
+    globalListener();
+    globalSnapshots.push(forwardsSnapshot());
+  });
+  const unsubscribeSession = subscribeSessionForwards('a', sessionListener);
+
+  const autoStarted = autoStartForwards('a', 'native-a', forwards);
+  await Promise.resolve();
+  expect(sessionListener).toHaveBeenCalledTimes(1);
+  expect(globalListener).toHaveBeenCalledTimes(1);
+  expect(
+    [...sessionForwardsSnapshot('a').values()].every(status => status.kind === 'starting')
+  ).toBe(true);
+
+  await autoStarted;
+  await flushMicrotasks();
+
+  expect(sessionForwardsSnapshot('a').size).toBe(8);
+  expect(
+    [...sessionForwardsSnapshot('a').values()].every(status => status.kind === 'listening')
+  ).toBe(true);
+  expect(sessionListener).toHaveBeenCalledTimes(2);
+  expect(globalListener).toHaveBeenCalledTimes(2);
+  expect(globalSnapshots[0]?.get('a')?.get('row-0')).toEqual({ kind: 'starting' });
+  expect(globalSnapshots[1]?.get('a')?.get('row-7')).toEqual({ kind: 'listening', port: 8080 });
+  expect(native.startLocalForward).toHaveBeenCalledTimes(8);
+
+  unsubscribeGlobal();
+  unsubscribeSession();
+});
+
+it('publishes mixed auto-start outcomes as each forward settles', async () => {
+  const first = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
+  const second = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
+  native.startLocalForward.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const forwards = [
+    { ...localForward('first'), autoStart: true },
+    { ...localForward('second'), autoStart: true },
+  ];
+  const listener = vi.fn<() => void>();
+  const unsubscribe = subscribeSessionForwards('a', listener);
+
+  const autoStarted = autoStartForwards('a', 'native-a', forwards);
+  await Promise.resolve();
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(sessionForwardsSnapshot('a').get('first')?.kind).toBe('starting');
+  expect(sessionForwardsSnapshot('a').get('second')?.kind).toBe('starting');
+
+  first.resolve({ port: 8080, stop: vi.fn().mockResolvedValue(undefined) });
+  await flushMicrotasks();
+  expect(sessionForwardsSnapshot('a').get('first')).toEqual({ kind: 'listening', port: 8080 });
+  expect(sessionForwardsSnapshot('a').get('second')?.kind).toBe('starting');
+  expect(listener).toHaveBeenCalledTimes(2);
+
+  second.reject(new Error('denied'));
+  await autoStarted;
+  await flushMicrotasks();
+  expect(sessionForwardsSnapshot('a').get('second')).toEqual({ kind: 'failed', code: null });
+  expect(listener).toHaveBeenCalledTimes(3);
+  unsubscribe();
+});
+
+it('keeps a stopped auto-start stopped when its pending listener resolves', async () => {
+  const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
+  native.startLocalForward.mockReturnValueOnce(opening.promise);
+  const listener = vi.fn<() => void>();
+  const unsubscribe = subscribeSessionForwards('a', listener);
+
+  const autoStarted = autoStartForwards('a', 'native-a', autoLocalForwards());
+  await waitForLocalStart();
+  await stopForward('a', 'row');
+  expect(sessionForwardsSnapshot('a').get('row')?.kind).toBe('stopped');
+  expect(listener).toHaveBeenCalledTimes(2);
+
+  const stop = vi.fn().mockResolvedValue(undefined);
+  opening.resolve({ port: 8080, stop });
+  await autoStarted;
+  await Promise.resolve();
+
+  expect(stop).toHaveBeenCalledOnce();
+  expect(sessionForwardsSnapshot('a').get('row')?.kind).toBe('stopped');
+  unsubscribe();
+});
+
+it('notifies every affected session on account clear without dropping subscriptions', async () => {
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+  adoptForwards('b', 'native-b', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
+  const aListener = vi.fn<() => void>();
+  const bListener = vi.fn<() => void>();
+  const globalListener = vi.fn<() => void>();
+  const unsubscribeA = subscribeSessionForwards('a', aListener);
+  const unsubscribeB = subscribeSessionForwards('b', bListener);
+  const unsubscribeGlobal = subscribeForwards(globalListener);
+
+  await clearAllSessionForwards();
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).toHaveBeenCalledTimes(1);
+  expect(globalListener).toHaveBeenCalledTimes(1);
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
+  expect(sessionForwardsSnapshot('b').size).toBe(0);
+
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'row', nativeForwardId: 'listener-a2', port: 8082 },
+  ]);
+  expect(aListener).toHaveBeenCalledTimes(2);
+  expect(bListener).toHaveBeenCalledTimes(1);
+
+  unsubscribeA();
+  unsubscribeB();
+  unsubscribeGlobal();
+});
+
+it('notifies live subscriptions on clear and ignores late auto-starts', async () => {
+  const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
+  native.startLocalForward.mockReturnValueOnce(opening.promise);
+  const listener = vi.fn<() => void>();
+  const unsubscribe = subscribeSessionForwards('a', listener);
+
+  const autoStarted = autoStartForwards('a', 'native-a', autoLocalForwards());
+  await waitForLocalStart();
+  await clearAllSessionForwards();
+  expect(listener).toHaveBeenCalledTimes(2);
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
+
+  const stop = vi.fn().mockResolvedValue(undefined);
+  opening.resolve({ port: 8080, stop });
+  await autoStarted;
+  await Promise.resolve();
+
+  expect(stop).toHaveBeenCalledOnce();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
+  expect(listener).toHaveBeenCalledTimes(2);
+  unsubscribe();
 });

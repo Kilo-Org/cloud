@@ -57,6 +57,7 @@ import {
   getGlanceableSnapshotForSignedInScope,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
+  getRestoredSignedInScope,
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
@@ -755,11 +756,23 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   await readWaitingAsk();
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
-  const userId = await getActiveUserId();
-  if (userId === null) {
+  const restoredScope = getRestoredSignedInScope();
+  if (restoredScope?.status === 'absent') {
     return BackgroundTask.BackgroundTaskResult.Success;
   }
-  const organizationId = await getSelectedOrganizationId();
+  let userId: string | null = null;
+  let organizationId: string | null = null;
+  if (restoredScope?.status === 'known') {
+    // The restore just read both identity hints concurrently; reuse its answer
+    // instead of paying for two more serial keychain round trips.
+    userId = restoredScope.userId;
+    organizationId = restoredScope.organizationId;
+  } else {
+    [userId, organizationId] = await Promise.all([getActiveUserId(), getSelectedOrganizationId()]);
+    if (userId === null) {
+      return BackgroundTask.BackgroundTaskResult.Success;
+    }
+  }
   if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }

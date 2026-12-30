@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "هەڵەی دابینکەر",
     "metadataFailureTool": "هەڵەی ئامراز",
     "metadataStopped": "دوایین خول وەستێنرا",
-    "metadataFailureOther": "هەڵەی نەناسراو"
+    "metadataFailureOther": "هەڵەی نەناسراو",
+    "capped": "نوێترین ڕاپۆرتەکان پیشان دەدرێن."
   },
   "systemSearch": {
     "couldNotOpenResult": "نەتوانرا ئەم ئەنجامی گەڕانە بکرێتەوە"

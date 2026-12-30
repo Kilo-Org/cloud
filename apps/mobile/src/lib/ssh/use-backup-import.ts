@@ -27,7 +27,14 @@ export function useSshBackupImport(dev?: string) {
   const safeReplace = useStackSafeReplace();
   const existing = useSshBackup();
   const { accountId } = useSshAccountScope();
-  const invalidate = useSshInvalidation();
+  const invalidate = useSshInvalidation(
+    'hosts',
+    'editor',
+    'known-hosts',
+    'snippets',
+    'forwards',
+    'backup'
+  );
   const passphrase = useRef('');
   const armored = useRef<string | null>(null);
   const [hasPassphrase, setHasPassphrase] = useState(false);

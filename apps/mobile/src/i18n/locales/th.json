@@ -5015,7 +5015,8 @@
     "metadataFailureProvider": "ข้อผิดพลาดผู้ให้บริการ",
     "metadataFailureTool": "ข้อผิดพลาดเครื่องมือ",
     "metadataStopped": "รอบล่าสุดถูกหยุด",
-    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ"
+    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ",
+    "capped": "กำลังแสดงรายงานล่าสุด"
   },
   "systemSearch": {
     "couldNotOpenResult": "ไม่สามารถเปิดผลการค้นหานี้ได้"

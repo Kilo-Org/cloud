@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 import { artifactMirrorRoot } from './artifact-mirror-paths';
+import { clearMirrorVerifications } from './artifact-mirror-verification';
 import {
   type ArtifactMirrorManifest,
   type ArtifactMirrorSession,
@@ -233,11 +234,15 @@ export function applyArtifactSnapshot(
     } else {
       mirrorVerifications.delete(rootUri);
     }
+    if (repaired || !complete) {
+      clearMirrorVerifications();
+    }
     return repaired;
   } catch {
     if (rootUri !== null) {
       mirrorVerifications.delete(rootUri);
     }
+    clearMirrorVerifications();
     // Derived data: the next sync rebuilds it. Never throw into the caller, and
     // a partially applied snapshot is still a tree change to announce.
     return true;
@@ -250,6 +255,7 @@ export function applyArtifactSnapshot(
  */
 export function clearArtifactMirror(): void {
   mirrorVerifications.clear();
+  clearMirrorVerifications();
   try {
     const root = artifactMirrorRoot();
     if (root?.exists) {

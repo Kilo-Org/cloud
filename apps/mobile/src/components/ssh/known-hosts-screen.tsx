@@ -24,8 +24,8 @@ import { parseTimestamp } from '@/lib/utils';
 
 const SKELETON_ROWS = [0, 1, 2];
 
-function keyExtractor(entry: SshKnownHost): string {
-  return entry.id;
+function keyExtractor(entry: SshKnownHost | undefined, index: number): string {
+  return entry?.id ?? String(index);
 }
 
 type KnownHostRowProps = Readonly<{
@@ -34,11 +34,7 @@ type KnownHostRowProps = Readonly<{
   onDelete: (entry: SshKnownHost) => void;
 }>;
 
-export const KnownHostRow = memo(function KnownHostRow({
-  entry,
-  disabled,
-  onDelete,
-}: KnownHostRowProps) {
+const KnownHostRow = memo(function KnownHostRow({ entry, disabled, onDelete }: KnownHostRowProps) {
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
   const added = formatDate(parseTimestamp(entry.addedAt), i18n.language);
@@ -104,16 +100,21 @@ export function SshKnownHostsScreen() {
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: SshKnownHost }) => (
-      <View className="px-4 pb-2">
-        <KnownHostRow entry={item} disabled={remove.isPending} onDelete={confirmDelete} />
-      </View>
-    ),
+    ({ item }: { item: SshKnownHost | undefined }) => {
+      if (!item) {
+        return null;
+      }
+      return (
+        <View className="px-4 pb-2">
+          <KnownHostRow entry={item} disabled={remove.isPending} onDelete={confirmDelete} />
+        </View>
+      );
+    },
     [confirmDelete, remove.isPending]
   );
 
   const contentContainerStyle = useMemo(
-    () => ({ paddingTop: 16, paddingBottom: bottomClearance }),
+    () => ({ paddingTop: 14, paddingBottom: bottomClearance }),
     [bottomClearance]
   );
 

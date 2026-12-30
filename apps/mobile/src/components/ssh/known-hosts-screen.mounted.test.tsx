@@ -45,8 +45,8 @@ function knownHost(id: string, pattern = `${id}.example.test`): SshKnownHost {
 vi.mock('@shopify/flash-list', () => ({
   FlashList: (props: {
     data: readonly SshKnownHost[];
-    renderItem: (info: { item: SshKnownHost; index: number }) => ReactNode;
-    keyExtractor?: (item: SshKnownHost) => string;
+    renderItem: (info: { item: SshKnownHost | undefined; index: number }) => ReactNode;
+    keyExtractor?: (item: SshKnownHost | undefined, index: number) => string;
   }) => {
     // Mount only the visible window, like the real list's viewport.
     const rows = props.data
@@ -54,7 +54,7 @@ vi.mock('@shopify/flash-list', () => ({
       .map((item, index) =>
         createElement(
           Fragment,
-          { key: props.keyExtractor ? props.keyExtractor(item) : String(index) },
+          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
           props.renderItem({ item, index })
         )
       );
@@ -168,12 +168,21 @@ it('virtualizes known hosts and only mounts and formats the visible window', () 
   const renderer = renderScreen();
 
   const list = renderer.root.findByType('FlashList');
-  expect(list.props.data).toBe(entries);
-  const keyExtractor = list.props.keyExtractor as (item: SshKnownHost) => string;
-  expect(keyExtractor(entries[0] as SshKnownHost)).toBe('k0');
-  expect(keyExtractor(entries[39] as SshKnownHost)).toBe('k39');
-  expect(list.props.contentContainerStyle).toEqual({ paddingTop: 16, paddingBottom: 32 });
-  expect(list.props.showsVerticalScrollIndicator).toBe(false);
+  const props = list.props as {
+    data: readonly SshKnownHost[];
+    keyExtractor: (item: SshKnownHost | undefined, index: number) => string;
+    renderItem: (info: { item: SshKnownHost | undefined; index: number }) => ReactNode;
+    contentContainerStyle: { paddingTop: number; paddingBottom: number };
+    showsVerticalScrollIndicator: boolean;
+  };
+  expect(props.data).toBe(entries);
+  const keyExtractor = props.keyExtractor;
+  expect(keyExtractor(entries[0] as SshKnownHost, 0)).toBe('k0');
+  expect(keyExtractor(entries[39] as SshKnownHost, 39)).toBe('k39');
+  expect(keyExtractor(undefined, 2)).toBe('2');
+  expect(props.renderItem({ item: undefined, index: 0 })).toBeNull();
+  expect(props.contentContainerStyle).toEqual({ paddingTop: 14, paddingBottom: 32 });
+  expect(props.showsVerticalScrollIndicator).toBe(false);
   expect(renderer.root.findAllByType('DetailScreenScrollView')).toHaveLength(0);
   const insetWrapper = renderer.root.findAllByType('View').find(node => {
     const style = node.props.style as { paddingLeft?: number; paddingRight?: number } | undefined;
@@ -185,7 +194,7 @@ it('virtualizes known hosts and only mounts and formats the visible window', () 
   expect(state.formatDateCalls).toBe(WINDOW);
   expect(renderCount('k0.example.test')).toBeGreaterThan(0);
   expect(renderCount('k39.example.test')).toBe(0);
-  const listKeyExtractor = list.props.keyExtractor;
+  const listRenderItem = props.renderItem;
   const mountedZero = renderCount('k0.example.test');
   const callsBefore = state.formatDateCalls;
 
@@ -194,7 +203,9 @@ it('virtualizes known hosts and only mounts and formats the visible window', () 
   act(() => {
     renderer.update(<SshKnownHostsScreen />);
   });
-  expect(renderer.root.findByType('FlashList').props.keyExtractor).toBe(listKeyExtractor);
+  expect((renderer.root.findByType('FlashList').props as { renderItem: unknown }).renderItem).toBe(
+    listRenderItem
+  );
   expect(renderCount('k0.example.test')).toBe(mountedZero);
   expect(state.formatDateCalls).toBe(callsBefore);
 

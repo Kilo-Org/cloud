@@ -19,12 +19,10 @@ export function CloudToolRenderer({ part }: { part: ToolPart }) {
     );
   if (part.tool === 'task' && part.state.status !== 'error') {
     const sessionId = getTaskToolSessionId(part);
-    const messages = sessionId ? (actions.getChildMessages?.(sessionId) ?? []) : [];
     return (
       <ChildSessionSection
         taskToolPart={part}
         sessionId={sessionId}
-        childMessages={messages}
         getChildMessages={actions.getChildMessages}
         onOpenChildSession={actions.onOpenChildSession}
         depth={actions.depth}

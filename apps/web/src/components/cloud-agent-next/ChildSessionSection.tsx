@@ -92,7 +92,28 @@ export function ChildSessionSection(props: ChildSessionSectionProps) {
       />
     );
   }
-  return <ChildSessionSectionBody {...props} />;
+  return <FallbackChildSessionSection {...props} />;
+}
+
+function FallbackChildSessionSection({
+  childMessages,
+  sessionId,
+  getChildMessages,
+  ...props
+}: ChildSessionSectionProps) {
+  const resolvedChildMessages = useMemo(() => {
+    if (childMessages !== undefined) return childMessages;
+    if (!sessionId || !getChildMessages) return EMPTY_CHILD_MESSAGES;
+    return getChildMessages(sessionId);
+  }, [childMessages, sessionId, getChildMessages]);
+  return (
+    <ChildSessionSectionBody
+      {...props}
+      sessionId={sessionId}
+      childMessages={resolvedChildMessages}
+      getChildMessages={getChildMessages}
+    />
+  );
 }
 
 function LiveChildSessionSection({

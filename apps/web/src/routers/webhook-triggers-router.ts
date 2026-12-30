@@ -35,6 +35,7 @@ import {
   canManageOrganization,
   ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
+import { decodeWebhookTriggerCursor } from '@kilocode/app-shared/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -912,13 +913,15 @@ export const webhookTriggersRouter = createTRPCRouter({
    * flag an organization row reports `canEdit: null` (unknown), never a guessed
    * `false`.
    *
-   * Callers may page with `limit` and `cursor`. Rows are ordered by
-   * `(created_at, id)` ascending, and a cursor names the last row already seen;
-   * the cursor lookup uses the same owner scope as the list so another user's or
-   * organization's trigger id cannot be probed. The row-value comparison runs
-   * entirely in PostgreSQL so the cursor keeps the column's full sub-millisecond
-   * precision and same-timestamp ties advance by id. An unpaginated call still
-   * returns every matching row, as before.
+   * Callers may page with `limit` and `cursor`, and choose `order` (`asc` by
+   * default, `desc` for newest-first lists). Rows are ordered by
+   * `(created_at, id)` and a cursor encodes the last row's immutable
+   * `(created_at, id)` keyset position with the timestamp kept as full-precision
+   * text. The cursor therefore does not depend on its anchor row still existing,
+   * and the row-value comparison runs entirely in PostgreSQL so same-timestamp
+   * ties advance by id. The owner scope stays on the outer query, so a cursor
+   * from another user's or organization's trigger cannot widen this list. An
+   * unpaginated call still returns every matching row, as before.
    */
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -929,7 +932,8 @@ export const webhookTriggersRouter = createTRPCRouter({
         activationMode: z.enum(['webhook', 'scheduled']).optional(),
         withEditability: z.boolean().optional(),
         limit: z.number().int().min(1).max(100).optional(),
-        cursor: z.string().uuid().optional(),
+        cursor: z.string().max(256).optional(),
+        order: z.enum(['asc', 'desc']).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -956,16 +960,19 @@ export const webhookTriggersRouter = createTRPCRouter({
         filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
       const whereClause = and(...filters);
 
+      const cursor = input.cursor === undefined ? null : decodeWebhookTriggerCursor(input.cursor);
+      if (input.cursor !== undefined && cursor === null) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid cursor' });
+      }
+      const descending = input.order === 'desc';
       const pageWhere =
-        input.cursor === undefined
+        cursor === null
           ? whereClause
           : and(
               whereClause,
-              // Compare the cursor in SQL at the column's full microsecond
-              // precision. A cursor whose row is missing or outside this
-              // scope yields a NULL subquery row, so the comparison matches
-              // nothing instead of exposing whether the id exists elsewhere.
-              sql`(${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id}) > (select ${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id} from ${cloud_agent_webhook_triggers} where ${and(whereClause, eq(cloud_agent_webhook_triggers.id, input.cursor))})`
+              descending
+                ? sql`(${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+                : sql`(${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id}) > (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
             );
 
       const pageQuery = db
@@ -985,8 +992,10 @@ export const webhookTriggersRouter = createTRPCRouter({
         .from(cloud_agent_webhook_triggers)
         .where(pageWhere)
         .orderBy(
-          asc(cloud_agent_webhook_triggers.created_at),
-          asc(cloud_agent_webhook_triggers.id)
+          descending
+            ? desc(cloud_agent_webhook_triggers.created_at)
+            : asc(cloud_agent_webhook_triggers.created_at),
+          descending ? desc(cloud_agent_webhook_triggers.id) : asc(cloud_agent_webhook_triggers.id)
         );
 
       const triggers =

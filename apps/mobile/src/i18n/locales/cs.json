@@ -5470,6 +5470,7 @@
     "triggers": {
       "title": "Spouštěče a webhooky",
       "subtitle": "Automatizujte spouštění Cloud Agent voláním webhooku nebo podle plánu.",
+      "capped": "Zobrazují se nejnovější spouštěče.",
       "new": "Nový spouštěč",
       "create": "Vytvořit spouštěč",
       "emptyTitle": "Zatím žádné spouštěče",

@@ -42,6 +42,7 @@ import {
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { encodeWebhookTriggerCursor } from '@kilocode/app-shared/utils';
 
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
@@ -3426,6 +3427,8 @@ describe('webhook trigger list editability', () => {
 describe('webhook trigger list pagination', () => {
   const organizationId = '00000000-0000-4000-8000-000000000003';
   const cursorId = '00000000-0000-4000-8000-000000000010';
+  const cursorTimestamp = '2026-01-01 00:00:00.123456+00';
+  const cursor = encodeWebhookTriggerCursor({ createdAt: cursorTimestamp, id: cursorId });
   const cursorDate = new Date('2026-01-01T00:00:00.000Z');
   const listRow = {
     id: '00000000-0000-4000-8000-000000000002',
@@ -3464,11 +3467,14 @@ describe('webhook trigger list pagination', () => {
     jest.restoreAllMocks();
   });
 
-  it('rejects limits and cursors outside the published schema', async () => {
+  it('rejects limits and malformed cursors', async () => {
     const caller = createCaller({ user });
     await expect(caller.list({ limit: 0 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(caller.list({ limit: 101 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(caller.list({ cursor: 'not-a-uuid' })).rejects.toMatchObject({
+    await expect(caller.list({ cursor: 'not-a-cursor' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(caller.list({ cursor: `${cursorTimestamp}|not-a-uuid` })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
     expect(mockSelectWhere).not.toHaveBeenCalled();
@@ -3512,14 +3518,14 @@ describe('webhook trigger list pagination', () => {
     ]);
   });
 
-  it('compares the cursor in SQL with owner scope and full timestamp precision', async () => {
+  it('compares the immutable cursor keyset with owner scope and full timestamp precision', async () => {
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const dialect = new PgDialect();
     mockSelectWhere.mockResolvedValueOnce([nextRow]);
     const rows = await createCaller({ user }).list({
       organizationId,
       withEditability: true,
-      cursor: cursorId,
+      cursor,
       limit: 25,
     });
 
@@ -3527,12 +3533,17 @@ describe('webhook trigger list pagination', () => {
     expect(mockSelectWhere).toHaveBeenCalledTimes(1);
     expect(mockSelectLimit).toHaveBeenCalledWith(25);
     const page = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
-    // The cursor row is looked up and compared at PostgreSQL's full precision
-    // through a row-value subquery; no timestamp crosses the JS Date boundary.
-    expect(page.sql).toMatch(/\)\s*>\s*\(\s*select /i);
+    // The cursor is a self-contained keyset snapshot, so no anchor subquery or
+    // dependence on the anchor row still existing remains. Both tuple columns
+    // and both decoded values are asserted so a single-column regression fails.
+    expect(page.sql).not.toMatch(/\bselect\b/i);
+    const tieBreak =
+      /"cloud_agent_webhook_triggers"\."created_at",\s*"cloud_agent_webhook_triggers"\."id"\)\s*>\s*\(\$\d+::timestamptz,\s*\$\d+::uuid\)/;
+    expect(page.sql).toMatch(tieBreak);
     expect(page.sql).toContain('"organization_id" =');
-    expect(page.sql).toContain('"id" =');
-    expect(page.params).toEqual(expect.arrayContaining([organizationId, cursorId]));
+    expect(page.params).toEqual(
+      expect.arrayContaining([organizationId, cursorTimestamp, cursorId])
+    );
     expect(page.params.some(param => param instanceof Date)).toBe(false);
     expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
       'next-trigger',
@@ -3543,32 +3554,47 @@ describe('webhook trigger list pagination', () => {
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const dialect = new PgDialect();
     mockSelectWhere.mockResolvedValueOnce([nextRow]);
-    const rows = await createCaller({ user }).list({ cursor: cursorId, limit: 25 });
+    const rows = await createCaller({ user }).list({ cursor, limit: 25 });
 
     expect(rows).toEqual([expect.objectContaining({ triggerId: 'next-trigger' })]);
     expect(mockSelectWhere).toHaveBeenCalledTimes(1);
     expect(mockSelectLimit).toHaveBeenCalledWith(25);
     const page = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
-    expect(page.sql).toMatch(/\)\s*>\s*\(\s*select /i);
+    expect(page.sql).not.toMatch(/\bselect\b/i);
+    expect(page.sql).toMatch(
+      /"cloud_agent_webhook_triggers"\."created_at",\s*"cloud_agent_webhook_triggers"\."id"\)\s*>\s*\(\$\d+::timestamptz,\s*\$\d+::uuid\)/
+    );
     expect(page.sql).toContain('"user_id" =');
     expect(page.sql).toContain('"organization_id" is null');
-    expect(page.params).toEqual(expect.arrayContaining([user.id, cursorId]));
+    expect(page.params).toEqual(expect.arrayContaining([user.id, cursorTimestamp, cursorId]));
     expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
   });
 
-  it('returns no rows when the scoped cursor row no longer exists', async () => {
-    mockSelectWhere.mockResolvedValueOnce([]);
-    const rows = await createCaller({ user }).list({
+  it('orders and compares newest-first when the caller requests descending pages', async () => {
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    mockSelectWhere.mockResolvedValueOnce([nextRow]);
+
+    await createCaller({ user }).list({
       organizationId,
       withEditability: true,
-      cursor: cursorId,
+      order: 'desc',
+      cursor,
       limit: 25,
     });
 
-    expect(rows).toEqual([]);
-    expect(mockSelectWhere).toHaveBeenCalledTimes(1);
-    expect(mockSelectLimit).toHaveBeenCalledWith(25);
-    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    const page = dialect.sqlToQuery(mockSelectWhere.mock.calls[0]?.[0] as SQL);
+    expect(page.sql).toMatch(
+      /"cloud_agent_webhook_triggers"\."created_at",\s*"cloud_agent_webhook_triggers"\."id"\)\s*<\s*\(\$\d+::timestamptz,\s*\$\d+::uuid\)/
+    );
+    expect(
+      mockSelectOrderBy.mock.calls.flatMap(args =>
+        args.map(arg => dialect.sqlToQuery(arg as SQL).sql)
+      )
+    ).toEqual([
+      '"cloud_agent_webhook_triggers"."created_at" desc',
+      '"cloud_agent_webhook_triggers"."id" desc',
+    ]);
   });
 });
 

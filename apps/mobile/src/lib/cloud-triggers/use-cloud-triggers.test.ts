@@ -7,13 +7,17 @@ import { TRIGGERS_PAGE_SIZE, useCloudTriggers, useTriggerMutations } from './use
 type MutationOptions = {
   onMutate?: (input: { triggerId: string; isActive?: boolean }) => Promise<unknown>;
   onError?: (error: Error, input: unknown, context: unknown) => void;
+  onSettled?: () => void;
 };
 
 type InfiniteQueryOptions = {
   queryKey?: unknown;
   enabled?: boolean;
   maxPages?: number;
-  getNextPageParam?: (lastPage: { id: string }[], pages: unknown[]) => unknown;
+  refetchOnMount?: boolean;
+  refetchOnReconnect?: boolean;
+  networkMode?: string;
+  getNextPageParam?: (lastPage: { id: string; createdAt: string }[], pages: unknown[]) => unknown;
 };
 
 // useTriggerMutations registers its mutations in this order:
@@ -30,8 +34,13 @@ const invalidateQueriesMock = vi.fn();
 const toastErrorMock = vi.hoisted(() => vi.fn());
 const announceMock = vi.hoisted(() => vi.fn());
 
+const getQueryCacheMock = vi.fn(() => ({
+  findAll: vi.fn(() => []),
+  find: vi.fn(() => undefined),
+}));
 const queryClientMock = {
   invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
+  getQueryCache: (...args: unknown[]) => getQueryCacheMock(...(args as [])),
   cancelQueries: vi.fn(),
   getQueryData: vi.fn(),
   setQueryData: vi.fn(),
@@ -145,7 +154,11 @@ describe('useCloudTriggers pagination', () => {
     vi.clearAllMocks();
   });
 
-  const pageOf = (length: number) => Array.from({ length }, (_, index) => ({ id: `row-${index}` }));
+  const pageOf = (length: number) =>
+    Array.from({ length }, (_, index) => ({
+      id: `row-${index}`,
+      createdAt: `2026-01-01 00:00:00.${String(index).padStart(6, '0')}+00`,
+    }));
 
   it('requests one lookahead row and bounds retained pages', () => {
     useCloudTriggers(undefined, true);
@@ -154,15 +167,27 @@ describe('useCloudTriggers pagination', () => {
       {
         targetType: 'cloud_agent',
         withEditability: true,
+        order: 'desc',
         limit: TRIGGERS_PAGE_SIZE + 1,
       },
-      { enabled: true, getNextPageParam: expect.any(Function) }
+      {
+        enabled: true,
+        refetchOnMount: false,
+        refetchOnReconnect: false,
+        networkMode: 'always',
+        getNextPageParam: expect.any(Function),
+      }
     );
     const options = capturedInfiniteOptions[0];
     expect(options?.maxPages).toBe(INFINITE_QUERY_MAX_PAGES);
+    expect(options?.networkMode).toBe('always');
+    expect(options?.refetchOnMount).toBe(false);
+    expect(options?.refetchOnReconnect).toBe(false);
 
     const nextPage = options?.getNextPageParam;
-    expect(nextPage?.(pageOf(TRIGGERS_PAGE_SIZE + 1), [{}])).toBe(`row-${TRIGGERS_PAGE_SIZE - 1}`);
+    expect(nextPage?.(pageOf(TRIGGERS_PAGE_SIZE + 1), [{}])).toBe(
+      `2026-01-01 00:00:00.000024+00|row-${TRIGGERS_PAGE_SIZE - 1}`
+    );
     expect(nextPage?.(pageOf(TRIGGERS_PAGE_SIZE), [{}])).toBeUndefined();
     const fullPages = Array.from({ length: INFINITE_QUERY_MAX_PAGES }, () => ({}));
     expect(nextPage?.(pageOf(TRIGGERS_PAGE_SIZE + 1), fullPages)).toBeUndefined();
@@ -177,9 +202,16 @@ describe('useCloudTriggers pagination', () => {
         organizationId,
         targetType: 'cloud_agent',
         withEditability: true,
+        order: 'desc',
         limit: TRIGGERS_PAGE_SIZE + 1,
       },
-      { enabled: false, getNextPageParam: expect.any(Function) }
+      {
+        enabled: false,
+        refetchOnMount: false,
+        refetchOnReconnect: false,
+        networkMode: 'always',
+        getNextPageParam: expect.any(Function),
+      }
     );
     expect(capturedInfiniteOptions[0]?.queryKey).toEqual([
       'webhookTriggers',
@@ -188,6 +220,7 @@ describe('useCloudTriggers pagination', () => {
         organizationId,
         targetType: 'cloud_agent',
         withEditability: true,
+        order: 'desc',
         limit: TRIGGERS_PAGE_SIZE + 1,
       },
       { type: 'infinite' },
@@ -237,6 +270,7 @@ describe('useTriggerMutations optimistic infinite list updates', () => {
       {
         targetType: 'cloud_agent',
         withEditability: true,
+        order: 'desc',
         limit: TRIGGERS_PAGE_SIZE + 1,
       },
       { type: 'infinite' },
@@ -270,5 +304,33 @@ describe('useTriggerMutations optimistic infinite list updates', () => {
 
     capturedMutations[0]?.onError?.(new Error('latest failure'), {}, second);
     expect(queryClientMock.setQueryData).toHaveBeenCalledWith(expect.any(Array), previous);
+  });
+});
+
+describe('useTriggerMutations list settling', () => {
+  beforeEach(() => {
+    capturedMutations.length = 0;
+    invalidateQueriesMock.mockReset();
+    getQueryCacheMock.mockClear();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('reconciles page one instead of invalidating every retained page', () => {
+    useTriggerMutations(null, undefined);
+    const options = capturedMutations[0];
+
+    options?.onSettled?.();
+
+    expect(getQueryCacheMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['webhookTriggers', 'list'],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: ['webhookTriggers', 'list'],
+    });
   });
 });

@@ -58,11 +58,14 @@ const rows = [
 
 const listState = vi.hoisted(() => ({
   pages: [] as unknown[][],
+  isPending: false,
+  isError: false,
   hasNextPage: false,
   isFetchingNextPage: false,
   isFetchNextPageError: false,
   fetchNextPage: vi.fn(),
 }));
+const refresh = vi.hoisted(() => ({ handleRefresh: vi.fn() }));
 const copyWebhookUrl = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 const setActive = vi.hoisted(() => ({
@@ -112,6 +115,24 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => new Proxy({}, { get: () => '#000000' }),
 }));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
+vi.mock('@/lib/hooks/use-infinite-retention-refresh', () => ({
+  useInfiniteRetentionRefresh: () => [false, refresh.handleRefresh],
+}));
+vi.mock('@/lib/trpc', () => ({
+  useTRPC: () => ({
+    webhookTriggers: {
+      list: {
+        pathKey: () => ['webhookTriggers', 'list'],
+        pathFilter: () => ({ queryKey: ['webhookTriggers', 'list'] }),
+        infiniteQueryKey: () => ['webhookTriggers', 'list', {}, { type: 'infinite' }],
+      },
+    },
+  }),
+}));
+vi.mock('@/components/tab-screen', () => ({
+  TAB_SCREEN_TRAILING_GAP: 16,
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
+}));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => ({
     organizationId: null,
@@ -123,9 +144,10 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
   TRIGGERS_PAGE_SIZE: 25,
+  triggerListInput: () => ({ targetType: 'cloud_agent', withEditability: true, order: 'desc' }),
   useCloudTriggers: () => ({
-    isPending: false,
-    isError: false,
+    isPending: listState.isPending,
+    isError: listState.isError,
     isFetching: false,
     isRefetching: false,
     data: { pages: listState.pages, pageParams: listState.pages.map(() => undefined) },
@@ -195,10 +217,13 @@ afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
   listState.pages = [rows];
+  listState.isPending = false;
+  listState.isError = false;
   listState.hasNextPage = false;
   listState.isFetchingNextPage = false;
   listState.isFetchNextPageError = false;
   listState.fetchNextPage.mockReset();
+  refresh.handleRefresh.mockReset();
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
@@ -452,5 +477,67 @@ describe('TriggersListScreen rows', () => {
       (readyList.props.onEndReached as () => void)();
     });
     expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TriggersListScreen loading and bounded paging', () => {
+  it('renders skeleton rows while the first page is pending', async () => {
+    listState.isPending = true;
+    listState.pages = [];
+
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'FlashList'))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, 'RowSkeleton'))).toHaveLength(2);
+  });
+
+  it('keeps cached rows and the retry footer when a next page fails with isError set', async () => {
+    listState.hasNextPage = true;
+    listState.isFetchNextPageError = true;
+    listState.isError = true;
+
+    const root = await mount();
+    const list = root.findAll(node => Object.is(node.type, 'FlashList'))[0];
+
+    expect(list).toBeDefined();
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    expect(list.props.data).toEqual(rows);
+    expect(
+      list.findAll(
+        node =>
+          Object.is(node.type, 'Button') &&
+          node.findAll(
+            child => Object.is(child.type, TEXT) && child.props.children === 'Retry loading more'
+          ).length > 0
+      )
+    ).toHaveLength(1);
+  });
+
+  it('keeps the final lookahead row and shows the cap notice at the retention bound', async () => {
+    const page = Array.from({ length: 26 }, (_, index) => ({
+      ...rows[0],
+      id: `row-${index}`,
+      triggerId: `trigger-${index}`,
+      inboundUrl: `https://Inbound.example/trigger-${index}`,
+    }));
+    listState.pages = Array.from({ length: 5 }, () => page);
+    listState.hasNextPage = false;
+
+    const root = await mount();
+    const list = root.findAll(node => Object.is(node.type, 'FlashList'))[0];
+
+    expect(list).toBeDefined();
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    expect((list.props.data as { id: string }[]).map(row => row.id)).toContain('row-25');
+    expect(
+      list.findAll(
+        node =>
+          Object.is(node.type, TEXT) && node.props.children === i18n.t('cloudAgent.triggers.capped')
+      )
+    ).toHaveLength(1);
   });
 });

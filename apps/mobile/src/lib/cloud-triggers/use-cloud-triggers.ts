@@ -3,8 +3,8 @@
  *
  * One scope helper decides the input shape: no `organizationId` is the caller's
  * own triggers, and the same string switches every call to an organization's.
- * The list key is invalidated by every write that changes a row, so the list and
- * the detail screen never disagree about what a trigger is.
+ * Every write that changes a row reconciles the list, so the list and the detail
+ * screen never disagree about what a trigger is.
  */
 
 import {
@@ -14,6 +14,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { encodeWebhookTriggerCursor } from '@kilocode/app-shared/utils';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -24,14 +25,16 @@ import {
 import {
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
+  reconcileFirstPage,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
+import { TRIGGERS_PAGE_SIZE } from './trigger-list-pages';
 import { type CloudTriggerListRow } from './trigger-draft';
 
-/** Rows kept per loaded page; page one asks for one extra row as a lookahead. */
-export const TRIGGERS_PAGE_SIZE = 25;
+export { TRIGGERS_PAGE_SIZE };
 const TRIGGERS_PAGE_REQUEST_SIZE = TRIGGERS_PAGE_SIZE + 1;
 
 type TriggerListData = InfiniteData<CloudTriggerListRow[], string | undefined>;
@@ -47,11 +50,15 @@ function triggerScope(organizationId: string | undefined): { organizationId?: st
  * rows also ask whether this viewer may write each one: the list paints a
  * switch per row, and a row the server would refuse must not offer it.
  */
-function triggerListInput(organizationId: string | undefined) {
+export function triggerListInput(organizationId: string | undefined) {
   return {
     ...triggerScope(organizationId),
     targetType: 'cloud_agent' as const,
     withEditability: true,
+    // The newest triggers stay reachable when the retention bound cuts older
+    // pages, unlike an oldest-first window where newer rows would fall off the
+    // end.
+    order: 'desc' as const,
     limit: TRIGGERS_PAGE_REQUEST_SIZE,
   };
 }
@@ -62,13 +69,25 @@ export function useCloudTriggers(organizationId: string | undefined, enabled: bo
     withInfiniteRetention(
       trpc.webhookTriggers.list.infiniteQueryOptions(triggerListInput(organizationId), {
         enabled,
+        // A cached reopen refreshes page one through `useInfiniteRetentionRefresh`
+        // rather than letting React Query re-request every retained page.
+        refetchOnMount: false,
         // The lookahead row proves another page exists without adding a `hasMore`
-        // field to the procedure's long-standing array response.
-        getNextPageParam: (lastPage, pages) =>
-          hasRetentionBudget(pages.length, INFINITE_QUERY_MAX_PAGES) &&
-          lastPage.length > TRIGGERS_PAGE_SIZE
-            ? lastPage[TRIGGERS_PAGE_SIZE - 1]?.id
-            : undefined,
+        // field to the procedure's long-standing array response. The cursor
+        // carries the last visible row's `(created_at, id)` keyset so deleting
+        // that row before the next page does not strand pagination.
+        getNextPageParam: (lastPage, pages) => {
+          const anchor = lastPage[TRIGGERS_PAGE_SIZE - 1];
+          return hasRetentionBudget(pages.length, INFINITE_QUERY_MAX_PAGES) &&
+            lastPage.length > TRIGGERS_PAGE_SIZE &&
+            anchor !== undefined
+            ? encodeWebhookTriggerCursor({ createdAt: anchor.createdAt, id: anchor.id })
+            : undefined;
+        },
+        ...SETTLE_WHILE_OFFLINE,
+        // Reconnect is owned by `useInfiniteRetentionRefresh`, which reconciles
+        // page one instead of re-requesting every retained page serially.
+        refetchOnReconnect: false,
       }),
       INFINITE_QUERY_MAX_PAGES
     )
@@ -123,7 +142,10 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
   const listGenerationKey = `webhook-triggers-list:${organizationId ?? 'personal'}`;
 
   const settleList = () => {
-    void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+    // Reconcile page one instead of invalidating an infinite list: a full
+    // invalidation refetches every retained page at its stored cursor, and a
+    // delete can remove a page's cursor anchor before the refetch runs.
+    void reconcileFirstPage(queryClient, trpc.webhookTriggers.list.pathFilter().queryKey);
   };
 
   const setActive = useMutation(

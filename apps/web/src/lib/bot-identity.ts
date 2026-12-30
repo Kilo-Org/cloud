@@ -4,6 +4,10 @@ import type { SerializedMessage, SerializedThread, StateAdapter } from 'chat';
 import * as z from 'zod';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  GitHubAppTypeSchema,
+  type GitHubAppType,
+} from '@kilocode/worker-utils/github-authorization';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 
 const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
@@ -113,7 +117,7 @@ export type PlatformIdentity = {
   teamId: string;
   /** Platform-specific user ID (e.g. Slack's "U123ABC") */
   userId: string;
-  githubAppType?: 'standard' | 'lite';
+  githubAppType?: GitHubAppType;
 };
 
 type LinkAccountContext = {
@@ -771,7 +775,7 @@ const platformIdentitySchema = z.object({
   platform: z.enum(PLATFORM),
   teamId: z.string(),
   userId: z.string(),
-  githubAppType: z.enum(['standard', 'lite']).optional(),
+  githubAppType: GitHubAppTypeSchema.optional(),
 });
 
 const serializedThreadShape = z.looseObject({

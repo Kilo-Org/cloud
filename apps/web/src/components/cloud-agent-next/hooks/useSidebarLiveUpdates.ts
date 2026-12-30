@@ -11,11 +11,11 @@ import {
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { KiloSessionId, UserWebSessionEventData } from '@kilocode/cloud-agent-sdk';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import type { RootRouter } from '@/routers/root-router';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { isWorkspaceRunningStatus } from '@/lib/cloud-agent/workspace-activity';
 import { useOptionalManager, useUserWebConnection } from '../CloudAgentProvider';
+import { matchesLivePlatformFilter, matchesLiveRepositoryFilter } from '../live-sidebar-sessions';
 import {
   sidebarUserQueryKey,
   type sidebarListInput,
@@ -97,22 +97,9 @@ function matchesScope(
 
 function matchesRow(row: SessionRow, options: Options): boolean {
   if (row.organizationId !== options.organizationId || row.parentSessionId) return false;
-  const platforms = options.listInput.createdOnPlatform;
-  const choices =
-    platforms === undefined ? null : Array.isArray(platforms) ? platforms : [platforms];
-  if (
-    choices &&
-    !choices.some(
-      platform =>
-        platform === row.createdOnPlatform ||
-        (platform === 'other' && !KNOWN_PLATFORMS.some(known => known === row.createdOnPlatform))
-    )
-  )
-    return false;
-  const repositories = options.listInput.gitUrl;
   return (
-    repositories === undefined ||
-    (Array.isArray(repositories) ? repositories : [repositories]).some(url => url === row.gitUrl)
+    matchesLivePlatformFilter(row, options.listInput.createdOnPlatform) &&
+    matchesLiveRepositoryFilter(row, options.listInput.gitUrl)
   );
 }
 

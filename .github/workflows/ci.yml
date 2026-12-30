@@ -548,13 +548,7 @@ jobs:
                 (. + {suite:"shard-3", runner:$med})
               elif $n == "kilo-extension" then
                 (. + {suite:"shard-1", runner:$med}),
-                (. + {suite:"shard-2", runner:$med}),
-                (. + {suite:"shard-3", runner:$med}),
-                (. + {suite:"shard-4", runner:$med}),
-                (. + {suite:"shard-5", runner:$med}),
-                (. + {suite:"shard-6", runner:$med}),
-                (. + {suite:"shard-7", runner:$med}),
-                (. + {suite:"shard-8", runner:$med})
+                (. + {suite:"shard-2", runner:$med})
               elif $n == "cloudflare-session-sync" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -655,11 +649,11 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    name: ci-wiring (${{ matrix.shard }}/8)
+    name: ci-wiring (${{ matrix.shard }}/12)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
@@ -1800,9 +1794,9 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs `--findRelatedTests` (1 shard when the predicted
-  # test step fits one job, otherwise 2-16 shards sized by the filter helper,
+  # test step fits one job, otherwise 2-20 shards sized by the filter helper,
   # plus source-guard suites); on main push, core hubs, or shared-input
-  # changes, fans out across 36 parallel shards.
+  # changes, fans out across 56 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -4691,7 +4685,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/8"
+          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/2"
 
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'

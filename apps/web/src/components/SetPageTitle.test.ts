@@ -20,7 +20,9 @@ jest.mock('@/components/ui/sidebar', () => ({
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    organizations: { list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) } },
+    organizations: {
+      listSidebar: { queryOptions: () => ({ queryKey: ['organizations', 'listSidebar'] }) },
+    },
   }),
   useRawTRPCClient: () => ({ kfactory: { uiAccess: { query: jest.fn() } } }),
 }));

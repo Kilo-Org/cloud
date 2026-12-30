@@ -1,4 +1,4 @@
-import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   KNOWN_READ_REPLICA_NAMES,
   readReplicaInventory,
@@ -16,6 +16,7 @@ import {
   computeDatabaseUrl,
   DatabaseTlsPolicyError,
   getDatabaseClientConfig,
+  MissingDatabaseConfigError,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
 } from '@kilocode/db';
@@ -45,9 +46,16 @@ const queryLogger =
     ? { logQuery: (query: string) => console.log('Query:', query) }
     : false;
 
+function requireDatabaseEnv(name: string, value: string | undefined): string {
+  if (!value) {
+    throw new MissingDatabaseConfigError(name, `Missing required environment variable ${name}`);
+  }
+  return value;
+}
+
 /** A required environment variable parsed once into the integer the module uses. */
 export function requireIntegerEnv(name: string, value: string | undefined): number {
-  const trimmed = requireEnv(name, value).trim();
+  const trimmed = requireDatabaseEnv(name, value).trim();
   if (!/^[0-9]+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
     throw new Error(
       `Invalid required environment variable ${name}: expected a non-negative integer number of milliseconds, received ${JSON.stringify(value)}`
@@ -78,7 +86,7 @@ function environmentPostgresUrl(): string {
   const postgresUrl = computeDatabaseUrl();
   if (!IS_SCRIPT) return postgresUrl;
   // For scripts, we use a different connection string to avoid conflicts with the main app
-  return requireEnv('POSTGRES_SCRIPT_URL', getEnvVariable('POSTGRES_SCRIPT_URL'));
+  return requireDatabaseEnv('POSTGRES_SCRIPT_URL', getEnvVariable('POSTGRES_SCRIPT_URL'));
 }
 
 const appName = IS_SCRIPT ? 'kilocode-script' : 'kilocode-web';

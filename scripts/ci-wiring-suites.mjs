@@ -155,7 +155,7 @@ export const wiringSuiteParts = {
     defaultSeconds: 0.5,
   },
   'scripts/deployment-workflows.test.mjs': {
-    parts: 4,
+    parts: 8,
     // The harness runs tests on a worker pool, so part weights approximate
     // measured test seconds divided by the runner's four worker slots.
     defaultSeconds: 0.25,
@@ -253,7 +253,7 @@ export const wiringExtras = [
   },
 ];
 
-export const WIRING_SHARD_COUNT = 8;
+export const WIRING_SHARD_COUNT = 12;
 
 export const wiringShardCommand = 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"';
 

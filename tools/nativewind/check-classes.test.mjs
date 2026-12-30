@@ -2359,6 +2359,7 @@ test('--write-layout-baseline refuses when a walked file cannot be read', async 
       writeBaseline: () => {
         written += 1;
       },
+      pins: () => [],
     });
     exitCode = process.exitCode;
   } finally {
@@ -2424,10 +2425,18 @@ test('a second run reads the theme through its own seam instead of the first run
   let firstExitCode;
   let secondExitCode;
   try {
-    run({ readTheme: () => readers[0](), readBaseline: () => ({ baseline: {}, failure: null }) });
+    run({
+      readTheme: () => readers[0](),
+      readBaseline: () => ({ baseline: {}, failure: null }),
+      pins: () => [],
+    });
     firstExitCode = process.exitCode;
     process.exitCode = undefined;
-    run({ readTheme: () => readers[1](), readBaseline: () => ({ baseline: {}, failure: null }) });
+    run({
+      readTheme: () => readers[1](),
+      readBaseline: () => ({ baseline: {}, failure: null }),
+      pins: () => [],
+    });
     secondExitCode = process.exitCode;
   } finally {
     console.error = originalError;
@@ -2483,6 +2492,7 @@ test('restores the theme memo after a run so a later direct check reads the real
     run({
       readTheme: () => ({ tokens: null, failure: 'boom' }),
       readBaseline: () => ({ baseline: {}, failure: null }),
+      pins: () => [],
     });
     exitCode = process.exitCode;
   } finally {
@@ -2514,12 +2524,13 @@ test('run writes and reads the baseline through its injected seams', async conte
   console.log = () => {};
   let exitCode;
   try {
-    run({ writeBaseline: findings => written.push(findings) });
+    run({ writeBaseline: findings => written.push(findings), pins: () => [] });
     run({
       readBaseline: () => {
         reads += 1;
         return { baseline: { 'apps/mobile/src/screen.tsx': { L1: 1 } }, failure: null };
       },
+      pins: () => [],
     });
     exitCode = process.exitCode;
   } finally {
@@ -2536,5 +2547,38 @@ test('run writes and reads the baseline through its injected seams', async conte
   assert.throws(
     () => readFileSync(join(root, 'tools/nativewind/layout-baseline.json'), 'utf8'),
     /ENOENT/
+  );
+});
+
+test('runs the compiler pins through the default seam when no pins option is given', async context => {
+  // The pins option replaces only the compiler assertion: omitted, the run
+  // calls the real check, here resolving the fixture's stub compiler. A stub
+  // that retires a ban proves the default ran rather than a no-op.
+  const root = stubbedCompilerFixture(context, compilerStub({ textAlign: { start: 'start' } }), {});
+  const { run } = await import(
+    pathToFileURL(join(root, 'tools/nativewind/check-classes.mjs')).href
+  );
+  const errors = [];
+  const originalError = console.error;
+  const originalLog = console.log;
+  const previousExitCode = process.exitCode;
+  process.exitCode = undefined;
+  console.error = message => {
+    errors.push(String(message));
+  };
+  console.log = () => {};
+  let exitCode;
+  try {
+    run({ readBaseline: () => ({ baseline: {}, failure: null }) });
+    exitCode = process.exitCode;
+  } finally {
+    console.error = originalError;
+    console.log = originalLog;
+    process.exitCode = previousExitCode;
+  }
+  assert.equal(exitCode, 1, errors.join('\n'));
+  assert.match(
+    errors.join('\n'),
+    /text-align: start is no longer dropped — drop the text-start rule/
   );
 });

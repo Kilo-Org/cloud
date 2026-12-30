@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "د تجدید نېټه",
     "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
     "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
-    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
+    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول.",
+    "cancelDialogTitle": "د {{plan}} لغوه کول؟",
+    "cancelDialogMessage": "ستاسو د {{plan}} ګډون تر {{date}} پورې فعال پاتې کیږي. په هغه وخت کې، تادیه درېږي، Kilo د {{provider}} نصب شوې کیلي ړنګوي که تاسو یې بدله نه وي کړې، او د دې ګډون لپاره صادر شوې اعتبارنامه باطلوي.",
+    "cancelAtPeriodEnd": "د مودې په پای کې لغوه کړئ",
+    "keepSubscription": "ګډون وساتئ",
+    "cancelled": "د کوډ کولو پلان ګډون به د مودې په پای کې لغوه شي",
+    "detailEmptyTitle": "ګډون ونه موندل شو",
+    "detailEmptyDescription": "دا د کوډ کولو پلان ګډون نور شتون نه لري."
   },
   "ssh": {
     "title": "SSH",

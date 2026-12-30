@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Fornyes",
     "attentionPastDue": "Betalingen må ordnes før {{date}}.",
     "attentionPendingCancellation": "Tilgangen er aktiv til og med {{date}}.",
-    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine."
+    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine.",
+    "cancelDialogTitle": "Kansellere {{plan}}?",
+    "cancelDialogMessage": "{{plan}}-abonnementet ditt er aktivt til og med {{date}}. På det tidspunktet stopper faktureringen, Kilo sletter den installerte {{provider}}-nøkkelen hvis du ikke har erstattet den, og tilbakekaller legitimasjonen som ble utstedt for dette abonnementet.",
+    "cancelAtPeriodEnd": "Kanseller ved periodens slutt",
+    "keepSubscription": "Behold abonnementet",
+    "cancelled": "Kodeplanabonnementet kanselleres ved periodens slutt",
+    "detailEmptyTitle": "Fant ikke abonnementet",
+    "detailEmptyDescription": "Dette Kodeplan-abonnementet er ikke lenger tilgjengelig."
   },
   "ssh": {
     "title": "SSH",

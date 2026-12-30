@@ -5526,7 +5526,14 @@
     "billingDateRenewsAt": "नवीनीकरण की तिथि",
     "attentionPastDue": "{{date}} से पहले भुगतान बहाली आवश्यक है।",
     "attentionPendingCancellation": "{{date}} तक एक्सेस सक्रिय रहेगा।",
-    "staleRefresh": "आपके कोडिंग प्लान रीफ्रेश नहीं हो सके।"
+    "staleRefresh": "आपके कोडिंग प्लान रीफ्रेश नहीं हो सके।",
+    "cancelDialogTitle": "{{plan}} रद्द करें?",
+    "cancelDialogMessage": "आपका {{plan}} सब्सक्रिप्शन {{date}} तक सक्रिय रहेगा। उस समय बिलिंग रुक जाती है, अगर आपने इसे नहीं बदला है तो Kilo इंस्टॉल की गई {{provider}} कुंजी हटा देता है, और इस सब्सक्रिप्शन के लिए जारी क्रेडेंशियल रद्द कर देता है।",
+    "cancelAtPeriodEnd": "अवधि के अंत में रद्द करें",
+    "keepSubscription": "सब्सक्रिप्शन रखें",
+    "cancelled": "कोडिंग प्लान सब्सक्रिप्शन अवधि के अंत में रद्द हो जाएगा",
+    "detailEmptyTitle": "सब्सक्रिप्शन नहीं मिला",
+    "detailEmptyDescription": "यह कोडिंग प्लान सब्सक्रिप्शन अब उपलब्ध नहीं है।"
   },
   "ssh": {
     "title": "SSH",

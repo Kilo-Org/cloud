@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- The dashboard sections share one data contract and navigation scope. */
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
+  getActionPostureCounts,
   getAnalysisIncompleteCount,
   type SecurityFindingFilters,
   toSecurityFindingParams,
@@ -227,11 +228,7 @@ function PostureSection({ data, slaEnabled, nothingRecorded }: SectionProps) {
     return null;
   }
 
-  const analysisIncomplete = getAnalysisIncompleteCount(data.analysis);
-  const noImmediateAction = Math.max(
-    0,
-    data.analysis.total - data.analysis.exploitable - data.analysis.needsReview - analysisIncomplete
-  );
+  const { analysisIncomplete, noImmediateAction } = getActionPostureCounts(data.analysis);
 
   return (
     <SectionCard title={t('securityAgent.dashboard.actionPosture')}>

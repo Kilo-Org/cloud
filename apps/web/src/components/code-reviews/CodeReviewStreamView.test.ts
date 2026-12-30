@@ -1782,6 +1782,19 @@ describe('CodeReviewStreamView', () => {
     });
     expect(empty).toBe(truncated);
 
+    const retained = mergeSessionMessages(truncated, {
+      success: true,
+      entries: [],
+      incremental: true,
+      fromIndex: 1,
+      nextCursor: 'cursor-4',
+    });
+    if (!retained.success) throw new Error('Retaining merge failed');
+    expect(retained.entries).toHaveLength(2);
+    expect(retained.entries[0]).toBe(first);
+    expect(retained.entries[1]?.message).toBe('Replacement entry.');
+    expect(retained.nextCursor).toBe('cursor-4');
+
     const failed = mergeSessionMessages(truncated, {
       success: false,
       error: 'Temporary failure.',

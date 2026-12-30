@@ -324,6 +324,75 @@ describe('native inventory refresh coalescing', () => {
     expect(listSessions).toHaveBeenCalledTimes(3);
   });
 
+  it('refreshes the first page after create when an earlier load is still in flight', async () => {
+    const { listSessions, connection, value } = await mount();
+    await settle();
+    const pending: ReturnType<typeof Promise.withResolvers<Page>>[] = [];
+    listSessions.mockClear();
+    listSessions.mockImplementation(() => {
+      const deferred = Promise.withResolvers<Page>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    connection.command.mockResolvedValue({
+      commandID: 'create-command',
+      instanceID: 'inst-1',
+      status: 'replied',
+      body: { status: 'succeeded', result: { sessionID: 's-created' } },
+    });
+
+    let initial: Promise<void> | undefined = undefined;
+    act(() => {
+      initial = value().load();
+    });
+    expect(pending).toHaveLength(1);
+
+    const created = await act(() => value().create(instance(), '/project'));
+    expect(created?.sessionID).toBe('s-created');
+    expect(pending).toHaveLength(1);
+
+    pending[0]?.resolve({ items: [summary('s-1')], cursor: null });
+    await settle();
+    expect(pending).toHaveLength(2);
+
+    pending[1]?.resolve({ items: [summary('s-1'), summary('s-created')], cursor: null });
+    await settle();
+    await act(async () => {
+      await initial;
+    });
+    expect(value().sessions.map(item => item.sessionID)).toEqual(['s-1', 's-created']);
+  });
+
+  it('drops a queued cursor load superseded by a first-page refresh', async () => {
+    const { listSessions, value } = await mount();
+    await settle();
+    const pending: ReturnType<typeof Promise.withResolvers<Page>>[] = [];
+    listSessions.mockClear();
+    listSessions.mockImplementation(() => {
+      const deferred = Promise.withResolvers<Page>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+
+    let initial: Promise<void> | undefined = undefined;
+    let stale: Promise<void> | undefined = undefined;
+    act(() => {
+      initial = value().load();
+      stale = value().load('stale-cursor');
+    });
+    expect(pending).toHaveLength(1);
+    expect(listSessions).toHaveBeenLastCalledWith(undefined, undefined);
+
+    pending[0]?.resolve({ items: [summary('s-1')], cursor: 'fresh-cursor' });
+    await settle();
+    await act(async () => {
+      await Promise.all([initial, stale]);
+    });
+    expect(listSessions).toHaveBeenCalledOnce();
+    expect(value().cursor).toBe('fresh-cursor');
+    expect(value().sessions.map(item => item.sessionID)).toEqual(['s-1']);
+  });
+
   it('updates presence immediately but cancels pending refreshes on unmount', async () => {
     const { listSessions, connection, listeners, unmount, value } = await mount();
     await settle();

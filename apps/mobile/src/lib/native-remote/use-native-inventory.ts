@@ -18,24 +18,21 @@ const FIRST_PAGE_KEY = '\u0000first';
 
 function presenceFingerprint(instances: NativePresenceState['instances']): string {
   return instances
-    .map(instance => {
-      const sessions = [...instance.advertisement.sessions].sort();
-      return JSON.stringify([
-        instance.instanceID,
-        instance.online,
-        instance.tenant.type,
-        instance.tenant.id,
-        sessions,
-      ]);
-    })
+    .map(({ instanceID, online, tenant, advertisement }) =>
+      JSON.stringify([
+        instanceID,
+        online,
+        tenant.type,
+        tenant.id,
+        [...advertisement.sessions].sort(),
+      ])
+    )
     .sort()
     .join('\n');
 }
 
-export type NativeRemoteClient = Pick<
-  NativeSyncClient,
-  'listSessions' | 'connectPresence' | 'connectSession'
->;
+type NativeRemoteMethods = 'listSessions' | 'connectPresence' | 'connectSession';
+export type NativeRemoteClient = Pick<NativeSyncClient, NativeRemoteMethods>;
 
 export type NativeInventory = {
   presence: NativePresenceState;
@@ -72,6 +69,8 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
   const presenceSeq = useRef(0);
   const coveredSeq = useRef(0);
   const trailingRefresh = useRef(false);
+  const pendingFirstPageRefresh = useRef(false);
+  const cursorRef = useRef<string | null>(null);
   const loadRef = useRef<(next?: string) => Promise<void>>(() => Promise.resolve());
 
   const requestPresenceLoad = useCallback(() => {
@@ -101,6 +100,12 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
         if (lifetime.current !== generation) {
           return;
         }
+        if (
+          next !== undefined &&
+          (cursorRef.current !== next || inFlight.current.has(FIRST_PAGE_KEY))
+        ) {
+          return;
+        }
         coveredSeq.current = presenceSeq.current;
         request.current += 1;
         const requestID = request.current;
@@ -125,6 +130,7 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
             }
             return [...combined.values()];
           });
+          cursorRef.current = page.cursor;
           setCursor(page.cursor);
         } catch (error) {
           if (
@@ -150,6 +156,11 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
           inFlight.current.delete(key);
         }
         if (lifetime.current !== generation || inFlight.current.size > 0) {
+          return;
+        }
+        if (pendingFirstPageRefresh.current) {
+          pendingFirstPageRefresh.current = false;
+          void loadRef.current();
           return;
         }
         if (
@@ -193,6 +204,8 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
     presenceSeq.current = 0;
     coveredSeq.current = 0;
     trailingRefresh.current = false;
+    pendingFirstPageRefresh.current = false;
+    cursorRef.current = null;
     setPresence({ connection: 'connecting', instances: [] });
     setSessions([]);
     setCursor(null);
@@ -269,7 +282,11 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
         throw new Error(i18n.t('nativeRemote.creationUnknown'));
       }
       const sessionID = createdSession(reply.body);
-      void load();
+      if (inFlight.current.has(FIRST_PAGE_KEY)) {
+        pendingFirstPageRefresh.current = true;
+      } else {
+        void load();
+      }
       return {
         sessionID,
         tenant: instance.tenant,

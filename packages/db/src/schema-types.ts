@@ -78,12 +78,18 @@ import {
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
   KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingRunState,
   type STRIPE_SUBSCRIPTION_STATUSES,
 } from '@kilocode/app-shared/commerce';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
-export { KiloPassOrgAgreementState, KiloPassOrgBonusMode, KiloPassOrgProcessingCondition };
+export {
+  KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
+  KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingRunState,
+};
 export { SecurityAuditLogAction };
 
 export {
@@ -256,17 +262,6 @@ export const KiloPassOrgPurchaseChannel = {
 
 export type KiloPassOrgPurchaseChannel =
   (typeof KiloPassOrgPurchaseChannel)[keyof typeof KiloPassOrgPurchaseChannel];
-
-export const KiloPassOrgProcessingRunState = {
-  Pending: 'pending',
-  Running: 'running',
-  Succeeded: 'succeeded',
-  Blocked: 'blocked',
-  Failed: 'failed',
-} as const;
-
-export type KiloPassOrgProcessingRunState =
-  (typeof KiloPassOrgProcessingRunState)[keyof typeof KiloPassOrgProcessingRunState];
 
 export const KiloPassOrgIssuanceKind = {
   Regular: 'regular',

@@ -548,6 +548,12 @@ describe('RepoBindingsScreen', () => {
     const [list] = findAll(renderer.root, 'FlashList');
     expect(findAll(renderer.root, 'FlashList')).toHaveLength(1);
     expect(findAll(renderer.root, 'ScrollView')).toHaveLength(0);
+    expect(list?.props.contentContainerStyle).toEqual({
+      paddingHorizontal: 14,
+      paddingTop: 10.5,
+      paddingBottom: 16,
+    });
+    expect(list?.props.contentContainerClassName).toBeUndefined();
     let parent = list?.parent;
     while (parent && typeof parent.type !== 'string') {
       parent = parent.parent;

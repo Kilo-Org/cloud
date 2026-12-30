@@ -44,7 +44,7 @@ import {
   useRepoOptions,
 } from '@/lib/hooks/use-repo-bindings';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
 import { getNewProfilePath, type ProfileManagementStack } from '@/lib/profile-agent-navigation';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { type ProfileExternalOpener } from '@/lib/profile-route-stack';
@@ -57,7 +57,14 @@ type RepoBindingListItem = Readonly<{
 }>;
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
-const listContentStyle = { paddingBottom: TAB_SCREEN_TRAILING_GAP } satisfies ViewStyle;
+// FlashList ignores `contentContainerClassName`, and passing a content style
+// suppresses NativeWind's content-container classes, so the body's 14pt gutter
+// and 10.5pt (`pt-3`) top pad live on the numeric content style.
+const listContentStyle = {
+  paddingHorizontal: SCREEN_GUTTER_DP,
+  paddingTop: 10.5,
+  paddingBottom: TAB_SCREEN_TRAILING_GAP,
+} satisfies ViewStyle;
 
 /**
  * The repo bindings screen: every default profile binding for the context, with
@@ -279,7 +286,6 @@ export function RepoBindingsScreen({
       data={bindings}
       keyExtractor={repoBindingKey}
       renderItem={renderItem}
-      contentContainerClassName="px-4 pt-3"
       contentContainerStyle={listContentStyle}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}

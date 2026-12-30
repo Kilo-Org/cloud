@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- cohesive unit suite for read-tool-markdown pure functions */
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 
@@ -232,6 +232,50 @@ describe('balanceCodeFences', () => {
   it('counts indented fences', () => {
     const text = '  ```\ncode';
     expect(balanceCodeFences(text)).toBe('  ```\ncode\n```');
+  });
+
+  it('handles tabs, CRLF, first-line fences, and missing trailing newlines', () => {
+    expect(balanceCodeFences('\t```ts\r\ncode')).toBe('\t```ts\r\ncode\n```');
+    expect(balanceCodeFences('```ts\ncode\n```\r\n')).toBe('```ts\ncode\n```\r\n');
+    expect(balanceCodeFences('```ts\ncode\n```')).toBe('```ts\ncode\n```');
+    expect(balanceCodeFences('```ts\r\ncode\r\n```')).toBe('```ts\r\ncode\r\n```');
+  });
+
+  it('treats only newline as a line boundary for fence matching', () => {
+    expect(balanceCodeFences('```\r```')).toBe('```\r```\n```');
+    expect(balanceCodeFences('foo\r```')).toBe('foo\r```');
+    expect(balanceCodeFences('```\u2028```')).toBe('```\u2028```\n```');
+    expect(balanceCodeFences('foo\u2028```')).toBe('foo\u2028```');
+  });
+
+  it('leaves the empty string unchanged', () => {
+    expect(balanceCodeFences('')).toBe('');
+  });
+
+  it('ignores backticks after non-whitespace content and counts a line once', () => {
+    expect(balanceCodeFences('text ```\nmore ```')).toBe('text ```\nmore ```');
+    expect(balanceCodeFences('````js\ncode')).toBe('````js\ncode\n```');
+    expect(balanceCodeFences('   \n```')).toBe('   \n```\n```');
+  });
+
+  it('does not allocate split or filtered line arrays on large inputs', () => {
+    const text = `${Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n')}\n\`\`\`js`;
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    let result = '';
+    let splitCalls = 0;
+    let filterCalls = 0;
+    try {
+      result = balanceCodeFences(text);
+    } finally {
+      splitCalls = splitSpy.mock.calls.length;
+      filterCalls = filterSpy.mock.calls.length;
+      splitSpy.mockRestore();
+      filterSpy.mockRestore();
+    }
+    expect(splitCalls).toBe(0);
+    expect(filterCalls).toBe(0);
+    expect(result).toBe(`${text}\n\`\`\``);
   });
 });
 

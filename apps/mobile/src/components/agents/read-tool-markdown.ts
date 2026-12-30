@@ -173,7 +173,46 @@ export function parseReadOutputFallback(output: string): ReadFileDisplay | undef
 }
 
 export function balanceCodeFences(text: string): string {
-  const fenceCount = text.split('\n').filter(line => /^\s*```/.test(line)).length;
+  const length = text.length;
+  let fenceCount = 0;
+  let lineStart = 0;
+  while (lineStart <= length) {
+    let index = lineStart;
+    let code = index < length ? (text.codePointAt(index) ?? Number.NaN) : Number.NaN;
+    // Match one line's leading /\s*/ using the JavaScript whitespace code points.
+    while (
+      code === 32 ||
+      (code >= 9 && code <= 13 && code !== 10) ||
+      code === 160 ||
+      code === 5760 ||
+      (code >= 8192 && code <= 8202) ||
+      code === 8232 ||
+      code === 8233 ||
+      code === 8239 ||
+      code === 8287 ||
+      code === 12288 ||
+      code === 65279
+    ) {
+      index += 1;
+      code = index < length ? (text.codePointAt(index) ?? Number.NaN) : Number.NaN;
+    }
+    if (
+      index + 2 < length &&
+      text.codePointAt(index) === 96 &&
+      text.codePointAt(index + 1) === 96 &&
+      text.codePointAt(index + 2) === 96
+    ) {
+      fenceCount += 1;
+    }
+    if (lineStart === length) {
+      break;
+    }
+    const nextLine = text.indexOf('\n', lineStart);
+    if (nextLine === -1) {
+      break;
+    }
+    lineStart = nextLine + 1;
+  }
   if (fenceCount % 2 === 1) {
     return `${text}\n\`\`\``;
   }

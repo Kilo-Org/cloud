@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { createVoiceInputController } from './voice-input-controller';
 import {
@@ -8,6 +8,45 @@ import {
   recordFeedback,
   type VoiceInputNativeHarness,
 } from './voice-input-controller-test-helpers';
+
+type ManualFrames = {
+  cancel: Mock<(id: number) => void>;
+  flush: () => void;
+  pendingCount: () => number;
+};
+
+function stubManualFrames(): ManualFrames {
+  const callbacks = new Map<number, FrameRequestCallback>();
+  let nextId = 1;
+  const cancel = vi.fn((id: number) => {
+    callbacks.delete(id);
+  });
+  // oxlint-disable-next-line promise/prefer-await-to-callbacks -- requestAnimationFrame is callback-based by design
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback): number => {
+    const id = nextId;
+    nextId += 1;
+    callbacks.set(id, callback);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', cancel);
+  return {
+    cancel,
+    flush: () => {
+      const due = [...callbacks.entries()];
+      callbacks.clear();
+      for (const [, callback] of due) {
+        // oxlint-disable-next-line promise/prefer-await-to-callbacks -- the test invokes a queued animation frame synchronously
+        callback(0);
+      }
+    },
+    pendingCount: () => callbacks.size,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe('createVoiceInputController - events and serialization', () => {
   const build = (overrides: Partial<VoiceInputNativeHarness['controls']> = {}) => {
@@ -26,6 +65,7 @@ describe('createVoiceInputController - events and serialization', () => {
     });
 
     it('accumulates result transcripts and emits the appended base draft', async () => {
+      const frames = stubManualFrames();
       const { harness, controller } = build();
       const drafts: string[] = [];
       const started = await controller.start(
@@ -40,11 +80,259 @@ describe('createVoiceInputController - events and serialization', () => {
       harness.emit('start', null);
 
       harness.emitResult('hel', false);
+      frames.flush();
       expect(drafts.at(-1)).toBe('hi hel');
       harness.emitResult('hello', true);
       expect(drafts.at(-1)).toBe('hi hello');
       harness.emitResult('there', false);
+      frames.flush();
       expect(drafts.at(-1)).toBe('hi hello there');
+    });
+
+    it('coalesces a burst of interim results to the latest draft per frame', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          baseDraft: 'hi ',
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('h', false);
+      harness.emitResult('he', false);
+      harness.emitResult('hello', false);
+      expect(drafts).toEqual([]);
+      expect(frames.pendingCount()).toBe(1);
+
+      frames.flush();
+      expect(drafts).toEqual(['hi hello']);
+    });
+
+    it('skips unchanged and whitespace-only interim results without scheduling a frame', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          baseDraft: 'note: ',
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('   ', false);
+      harness.emitResult('\t\n', false);
+      expect(frames.pendingCount()).toBe(0);
+      frames.flush();
+      expect(drafts).toEqual([]);
+
+      harness.emitResult('hello', false);
+      frames.flush();
+      expect(drafts).toEqual(['note: hello']);
+
+      harness.emitResult('hello', false);
+      harness.emitResult('  hello  ', false);
+      expect(frames.pendingCount()).toBe(0);
+      frames.flush();
+      expect(drafts).toEqual(['note: hello']);
+    });
+
+    it('emits the reverted draft when a whitespace-only interim clears a non-empty interim', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          baseDraft: 'note: ',
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('hello', false);
+      frames.flush();
+      expect(drafts).toEqual(['note: hello']);
+
+      harness.emitResult('   ', false);
+      expect(frames.pendingCount()).toBe(1);
+      frames.flush();
+      expect(drafts).toEqual(['note: hello', 'note: ']);
+    });
+
+    it('applies final results synchronously and cancels pending interim work', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('drafting', false);
+      expect(drafts).toEqual([]);
+      expect(frames.pendingCount()).toBe(1);
+
+      harness.emitResult('final', true);
+      expect(drafts).toEqual(['final']);
+      expect(frames.pendingCount()).toBe(0);
+      expect(frames.cancel).toHaveBeenCalledTimes(1);
+
+      frames.flush();
+      expect(drafts).toEqual(['final']);
+    });
+
+    it('never lets an already-queued interim frame overwrite a later final result', async () => {
+      const callbacks: FrameRequestCallback[] = [];
+      // oxlint-disable-next-line promise/prefer-await-to-callbacks -- requestAnimationFrame is callback-based by design
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback): number => {
+        callbacks.push(callback);
+        return callbacks.length;
+      });
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('old', false);
+      harness.emitResult('final', true);
+      for (const callback of callbacks) {
+        // oxlint-disable-next-line promise/prefer-await-to-callbacks -- the test invokes a queued animation frame synchronously
+        callback(0);
+      }
+      expect(drafts).toEqual(['final']);
+    });
+
+    it('flushes a pending interim draft synchronously before end terminalizes', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      const statuses: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+            statuses.push(controller.getSnapshot().status);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('pending', false);
+      expect(drafts).toEqual([]);
+
+      harness.emit('end', null);
+      expect(drafts).toEqual(['pending']);
+      expect(statuses).toEqual(['listening']);
+      expect(controller.getSnapshot().status).toBe('idle');
+      frames.flush();
+      expect(drafts).toEqual(['pending']);
+    });
+
+    it('drops a pending interim draft when the session is aborting', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          owner: 'A',
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('stale', false);
+      const abortPromise = controller.abort('A');
+      frames.flush();
+      harness.emit('end', null);
+      await expect(abortPromise).resolves.toBe(true);
+      expect(drafts).toEqual([]);
+    });
+
+    it('cancels pending interim work when the listener subscription is removed', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('stale', false);
+      expect(frames.pendingCount()).toBe(1);
+      controller.dispose();
+      expect(frames.pendingCount()).toBe(0);
+      expect(frames.cancel).toHaveBeenCalledTimes(1);
+      frames.flush();
+      expect(drafts).toEqual([]);
+    });
+
+    it('falls back to a bounded timer when requestAnimationFrame is unavailable', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('requestAnimationFrame', undefined);
+      vi.stubGlobal('cancelAnimationFrame', undefined);
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('hello', false);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(drafts).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(drafts).toEqual(['hello']);
+    });
+
+    it('cancels the fallback timer when the session is disposed', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('requestAnimationFrame', undefined);
+      vi.stubGlobal('cancelAnimationFrame', undefined);
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('stale', false);
+      controller.dispose();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(drafts).toEqual([]);
     });
 
     it('ignores empty results and empty transcripts', async () => {

@@ -10,6 +10,7 @@ import type {
   WorktreeBranchOperationResult,
 } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
+import { resolveSendSelection } from './session-config';
 import { matchesWorktreeChangesQueryKey } from './worktree-changes';
 
 export type { WorktreeBranchOperationResult };
@@ -264,13 +265,20 @@ export async function dispatchWorktreeInstruction({
           cloudAgentSessionId: sessionId.data,
         });
     if (!session.userId || !session.model || !session.mode) return 'failed';
+    const selection = resolveSendSelection({
+      mode: session.mode,
+      model: session.model,
+      variant: session.variant,
+      runtimeAgents: session.runtimeAgents,
+    });
     const payload = {
       cloudAgentSessionId: sessionId.data,
       payload: {
         type: 'prompt' as const,
         prompt: instruction,
-        mode: session.mode,
-        model: session.model,
+        mode: selection.mode,
+        model: selection.model,
+        ...(selection.variant !== undefined ? { variant: selection.variant } : {}),
       },
       expectedWorktreeId: worktreeId.data,
       messageId: generateMessageId(),

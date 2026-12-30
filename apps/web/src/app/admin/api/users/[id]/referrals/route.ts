@@ -10,7 +10,7 @@ const MAX_LIMIT = 100;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const TIMESTAMP_RE =
-  /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)$/;
 
 type ReferralCursor = {
   createdAt: string;
@@ -21,6 +21,29 @@ function encodeCursor(cursor: ReferralCursor): string {
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
 }
 
+function isValidTimestamp(value: string): boolean {
+  const match = TIMESTAMP_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (year < 1 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const isLeapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, isLeapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > (daysInMonth ?? 0)) return false;
+  if (match[9] !== undefined) {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10] ?? 0);
+    if (offsetHour > 15 || offsetMinute > 59) return false;
+  }
+  return true;
+}
+
 function decodeCursor(raw: string): ReferralCursor | null {
   if (raw.length === 0 || raw.length > 512 || !BASE64URL_RE.test(raw)) return null;
   try {
@@ -28,7 +51,7 @@ function decodeCursor(raw: string): ReferralCursor | null {
     if (typeof parsed !== 'object' || parsed === null) return null;
     const { createdAt, id } = parsed as { createdAt?: unknown; id?: unknown };
     if (typeof createdAt !== 'string' || typeof id !== 'string') return null;
-    if (!TIMESTAMP_RE.test(createdAt) || Number.isNaN(Date.parse(createdAt))) return null;
+    if (!isValidTimestamp(createdAt)) return null;
     if (!UUID_RE.test(id)) return null;
     return { createdAt, id };
   } catch {

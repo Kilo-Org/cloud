@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pack the expanded workspace-test matrix into bounded physical jobs.
 // Input is the final expanded logical matrix (never regenerated here).
-// Fixed budget: at most 32 bins, 9 members per bin, 2 concurrent commands
+// Fixed budget: at most 48 bins, 9 members per bin, 2 concurrent commands
 // per bin on warm runners (1 on vendor fallback). Concurrency is a fixed
 // constant, never derived from the host CPU count: a bin budgets 8 GiB per
 // active workspace process tree (2 x 8 GiB + 5 GiB parent/pnpm overhead
@@ -11,16 +11,19 @@
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const MAX_BINS = 32;
+// 48 bins: every packed cloudflare-sts/cloudflare-uts suite takes a bin of
+// its own (29 at the broad selection), leaving 19 bins for other work.
+export const MAX_BINS = 48;
 export const MAX_MEMBERS_PER_BIN = 9;
 export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
 // Lane budget in seconds. At 70s a packed job ran 68-70s of tests plus
 // ~20s of setup and wait, so a typical PR paid ~90s for its slowest bin.
-// At 18s the planner opens more bins (up to MAX_BINS) and each lane aims
-// at ~18s of measured work; a single member heavier than the target
-// still runs, but alone in its lane (see packMatrix).
-export const TARGET_LANE_SECONDS = 18;
+// At 30s non-workerd workspaces pack into fewer bins (saving runner slots on
+// full/broad runs while staying under 45s wall time); the workerd suites and
+// any member heavier than the target still run solo in their lane (see
+// packMatrix).
+export const TARGET_LANE_SECONDS = 30;
 export const MIN_PACKED_ROWS = 10;
 export const UNKNOWN_WEIGHT_SECONDS = 45;
 export const PACKED_TIMEOUT_MINUTES = 30;
@@ -32,7 +35,7 @@ export const SPECIAL_SUITES = {
   'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
-  'kilo-extension': range('shard-', 8),
+  'kilo-extension': range('shard-', 2),
   'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
 };
 function range(prefix, count) {
@@ -45,6 +48,12 @@ const ALWAYS_ISOLATED = new Set([
   'kilo-mcp',
   'kilo-extension',
 ]);
+
+// Workspaces whose suites boot workerd and spend most of their time in
+// esbuild transforms. Two of them sharing a packed bin starve each other
+// on the runner's vCPUs (cloudflare-sts#rest-6 + cloudflare-uts#shard-11
+// took 58s in packed-03), so every member runs in a bin of its own.
+export const HEAVY_WORKERD_SUITES = new Set(['cloudflare-sts', 'cloudflare-uts']);
 
 // Rows whose measured wall time at the packed worker cap exceeds the lane
 // target stay in their own legacy job. Measured at cap 4 on a 16-vCPU
@@ -316,33 +325,48 @@ export function packMatrix(
   // Small selections keep their parallel legacy jobs: below this many
   // eligible rows the saved registrations rarely repay the longer lane.
   if (eligible.length < minPackedRows) return { matrix: rows, expected: {} };
-  const total = eligible.reduce((a, m) => a + weightFor(m), 0);
+  const solo = eligible.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
+  const rest = eligible.filter(m => !HEAVY_WORKERD_SUITES.has(m.name));
+  if (solo.length > MAX_BINS) throw new Error('heavy workerd suites exceed packed bin capacity');
+  const total = rest.reduce((a, m) => a + weightFor(m), 0);
   const perWorkspace = new Map();
-  for (const m of eligible)
-    perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
-  const largestWorkspace = Math.max(...perWorkspace.values());
-  // A member heavier than the lane target gets a lane of its own (below),
-  // so the bin count must also offer at least one lane per heavy member.
-  const heavyCount = eligible.filter(m => weightFor(m) > TARGET_LANE_SECONDS).length;
-  const binCount = Math.min(
-    MAX_BINS,
-    Math.max(
-      Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
-      Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
-      Math.ceil(eligible.length / MAX_MEMBERS_PER_BIN),
-      Math.ceil(heavyCount / 2),
-      1
-    )
-  );
-  if (binCount * MAX_MEMBERS_PER_BIN < eligible.length)
+  for (const m of rest) perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
+  const largestWorkspace = Math.max(0, ...perWorkspace.values());
+  // A member heavier than half the lane target cannot pair with another such
+  // member inside TARGET_LANE_SECONDS, so allocate at least one lane per
+  // >half-target member (which strictly includes every >target heavy member).
+  const overHalfCount = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS / 2).length;
+  const restBinCount =
+    rest.length === 0
+      ? 0
+      : Math.min(
+          MAX_BINS - solo.length,
+          Math.max(
+            Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
+            Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
+            Math.ceil(rest.length / MAX_MEMBERS_PER_BIN),
+            Math.ceil(overHalfCount / 2),
+            1
+          )
+        );
+  if (restBinCount * MAX_MEMBERS_PER_BIN < rest.length)
     throw new Error('eligible rows exceed packed bin capacity');
-  const bins = Array.from({ length: binCount }, () => ({
+  const soloBins = solo.map(member => {
+    const weight = weightFor(member);
+    return {
+      members: [{ ...member, lane: 0 }],
+      loads: [weight, 0],
+      laneCounts: [1, 0],
+      laneHeavy: [weight > TARGET_LANE_SECONDS, false],
+    };
+  });
+  const bins = Array.from({ length: restBinCount }, () => ({
     members: [],
     loads: [0, 0],
     laneCounts: [0, 0],
     laneHeavy: [false, false],
   }));
-  const sorted = [...eligible].sort(
+  const sorted = [...rest].sort(
     (a, b) =>
       weightFor(b) - weightFor(a) ||
       (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
@@ -367,6 +391,11 @@ export function packMatrix(
     let choice = lanes.find(({ bi, lane }) => {
       if (!hardInvariants({ bi, lane })) return false;
       if (heavy) return bins[bi].laneCounts[lane] === 0;
+      return !bins[bi].laneHeavy[lane] && bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS;
+    });
+    choice ??= lanes.find(({ bi, lane }) => {
+      if (!hardInvariants({ bi, lane })) return false;
+      if (heavy) return bins[bi].laneCounts[lane] === 0;
       return !bins[bi].laneHeavy[lane];
     });
     // When MAX_BINS is saturated with heavy lanes (for example a run of
@@ -381,7 +410,7 @@ export function packMatrix(
     bin.laneCounts[choice.lane] += 1;
     if (heavy) bin.laneHeavy[choice.lane] = true;
   }
-  const usedBins = bins.filter(b => b.members.length > 0);
+  const usedBins = [...soloBins, ...bins.filter(b => b.members.length > 0)];
   const packed = usedBins.map((bin, i) => ({
     name: `packed-${String(i + 1).padStart(2, '0')}`,
     runner: runnerMedium,

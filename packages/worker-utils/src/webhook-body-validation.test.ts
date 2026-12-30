@@ -6,6 +6,7 @@ import {
   unsupportedPatternPaths,
   validateWebhookBody,
   WEBHOOK_BODY_SCHEMA_EXAMPLE,
+  WEBHOOK_BODY_SCHEMA_MAX_BYTES,
 } from './webhook-body-validation';
 
 const nestedSchema = webhookBodySchema.parse({
@@ -118,6 +119,16 @@ describe('webhook body validation', () => {
 
   it('bounds schema bytes, depth, and nodes before recursive parsing', () => {
     expect(webhookBodySchema.safeParse({ enum: ['a'.repeat(32769)] }).success).toBe(false);
+    const prefixLength = JSON.stringify({ const: '' }).length;
+    const padding = 'a'.repeat(WEBHOOK_BODY_SCHEMA_MAX_BYTES - prefixLength);
+    const atLimit = { const: padding };
+    expect(new TextEncoder().encode(JSON.stringify(atLimit)).length).toBe(
+      WEBHOOK_BODY_SCHEMA_MAX_BYTES
+    );
+    expect(webhookBodySchema.safeParse(atLimit).success).toBe(true);
+    const overLimit = webhookBodySchema.safeParse({ const: `${padding}a` });
+    expect(overLimit.success).toBe(false);
+    expect(overLimit.error?.issues[0]?.message).toBe('Schema must be at most 32 KiB');
     let deep: unknown = {};
     for (let i = 0; i < 20; i++) deep = { items: deep };
     expect(webhookBodySchema.safeParse(deep).success).toBe(false);

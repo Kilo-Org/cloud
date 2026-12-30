@@ -26,10 +26,12 @@ import {
   isSalesDemoSettings,
 } from './sales-demo-settings';
 import { populateSalesDemoUsage } from './sales-demo-usage';
+import { ALREADY_OWNS_DEMO } from './sales-demo-conflict';
+
+export { ALREADY_OWNS_DEMO };
 
 export const SALES_DEMO_MEMBER_COUNT = 25;
 
-export const ALREADY_OWNS_DEMO = 'ALREADY_OWNS_DEMO';
 export const NOT_LIVE_SALES_DEMO = 'NOT_LIVE_SALES_DEMO';
 
 /**

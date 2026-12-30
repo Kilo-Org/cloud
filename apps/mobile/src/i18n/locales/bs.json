@@ -1731,6 +1731,20 @@
       "description_other": "Code Reviewer je omogućen za tvoje ostale odabrane repozitorije. Repozitoriji ispod nisu mogli biti postavljeni i uklonjeni su iz tvog odabira:",
       "toast_one": "Recenzent koda je omogućen; {{count}} repozitorij je isključen. Pregledaj detalje ispod.",
       "title_one": "{{count}} repozitorij je isključen prilikom omogućavanja recenzenta koda"
+    },
+    "compute": {
+      "description": "Odaberi mašinu na kojoj se izvodi svaki pregled koda. Kilo zadano koristi namjenske resurse za pregled.",
+      "kiloDefaultDescription": "Namjenski resursi za pregled",
+      "rowTitle": "Dodjela",
+      "rowLabel": "Računalni resursi: {{value}}",
+      "savedUnavailable": "Sačuvana dodjela računarskih resursa nije dostupna. Odaberite Kilo podrazumijevanu opciju ili drugu opciju.",
+      "loadFailed": "Nije moguće učitati opcije računalnih resursa.",
+      "reason": {
+        "kiloHosted": "Veličine kontejnera koje hostuje Kilo nisu dostupne za preglede koda. Odaberi Kilo zadano ili BYOC dodjelu.",
+        "unsupportedProvider": "Ovaj pružalac računalnih resursa nije dostupan za preglede koda. Odaberi Kilo zadano ili podržanu BYOC dodjelu.",
+        "disabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju.",
+        "notOffered": "Ova dodjela računalnih resursa se više ne nudi."
+      }
     }
   },
   "securityAgent": {
@@ -5610,7 +5624,14 @@
     "billingDateRenewsAt": "Obnavlja se",
     "attentionPastDue": "Potrebno je izmirenje uplate prije {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
-    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja."
+    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja.",
+    "cancelDialogTitle": "Otkazati {{plan}}?",
+    "cancelDialogMessage": "Vaša pretplata na {{plan}} ostaje aktivna do {{date}}. Tada se naplata zaustavlja, Kilo briše instalirani ključ provajdera {{provider}} ako ga niste zamijenili i opoziva vjerodajnicu izdatu za ovu pretplatu.",
+    "cancelAtPeriodEnd": "Otkaži na kraju perioda",
+    "keepSubscription": "Zadrži pretplatu",
+    "cancelled": "Pretplata na plan kodiranja bit će otkazana na kraju perioda",
+    "detailEmptyTitle": "Pretplata nije pronađena",
+    "detailEmptyDescription": "Ova pretplata na plan kodiranja više nije dostupna."
   },
   "ssh": {
     "title": "SSH",

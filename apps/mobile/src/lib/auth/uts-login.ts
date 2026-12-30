@@ -3,12 +3,15 @@ import {
   KILO_MOBILE_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_MAX_TOKENS_PER_CALL,
+  UTS_MOBILE_BROWSER_ADMISSION_PARAM,
+  UTS_MOBILE_BROWSER_ADMISSION_VALUE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { Platform } from 'react-native';
 
 import { hasAttestationCapability } from './admission';
 import { openMobileUtsBrowser } from './uts-browser';
-import { exchangeMobileCode } from './uts-code-exchange';
+import { exchangeMobileCode, type MobileCodeExchangeMode } from './uts-code-exchange';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
@@ -44,12 +47,33 @@ export type MobileBrowserSignInHint =
   /** Show the chooser with this address pre-filled. */
   | { kind: 'email'; loginHint: string };
 
+/**
+ * Selects browser authorization admission mode for this platform:
+ * - Android and unsupported iOS (`AppIntegrity.isSupported === false`) use Turnstile-verified
+ *   interactive browser admission (`browser_verified`) against verified issuers.
+ * - Supported iOS (`AppIntegrity.isSupported === true`) and unattested local loopback issuers
+ *   keep the standard `attested` flow and never fall back after an App Attest failure.
+ */
+function mobileBrowserExchangeMode(unattestedLoopback: boolean): MobileCodeExchangeMode {
+  if (unattestedLoopback) {
+    return { kind: 'attested' };
+  }
+  if (Platform.OS === 'android') {
+    return { kind: 'browser_verified' };
+  }
+  if (Platform.OS === 'ios' && !hasAttestationCapability()) {
+    return { kind: 'browser_verified' };
+  }
+  return { kind: 'attested' };
+}
+
 export async function authorizeMobile(
   signal: AbortSignal,
   hint?: MobileBrowserSignInHint
 ): Promise<MobileUtsSession | null> {
   const { environment, issuer, scopes, unattestedLoopback } = mobileUtsConfig();
-  if (!unattestedLoopback && !hasAttestationCapability()) {
+  const mode = mobileBrowserExchangeMode(unattestedLoopback);
+  if (!unattestedLoopback && mode.kind === 'attested' && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
   // The widget is optional for sign-in: a platform that cannot create its
@@ -76,6 +100,7 @@ export async function authorizeMobile(
       state,
       challenge,
       hint,
+      mode,
     });
     return session;
   } finally {
@@ -108,6 +133,7 @@ async function authorizeWithKey(
     state,
     challenge,
     hint,
+    mode,
   }: {
     issuer: string;
     scopes: readonly string[];
@@ -118,6 +144,7 @@ async function authorizeWithKey(
     state: string;
     challenge: string;
     hint: MobileBrowserSignInHint | undefined;
+    mode: MobileCodeExchangeMode;
   }
 ): Promise<MobileUtsSession | null> {
   if (!isSignInActive(signal)) {
@@ -133,6 +160,9 @@ async function authorizeWithKey(
   auth.set('code_challenge_method', 'S256');
   auth.set('code_challenge', challenge);
   auth.set('dpop_jkt', jkt);
+  if (mode.kind === 'browser_verified') {
+    auth.set(UTS_MOBILE_BROWSER_ADMISSION_PARAM, UTS_MOBILE_BROWSER_ADMISSION_VALUE);
+  }
   if (hint?.kind === 'provider') {
     auth.set('provider', hint.provider);
   } else if (hint?.kind === 'sso') {
@@ -168,6 +198,7 @@ async function authorizeWithKey(
     verifier,
     code: result.code,
     initialScopes,
+    mode,
     isSignInActive: () => isSignInActive(signal),
   });
 }

@@ -1697,6 +1697,20 @@
       "description_other": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqildi. Quyidagi repozitoriyalarni sozlab bo‘lmadi va ular tanlovingizdan olib tashlandi:",
       "toast_one": "Kod tekshiruvchisi yoqildi; {{count}} repozitoriya o'chirib qo'yildi. Tafsilotlarni quyida ko'rib chiqing.",
       "title_one": "Kod tekshiruvchisini yoqishda {{count}} repozitoriya o'chirib qo'yildi"
+    },
+    "compute": {
+      "description": "Har bir kod ko‘rib chiqish bajariladigan mashinani tanlang. Kilo standarti ko‘rib chiqish uchun maxsus hisoblash resursidan foydalanadi.",
+      "kiloDefaultDescription": "Ko‘rib chiqish uchun maxsus hisoblash resursi",
+      "rowTitle": "Ajratma",
+      "rowLabel": "Hisoblash: {{value}}",
+      "savedUnavailable": "Saqlangan hisoblash resurslari ajratmasi mavjud emas. Kilo standartini yoki boshqa variantni tanlang.",
+      "loadFailed": "Hisoblash variantlarini yuklab bo‘lmadi.",
+      "reason": {
+        "kiloHosted": "Kilo tomonidan joylashtirilgan konteyner o‘lchamlari kod ko‘rib chiqish uchun mavjud emas. Kilo standarti yoki BYOC ajratmasini tanlang.",
+        "unsupportedProvider": "Bu hisoblash provayderi kod ko‘rib chiqish uchun mavjud emas. Kilo standarti yoki qo‘llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+        "disabled": "Bu tashkilot uchun hisoblash tanlash yoqilmagan.",
+        "notOffered": "Bu hisoblash resursi ajratmasi endi taklif etilmaydi."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Yangilanadi",
     "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
     "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
-    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi.",
+    "cancelDialogTitle": "{{plan}} bekor qilinsinmi?",
+    "cancelDialogMessage": "{{plan}} obunangiz {{date}} gacha faol bo'lib qoladi. Shundan so'ng to'lov to'xtaydi, agar siz uni almashtirmagan bo'lsangiz, Kilo o'rnatilgan {{provider}} kalitini o'chiradi va ushbu obuna uchun berilgan kirish ma'lumotlarini bekor qiladi.",
+    "cancelAtPeriodEnd": "Davr oxirida bekor qilish",
+    "keepSubscription": "Obunani saqlab qolish",
+    "cancelled": "Kodlash rejasi obunasi davr oxirida bekor qilinadi",
+    "detailEmptyTitle": "Obuna topilmadi",
+    "detailEmptyDescription": "Ushbu Kodlash rejasi obunasi endi mavjud emas."
   },
   "ssh": {
     "title": "SSH",

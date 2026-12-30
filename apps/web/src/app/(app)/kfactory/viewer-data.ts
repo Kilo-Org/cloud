@@ -61,10 +61,13 @@ import type {
   KFactoryTaskTreeItem,
 } from '@/lib/kfactory/tasks';
 import type { KFactoryTaskTransitionsRead } from '@/lib/kfactory/transitions';
-import type {
-  KFactoryViewerQuery,
-  KFactoryViewerUuidParamKey,
-  ParsedKFactoryViewerQuery,
+import {
+  KFACTORY_VIEWER_MESSAGES_VIEWS,
+  KFACTORY_VIEWER_TABS,
+  type KFactoryViewerMessagesView,
+  type KFactoryViewerQuery,
+  type KFactoryViewerUuidParamKey,
+  type ParsedKFactoryViewerQuery,
 } from './viewer-query';
 
 const HANDOFF_PAGE_SIZE = 20;
@@ -153,7 +156,7 @@ export type KFactoryActivity = {
   handoffs: KFactoryViewerPagedList<KFactoryHandoffSummary>;
   handoff: KFactoryViewerHandoffSelection;
   messages: KFactoryViewerPagedList<KFactoryMessageSummary>;
-  messagesView: 'all' | 'open-questions';
+  messagesView: KFactoryViewerMessagesView;
   message: KFactoryViewerMessageSelection;
   journal: KFactoryViewerPagedList<KFactoryViewerJournalEntry>;
 };
@@ -474,9 +477,11 @@ async function loadTaskSection(
   ) {
     return { kind: 'stale', reason: 'not_available' };
   }
-  const showFiles = query.tab !== 'execution' || (query.unit && promptRevision.kind === 'current');
+  const showFiles =
+    query.tab !== KFACTORY_VIEWER_TABS.execution ||
+    (query.unit && promptRevision.kind === 'current');
   const showTransitions =
-    query.tab === 'execution' &&
+    query.tab === KFACTORY_VIEWER_TABS.execution &&
     promptRevision.kind === 'current' &&
     (!query.milestone || query.unit);
   const [documents, transitions] = await Promise.all([
@@ -489,7 +494,7 @@ async function loadTaskSection(
     : { kind: 'none' };
   const base = { kind: 'ready' as const, task, transitions, promptRevision, documents, document };
   if (
-    query.tab !== 'execution' ||
+    query.tab !== KFACTORY_VIEWER_TABS.execution ||
     query.milestone ||
     query.unit ||
     promptRevision.kind === 'revision'
@@ -497,7 +502,10 @@ async function loadTaskSection(
     return { ...base, activity: null };
   }
 
-  const messagesView = parsed.query.messagesView === 'open-questions' ? 'open-questions' : 'all';
+  const messagesView =
+    parsed.query.messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions
+      ? KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions
+      : KFACTORY_VIEWER_MESSAGES_VIEWS.all;
 
   const [publications, handoffs, handoff, messages, message, journal] = await Promise.all([
     loadPagedList(
@@ -541,7 +549,7 @@ async function loadTaskSection(
       selectValue(parsed, 'messagesCursor'),
       async cursor => {
         const result = await listKFactoryMessagesForOwner(ownerId, taskId, {
-          openQuestions: messagesView === 'open-questions',
+          openQuestions: messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions,
           limit: MESSAGE_PAGE_SIZE,
           ...(cursor !== undefined ? { cursor } : {}),
         });

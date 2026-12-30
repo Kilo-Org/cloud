@@ -12,11 +12,14 @@ import { describe, expect, it } from 'vitest';
 import auditMigrations from '../../drizzle.audit/migrations';
 import tokenLedgerMigrations from '../../drizzle.token-ledger/migrations';
 import { DB_MAX_HARD_BUDGET_MS } from '../../src/db/query';
+import { AUDIT_RELAY_RETRY_MS } from '../../src/audit-outbox';
 import {
   buildActiveTokensForRevocationSweepQuery,
   buildTokenHistoryBatchQuery,
   IN_FLIGHT_LEASE_TTL_MS,
   LEASE_HARD_DEADLINE_MARGIN_MS,
+  RETENTION_DELETE_BATCH_SIZE,
+  RETENTION_TOKEN_DELETE_SQL,
   readAllowedGrants,
   sha256Hex,
 } from '../../src/token-ledger';
@@ -540,6 +543,163 @@ describe('TokenLedgerDO', () => {
         state.storage.kv.get<number>(`feed_verified:${m4.summary.tokenId}`)
       )
     ).toBeUndefined();
+  });
+
+  it('bounds alarm retention deletes and drains remaining rows on follow-up alarms', async () => {
+    const stub = ledgerStub('test-ledger-retention-batch');
+    const expiredAt = Date.now() - 31 * 24 * 60 * 60 * 1000;
+    const batch = RETENTION_DELETE_BATCH_SIZE;
+    const total = batch + 5;
+    const lastTokenId = `retention-token-${String(total - 1).padStart(4, '0')}`;
+
+    await runInDurableObject(stub, (_inst, state) => {
+      for (let i = 0; i < total; i += 1) {
+        const tokenId = `retention-token-${String(i).padStart(4, '0')}`;
+        const expiresAt = expiredAt - total + i;
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation, created_at, expires_at)
+           VALUES (?, ?, ?, 'db', 'Retention', '0000', 1, ?, ?)`,
+          tokenId,
+          `retention-hash-${i}`,
+          `retention-subject-${i}`,
+          expiresAt - 1000,
+          expiresAt
+        );
+        state.storage.kv.put(`feed_verified:${tokenId}`, expiresAt);
+        state.storage.sql.exec(
+          `INSERT INTO revocation_operation (operation_id, subject, max_generation, applied_at)
+           VALUES (?, ?, 1, ?)`,
+          `retention-op-${i}`,
+          `retention-subject-${i}`,
+          expiredAt
+        );
+        state.storage.sql.exec(
+          `INSERT INTO token_rate_window (token_id, window_start_ms, count) VALUES (?, ?, 1)`,
+          `retention-window-${i}`,
+          expiredAt
+        );
+      }
+    });
+
+    const counts = () =>
+      runInDurableObject(stub, (_inst, state) => ({
+        tokens: state.storage.sql
+          .exec<{ n: number }>('SELECT COUNT(*) AS n FROM read_proxy_token')
+          .one().n,
+        operations: state.storage.sql
+          .exec<{ n: number }>('SELECT COUNT(*) AS n FROM revocation_operation')
+          .one().n,
+        rateWindows: state.storage.sql
+          .exec<{ n: number }>('SELECT COUNT(*) AS n FROM token_rate_window')
+          .one().n,
+      }));
+
+    const beforeFirstAlarm = Date.now();
+    const firstAlarm = await runInDurableObject(stub, async (inst, state) => {
+      await inst.alarm();
+      return {
+        pending: state.storage.kv.get<boolean>('retention-prune-pending'),
+        alarm: await state.storage.getAlarm(),
+        firstWatermark: state.storage.kv.get<number>('feed_verified:retention-token-0000'),
+        lastWatermark: state.storage.kv.get<number>(`feed_verified:${lastTokenId}`),
+      };
+    });
+    expect(await counts()).toEqual({ tokens: 5, operations: 5, rateWindows: 5 });
+    expect(firstAlarm.pending).toBe(true);
+    expect(firstAlarm.firstWatermark).toBeUndefined();
+    expect(firstAlarm.lastWatermark).toBe(expiredAt - 1);
+    expect(firstAlarm.alarm).not.toBeNull();
+    expect(firstAlarm.alarm as number).toBeGreaterThanOrEqual(
+      beforeFirstAlarm + AUDIT_RELAY_RETRY_MS
+    );
+    expect(firstAlarm.alarm as number).toBeLessThanOrEqual(Date.now() + AUDIT_RELAY_RETRY_MS);
+
+    const secondAlarm = await runInDurableObject(stub, async (inst, state) => {
+      await inst.alarm();
+      return {
+        pending: state.storage.kv.get<boolean>('retention-prune-pending'),
+        lastWatermark: state.storage.kv.get<number>(`feed_verified:${lastTokenId}`),
+      };
+    });
+    expect(await counts()).toEqual({ tokens: 0, operations: 0, rateWindows: 0 });
+    expect(secondAlarm.pending).toBeUndefined();
+    expect(secondAlarm.lastWatermark).toBeUndefined();
+  });
+
+  it('uses the expires_at index for retention deletes and skips no-op watermark cutoff writes', async () => {
+    const stub = ledgerStub('test-ledger-retention-plan-cutoff');
+    const now = Date.now();
+    const outcome = await runInDurableObject(stub, async (inst, state) => {
+      const kv = state.storage.kv;
+      const originalPut = kv.put.bind(kv) as unknown as (key: string, value: unknown) => void;
+      const writes: string[] = [];
+      (kv as unknown as { put: (key: string, value: unknown) => void }).put = (key, value) => {
+        writes.push(key);
+        originalPut(key, value);
+      };
+      await inst.alarm();
+      const cutoff = kv.get<number>('watermark-prune-cutoff');
+      const plan = state.storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${RETENTION_TOKEN_DELETE_SQL}`,
+          now,
+          RETENTION_DELETE_BATCH_SIZE
+        )
+        .toArray()
+        .map(row => row.detail)
+        .join('\n');
+      return { writes, cutoff, plan };
+    });
+    expect(outcome.cutoff).toBeUndefined();
+    expect(outcome.writes).not.toContain('watermark-prune-cutoff');
+    expect(outcome.plan).toContain('idx_read_proxy_token_expires_at');
+    expect(outcome.plan).not.toContain('SCAN read_proxy_token');
+  });
+
+  it('skips KV writes on concurrency-cap refusal when no expired lease was pruned', async () => {
+    const stub = ledgerStub('test-ledger-lease-refusal-kv');
+    const now = Date.UTC(2026, 11, 10, 15, 0, 0);
+
+    const outcome = await runInDurableObject(stub, async (inst, state) => {
+      state.storage.kv.put('ledger-service', 'db');
+      state.storage.kv.put('workload-inflight:noop-refusal', {
+        liveA: now + 60_000,
+        liveB: now + 60_000,
+      });
+      state.storage.kv.put('workload-inflight:pruned-refusal', {
+        expired: now - 1,
+        liveA: now + 60_000,
+        liveB: now + 60_000,
+      });
+      const kv = state.storage.kv;
+      const originalPut = kv.put.bind(kv) as unknown as (key: string, value: unknown) => void;
+      const writes: string[] = [];
+      (kv as unknown as { put: (key: string, value: unknown) => void }).put = (key, value) => {
+        writes.push(key);
+        originalPut(key, value);
+      };
+
+      const noopRefusal = await inst.admitWorkloadExecution({
+        workload: 'noop-refusal',
+        service: 'db',
+        nowMs: now,
+      });
+      const noopWrites = [...writes];
+
+      writes.length = 0;
+      const prunedRefusal = await inst.admitWorkloadExecution({
+        workload: 'pruned-refusal',
+        service: 'db',
+        nowMs: now,
+      });
+      return { noopRefusal, noopWrites, prunedRefusal, prunedWrites: writes };
+    });
+
+    expect(outcome.noopRefusal).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
+    expect(outcome.noopWrites).toEqual([]);
+    expect(outcome.prunedRefusal).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
+    expect(outcome.prunedWrites).toEqual(['workload-inflight:pruned-refusal']);
   });
 
   it('admitExecution atomically revalidates, records watermark, and leases; revoked/stale/gap deny without a slot', async () => {

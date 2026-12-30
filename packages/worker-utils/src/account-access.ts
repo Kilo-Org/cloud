@@ -133,7 +133,7 @@ export type OrganizationPayerFamily = {
 
 // One row per organization holding its family root and the family's totals. It is correlated on the
 // outer `organizations` row, so a caller reads the family in the same statement as its own row.
-const organizationFamily = sql`(
+export const organizationFamily = sql`(
   select
     root.id as root_organization_id,
     root.created_at as root_created_at,
@@ -192,7 +192,7 @@ const organizationFamilyTrialEnded = sql`coalesce(
   organization_family.root_created_at + ${ORGANIZATION_TRIAL_DURATION_DAYS} * interval '1 day'
 ) <= now()`;
 
-const organizationPayerFamily = {
+export const organizationPayerFamily = {
   payerRootOrganizationId: sql<string>`organization_family.root_organization_id`,
   payerRootCreatedAt: sql<string>`organization_family.root_created_at`,
   payerRootFreeTrialEndAt: sql<string | null>`organization_family.root_free_trial_end_at`,

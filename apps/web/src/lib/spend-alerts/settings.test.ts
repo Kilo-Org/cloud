@@ -99,6 +99,7 @@ describe('readSpendAlertSettings', () => {
     const settings = await readSpendAlertSettings(db, { type: 'personal', userId: user.id });
 
     expect(settings.scopeKey).toBe(personalScopeKey(user.id));
+    expect(settings.hasSettings).toBe(false);
     expect(settings.enabled).toBe(false);
     expect(settings.rules.map(rule => rule.kind)).toEqual(['threshold', 'anomaly']);
     for (const rule of settings.rules) {
@@ -190,6 +191,7 @@ describe('readSpendAlertSettings', () => {
 
     const settings = await readSpendAlertSettings(db, scope);
 
+    expect(settings.hasSettings).toBe(true);
     expect(settings.enabled).toBe(true);
     expect(settings.rules[0]).toMatchObject({
       kind: 'threshold',

@@ -1731,6 +1731,20 @@
       "description_other": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tavas atlases:",
       "toast_one": "Koda pārskatītājs iespējots; {{count}} repozitorijs tika izslēgts. Pārskati detaļas zemāk.",
       "title_one": "{{count}} repozitorijs tika izslēgts, iespējojot koda pārskatītāju"
+    },
+    "compute": {
+      "description": "Izvēlies mašīnu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašo pārskatīšanas skaitļošanu.",
+      "kiloDefaultDescription": "Īpaša pārskatīšanas skaitļošana",
+      "rowTitle": "Piešķīrums",
+      "rowLabel": "Skaitļošana: {{value}}",
+      "savedUnavailable": "Saglabātais skaitļošanas piešķīrums nav pieejams. Izvēlies Kilo noklusējumu vai citu iespēju.",
+      "loadFailed": "Neizdevās ielādēt skaitļošanas opcijas.",
+      "reason": {
+        "kiloHosted": "Kilo mitinātie konteinera izmēri nav pieejami koda pārskatīšanai. Izvēlies Kilo noklusējumu vai BYOC piešķīrumu.",
+        "unsupportedProvider": "Šis skaitļošanas pakalpojumu sniedzējs nav pieejams koda pārskatīšanai. Izvēlies Kilo noklusējumu vai atbalstītu BYOC piešķīrumu.",
+        "disabled": "Šai organizācijai nav iespējota skaitļošanas atlase.",
+        "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
+      }
     }
   },
   "securityAgent": {
@@ -5610,7 +5624,14 @@
     "billingDateRenewsAt": "Atjaunojas",
     "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
     "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
-    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus.",
+    "cancelDialogTitle": "Atcelt {{plan}}?",
+    "cancelDialogMessage": "Jūsu {{plan}} abonements paliek aktīvs līdz {{date}}. Pēc tam norēķini tiek pārtraukti, Kilo dzēš instalēto {{provider}} atslēgu, ja neesat to nomainījis, un atsauc šim abonementam izsniegtos akreditācijas datus.",
+    "cancelAtPeriodEnd": "Atcelt perioda beigās",
+    "keepSubscription": "Saglabāt abonementu",
+    "cancelled": "Kodēšanas plāna abonements tiks atcelts perioda beigās",
+    "detailEmptyTitle": "Abonements nav atrasts",
+    "detailEmptyDescription": "Šis kodēšanas plāna abonements vairs nav pieejams."
   },
   "ssh": {
     "title": "SSH",

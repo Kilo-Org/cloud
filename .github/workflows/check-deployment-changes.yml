@@ -79,6 +79,11 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-hold.jq
           ref: ${{ github.sha }}
           # Nothing here pushes, and the repository is public: the lazy blob
           # fetches below need no token.

@@ -4,6 +4,7 @@ import {
   computeDatabaseUrl,
   DatabaseTlsPolicyError,
   getDatabaseClientConfig,
+  MissingDatabaseConfigError,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
 } from './database-url';
@@ -78,6 +79,12 @@ describe('computeDatabaseUrl', () => {
     withEnv('POSTGRES_URL', undefined);
 
     expect(() => computeDatabaseUrl()).toThrow('POSTGRES_URL not configured');
+    try {
+      computeDatabaseUrl();
+    } catch (error) {
+      expect(error).toBeInstanceOf(MissingDatabaseConfigError);
+      expect((error as MissingDatabaseConfigError).variable).toBe('POSTGRES_URL');
+    }
   });
 
   it('names POSTGRES_URL_PRODUCTION when production mode has no URL', () => {
@@ -86,6 +93,12 @@ describe('computeDatabaseUrl', () => {
     withEnv('POSTGRES_URL_PRODUCTION', undefined);
 
     expect(() => computeDatabaseUrl()).toThrow('POSTGRES_URL_PRODUCTION not configured');
+    try {
+      computeDatabaseUrl();
+    } catch (error) {
+      expect(error).toBeInstanceOf(MissingDatabaseConfigError);
+      expect((error as MissingDatabaseConfigError).variable).toBe('POSTGRES_URL_PRODUCTION');
+    }
   });
 
   it('uses a resolved URL instead of the environment and still applies the worker suffix', () => {

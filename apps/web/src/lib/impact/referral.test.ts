@@ -11,6 +11,7 @@ import {
   impact_advocate_registration_attempts,
   impact_attribution_touches,
   kilocode_users,
+  referral_codes,
 } from '@kilocode/db/schema';
 
 function buildReferralTouch(opaqueTrackingValue: string) {
@@ -71,6 +72,7 @@ describe('impact referral participant registration dispatch', () => {
     await db.delete(impact_advocate_registration_attempts).where(sql`true`);
     await db.delete(impact_advocate_participants).where(sql`true`);
     await db.delete(impact_attribution_touches).where(sql`true`);
+    await db.delete(referral_codes).where(sql`true`);
     await db.delete(kilocode_users).where(sql`true`);
   });
 
@@ -1261,6 +1263,54 @@ describe('impact referral participant registration dispatch', () => {
       const summary = await dispatchQueuedImpactAdvocateRegistrationAttempts();
       expect(summary).toEqual({ claimed: 0, delivered: 0, retried: 0, failed: 0 });
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('prepares referral sharing idempotently with header locale and country', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'sharing@example.com',
+        normalized_email: 'sharing@example.com',
+      });
+
+      const { prepareImpactAdvocateReferralSharing } = await import('@/lib/impact/referral');
+
+      const headers = new Headers({
+        'accept-language': 'fr-FR,fr;q=0.9',
+        'x-vercel-ip-country': 'FR',
+      });
+
+      await prepareImpactAdvocateReferralSharing({
+        programKey: 'kilo_pass',
+        user,
+        headers,
+      });
+      const [firstCode] = await db
+        .select()
+        .from(referral_codes)
+        .where(eq(referral_codes.kilo_user_id, user.id));
+      expect(firstCode?.code).toBeTruthy();
+
+      await prepareImpactAdvocateReferralSharing({
+        programKey: 'kilo_pass',
+        user,
+        headers,
+      });
+
+      const codes = await db
+        .select()
+        .from(referral_codes)
+        .where(eq(referral_codes.kilo_user_id, user.id));
+      expect(codes).toHaveLength(1);
+      expect(codes[0]?.code).toBe(firstCode?.code);
+
+      const attempts = await db.select().from(impact_advocate_registration_attempts);
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]?.request_payload).toMatchObject({
+        locale: 'fr_FR',
+        countryCode: 'FR',
+      });
+
+      const [participant] = await db.select().from(impact_advocate_participants);
+      expect(participant?.opaque_referral_identifier).toBeNull();
     });
 
     it('skips queueing once the participant is already registered with a code', async () => {

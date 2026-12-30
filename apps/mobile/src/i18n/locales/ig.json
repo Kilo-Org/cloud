@@ -1668,6 +1668,20 @@
       "toast_other": "Agbanyela Onye nyocha koodu; agbanyụrụ ebe nchekwa {{count}}. Lelee nkọwa ndị dị n'okpuru.",
       "title_other": "Agbanyụrụ {{count}} ebe nchekwa ka a na-agbanye Onye nyocha koodu",
       "description_other": "Agbanyere Onye nyocha koodu maka ebe nchekwa ndị ọzọ ị họọrọ. Enweghị ike ịtọlite ebe nchekwa ndị dị n'okpuru, ewepụrụ ha na nhọrọ gị:"
+    },
+    "compute": {
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ihe ndabara nke Kilo na-eji kọmputa nyocha a raara nye.",
+      "kiloDefaultDescription": "Kọmputa nyocha a raara nye",
+      "rowTitle": "Oke",
+      "rowLabel": "Kọmputa: {{value}}",
+      "savedUnavailable": "Oke kọmputa echekwara adịghị. Họrọ ndabere Kilo ma ọ bụ nhọrọ ọzọ.",
+      "loadFailed": "Enweghị ike ibudata nhọrọ kọmputa.",
+      "reason": {
+        "kiloHosted": "Nha akpa ndị Kilo na-akwado adịghị maka nyocha koodu. Họrọ ihe ndabara nke Kilo ma ọ bụ nhazi BYOC.",
+        "unsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ihe ndabara nke Kilo ma ọ bụ nhazi BYOC a kwadoro.",
+        "disabled": "Nhọrọ kọmputa agbanyụghị maka otu a.",
+        "notOffered": "A naghịzi enye nhazi kọmputa a."
+      }
     }
   },
   "securityAgent": {
@@ -5424,7 +5438,14 @@
     "billingDateRenewsAt": "A na-emelite na",
     "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
     "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
-    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
+    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị.",
+    "cancelDialogTitle": "Kagbuo {{plan}}?",
+    "cancelDialogMessage": "Ndebanye aha {{plan}} gị ga-anọgide na-arụ ọrụ ruo {{date}}. N'oge ahụ, ịkwụ ụgwọ na-akwụsị, Kilo na-ehichapụ igodo {{provider}} arụnyere ma ọ bụrụ na ị dochieghị ya, ma na-akagbu nzere enyere maka ndebanye aha a.",
+    "cancelAtPeriodEnd": "Kagbuo na njedebe oge",
+    "keepSubscription": "Debe ndebanye aha",
+    "cancelled": "Ndebanye aha Atụmatụ Koodu ga-akagbu na njedebe oge",
+    "detailEmptyTitle": "Ahụghị ndebanye aha",
+    "detailEmptyDescription": "Ndebanye aha Atụmatụ Koodu a adịghịzi."
   },
   "ssh": {
     "title": "SSH",

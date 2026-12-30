@@ -5,6 +5,7 @@ import {
   KILO_MOBILE_CLIENT_ID,
   type TokenResponse,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ATTESTATION_REFUSAL_HEADER,
 } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -242,6 +243,28 @@ it('stops after one native widget key retry when the issuer refuses the fresh no
 
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
   expect(nativeProvedNonces()).toStrictEqual([undefined, 'nonce-1']);
+});
+
+it('maps 400 invalid_grant with X-Kilo-Attestation-Refused to device_attestation_refused without reclassifying ordinary invalid_grant', async () => {
+  mocks.fetch.mockResolvedValueOnce(
+    Response.json(
+      { error: 'invalid_grant', error_description: 'the device attestation was refused' },
+      { status: 400, headers: { [UTS_ATTESTATION_REFUSAL_HEADER]: '1' } }
+    )
+  );
+  await expect(requestUtsTokens(JS_KEY, refreshForm())).rejects.toMatchObject({
+    code: 'device_attestation_refused',
+  });
+
+  mocks.fetch.mockResolvedValueOnce(
+    Response.json(
+      { error: 'invalid_grant', error_description: 'the grant is invalid, expired or revoked' },
+      { status: 400 }
+    )
+  );
+  await expect(requestUtsTokens(JS_KEY, refreshForm())).rejects.toMatchObject({
+    code: 'invalid_grant',
+  });
 });
 
 describe('exchangeHomeWidgetGrant', () => {

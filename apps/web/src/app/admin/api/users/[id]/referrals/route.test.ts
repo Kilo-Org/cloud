@@ -316,6 +316,12 @@ describe('GET /admin/api/users/[id]/referrals', () => {
       `?cursor=${Buffer.from(
         '{"createdAt":"2024-01-01T00:00:00","id":"00000000-0000-4000-8000-000000000001"}'
       ).toString('base64url')}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"2024-02-30T00:00:00Z","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"2024-01-01T25:00:00Z","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
     ]) {
       const response = await request(target.id, query);
       expect(response.status).toBe(400);

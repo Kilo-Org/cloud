@@ -1143,6 +1143,20 @@
       "description_other": "Code Reviewer está activado para tus otros repositorios seleccionados. Los repositorios siguientes no se pudieron configurar y se eliminaron de tu selección:",
       "toast_one": "Revisor de código activado; se desactivó {{count}} repositorio. Revisa los detalles a continuación.",
       "title_one": "Se desactivó {{count}} repositorio al activar el Revisor de código"
+    },
+    "compute": {
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. La opción predeterminada de Kilo usa el cómputo dedicado a revisiones.",
+      "kiloDefaultDescription": "Cómputo dedicado a revisiones",
+      "rowTitle": "Asignación",
+      "rowLabel": "Cómputo: {{value}}",
+      "savedUnavailable": "La asignación de cómputo guardada no está disponible. Elige la predeterminada de Kilo u otra opción.",
+      "loadFailed": "No se pudieron cargar las opciones de cómputo.",
+      "reason": {
+        "kiloHosted": "Los tamaños de contenedor alojados en Kilo no están disponibles para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC.",
+        "unsupportedProvider": "Este proveedor de cómputo no está disponible para las revisiones de código. Elige la opción predeterminada de Kilo o una asignación BYOC compatible.",
+        "disabled": "La selección de cómputo no está habilitada para esta organización.",
+        "notOffered": "Esta asignación de cómputo ya no se ofrece."
+      }
     }
   },
   "securityAgent": {
@@ -5610,7 +5624,14 @@
     "billingDateRenewsAt": "Se renueva el",
     "attentionPastDue": "Se requiere regularizar el pago antes del {{date}}.",
     "attentionPendingCancellation": "El acceso permanece activo hasta el {{date}}.",
-    "staleRefresh": "No se pudieron actualizar tus planes de programación."
+    "staleRefresh": "No se pudieron actualizar tus planes de programación.",
+    "cancelDialogTitle": "¿Cancelar {{plan}}?",
+    "cancelDialogMessage": "Tu suscripción a {{plan}} permanece activa hasta el {{date}}. En ese momento, se detiene la facturación, Kilo elimina la clave de {{provider}} instalada si no la has reemplazado y revoca la credencial emitida para esta suscripción.",
+    "cancelAtPeriodEnd": "Cancelar al final del periodo",
+    "keepSubscription": "Mantener suscripción",
+    "cancelled": "La suscripción al plan de programación se cancelará al final del periodo",
+    "detailEmptyTitle": "Suscripción no encontrada",
+    "detailEmptyDescription": "Esta suscripción al plan de programación ya no está disponible."
   },
   "ssh": {
     "title": "SSH",

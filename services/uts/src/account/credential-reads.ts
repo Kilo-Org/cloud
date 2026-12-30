@@ -240,7 +240,8 @@ export async function readBotKeys(
   input: AccountSession & { orgId: string },
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
-  authorityVersion?: number
+  authorityVersion?: number,
+  botUserId?: string
 ): Promise<BotKeyRead> {
   // Lock the authorizing session for the transaction, then read the holder and the live bot
   // keys in one statement under that lock: a revocation either commits before the lock (the
@@ -256,7 +257,8 @@ export async function readBotKeys(
       status: keys.status,
       expiresAt: keys.expiresAt,
       flaggedAt: keys.flaggedAt,
-    })
+    }),
+    ...(botUserId === undefined ? [] : [eq(keys.botUserId, botUserId)])
   );
   const [row] = await db
     .with(session)

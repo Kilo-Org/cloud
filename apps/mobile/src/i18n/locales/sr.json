@@ -1731,6 +1731,20 @@
       "description_other": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli biti podešeni i uklonjeni su iz tvog izbora:",
       "toast_one": "Code Reviewer je omogućen; {{count}} repozitorijum je isključen. Pogledaj detalje ispod.",
       "title_one": "{{count}} repozitorijum je isključen prilikom omogućavanja Code Reviewer-a"
+    },
+    "compute": {
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske računarske resurse za preglede.",
+      "kiloDefaultDescription": "Namenski računarski resursi za preglede",
+      "rowTitle": "Alokacija",
+      "rowLabel": "Računarski resursi: {{value}}",
+      "savedUnavailable": "Sačuvana alokacija računarskih resursa nije dostupna. Izaberi Kilo podrazumevano ili drugu opciju.",
+      "loadFailed": "Nije moguće učitati opcije računarskih resursa.",
+      "reason": {
+        "kiloHosted": "Kilo-hostovane veličine kontejnera nisu dostupne za preglede koda. Izaberi Kilo podrazumevano ili BYOC alokaciju.",
+        "unsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za preglede koda. Izaberi Kilo podrazumevano ili podržanu BYOC alokaciju.",
+        "disabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju.",
+        "notOffered": "Ova alokacija računarskih resursa više nije ponuđena."
+      }
     }
   },
   "securityAgent": {
@@ -5610,7 +5624,14 @@
     "billingDateRenewsAt": "Obnavlja se",
     "attentionPastDue": "Potrebno je izvršiti plaćanje pre {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
-    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje."
+    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje.",
+    "cancelDialogTitle": "Otkazati {{plan}}?",
+    "cancelDialogMessage": "Vaša pretplata na {{plan}} ostaje aktivna do {{date}}. Tada se naplata zaustavlja, Kilo briše instalirani {{provider}} ključ ako ga niste zamenili, i opoziva akreditiv izdat za ovu pretplatu.",
+    "cancelAtPeriodEnd": "Otkaži na kraju perioda",
+    "keepSubscription": "Zadrži pretplatu",
+    "cancelled": "Pretplata na plan za kodiranje biće otkazana na kraju perioda",
+    "detailEmptyTitle": "Pretplata nije pronađena",
+    "detailEmptyDescription": "Ova pretplata na plan za kodiranje više nije dostupna."
   },
   "ssh": {
     "title": "SSH",

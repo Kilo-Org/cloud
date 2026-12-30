@@ -372,6 +372,20 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`):
+    // the fixture renders each fixed detail state, including the cancel confirmation sheet.
+    const codingPlanDetailFixture =
+      /(?:^|\/)dev\/coding-plan-detail-fixture(?:\/(happy|confirm|canceling|loading|error|empty))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlanDetailFixture) {
+      const state = codingPlanDetailFixture[1];
+      const query = codingPlanDetailFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plan-detail-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plan-detail-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =
@@ -399,6 +413,13 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/.exec(path);
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
+    }
+    // Dev-only Code Reviewer compute allocation states
+    // (`kiloapp:///dev/code-reviewer-compute-fixture/<state>`).
+    const codeReviewerComputeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeFixture) {
+      return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerComputeFixture[1]}`;
     }
     // Dev-only Code Reviewer excluded base branches states
     // (`kiloapp:///dev/code-reviewer-excluded-branches-fixture/<state>`).

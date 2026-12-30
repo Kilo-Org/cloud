@@ -7,6 +7,13 @@ const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const REVIEW_ID = '00000000-0000-4000-8000-000000000002';
 const DETAIL_QUERY_KEY = ['codeReviews', 'get', { reviewId: REVIEW_ID }];
 const STREAM_QUERY_KEY = ['codeReviews', 'getReviewStreamInfo', { reviewId: REVIEW_ID }];
+const STREAM_INFO_DATA = {
+  success: true,
+  cloudAgentSessionId: 'cloud-session',
+  organizationId: ORG_ID,
+  status: 'running',
+  agentVersion: 'v2',
+};
 const REVIEW_DETAIL_DATA = {
   success: true,
   review: {
@@ -17,16 +24,15 @@ const REVIEW_DETAIL_DATA = {
   },
   attempts: [],
   tokenUsage: { input: 0, output: 0, cached: 0 },
+  streamInfo: STREAM_INFO_DATA,
 };
-const STREAM_INFO_DATA = {
-  success: true,
-  cloudAgentSessionId: 'cloud-session',
-  organizationId: ORG_ID,
-  status: 'running',
-  agentVersion: 'v2',
-};
+const RESOLVED_AUTH = { user: { id: 'user-1' } };
+let detailQueryExecutions = 0;
+let streamQueryExecutions = 0;
 
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext =
+  jest.fn<(options?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
+const mockGetServerComponentAuth = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockCodeReviewDetailClient = jest.fn((_props: { reviewId: string }) => null);
@@ -36,12 +42,18 @@ type MockQueryOptions = {
 };
 const mockGetQueryOptions = jest.fn((_input: { reviewId: string }): MockQueryOptions => ({
   queryKey: DETAIL_QUERY_KEY,
-  queryFn: () => Promise.resolve(REVIEW_DETAIL_DATA),
+  queryFn: () => {
+    detailQueryExecutions += 1;
+    return Promise.resolve(REVIEW_DETAIL_DATA);
+  },
 }));
 const mockGetStreamInfoQueryOptions = jest.fn(
   (_input: { reviewId: string; attemptId?: string }): MockQueryOptions => ({
     queryKey: STREAM_QUERY_KEY,
-    queryFn: () => Promise.resolve(STREAM_INFO_DATA),
+    queryFn: () => {
+      streamQueryExecutions += 1;
+      return Promise.resolve(STREAM_INFO_DATA);
+    },
   })
 );
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
@@ -75,6 +87,9 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
+}));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: mockGetServerComponentAuth,
 }));
 jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
   OrganizationByPageLayout: mockOrganizationByPageLayout,
@@ -118,7 +133,10 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockAuthorized = true;
+    detailQueryExecutions = 0;
+    streamQueryExecutions = 0;
     mockHeaders.mockResolvedValue(new Headers());
+    mockGetServerComponentAuth.mockResolvedValue(RESOLVED_AUTH);
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
@@ -127,8 +145,11 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
 
     expect(mockOrganizationByPageLayout).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: RESOLVED_AUTH });
     expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+    expect(detailQueryExecutions).toBe(1);
+    expect(streamQueryExecutions).toBe(0);
     expect(hydratedQueryData(content, DETAIL_QUERY_KEY)).toEqual(REVIEW_DETAIL_DATA);
     expect(hydratedQueryData(content, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
     expect(
@@ -136,20 +157,29 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
     ).toBe(true);
   });
 
-  it('does not hydrate a redacted null session id as stream metadata', async () => {
+  it('hydrates the raw stream session even when the detail row is redacted', async () => {
+    const rawStreamInfo = {
+      ...STREAM_INFO_DATA,
+      cloudAgentSessionId: 'raw-cloud-session',
+    };
     mockGetQueryOptions.mockImplementationOnce(() => ({
       queryKey: DETAIL_QUERY_KEY,
-      queryFn: () =>
-        Promise.resolve({
+      queryFn: () => {
+        detailQueryExecutions += 1;
+        return Promise.resolve({
           ...REVIEW_DETAIL_DATA,
           review: { ...REVIEW_DETAIL_DATA.review, rawIdsRedacted: true, session_id: null },
-        }),
+          streamInfo: rawStreamInfo,
+        });
+      },
     }));
 
     const { content } = await renderPage();
 
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
-    expect(hydratedQueryData(content, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
+    expect(detailQueryExecutions).toBe(1);
+    expect(streamQueryExecutions).toBe(0);
+    expect(hydratedQueryData(content, STREAM_QUERY_KEY)).toEqual(rawStreamInfo);
     expect(hydratedQueryData(content, DETAIL_QUERY_KEY)).toMatchObject({
       review: { rawIdsRedacted: true, session_id: null },
     });

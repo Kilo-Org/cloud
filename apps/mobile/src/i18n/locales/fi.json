@@ -1697,6 +1697,20 @@
       "description_other": "Koodikatselmoija on käytössä muissa valituissa koodivarastoissasi. Alla olevia koodivarastoja ei voitu määrittää, ja ne poistettiin valinnastasi:",
       "toast_one": "Koodikatselmoija otettiin käyttöön; {{count}} koodivarasto poistettiin käytöstä. Tarkista tiedot alta.",
       "title_one": "{{count}} koodivarasto poistettiin käytöstä Koodikatselmoijan käyttöönoton yhteydessä"
+    },
+    "compute": {
+      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin tarkoitettua laskentaympäristöä.",
+      "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",
+      "rowTitle": "Allokaatio",
+      "rowLabel": "Laskentaympäristö: {{value}}",
+      "savedUnavailable": "Tallennettu laskenta-allokaatio ei ole käytettävissä. Valitse Kilon oletusarvo tai toinen vaihtoehto.",
+      "loadFailed": "Laskentaympäristövaihtoehtoja ei voitu ladata.",
+      "reason": {
+        "kiloHosted": "Kilon ylläpitämiä konttikokoja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai BYOC-varaus.",
+        "unsupportedProvider": "Tämä laskentaympäristön tarjoaja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai tuettu BYOC-varaus.",
+        "disabled": "Laskentaympäristön valinta ei ole käytössä tässä organisaatiossa.",
+        "notOffered": "Tätä laskentaympäristövarausta ei enää tarjota."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Uusiutuu",
     "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
     "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
-    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
+    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui.",
+    "cancelDialogTitle": "Peruutetaanko {{plan}}?",
+    "cancelDialogMessage": "{{plan}}-tilauksesi pysyy aktiivisena {{date}} asti. Silloin laskutus päättyy, Kilo poistaa asennetun {{provider}}-avaimen, jos et ole korvannut sitä, ja peruu tälle tilaukselle myönnetyn tunnistetiedon.",
+    "cancelAtPeriodEnd": "Peruuta laskutuskauden lopussa",
+    "keepSubscription": "Säilytä tilaus",
+    "cancelled": "Koodaussuunnitelman tilaus peruutetaan laskutuskauden lopussa",
+    "detailEmptyTitle": "Tilausta ei löytynyt",
+    "detailEmptyDescription": "Tämä Koodaussuunnitelman tilaus ei ole enää saatavilla."
   },
   "ssh": {
     "title": "SSH",

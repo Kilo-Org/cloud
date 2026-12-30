@@ -2,15 +2,16 @@ import 'server-only';
 
 import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
-  BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BitbucketWorkspaceSlugSchema,
+  buildBitbucketRepositoriesEndpoint,
+  collectBitbucketWorkspaceRepositories,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   hasBitbucketAccessTokenFamilyPrefix,
   type BitbucketRepository,
+  type BitbucketRepositoryTraversalErrorCode,
   type BitbucketWorkspaceAccessTokenRequiredScope,
-  isValidBitbucketRepositoryPaginationUrl,
   normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
@@ -19,8 +20,6 @@ import { z } from 'zod';
 const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
 const BITBUCKET_PROVIDER_TIMEOUT_MS = 10_000;
 const BITBUCKET_WORKSPACE_DISCOVERY_PAGE_LENGTH = 2;
-const BITBUCKET_REPOSITORY_PAGE_LENGTH = 50;
-const BITBUCKET_MAX_REPOSITORY_PAGES = 100;
 const BITBUCKET_MAX_RESPONSE_BYTES = 1_000_000;
 const BITBUCKET_MAX_SCOPE_HEADER_LENGTH = 4_096;
 
@@ -57,29 +56,6 @@ const BitbucketMembersPageSchema = z.object({
   pagelen: z.number().int().positive().max(1),
   values: z.array(z.unknown()).max(1),
 });
-
-const BitbucketRepositoryPayloadSchema = z.object({
-  uuid: z.string(),
-  name: ProviderStringSchema,
-  slug: z.string(),
-  full_name: z.string(),
-  is_private: z.boolean(),
-  workspace: z.object({
-    uuid: z.string(),
-    slug: z.string(),
-  }),
-  mainbranch: z.object({ name: ProviderStringSchema }).nullable().optional(),
-});
-
-const BitbucketRepositoryPageSchema = z
-  .object({
-    pagelen: z.number().int().positive().max(BITBUCKET_REPOSITORY_PAGE_LENGTH),
-    values: z.array(BitbucketRepositoryPayloadSchema).max(BITBUCKET_REPOSITORY_PAGE_LENGTH),
-    next: z.string().min(1).optional(),
-  })
-  .refine(page => page.values.length <= page.pagelen);
-
-type BitbucketRepositoryPayload = z.infer<typeof BitbucketRepositoryPayloadSchema>;
 
 export type BitbucketWorkspaceAccessTokenErrorCode =
   | 'invalid_token_format'
@@ -205,10 +181,6 @@ function workspaceDiscoveryEndpoint(): string {
 
 function membersEndpoint(workspaceSlug: string): string {
   return `${workspaceEndpoint(workspaceSlug)}/members?pagelen=1`;
-}
-
-function repositoriesEndpoint(workspaceSlug: string): string {
-  return `${BITBUCKET_API_ORIGIN}/2.0/repositories/${encodeURIComponent(workspaceSlug)}?pagelen=${BITBUCKET_REPOSITORY_PAGE_LENGTH}`;
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -401,39 +373,6 @@ async function discoverWorkspace(input: { accessToken: string; fetch: typeof fet
   };
 }
 
-function normalizeRepository(
-  repository: BitbucketRepositoryPayload,
-  workspace: { uuid: string; slug: string }
-): BitbucketWorkspaceAccessTokenRepository {
-  const id = normalizeBitbucketUuid(repository.uuid);
-  const repositoryWorkspaceUuid = normalizeBitbucketUuid(repository.workspace.uuid);
-  if (
-    !id ||
-    repositoryWorkspaceUuid !== workspace.uuid ||
-    repository.workspace.slug !== workspace.slug ||
-    !isValidBitbucketSlug(repository.slug) ||
-    repository.full_name !== `${workspace.slug}/${repository.slug}`
-  ) {
-    throw new BitbucketWorkspaceAccessTokenError('invalid_response');
-  }
-
-  return {
-    id,
-    workspaceUuid: workspace.uuid,
-    name: repository.name,
-    fullName: repository.full_name,
-    private: repository.is_private,
-    ...(repository.mainbranch ? { defaultBranch: repository.mainbranch.name } : {}),
-  };
-}
-
-function validateRepositoryNextLink(value: string, workspaceSlug: string): string {
-  if (!isValidBitbucketRepositoryPaginationUrl(value, workspaceSlug)) {
-    throw new BitbucketWorkspaceAccessTokenError('invalid_pagination');
-  }
-  return value;
-}
-
 async function listWorkspaceRepositories(input: {
   workspace: { uuid: string; slug: string };
   accessToken: string;
@@ -441,57 +380,23 @@ async function listWorkspaceRepositories(input: {
   recordProviderScopes?: (headers: Headers) => void;
   initialPage: unknown;
 }): Promise<BitbucketWorkspaceAccessTokenRepository[]> {
-  const repositories: BitbucketWorkspaceAccessTokenRepository[] = [];
-  const repositoryIds = new Set<string>();
-  const repositoryFullNames = new Set<string>();
-  const visitedEndpoints = new Set<string>();
-  let endpoint: string | undefined = repositoriesEndpoint(input.workspace.slug);
-
-  for (let pageNumber = 0; endpoint; pageNumber += 1) {
-    if (pageNumber >= BITBUCKET_MAX_REPOSITORY_PAGES) {
-      throw new BitbucketWorkspaceAccessTokenError('page_limit_exceeded');
-    }
-    if (visitedEndpoints.has(endpoint)) {
-      throw new BitbucketWorkspaceAccessTokenError('invalid_pagination');
-    }
-    visitedEndpoints.add(endpoint);
-
-    let payload: unknown;
-    if (pageNumber === 0) {
-      payload = input.initialPage;
-    } else {
-      const { payload: nextPayload, headers } = await fetchBitbucketJson(
+  return collectBitbucketWorkspaceRepositories({
+    workspace: input.workspace,
+    initialPage: input.initialPage,
+    fetchPage: async endpoint => {
+      const { payload, headers } = await fetchBitbucketJson(
         endpoint,
         input.accessToken,
         input.fetch
       );
       input.recordProviderScopes?.(headers);
-      payload = nextPayload;
-    }
-    const page = BitbucketRepositoryPageSchema.safeParse(payload);
-    if (!page.success) throw new BitbucketWorkspaceAccessTokenError('invalid_response');
-
-    for (const repositoryPayload of page.data.values) {
-      const repository = normalizeRepository(repositoryPayload, input.workspace);
-      if (repositoryIds.has(repository.id) || repositoryFullNames.has(repository.fullName)) {
-        throw new BitbucketWorkspaceAccessTokenError('invalid_response');
-      }
-      repositoryIds.add(repository.id);
-      repositoryFullNames.add(repository.fullName);
-      repositories.push(repository);
-      if (repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS) {
-        throw new BitbucketWorkspaceAccessTokenError('item_limit_exceeded');
-      }
-    }
-
-    if (!page.data.next) return repositories;
-    if (repositories.length >= BITBUCKET_MAX_REPOSITORY_ITEMS) {
-      throw new BitbucketWorkspaceAccessTokenError('item_limit_exceeded');
-    }
-    endpoint = validateRepositoryNextLink(page.data.next, input.workspace.slug);
-  }
-
-  return repositories;
+      return payload;
+    },
+    createError: (code: BitbucketRepositoryTraversalErrorCode) =>
+      new BitbucketWorkspaceAccessTokenError(
+        code === 'workspace_mismatch' ? 'invalid_response' : code
+      ),
+  });
 }
 
 export async function validateBitbucketWorkspaceAccessToken(
@@ -531,7 +436,7 @@ export async function validateBitbucketWorkspaceAccessToken(
       fetchImplementation
     ),
     fetchBitbucketJson(
-      repositoriesEndpoint(discovered.workspace.slug),
+      buildBitbucketRepositoriesEndpoint(discovered.workspace.slug),
       input.accessToken,
       fetchImplementation
     ),

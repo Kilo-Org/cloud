@@ -1135,6 +1135,20 @@
       "description_other": "Code Reviewer, seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depolar ayarlanamadı ve seçiminden kaldırıldı:",
       "toast_one": "Code Reviewer etkinleştirildi; {{count}} depo kapatıldı. Ayrıntıları aşağıda inceleyin.",
       "title_one": "Code Reviewer etkinleştirilirken {{count}} depo kapatıldı"
+    },
+    "compute": {
+      "description": "Her kod incelemesinin çalıştığı makineyi seç. Kilo varsayılanı, özel inceleme işlem gücünü kullanır.",
+      "kiloDefaultDescription": "Özel inceleme işlem gücü",
+      "rowTitle": "Tahsis",
+      "rowLabel": "İşlem gücü: {{value}}",
+      "savedUnavailable": "Kaydedilen işlem tahsisi kullanılamıyor. Kilo varsayılanını veya başka bir seçeneği seç.",
+      "loadFailed": "İşlem seçenekleri yüklenemedi.",
+      "reason": {
+        "kiloHosted": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+        "unsupportedProvider": "Bu işlem sağlayıcısı kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+        "disabled": "İşlem seçimi bu kuruluş için etkinleştirilmedi.",
+        "notOffered": "Bu işlem tahsisi artık sunulmuyor."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Yenilenme tarihi",
     "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
     "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
-    "staleRefresh": "Kodlama Planlarınız yenilenemedi."
+    "staleRefresh": "Kodlama Planlarınız yenilenemedi.",
+    "cancelDialogTitle": "{{plan}} iptal edilsin mi?",
+    "cancelDialogMessage": "{{plan}} aboneliğiniz {{date}} tarihine kadar etkin kalır. Bu tarihte faturalandırma durur, {{provider}} anahtarını değiştirmediyseniz Kilo yüklü anahtarı siler ve bu abonelik için verilen kimlik bilgisini iptal eder.",
+    "cancelAtPeriodEnd": "Dönem sonunda iptal et",
+    "keepSubscription": "Aboneliği koru",
+    "cancelled": "Kodlama Planı aboneliği dönem sonunda iptal edilecek",
+    "detailEmptyTitle": "Abonelik bulunamadı",
+    "detailEmptyDescription": "Bu Kodlama Planı aboneliği artık kullanılamıyor."
   },
   "ssh": {
     "title": "SSH",

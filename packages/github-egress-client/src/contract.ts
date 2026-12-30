@@ -35,21 +35,19 @@ export const GITHUB_EGRESS_AUDIENCES = [
 
 export type GitHubEgressAudience = (typeof GITHUB_EGRESS_AUDIENCES)[number];
 
-/** The exact hosts the egress forwards to. A host outside this list is refused. */
-export const GITHUB_EGRESS_HOSTS = ['api.github.com', 'github.com'] as const;
+const HOST_AUDIENCES = {
+  'api.github.com': GITHUB_EGRESS_REST_AUDIENCE,
+  'github.com': GITHUB_EGRESS_GIT_AUDIENCE,
+} as const satisfies Record<string, GitHubEgressAudience>;
 
-export type GitHubEgressHost = (typeof GITHUB_EGRESS_HOSTS)[number];
+/** The exact hosts the egress forwards to. A host outside this list is refused. */
+export const GITHUB_EGRESS_HOSTS = Object.keys(HOST_AUDIENCES) as readonly GitHubEgressHost[];
+
+export type GitHubEgressHost = keyof typeof HOST_AUDIENCES;
 
 /** The audience for a GitHub host, or null when the egress does not serve it. */
 export function githubEgressAudience(host: string): GitHubEgressAudience | null {
-  switch (host) {
-    case 'api.github.com':
-      return GITHUB_EGRESS_REST_AUDIENCE;
-    case 'github.com':
-      return GITHUB_EGRESS_GIT_AUDIENCE;
-    default:
-      return null;
-  }
+  return Object.hasOwn(HOST_AUDIENCES, host) ? HOST_AUDIENCES[host as GitHubEgressHost] : null;
 }
 
 /** A lowercase slug: the caller path segment and the scope's permission part. */

@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_BONUS_MODES,
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
   KILO_PASS_ORG_SUMMARY_STATES,
@@ -68,7 +69,7 @@ const TermsSchema = z.object({
   baseCreditsPerPassUsd: z.number().nonnegative(),
   bonusCreditsPerPassUsd: z.number().nonnegative(),
   unlockSpendPerPassUsd: z.number().nonnegative(),
-  bonusMode: z.enum(['after_base', 'upfront']),
+  bonusMode: z.enum(KILO_PASS_ORG_BONUS_MODES),
 });
 
 const TimestampSchema = z.iso.datetime();

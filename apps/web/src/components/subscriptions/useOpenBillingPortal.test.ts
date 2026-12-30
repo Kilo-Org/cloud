@@ -112,6 +112,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   if (mounted?.root) act(() => mounted?.root?.unmount());
   mounted?.cleanup();
   mounted = undefined;
@@ -119,7 +120,10 @@ afterEach(() => {
 
 function mountSiblings(organizationIds: [string, string, string]) {
   const dom = installDom();
-  const entry: { root?: Root; cleanup: () => void } = { cleanup: dom.cleanup };
+  const entry: { root?: Root; cleanup: () => void; container?: HTMLElement } = {
+    cleanup: dom.cleanup,
+    container: dom.container,
+  };
   mounted = entry;
   const hooks: HookResult[] = [];
   function Harness() {
@@ -128,11 +132,20 @@ function mountSiblings(organizationIds: [string, string, string]) {
     hooks[2] = useOpenBillingPortal(organizationIds[2]);
     return null;
   }
-  act(() => {
-    entry.root = createRoot(dom.container);
-    entry.root.render(createElement(Harness));
-  });
-  return () => hooks;
+  const render = () => {
+    act(() => {
+      entry.root = createRoot(dom.container);
+      entry.root.render(createElement(Harness));
+    });
+  };
+  render();
+  const getHooks = () => hooks;
+  const remount = () => {
+    act(() => entry.root?.unmount());
+    hooks.length = 0;
+    render();
+  };
+  return Object.assign(getHooks, { remount });
 }
 
 describe('useOpenBillingPortal shared in-flight state', () => {
@@ -195,5 +208,54 @@ describe('useOpenBillingPortal shared in-flight state', () => {
     expect(getHooks()[0].isOpeningPortal).toBe(false);
     expect(getHooks()[1].isOpeningPortal).toBe(false);
     expect(getHooks()[2].isOpeningPortal).toBe(false);
+  });
+
+  it('releases in-flight state when no mounted consumers remain', async () => {
+    const getHooks = mountSiblings(['org-a', 'org-a', 'org-b']);
+    const first = createDeferred<{ url: string }>();
+    const second = createDeferred<{ url: string }>();
+    mockMutate.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    act(() => {
+      getHooks()[0].openBillingPortal();
+    });
+    expect(getHooks()[0].isOpeningPortal).toBe(true);
+
+    getHooks.remount();
+    expect(getHooks()[0].isOpeningPortal).toBe(false);
+
+    act(() => {
+      getHooks()[0].openBillingPortal();
+    });
+    expect(mockMutate).toHaveBeenCalledTimes(2);
+    expect(getHooks()[0].isOpeningPortal).toBe(true);
+
+    await act(async () => {
+      first.reject(new Error('stale'));
+      await first.promise.catch(() => undefined);
+      second.reject(new Error('fresh'));
+      await second.promise.catch(() => undefined);
+    });
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    expect(mockToastError).toHaveBeenCalledWith('fresh');
+    expect(getHooks()[0].isOpeningPortal).toBe(false);
+  });
+
+  it('clears a stalled in-flight open after a timeout', async () => {
+    jest.useFakeTimers();
+    const getHooks = mountSiblings(['org-a', 'org-a', 'org-b']);
+    const pending = createDeferred<{ url: string }>();
+    mockMutate.mockReturnValueOnce(pending.promise);
+
+    act(() => {
+      getHooks()[0].openBillingPortal();
+    });
+    expect(getHooks()[0].isOpeningPortal).toBe(true);
+
+    await act(async () => {
+      jest.advanceTimersByTime(30_000);
+      await Promise.resolve();
+    });
+    expect(getHooks()[0].isOpeningPortal).toBe(false);
   });
 });

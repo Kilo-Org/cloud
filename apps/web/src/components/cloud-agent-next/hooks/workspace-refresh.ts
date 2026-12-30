@@ -14,14 +14,20 @@ export async function refreshWorkspaceTabQueries(
   await queryClient.invalidateQueries({ ...filter, refetchType: 'none' });
   const results = await Promise.allSettled(
     active.map(async query => {
-      const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;
-      // Preserve a pending next page, but do not let its older response absorb this refresh.
-      if (pending) await Promise.allSettled([pending]);
-      if (!canRefetch() || cache.get(query.queryHash) !== query) return;
-      await queryClient.refetchQueries(
-        { queryKey: query.queryKey, exact: true, type: 'active' },
-        { cancelRefetch: false, throwOnError: true }
-      );
+      const isCurrent = () => query.isActive() && cache.get(query.queryHash) === query;
+      if (!isCurrent() || !canRefetch()) return;
+      if (query.state.fetchStatus === 'fetching') {
+        if (query.state.fetchMeta?.fetchMore) {
+          // Preserve a pending next page, but do not let its older response absorb this refresh.
+          await Promise.allSettled([query.promise]);
+          if (!isCurrent() || !canRefetch()) return;
+        } else {
+          // A stale non-pagination fetch must not delay the fresh first-page request.
+          await query.cancel({ revert: true });
+          if (!isCurrent() || !canRefetch()) return;
+        }
+      }
+      await query.fetch(undefined, { cancelRefetch: false });
     })
   );
   if (results.some(result => result.status === 'rejected')) {

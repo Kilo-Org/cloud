@@ -314,7 +314,7 @@ describe('server-backed workspace chat tabs', () => {
     });
   });
 
-  it('rereads an initial tab request that started before a local close committed', async () => {
+  it('cancels and rereads an initial tab request that started before a local close committed', async () => {
     const initial = Promise.withResolvers<{ chats: { sessionId: string }[] }>();
     const queryFn = jest
       .fn()
@@ -327,7 +327,7 @@ describe('server-backed workspace chat tabs', () => {
       await act(async () => probe?.closeChatTab('a'));
       await flush();
       expect(mockClose).toHaveBeenCalledTimes(1);
-      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(queryFn).toHaveBeenCalledTimes(2);
       await act(async () => initial.resolve({ chats: [{ sessionId: 'a' }] }));
       await flush();
       expect(queryFn).toHaveBeenCalledTimes(2);

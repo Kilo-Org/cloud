@@ -125,9 +125,11 @@ import {
 } from '@/lib/integrations/platforms/gitlab/project-token-handles';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
+  GitLabAuthTypeSchema,
   GitLabPersonalAccessTokenMetadataSchema,
   GitLabProjectAccessTokenMetadataSchema,
   readGitLabForgeGrantBinding,
+  type GitLabAuthType,
 } from '@kilocode/worker-utils/gitlab-credential';
 import {
   fetchGitLabCredential,
@@ -241,10 +243,9 @@ async function requireOwnedGitLabIntegration(
   return integration;
 }
 
-export type GitLabAuthType = 'oauth' | 'pat';
-
 export function normalizeGitLabAuthType(authType: unknown): GitLabAuthType {
-  return authType === 'pat' ? 'pat' : 'oauth';
+  const parsed = GitLabAuthTypeSchema.safeParse(authType);
+  return parsed.success ? parsed.data : 'oauth';
 }
 
 export type GitLabInstallationStatus = {
@@ -1261,7 +1262,7 @@ export type GitLabIntegrationMetadata = {
   client_id?: string;
   client_secret?: string;
   webhook_secret?: string;
-  auth_type?: 'oauth' | 'pat';
+  auth_type?: GitLabAuthType;
   /** Configured webhooks per project */
   configured_webhooks?: Record<string, ConfiguredWebhook>;
   /** Project Access Tokens per project (keyed by project ID) */
@@ -2225,7 +2226,7 @@ async function writeStoredProjectAccessToken(
   }
   const token = providerToken.token;
   const integrationType = integration.integration_type;
-  if (integrationType !== 'oauth' && integrationType !== 'pat') {
+  if (!GitLabAuthTypeSchema.safeParse(integrationType).success) {
     throw new Error('GitLab integration type must be OAuth or PAT');
   }
 

@@ -5,6 +5,7 @@ import type {
   GitHubTaskScope,
 } from './github-task-grant.js';
 import type { GitLabCloneUrlFailureReason } from './gitlab-url.js';
+import type { GitLabAuthType } from './gitlab-credential.js';
 
 export const githubBrokerRejectionProvenanceSchema = z.enum([
   'managed_lookup_miss',
@@ -383,7 +384,7 @@ export type IssueGitLabSessionCapabilitySuccess = {
   instanceHost: string;
   projectPath: string;
   integrationId: string;
-  authType: 'oauth' | 'pat';
+  authType: GitLabAuthType;
   identity: GitLabSessionIdentity;
   source?: GitLabCapabilityCredentialSource;
   glabIsOAuth2: boolean;

@@ -147,6 +147,7 @@ export {
 } from './bitbucket-review-summary.js';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  GitLabAuthTypeSchema,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_VERSION,
@@ -176,6 +177,7 @@ export type {
 } from './slack-credential.js';
 export type {
   GitLabAccessTokenCredentialAadInput,
+  GitLabAuthType,
   GitLabCredentialOwner,
   GitLabOAuthCredentialAadInput,
   GitLabOAuthCredentialRow,

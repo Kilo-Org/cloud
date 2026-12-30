@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 
 const mockModelsFixture = {
   data: [
@@ -29,7 +30,22 @@ const mockMeasurementsFixture = {
   models: [{ model: 'vendor/a', variants: [null] }],
 };
 const mockComboboxModels: { add?: unknown[]; measurement?: unknown[] } = {};
-const mockNameInput: { onChange?: (event: { target: { value: string } }) => void } = {};
+const mockNameInput: {
+  onChange?: (event: { target: { value: string } }) => void;
+  maxLength?: number;
+} = {};
+
+jest.mock('@kilocode/auto-routing-contracts', () => {
+  const actual = jest.requireActual<typeof AutoRoutingContracts>(
+    '@kilocode/auto-routing-contracts'
+  );
+  return {
+    ...actual,
+    DEFAULT_AUTO_ROUTER: 'frontier',
+    DEFAULT_AUTO_ROUTING_MODE: 'cheapest',
+    MAX_CUSTOM_ROUTER_NAME_LENGTH: 42,
+  };
+});
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
@@ -79,7 +95,8 @@ jest.mock('@/components/ui/select', () => {
   const container = ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children);
   return {
-    Select: container,
+    Select: ({ children, value }: { children?: React.ReactNode; value?: string }) =>
+      createElement('div', { 'data-select-value': value }, children),
     SelectTrigger: container,
     SelectContent: container,
     SelectItem: container,
@@ -96,12 +113,19 @@ jest.mock('@/components/ui/input', () => ({
   Input: (props: {
     id?: string;
     value?: string;
+    maxLength?: number;
     onChange?: (event: { target: { value: string } }) => void;
   }) => {
     if (typeof props.id === 'string' && props.id.endsWith('-name')) {
       mockNameInput.onChange = props.onChange;
+      mockNameInput.maxLength = props.maxLength;
     }
-    return createElement('input', { id: props.id, value: props.value ?? '', readOnly: true });
+    return createElement('input', {
+      id: props.id,
+      value: props.value ?? '',
+      maxLength: props.maxLength,
+      readOnly: true,
+    });
   },
 }));
 
@@ -217,6 +241,40 @@ describe('CustomRouterDialog option memoization', () => {
 
       expect(mockComboboxModels.add).toBe(initialAddModels);
       expect(mockComboboxModels.measurement).toBe(initialMeasurementModels);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('uses the shared auto-routing contract defaults and name limit for new routers', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, dialog] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRouterDialog'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(
+          createElement(dialog.CustomRouterDialog, {
+            scope: 'user',
+            organizationId: undefined,
+            router: undefined,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+          })
+        );
+        await Promise.resolve();
+      });
+
+      const selectValues = Array.from(dom.container.querySelectorAll('[data-select-value]')).map(
+        element => element.getAttribute('data-select-value')
+      );
+      expect(selectValues).toEqual(['frontier', 'cheapest']);
+      expect(mockNameInput.maxLength).toBe(42);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();

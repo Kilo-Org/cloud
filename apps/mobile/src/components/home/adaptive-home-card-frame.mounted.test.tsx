@@ -46,11 +46,11 @@ function renderControl(showBriefing: boolean): ReactTestRenderer {
   return ref.current;
 }
 
-function frameElement(showBriefing: boolean) {
+function frameElement(showBriefing: boolean, withBriefing = true) {
   return (
     <AdaptiveHomeCardFrame
       live={<LayerFlag name="live" />}
-      briefing={<LayerFlag name="briefing" />}
+      briefing={withBriefing ? <LayerFlag name="briefing" /> : undefined}
       showBriefing={showBriefing}
     />
   );
@@ -87,22 +87,27 @@ function cardFrame(renderer: ReactTestRenderer) {
 function activeLayer(renderer: ReactTestRenderer) {
   const layer = cardFrame(renderer)
     .findAllByType('View' as ElementType)
-    .find(node => typeof node.props.onLayout === 'function');
+    .find(node => node.props.testID === 'home-card-layer');
   if (!layer) {
     throw new Error('Missing active card layer');
   }
   return layer;
 }
 
-function layout(height: number) {
-  return { nativeEvent: { layout: { x: 0, y: 0, width: 300, height } } };
+function layout(height: number, width = 300) {
+  return { nativeEvent: { layout: { x: 0, y: 0, width, height } } };
 }
 
-function measure(renderer: ReactTestRenderer, height: number) {
-  const layer = activeLayer(renderer);
-  const onLayout = layer.props.onLayout as (event: ReturnType<typeof layout>) => void;
+function measure(renderer: ReactTestRenderer, height: number, width = 300) {
+  const node = activeLayer(renderer)
+    .findAllByType('View' as ElementType)
+    .find(child => typeof child.props.onLayout === 'function');
+  if (!node) {
+    throw new Error('Missing active card measurement');
+  }
+  const onLayout = node.props.onLayout as (event: ReturnType<typeof layout>) => void;
   act(() => {
-    onLayout(layout(height));
+    onLayout(layout(height, width));
   });
 }
 
@@ -166,5 +171,32 @@ describe('AdaptiveHomeCardFrame', () => {
 
     measure(renderer, 180);
     expect(cardFrame(renderer).props.style).toEqual({ minHeight: 180 });
+  });
+
+  it('shrinks when the active card relayouts shorter', () => {
+    const renderer = render(false);
+    measure(renderer, 140);
+    measure(renderer, 90);
+    expect(cardFrame(renderer).props.style).toEqual({ minHeight: 90 });
+  });
+
+  it('reclamps the reserved height when the available width changes', () => {
+    const renderer = render(false);
+    measure(renderer, 140);
+    act(() => {
+      renderer.update(frameElement(true));
+    });
+    measure(renderer, 100, 600);
+    expect(cardFrame(renderer).props.style).toEqual({ minHeight: 100 });
+  });
+
+  it('drops the reserved height when the briefing is cleared', () => {
+    const renderer = render(true);
+    measure(renderer, 200);
+    act(() => {
+      renderer.update(frameElement(false, false));
+    });
+    measure(renderer, 90);
+    expect(cardFrame(renderer).props.style).toEqual({ minHeight: 90 });
   });
 });

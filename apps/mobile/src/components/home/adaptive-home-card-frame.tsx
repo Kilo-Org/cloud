@@ -24,21 +24,53 @@ export function CardControl({ className, children, ...pressProps }: CardControlP
   );
 }
 
+type FrameLayout = {
+  key: 'live' | 'briefing';
+  width: number | undefined;
+  height: number;
+};
+
 export function AdaptiveHomeCardFrame({
   live,
   briefing,
   showBriefing,
 }: Readonly<AdaptiveHomeCardFrameProps>) {
-  // Keep the tallest card height seen so switching between the two cards, or
-  // settling from the skeleton to an empty state, never shrinks the frame.
-  const [reservedHeight, setReservedHeight] = useState<number | undefined>(undefined);
-  const handleLayout = useCallback((event: LayoutChangeEvent) => {
-    const { height } = event.nativeEvent.layout;
-    if (!Number.isFinite(height) || height <= 0) {
-      return;
-    }
-    setReservedHeight(current => (current === undefined || height > current ? height : current));
-  }, []);
+  const activeKey = showBriefing ? 'briefing' : 'live';
+  // Keep the tallest card height seen across a switch between the two cards so
+  // the frame does not collapse while the shorter card is drawn. A later
+  // layout of the same card, a width change, or the live card standing alone
+  // recomputes the height, so content, organization, or font-scale changes can
+  // shrink the frame again instead of leaving permanent blank space.
+  const [layout, setLayout] = useState<FrameLayout | undefined>(undefined);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (!Number.isFinite(height) || height <= 0) {
+        return;
+      }
+      const measuredWidth = Number.isFinite(width) && width > 0 ? width : undefined;
+      setLayout(current => {
+        const widthChanged =
+          current?.width !== undefined &&
+          measuredWidth !== undefined &&
+          current.width !== measuredWidth;
+        const sameCard = current?.key === activeKey;
+        const standaloneLive =
+          activeKey === 'live' && (briefing === undefined || briefing === null);
+        const allowShrink = current === undefined || widthChanged || standaloneLive || sameCard;
+        const nextHeight = allowShrink ? height : Math.max(current.height, height);
+        if (
+          current?.key === activeKey &&
+          current.width === measuredWidth &&
+          current.height === nextHeight
+        ) {
+          return current;
+        }
+        return { key: activeKey, width: measuredWidth, height: nextHeight };
+      });
+    },
+    [activeKey, briefing]
+  );
 
   return (
     // One padless card surface that holds the active card: the card owns its
@@ -48,15 +80,15 @@ export function AdaptiveHomeCardFrame({
     <Card
       padding="none"
       className="flex-row items-stretch"
-      style={reservedHeight === undefined ? undefined : { minHeight: reservedHeight }}
+      style={layout === undefined ? undefined : { minHeight: layout.height }}
       testID="home-card-frame"
     >
-      <View
-        key={showBriefing ? 'briefing' : 'live'}
-        className="w-full shrink-0 self-stretch"
-        onLayout={handleLayout}
-      >
-        {showBriefing ? briefing : live}
+      <View key={activeKey} className="w-full shrink-0 self-stretch" testID="home-card-layer">
+        {/* The measurement wrapper is not stretched to the reserved minimum,
+            so it reports the card's natural height and can shrink it again. */}
+        <View className="w-full" onLayout={handleLayout}>
+          {showBriefing ? briefing : live}
+        </View>
       </View>
     </Card>
   );

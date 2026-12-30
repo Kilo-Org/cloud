@@ -455,6 +455,23 @@ export function readKFactoryDocumentRevisionForOwner(
   );
 }
 
+export function getKFactoryDocumentRevisionDownloadMetadataForOwner(
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryDocuments.getKFactoryDocumentRevisionDownloadMetadata(
+      db,
+      ownerId,
+      taskId,
+      documentId,
+      revisionId
+    )
+  );
+}
+
 export function downloadKFactoryDocumentRevisionForOwner(
   ownerId: string,
   taskId: string,

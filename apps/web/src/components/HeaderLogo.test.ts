@@ -138,7 +138,7 @@ describe('HeaderLogo', () => {
       cleanup = undefined;
     });
 
-    it('mounts the animated logo on first hover and keeps it mounted after hover ends', async () => {
+    it('mounts the animated logo while hovered, unmounts it after hover ends, and remounts it on re-hover', async () => {
       const dom = installDom();
       container = dom.container;
       cleanup = dom.cleanup;
@@ -169,7 +169,18 @@ describe('HeaderLogo', () => {
         hoverTarget.dispatchEvent(new Event('mouseout', { bubbles: true }));
       });
 
-      expect(container.querySelector('[data-testid="animated-kilo-logo"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="animated-kilo-logo"]')).toBeNull();
+
+      await act(async () => {
+        hoverTarget.dispatchEvent(new Event('mouseover', { bubbles: true }));
+      });
+
+      const remountedLogo = container.querySelector('[data-testid="animated-kilo-logo"]');
+      expect(remountedLogo).not.toBeNull();
+      const remountedAnimate = JSON.parse(
+        remountedLogo?.parentElement?.getAttribute('data-animate') ?? '{}'
+      );
+      expect(remountedAnimate).toMatchObject({ opacity: 1 });
     });
   });
 });

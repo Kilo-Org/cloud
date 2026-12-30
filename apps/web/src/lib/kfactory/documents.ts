@@ -17,7 +17,7 @@ import {
 } from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents, taskRevisionMilestones } from './schema';
+import { contentVersions, documentRevisions, documents, taskRevisionMilestones } from './schema';
 import {
   loadKFactoryTaskContext,
   lockKFactoryTaskContext,
@@ -454,6 +454,44 @@ async function loadDocumentState(
   return { summary: toDocumentSummary(row), contentId: row.contentId };
 }
 
+type DocumentDetailState = {
+  summary: KFactoryDocumentSummary;
+  contentObjectKey: string | null;
+};
+
+async function loadDocumentDetailState(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  documentId: string
+): Promise<DocumentDetailState | null> {
+  const [row] = await db
+    .select({
+      ...documentSummarySelection,
+      contentObjectKey: contentVersions.objectKey,
+    })
+    .from(documents)
+    .innerJoin(documentRevisions, currentRevisionJoin)
+    .leftJoin(
+      contentVersions,
+      and(
+        eq(contentVersions.id, documentRevisions.contentId),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    )
+    .where(
+      and(
+        eq(documents.id, documentId),
+        eq(documents.ownerId, ownerId),
+        eq(documents.taskId, taskId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  return { summary: toDocumentSummary(row), contentObjectKey: row.contentObjectKey };
+}
+
 function mapRevisionSummary(row: {
   id: string;
   version: number;
@@ -570,21 +608,28 @@ export async function getKFactoryDocument(
   taskId: string,
   documentId: string
 ): Promise<KFactoryDocument | null> {
-  const current = await loadDocumentState(db, ownerId, taskId, documentId);
+  const current = await loadDocumentDetailState(db, ownerId, taskId, documentId);
   if (!current) return null;
-  const revisionRows = await db
-    .select({
-      id: documentRevisions.id,
-      version: documentRevisions.version,
-      role: documentRevisions.role,
-      mediaType: documentRevisions.mediaType,
-      createdBy: documentRevisions.createdBy,
-      createdAt: documentRevisions.createdAt,
-    })
-    .from(documentRevisions)
-    .where(and(eq(documentRevisions.documentId, documentId), eq(documentRevisions.taskId, taskId)))
-    .orderBy(asc(documentRevisions.version));
-  const stream = await readKFactoryContent(db, store, ownerId, current.contentId);
+  if (current.contentObjectKey === null) {
+    throw new Error('KFactory document content is unavailable');
+  }
+  const [revisionRows, stream] = await Promise.all([
+    db
+      .select({
+        id: documentRevisions.id,
+        version: documentRevisions.version,
+        role: documentRevisions.role,
+        mediaType: documentRevisions.mediaType,
+        createdBy: documentRevisions.createdBy,
+        createdAt: documentRevisions.createdAt,
+      })
+      .from(documentRevisions)
+      .where(
+        and(eq(documentRevisions.documentId, documentId), eq(documentRevisions.taskId, taskId))
+      )
+      .orderBy(asc(documentRevisions.version)),
+    store.get(current.contentObjectKey),
+  ]);
   if (!stream) throw new Error('KFactory document content is unavailable');
   const content = await readDocumentTextStream(stream);
   return {

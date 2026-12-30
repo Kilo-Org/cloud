@@ -113,6 +113,36 @@ describe('adoptPushStartedActivity', () => {
     );
   });
 
+  it('adopts the push-started card while the session-card restore is still pending', async () => {
+    const restore = Promise.withResolvers<undefined>();
+    mocks.restoreFollowedSessionCards.mockReturnValueOnce(restore.promise);
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+
+    const launch = adoptPushStartedActivity();
+    await vi.waitFor(() => {
+      expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, ADOPTED_ORG);
+    });
+    expect(mocks.restoreFollowedSessionCards).toHaveBeenCalledTimes(1);
+    expect(mocks.adoptNativeActivity.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.restoreFollowedSessionCards.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+
+    let settled = false;
+    const watcher = (async () => {
+      await launch;
+      settled = true;
+    })();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledTimes(1);
+
+    restore.resolve(undefined);
+    await launch;
+    await watcher;
+  });
+
   it('retires a card whose identity hint outlived its grant', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
     answers({ [ACTIVE_USER_ID_KEY]: 'user-1' });
@@ -121,6 +151,7 @@ describe('adoptPushStartedActivity', () => {
 
     expect(await restoredScope()).toEqual({ kind: 'signedOut' });
     expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+    expect(mocks.restoreFollowedSessionCards).toHaveBeenCalledTimes(1);
   });
 
   it('rebuilds the followed session cards with the stored scope', async () => {

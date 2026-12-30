@@ -674,19 +674,15 @@ test('validateNativePlan rejects missing coverage, cycles and duplicate keys', (
   }
 
   const malformed = structuredClone(basePlan);
-  malformed.tasks.push(
-    null,
-    'not-a-task',
-    {
-      key: 42,
-      suite: 'ci',
-      profile: 'fast',
-      requires: 'not-an-array',
-      obligations: 'not-an-array',
-      timeoutSeconds: '60',
-      input: null,
-    }
-  );
+  malformed.tasks.push(null, 'not-a-task', {
+    key: 42,
+    suite: 'ci',
+    profile: 'fast',
+    requires: 'not-an-array',
+    obligations: 'not-an-array',
+    timeoutSeconds: '60',
+    input: null,
+  });
   assert.doesNotThrow(() => validateNativePlan(malformed));
   result = validateNativePlan(malformed);
   assert.equal(result.ok, false);
@@ -733,10 +729,13 @@ test('buildNativePlan fails closed when the tested checkout or git diff is broke
     };
     assert.throws(
       () =>
-        buildNativePlan({ ...baseInput, testedSha: 'f'.repeat(40) }, {
-          cwd: broken.dir,
-          policyRoot: repoRoot,
-        }),
+        buildNativePlan(
+          { ...baseInput, testedSha: 'f'.repeat(40) },
+          {
+            cwd: broken.dir,
+            policyRoot: repoRoot,
+          }
+        ),
       /testedSha .* is not a commit/
     );
     broken.git(['reset', '--quiet', '--hard', broken.base]);

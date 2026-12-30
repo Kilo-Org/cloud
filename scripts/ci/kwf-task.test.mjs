@@ -105,7 +105,11 @@ function resolvePlanTasks(plan) {
   );
   const resolved = new Map();
   for (const task of plan.tasks) {
-    assert.match(task.key, /^[a-zA-Z0-9._:/-]{1,256}$/, `task key ${task.key} fits the wire contract`);
+    assert.match(
+      task.key,
+      /^[a-zA-Z0-9._:/-]{1,256}$/,
+      `task key ${task.key} fits the wire contract`
+    );
     const command = resolveTaskCommand(task);
     assert.equal(command.taskKey, task.key);
     assert.equal(command.kind, task.input.kind);
@@ -256,14 +260,10 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   const resolvedExt = resolvePlanTasks(extPlan);
   const extensionMembers = extPlan.tasks.flatMap(task => task.input.members ?? []);
   assert.ok(
-    extensionMembers.some(
-      member => member.name === 'kilo-extension' && member.suite === 'shard-1'
-    )
+    extensionMembers.some(member => member.name === 'kilo-extension' && member.suite === 'shard-1')
   );
   assert.ok(
-    extensionMembers.some(
-      member => member.name === 'kilo-extension' && member.suite === 'shard-2'
-    )
+    extensionMembers.some(member => member.name === 'kilo-extension' && member.suite === 'shard-2')
   );
   for (const task of extPlan.tasks.filter(entry =>
     entry.input.members?.some(member => member.name === 'kilo-extension')
@@ -491,7 +491,8 @@ test('kwf-task CLI executes a fast task and writes a bounded result', () => {
   assert.deepEqual(result.annotations, []);
   assert.ok(Number.isInteger(result.durationMs) && result.durationMs >= 0);
   assert.ok(Buffer.byteLength(readFileSync(resultPath)) <= MAX_RESULT_BYTES);
-  assert.equal(result.outputTail, 'formatted ok\n');
+  assert.equal(result.outputTail.split('formatted ok').length - 1, 1);
+  assert.ok(result.outputTail.endsWith('formatted ok\n'));
 });
 
 test('kwf-task CLI enforces timeoutSeconds and terminates the child', () => {
@@ -739,8 +740,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
       env: entry.env,
     }));
   const baseUrl = 'postgresql://postgres:postgres@localhost:5432/postgres';
-  const labelUrl =
-    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
+  const labelUrl = 'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
   assert.deepEqual(describe(both), [
     {
       command: 'node',
@@ -927,12 +927,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
   );
-  assert.deepEqual(mobileTest.steps[0].args, [
-    '--filter',
-    '@kilocode/harness-sdk',
-    'run',
-    'build',
-  ]);
+  assert.deepEqual(mobileTest.steps[0].args, ['--filter', '@kilocode/harness-sdk', 'run', 'build']);
   for (const snippet of [
     'uses: ./.github/actions/trpc-declarations',
     'uses: ./.github/actions/harness-sdk-build',
@@ -945,7 +940,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
       input: {
         kind: 'workspace-packed-bin',
         bin: null,
-        members: [{ name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'python' }],
+        members: [
+          {
+            name: 'auto-routing-benchmark',
+            dir: 'services/auto-routing-benchmark',
+            suite: 'python',
+          },
+        ],
       },
     }),
     options

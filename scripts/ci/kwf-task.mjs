@@ -38,12 +38,7 @@ const AFFECTED_STRING_FIELDS = [
   'own_test_only_dirs',
   'config_test_dirs',
 ];
-const AFFECTED_KEYS = new Set([
-  'base',
-  'base_valid',
-  'full',
-  ...AFFECTED_STRING_FIELDS,
-]);
+const AFFECTED_KEYS = new Set(['base', 'base_valid', 'full', ...AFFECTED_STRING_FIELDS]);
 
 const KIND_REASONS = Object.freeze({
   'browser-acl': 'requires a Docker-backed privileged PostgreSQL proof',
@@ -694,9 +689,7 @@ function buildCommands(kind, input, options = {}) {
             })
           );
         }
-        steps.push(
-          step('pnpm', ['--filter', 'auto-routing', 'test:postgres'], { env: labelEnv })
-        );
+        steps.push(step('pnpm', ['--filter', 'auto-routing', 'test:postgres'], { env: labelEnv }));
       }
       return { steps };
     }
@@ -960,13 +953,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
         const openParen = framePath.indexOf(' (');
         if (openParen !== -1) framePath = framePath.slice(openParen + 2);
         else if (framePath.startsWith('(')) framePath = framePath.slice(1);
-        add(
-          framePath,
-          Number(location[1]),
-          Number(location[2]),
-          'error',
-          'test failure'
-        );
+        add(framePath, Number(location[1]), Number(location[2]), 'error', 'test failure');
       }
       continue;
     }
@@ -985,14 +972,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
   return annotations.slice(0, MAX_ANNOTATIONS);
 }
 
-function summarize(
-  status,
-  exitCode,
-  annotations,
-  unsupportedReason,
-  errorMessage,
-  timeoutSeconds
-) {
+function summarize(status, exitCode, annotations, unsupportedReason, errorMessage, timeoutSeconds) {
   if (status === 'unsupported') return unsupportedReason ?? 'task capability is unsupported';
   if (status === 'success') return 'passed';
   if (status === 'timed_out') {
@@ -1233,8 +1213,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
 export async function executeTask(rawTask, { cwd = process.cwd(), stream = true } = {}) {
   const task = validateEnvelope(rawTask);
   const started = Date.now();
-  const deadline =
-    task.timeoutSeconds === undefined ? null : started + task.timeoutSeconds * 1000;
+  const deadline = task.timeoutSeconds === undefined ? null : started + task.timeoutSeconds * 1000;
   let resolved;
   try {
     resolved = resolveTaskCommand(task, { cwd, runnerTemp: tmpdir() });

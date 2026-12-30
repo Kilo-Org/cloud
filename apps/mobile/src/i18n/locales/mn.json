@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "үйлчилгээ үзүүлэгчийн алдаа",
     "metadataFailureTool": "хэрэгслийн алдаа",
     "metadataStopped": "Сүүлийн ээлж зогссон",
-    "metadataFailureOther": "тодорхойгүй алдаа"
+    "metadataFailureOther": "тодорхойгүй алдаа",
+    "capped": "Хамгийн сүүлийн тоймуудыг харуулж байна."
   },
   "systemSearch": {
     "couldNotOpenResult": "Энэ хайлтын үр дүнг нээж чадсангүй"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Шинэ загваруудыг анхнаасаа идэвхжүүлэх",
     "enableNewModelsNote": "Идэвхжсэн нийлүүлэгч шинэ загварыг санал болгосон даруйд гишүүд ашиглаж болно.",
     "disableNewModelsNote": "Админ Загварууд таб дээр идэвхжүүлэх хүртэл шинэ загварууд идэвхгүй хэвээр байна. Шинэ загвар бүр аудитын бүртгэлд жагсаагдана.",
-    "newModelsAutoTierRefusal": "Шинэ загваруудыг анхнаасаа идэвхжүүлэх тохиргоог унтраахын өмнө чиглүүлэлт эсвэл нөөц болгон ашиглаж буй Байгууллагын Автомат түвшинг солино уу."
+    "newModelsAutoTierRefusal": "Шинэ загваруудыг анхнаасаа идэвхжүүлэх тохиргоог унтраахын өмнө чиглүүлэлт эсвэл нөөц болгон ашиглаж буй Байгууллагын Автомат түвшинг солино уу.",
+    "providersFilteredEmpty": "Эдгээр шүүлтүүрт тохирох нийлүүлэгч байхгүй.",
+    "providerFiltersTitle": "Нийлүүлэгчийн шүүлтүүр",
+    "providerFiltersOpen": "Шүүлтүүр",
+    "providerFilterNoTraining": "Сургалтгүй",
+    "providerFilterZdr": "Өгөгдөл хадгалахгүй (ZDR)",
+    "providerFilterReported": "Мэдээлсэн",
+    "providerFilterNotGuaranteed": "Баталгаажаагүй",
+    "providerFilterLocation": "Төв байр",
+    "providerFilterLocationEmpty": "Төв байрны мэдээлэл байхгүй.",
+    "providerFilterChipNoTraining": "Сургалтгүй: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Байршил: {{value}}",
+    "providerFilterRemove": "{{filter}}-г хасах",
+    "providerMetadataError": "Нийлүүлэгчийн дэлгэрэнгүй мэдээллийг ачаалж чадсангүй.",
+    "providerMetadataErrorDescription": "Бодлогын тэмдэг болон төв байрны шүүлтүүрийг харахын тулд дахин оролдоно уу.",
+    "providerBadgeSafetyOnly": "Зөвхөн аюулгүй байдал",
+    "providerBadgeByokRequired": "BYOK шаардлагатай"
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

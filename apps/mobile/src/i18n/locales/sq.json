@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "gabim i ofruesit",
     "metadataFailureTool": "gabim i mjetit",
     "metadataStopped": "Raundi i fundit u ndal",
-    "metadataFailureOther": "gabim i paspecifikuar"
+    "metadataFailureOther": "gabim i paspecifikuar",
+    "capped": "Po shfaqen raportet më të fundit."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nuk u hap dot ky rezultat kërkimi"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Aktivizo modelet e reja si parazgjedhje",
     "enableNewModelsNote": "Anëtarët mund t'i përdorin modelet e reja sapo një ofrues i aktivizuar t'i ofrojë ato.",
     "disableNewModelsNote": "Modelet e reja mbeten të çaktivizuara derisa një administrator t'i aktivizojë në tab-in Modelet. Çdo model i ri renditet në regjistrin e auditimit.",
-    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje."
+    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje.",
+    "providersFilteredEmpty": "Nuk ka ofrues që përputhen me këta filtra.",
+    "providerFiltersTitle": "Filtrat e ofruesve",
+    "providerFiltersOpen": "Filtra",
+    "providerFilterNoTraining": "Pa trajnim",
+    "providerFilterZdr": "Ruajtje zero e të dhënave (ZDR)",
+    "providerFilterReported": "E raportuar",
+    "providerFilterNotGuaranteed": "E pagarantuar",
+    "providerFilterLocation": "Selia",
+    "providerFilterLocationEmpty": "Nuk ka informacion të disponueshëm për selinë.",
+    "providerFilterChipNoTraining": "Pa trajnim: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vendndodhja: {{value}}",
+    "providerFilterRemove": "Hiq {{filter}}",
+    "providerMetadataError": "Detajet e ofruesit nuk u ngarkuan dot.",
+    "providerMetadataErrorDescription": "Riprovo për të parë shenjat e politikës dhe filtrat e selisë.",
+    "providerBadgeSafetyOnly": "Vetëm siguri",
+    "providerBadgeByokRequired": "Kërkohet BYOK"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

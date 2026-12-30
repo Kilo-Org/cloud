@@ -5106,7 +5106,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटि",
     "metadataFailureTool": "टूल त्रुटि",
     "metadataStopped": "पिछला टर्न रोक दिया गया",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटि"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटि",
+    "capped": "सबसे हाल की ब्रीफ़िंग दिखाई जा रही हैं।"
   },
   "systemSearch": {
     "couldNotOpenResult": "यह खोज परिणाम खोला नहीं जा सका"
@@ -5493,7 +5494,24 @@
     "enableNewModels": "नए मॉडल डिफ़ॉल्ट रूप से चालू करें",
     "enableNewModelsNote": "सदस्य नए मॉडलों का उपयोग तुरंत कर सकते हैं जैसे ही कोई चालू प्रदाता उन्हें उपलब्ध कराता है।",
     "disableNewModelsNote": "जब तक कोई एडमिन उन्हें मॉडल टैब पर चालू नहीं करता, नए मॉडल बंद रहते हैं। हर नया मॉडल ऑडिट लॉग में सूचीबद्ध होता है।",
-    "newModelsAutoTierRefusal": "नए मॉडल डिफ़ॉल्ट रूप से बंद करने से पहले रूट या फ़ॉलबैक के रूप में उपयोग किए गए किसी भी संगठन ऑटो टियर को बदलें।"
+    "newModelsAutoTierRefusal": "नए मॉडल डिफ़ॉल्ट रूप से बंद करने से पहले रूट या फ़ॉलबैक के रूप में उपयोग किए गए किसी भी संगठन ऑटो टियर को बदलें।",
+    "providersFilteredEmpty": "इन फ़िल्टर से कोई प्रदाता मेल नहीं खाता।",
+    "providerFiltersTitle": "प्रदाता फ़िल्टर",
+    "providerFiltersOpen": "फ़िल्टर",
+    "providerFilterNoTraining": "कोई ट्रेनिंग नहीं",
+    "providerFilterZdr": "शून्य डेटा प्रतिधारण (ZDR)",
+    "providerFilterReported": "रिपोर्ट किया गया",
+    "providerFilterNotGuaranteed": "गारंटी नहीं",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालय की कोई जानकारी उपलब्ध नहीं है।",
+    "providerFilterChipNoTraining": "कोई ट्रेनिंग नहीं: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} हटाएँ",
+    "providerMetadataError": "प्रदाता विवरण लोड नहीं हो सके।",
+    "providerMetadataErrorDescription": "नीति बैज और मुख्यालय फ़िल्टर देखने के लिए फिर से कोशिश करें।",
+    "providerBadgeSafetyOnly": "केवल सुरक्षा",
+    "providerBadgeByokRequired": "BYOK आवश्यक"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

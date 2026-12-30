@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "kuskuren mai bayarwa",
     "metadataFailureTool": "kuskuren kayan aiki",
     "metadataStopped": "An dakatar da turmako na ƙarshe",
-    "metadataFailureOther": "kuskure mara bayani"
+    "metadataFailureOther": "kuskure mara bayani",
+    "capped": "Ana nuna rahotannin baya-bayan nan."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ba a iya buɗe wannan sakamakon binciken ba"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Kunna sabbin samfura ta tsoho",
     "enableNewModelsNote": "Mambobi za su iya amfani da sabbin samfura da zaran wani mai bayarwa da aka kunna ya ba da su.",
     "disableNewModelsNote": "Sabbin samfura za su kasance a kashe har sai mai gudanarwa ya kunna su a shafin Samfura. Ana jera kowane sabon samfuri a cikin rajistan bincike.",
-    "newModelsAutoTierRefusal": "Maye gurbin kowane matakin Auto na Ƙungiya da ake amfani da shi azaman hanya ko madadi kafin kashe sabbin samfura ta tsoho."
+    "newModelsAutoTierRefusal": "Maye gurbin kowane matakin Auto na Ƙungiya da ake amfani da shi azaman hanya ko madadi kafin kashe sabbin samfura ta tsoho.",
+    "providersFilteredEmpty": "Babu masu bayarwa da suka dace da waɗannan matattara.",
+    "providerFiltersTitle": "Matattarar masu bayarwa",
+    "providerFiltersOpen": "Matattara",
+    "providerFilterNoTraining": "Babu horo",
+    "providerFilterZdr": "Babu adana bayanai (ZDR)",
+    "providerFilterReported": "An ruwaito",
+    "providerFilterNotGuaranteed": "Ba a tabbatar ba",
+    "providerFilterLocation": "Hedkwata",
+    "providerFilterLocationEmpty": "Babu bayanin hedkwata da ke samuwa.",
+    "providerFilterChipNoTraining": "Babu horo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Wuri: {{value}}",
+    "providerFilterRemove": "Cire {{filter}}",
+    "providerMetadataError": "Ba a iya loda bayanan mai bayarwa ba.",
+    "providerMetadataErrorDescription": "Sake gwadawa don ganin alamun manufofi da matattarar hedkwata.",
+    "providerBadgeSafetyOnly": "Aminci kawai",
+    "providerBadgeByokRequired": "Ana buƙatar BYOK"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "greška provajdera",
     "metadataFailureTool": "greška alata",
     "metadataStopped": "Poslednji potez je zaustavljen",
-    "metadataFailureOther": "neodređena greška"
+    "metadataFailureOther": "neodređena greška",
+    "capped": "Prikazuju se najnoviji izveštaji."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nije moguće otvoriti ovaj rezultat pretrage"
@@ -5591,7 +5592,24 @@
     "enableNewModels": "Omogući nove modele podrazumevano",
     "enableNewModelsNote": "Članovi mogu da koriste nove modele čim ih omogućeni pružalac ponudi.",
     "disableNewModelsNote": "Novi modeli ostaju isključeni dok ih administrator ne uključi na kartici Modeli. Svaki novi model je naveden u dnevniku revizije.",
-    "newModelsAutoTierRefusal": "Zamenite svaki Organization Auto nivo koji se koristi kao ruta ili rezervna opcija pre nego što isključite nove modele podrazumevano."
+    "newModelsAutoTierRefusal": "Zamenite svaki Organization Auto nivo koji se koristi kao ruta ili rezervna opcija pre nego što isključite nove modele podrazumevano.",
+    "providersFilteredEmpty": "Nijedan pružalac ne odgovara ovim filterima.",
+    "providerFiltersTitle": "Filteri pružalaca",
+    "providerFiltersOpen": "Filteri",
+    "providerFilterNoTraining": "Bez obuke",
+    "providerFilterZdr": "Nulto zadržavanje podataka (ZDR)",
+    "providerFilterReported": "Prijavljeno",
+    "providerFilterNotGuaranteed": "Nije zagarantovano",
+    "providerFilterLocation": "Sedište",
+    "providerFilterLocationEmpty": "Nema dostupnih informacija o sedištu.",
+    "providerFilterChipNoTraining": "Bez obuke: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokacija: {{value}}",
+    "providerFilterRemove": "Ukloni {{filter}}",
+    "providerMetadataError": "Detalji pružaoca nisu mogli da se učitaju.",
+    "providerMetadataErrorDescription": "Pokušajte ponovo da biste videli oznake politike i filtere sedišta.",
+    "providerBadgeSafetyOnly": "Samo bezbednost",
+    "providerBadgeByokRequired": "Potreban BYOK"
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

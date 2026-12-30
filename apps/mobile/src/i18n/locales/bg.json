@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "грешка на доставчика",
     "metadataFailureTool": "грешка на инструмента",
     "metadataStopped": "Последният ход беше спрян",
-    "metadataFailureOther": "неуточнена грешка"
+    "metadataFailureOther": "неуточнена грешка",
+    "capped": "Показват се най-новите брифинги."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не можахме да отворим този резултат от търсенето"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Включване на новите модели по подразбиране",
     "enableNewModelsNote": "Членовете могат да използват новите модели веднага щом разрешен доставчик ги предостави.",
     "disableNewModelsNote": "Новите модели остават изключени, докато администратор не ги включи в раздела Модели. Всеки нов модел се записва в одитния журнал.",
-    "newModelsAutoTierRefusal": "Заменете всяко ниво Organization Auto, използвано като маршрут или резервен вариант, преди да изключите новите модели по подразбиране."
+    "newModelsAutoTierRefusal": "Заменете всяко ниво Organization Auto, използвано като маршрут или резервен вариант, преди да изключите новите модели по подразбиране.",
+    "providersFilteredEmpty": "Няма доставчици, отговарящи на тези филтри.",
+    "providerFiltersTitle": "Филтри за доставчици",
+    "providerFiltersOpen": "Филтри",
+    "providerFilterNoTraining": "Без обучение",
+    "providerFilterZdr": "Нулево задържане на данни (ZDR)",
+    "providerFilterReported": "Декларирано",
+    "providerFilterNotGuaranteed": "Не е гарантирано",
+    "providerFilterLocation": "Седалище",
+    "providerFilterLocationEmpty": "Няма налична информация за седалището.",
+    "providerFilterChipNoTraining": "Без обучение: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Местоположение: {{value}}",
+    "providerFilterRemove": "Премахнете {{filter}}",
+    "providerMetadataError": "Подробностите за доставчика не можаха да се заредят.",
+    "providerMetadataErrorDescription": "Опитайте отново, за да видите значките за политики и филтрите за седалище.",
+    "providerBadgeSafetyOnly": "Само безопасност",
+    "providerBadgeByokRequired": "Изисква се BYOK"
   },
   "settingsSearch": {
     "placeholder": "Търсене в предпочитанията",

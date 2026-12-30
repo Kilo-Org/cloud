@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "errore del provider",
     "metadataFailureTool": "errore dello strumento",
     "metadataStopped": "Ultimo turno interrotto",
-    "metadataFailureOther": "errore non specificato"
+    "metadataFailureOther": "errore non specificato",
+    "capped": "Vengono mostrati i briefing più recenti."
   },
   "systemSearch": {
     "couldNotOpenResult": "Impossibile aprire questo risultato di ricerca"
@@ -5591,7 +5592,24 @@
     "enableNewModels": "Attiva i nuovi modelli per impostazione predefinita",
     "enableNewModelsNote": "I membri possono usare i nuovi modelli non appena un fornitore attivo li offre.",
     "disableNewModelsNote": "I nuovi modelli restano disattivati finché un amministratore non li attiva nella scheda Modelli. Ogni nuovo modello compare nel registro di controllo.",
-    "newModelsAutoTierRefusal": "Sostituisci qualsiasi livello Organization Auto usato come route o fallback prima di disattivare i nuovi modelli per impostazione predefinita."
+    "newModelsAutoTierRefusal": "Sostituisci qualsiasi livello Organization Auto usato come route o fallback prima di disattivare i nuovi modelli per impostazione predefinita.",
+    "providersFilteredEmpty": "Nessun fornitore corrisponde a questi filtri.",
+    "providerFiltersTitle": "Filtri fornitori",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Nessun addestramento",
+    "providerFilterZdr": "Conservazione dei dati zero (ZDR)",
+    "providerFilterReported": "Dichiarato",
+    "providerFilterNotGuaranteed": "Non garantito",
+    "providerFilterLocation": "Sede principale",
+    "providerFilterLocationEmpty": "Non sono disponibili informazioni sulla sede.",
+    "providerFilterChipNoTraining": "Nessun addestramento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sede: {{value}}",
+    "providerFilterRemove": "Rimuovi {{filter}}",
+    "providerMetadataError": "Impossibile caricare i dettagli del fornitore.",
+    "providerMetadataErrorDescription": "Riprova per visualizzare i badge delle policy e i filtri per sede.",
+    "providerBadgeSafetyOnly": "Solo sicurezza",
+    "providerBadgeByokRequired": "BYOK obbligatorio"
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

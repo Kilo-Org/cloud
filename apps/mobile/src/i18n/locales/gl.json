@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "O último turno detívose",
-    "metadataFailureOther": "erro non especificado"
+    "metadataFailureOther": "erro non especificado",
+    "capped": "Mostrando os informes máis recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Non se puido abrir este resultado da busca"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Activar os modelos novos por defecto",
     "enableNewModelsNote": "Os membros poden usar os modelos novos en canto un provedor activado os ofreza.",
     "disableNewModelsNote": "Os modelos novos permanecen desactivados ata que un administrador os active na pestana Modelos. Cada modelo novo aparece no rexistro de auditoría.",
-    "newModelsAutoTierRefusal": "Substitúe calquera nivel Auto da organización usado como ruta ou alternativa antes de desactivar os modelos novos por defecto."
+    "newModelsAutoTierRefusal": "Substitúe calquera nivel Auto da organización usado como ruta ou alternativa antes de desactivar os modelos novos por defecto.",
+    "providersFilteredEmpty": "Ningún provedor coincide con estes filtros.",
+    "providerFiltersTitle": "Filtros de provedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sen adestramento",
+    "providerFilterZdr": "Retención cero de datos (ZDR)",
+    "providerFilterReported": "Comunicado",
+    "providerFilterNotGuaranteed": "Non garantido",
+    "providerFilterLocation": "Sede central",
+    "providerFilterLocationEmpty": "Non hai información dispoñible sobre a sede central.",
+    "providerFilterChipNoTraining": "Sen adestramento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Localización: {{value}}",
+    "providerFilterRemove": "Quitar {{filter}}",
+    "providerMetadataError": "Non se puideron cargar os detalles do provedor.",
+    "providerMetadataErrorDescription": "Téntao de novo para ver os distintivos de política e os filtros de sede central.",
+    "providerBadgeSafetyOnly": "Só seguridade",
+    "providerBadgeByokRequired": "BYOK obrigatorio"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

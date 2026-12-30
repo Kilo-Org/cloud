@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "leverandørfeil",
     "metadataFailureTool": "verktøyfeil",
     "metadataStopped": "Forrige kjøring ble stoppet",
-    "metadataFailureOther": "uspesifisert feil"
+    "metadataFailureOther": "uspesifisert feil",
+    "capped": "Viser de nyeste briefene."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åpne dette søkeresultatet"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Slå på nye modeller som standard",
     "enableNewModelsNote": "Medlemmer kan bruke nye modeller så snart en påslått leverandør tilbyr dem.",
     "disableNewModelsNote": "Nye modeller forblir deaktivert til en administrator slår dem på i Modeller-fanen. Hver nye modell føres i revisjonsloggen.",
-    "newModelsAutoTierRefusal": "Erstatt alle Organisasjon Auto-nivåer som brukes som rute eller reserve, før du deaktiverer nye modeller som standard."
+    "newModelsAutoTierRefusal": "Erstatt alle Organisasjon Auto-nivåer som brukes som rute eller reserve, før du deaktiverer nye modeller som standard.",
+    "providersFilteredEmpty": "Ingen leverandører samsvarer med disse filtrene.",
+    "providerFiltersTitle": "Leverandørfiltre",
+    "providerFiltersOpen": "Filtre",
+    "providerFilterNoTraining": "Ingen trening",
+    "providerFilterZdr": "Ingen datalagring (ZDR)",
+    "providerFilterReported": "Rapportert",
+    "providerFilterNotGuaranteed": "Ikke garantert",
+    "providerFilterLocation": "Hovedkontor",
+    "providerFilterLocationEmpty": "Ingen informasjon om hovedkontor er tilgjengelig.",
+    "providerFilterChipNoTraining": "Ingen trening: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Plassering: {{value}}",
+    "providerFilterRemove": "Fjern {{filter}}",
+    "providerMetadataError": "Leverandørdetaljene kunne ikke lastes inn.",
+    "providerMetadataErrorDescription": "Prøv på nytt for å se retningslinjemerker og hovedkontorfiltre.",
+    "providerBadgeSafetyOnly": "Kun sikkerhet",
+    "providerBadgeByokRequired": "BYOK kreves"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

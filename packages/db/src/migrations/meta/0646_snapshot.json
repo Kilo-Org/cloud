@@ -7521,28 +7521,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_cli_sessions_v2_user_org_briefing_excerpt": {
-          "name": "IDX_cli_sessions_v2_user_org_briefing_excerpt",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cli_sessions_v2\".\"briefing_excerpt\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_cli_sessions_v2_user_created": {
           "name": "IDX_cli_sessions_v2_user_created",
           "columns": [
@@ -39491,6 +39469,33 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_referral_code_usages_referring_created_id": {
+          "name": "IDX_referral_code_usages_referring_created_id",
+          "columns": [
+            {
+              "expression": "referring_kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

@@ -123,6 +123,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.getCreditGrantHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseReceipt': KILO_API_UTS_SCOPES.billingRead,
+  'user.getCreditSummary': KILO_API_UTS_SCOPES.billingRead,
   'user.invoicesPage': KILO_API_UTS_SCOPES.billingRead,
   // kilo-api:billing.write
   'codingPlans.cancel': KILO_API_UTS_SCOPES.billingWrite,

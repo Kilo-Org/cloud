@@ -87,7 +87,7 @@ const {
   buildResultRowsModel,
   buildTodoListModel,
 } = vi.hoisted(() => ({
-  getToolImageAttachments: vi.fn(() => []),
+  getToolImageAttachments: vi.fn((): unknown[] => []),
   getToolFileAttachments: vi.fn(() => []),
   isMarkdownPath: vi.fn(() => false),
   resolveMarkdownBody: vi.fn(),
@@ -428,7 +428,19 @@ describe('tool-card output caps removed', () => {
       throw new Error('body not found');
     }
     expect((bodyElement.props as { body?: unknown }).body).toBe(markdownBody);
+    expect(resolveReadCodeBody).not.toHaveBeenCalled();
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
+  });
+
+  it('skips resolving the code body for image reads', () => {
+    isMarkdownPath.mockReturnValue(false);
+    getToolImageAttachments.mockReturnValue([{ id: 'image-1' }]);
+    const part = makeCompletedPart('read', { filePath: 'image.png' });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
+    expect(resolveReadCodeBody).not.toHaveBeenCalled();
+    expect(findByType(root, 'CodeBlock')).toHaveLength(0);
+    expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(0);
   });
 
   it('keeps the error text and renders no body for an error read', () => {

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "ପ୍ରୋଭାଇଡର୍ ତ୍ରୁଟି",
     "metadataFailureTool": "ଟୁଲ୍ ତ୍ରୁଟି",
     "metadataStopped": "ଶେଷ ଟର୍ଣ୍ଣ ଅଟକାଗଲା",
-    "metadataFailureOther": "ଅନିର୍ଦ୍ଦିଷ୍ଟ ତ୍ରୁଟି"
+    "metadataFailureOther": "ଅନିର୍ଦ୍ଦିଷ୍ଟ ତ୍ରୁଟି",
+    "capped": "ସର୍ବାଧିକ ନୂଆ ରିପୋର୍ଟଗୁଡ଼ିକ ଦେଖାଯାଉଛି।"
   },
   "systemSearch": {
     "couldNotOpenResult": "ଏହି ଖୋଜା ଫଳାଫଳ ଖୋଲିହେଲା ନାହିଁ"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ଡିଫଲ୍ଟ ଭାବରେ ସକ୍ଷମ କରନ୍ତୁ",
     "enableNewModelsNote": "ଏକ ସକ୍ଷମ ପ୍ରଦାତା ସେଗୁଡ଼ିକୁ ଯୋଗାଇଦେବା ମାତ୍ରେ ସଦସ୍ୟମାନେ ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ବ୍ୟବହାର କରିପାରିବେ।",
     "disableNewModelsNote": "ପ୍ରଶାସକ ମଡେଲଗୁଡ଼ିକ ଟ୍ୟାବରେ ସେଗୁଡ଼ିକୁ ସକ୍ଷମ କରିବା ପର୍ଯ୍ୟନ୍ତ ନୂଆ ମଡେଲଗୁଡ଼ିକ ଅକ୍ଷମ ରହିଥାଏ। ପ୍ରତ୍ୟେକ ନୂଆ ମଡେଲ ଅଡିଟ୍ ଲଗରେ ତାଲିକାଭୁକ୍ତ ହୋଇଥାଏ।",
-    "newModelsAutoTierRefusal": "ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ଡିଫଲ୍ଟ ଭାବରେ ଅକ୍ଷମ କରିବା ପୂର୍ବରୁ ରୁଟ୍ କିମ୍ବା ଫଲବ୍ୟାକ୍ ଭାବରେ ବ୍ୟବହୃତ କୌଣସି ସଂସ୍ଥା ଅଟୋ ଟାୟାରକୁ ବଦଳାନ୍ତୁ।"
+    "newModelsAutoTierRefusal": "ନୂଆ ମଡେଲଗୁଡ଼ିକୁ ଡିଫଲ୍ଟ ଭାବରେ ଅକ୍ଷମ କରିବା ପୂର୍ବରୁ ରୁଟ୍ କିମ୍ବା ଫଲବ୍ୟାକ୍ ଭାବରେ ବ୍ୟବହୃତ କୌଣସି ସଂସ୍ଥା ଅଟୋ ଟାୟାରକୁ ବଦଳାନ୍ତୁ।",
+    "providersFilteredEmpty": "ଏହି ଫିଲ୍ଟରଗୁଡ଼ିକ ସହିତ କୌଣସି ପ୍ରଦାତା ମେଳ ଖାଉନାହିଁ।",
+    "providerFiltersTitle": "ପ୍ରଦାତା ଫିଲ୍ଟରଗୁଡ଼ିକ",
+    "providerFiltersOpen": "ଫିଲ୍ଟରଗୁଡ଼ିକ",
+    "providerFilterNoTraining": "କୌଣସି ପ୍ରଶିକ୍ଷଣ ନାହିଁ",
+    "providerFilterZdr": "ଶୂନ୍ୟ ଡାଟା ଧାରଣ (ZDR)",
+    "providerFilterReported": "ରିପୋର୍ଟ ହୋଇଛି",
+    "providerFilterNotGuaranteed": "ନିଶ୍ଚିତ ନୁହେଁ",
+    "providerFilterLocation": "ମୁଖ୍ୟାଳୟ",
+    "providerFilterLocationEmpty": "କୌଣସି ମୁଖ୍ୟାଳୟ ସୂଚନା ଉପଲବ୍ଧ ନାହିଁ।",
+    "providerFilterChipNoTraining": "କୌଣସି ପ୍ରଶିକ୍ଷଣ ନାହିଁ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ଅବସ୍ଥାନ: {{value}}",
+    "providerFilterRemove": "{{filter}} ହଟାନ୍ତୁ",
+    "providerMetadataError": "ପ୍ରଦାତା ବିବରଣୀ ଲୋଡ ହୋଇପାରିଲା ନାହିଁ।",
+    "providerMetadataErrorDescription": "ନୀତି ବ୍ୟାଜ ଏବଂ ମୁଖ୍ୟାଳୟ ଫିଲ୍ଟରଗୁଡ଼ିକ ଦେଖିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+    "providerBadgeSafetyOnly": "କେବଳ ସୁରକ୍ଷା",
+    "providerBadgeByokRequired": "BYOK ଆବଶ୍ୟକ"
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",

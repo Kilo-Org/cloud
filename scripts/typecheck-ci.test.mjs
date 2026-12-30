@@ -6609,14 +6609,19 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
     step => step.run === `pnpm --filter ${extension.name} verify`
   );
   assert.ok(verify, 'extension CI runs the extension verify script');
-  const commands = extension.scripts.verify.split('&&').map(command => command.trim());
-  assert.ok(
-    commands.includes('pnpm run test'),
-    'the retained job runs the same unit tests the skipped step did'
-  );
-  for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
-    assert.ok(commands.includes(command), `the retained job keeps ${command}`);
+  assert.equal(extension.scripts.verify, 'node ../../scripts/ci/extension-verify.mjs');
+  const verifyScript = readFileSync(new URL('./ci/extension-verify.mjs', import.meta.url), 'utf8');
+  for (const command of ['typecheck', 'lint', 'test']) {
+    assert.ok(
+      verifyScript.includes(`run('${command}', ['run', '${command}']`),
+      `the retained job keeps pnpm run ${command}`
+    );
   }
+  assert.match(
+    verifyScript,
+    /process\.exit\(failed\.length > 0/,
+    'verify exits non-zero when any check fails'
+  );
 });
 
 test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI', () => {

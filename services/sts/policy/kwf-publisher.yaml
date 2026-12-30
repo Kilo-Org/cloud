@@ -10,7 +10,7 @@ identity:
 secrets: [KWF_GPG_SIGNING_KEY, KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
-# Disjoint grants require an explicit repository and cannot be combined into a multi-repo token.
+# Select one grant by repository and permissions. Never combine checks with PR writes.
 # GitHub access uses per-repo github-app-token mints (kilo-kwf-publisher); KWF_GITHUB_PAT is removed.
 dynamic:
   - grant: github-app-token
@@ -47,4 +47,10 @@ dynamic:
       issues: write
       checks: read
       statuses: read
+    maxPerHour: 240
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      checks: write
     maxPerHour: 240

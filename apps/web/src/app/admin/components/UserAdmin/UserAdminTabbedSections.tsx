@@ -128,11 +128,11 @@ export function UserAdminTabbedSections(
           className="mt-4 data-[state=inactive]:hidden"
         >
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
-            <UserAdminNotes {...user} />
+            <UserAdminNotes key={`notes-${user.id}`} {...user} />
             <UserAdminStytchFingerprints {...user} />
             <UserAdminReferrals kilo_user_id={user.id} />
             <ReleaseEmailAddressButton userId={user.id} email={user.google_user_email} />
-            <UserAdminGdprRemoval {...user} />
+            <UserAdminGdprRemoval key={`gdpr-${user.id}`} {...user} />
           </div>
         </TabsContent>
       </Tabs>

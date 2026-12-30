@@ -7,6 +7,7 @@ import {
   OUTBOX_MAX_ATTEMPTS,
   OUTBOX_MAX_RETRY_BACKOFF_MS,
   OUTBOX_PURGE_LIMIT,
+  OUTBOX_RECLAIM_LIMIT,
   OUTBOX_STALE_SENDING_WINDOW_MS,
   markOutboxRetry,
   purgeExpired,
@@ -169,10 +170,16 @@ describe('purgeExpired', () => {
     const sandbox = recorder.queries[2];
     if (!sandbox) throw new Error('expected sandbox ledger delete query');
     expect(sandbox.kind).toBe('delete');
+    expect(sandbox.sql).toContain('"operation_ledgers"."id" IN (');
+    expect(sandbox.sql).toContain('SELECT "operation_ledgers"."id"');
+    expect(sandbox.sql).toContain('FROM "operation_ledgers"');
     expect(sandbox.sql).toContain(`"operation_ledgers"."domain" = 'sandbox_v1'`);
     expect(sandbox.sql).toContain('"operation_ledgers"."expires_at" < now()');
     expect(sandbox.sql).toContain('(not "operation_ledgers"."status" in (');
     expect(sandbox.sql).toContain('"operation_ledgers"."lease_expires_at" < now()');
+    expect(sandbox.sql).toMatch(/"operation_ledgers"."expires_at" ASC/);
+    expect(sandbox.sql).toMatch(/LIMIT \$\d+/);
+    expect(sandbox.params).toContain(OUTBOX_PURGE_LIMIT);
   });
 
   it('excludes every generation-pinned teardown intent from the generic backstop', async () => {
@@ -193,6 +200,7 @@ describe('purgeExpired', () => {
     const high = recordingPurgeDb([0, 0, 0, 0, 0, 0, 0, 0, 0]);
     await purgeExpired(high.db, OUTBOX_PURGE_LIMIT * 10);
     expect(high.queries[0]?.params).toContain(OUTBOX_PURGE_LIMIT);
+    expect(high.queries[2]?.params).toContain(OUTBOX_PURGE_LIMIT);
     for (const query of high.queries.slice(3, 3 + OPERATION_TERMINAL_STATUSES.length)) {
       expect(query.params).toContain(OUTBOX_PURGE_LIMIT);
     }
@@ -201,6 +209,7 @@ describe('purgeExpired', () => {
     await purgeExpired(low.db, 0);
     expect(low.queries[0]?.params).toContain(1);
     expect(low.queries[1]?.params).toContain(1);
+    expect(low.queries[2]?.params).toContain(1);
     for (const query of low.queries.slice(3, 3 + OPERATION_TERMINAL_STATUSES.length)) {
       expect(query.params).toContain(1);
     }
@@ -218,10 +227,27 @@ describe('outbox shared retry policy and stale reclaim', () => {
     expect(query.sql).toMatch(
       /"analytics_event_outbox"\."claimed_at" <= now\(\) - \(\$\d+ \* interval '1 millisecond'\)/
     );
+    expect(query.sql).toContain('"analytics_event_outbox"."status" = \'sending\'');
+    expect(query.sql).toContain(
+      'ORDER BY "analytics_event_outbox"."claimed_at" ASC, "analytics_event_outbox"."id" ASC'
+    );
+    expect(query.sql).toMatch(/LIMIT \$\d+/);
+    expect(query.sql).toContain('FOR UPDATE SKIP LOCKED');
     expect(query.params).toContain(OUTBOX_STALE_SENDING_WINDOW_MS);
+    expect(query.params).toContain(OUTBOX_RECLAIM_LIMIT);
     expect(query.params).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/)])
     );
+  });
+
+  it('clamps the reclaim limit to at least one row', async () => {
+    const recorder = recordingPurgeDb([0]);
+
+    await reclaimStaleSendingEvents(recorder.db, 0);
+    expect(recorder.queries[0]?.params).toContain(1);
+
+    await reclaimStaleSendingEvents(recorder.db, 7.9);
+    expect(recorder.queries[1]?.params).toContain(7);
   });
 
   it('derives the retry outcome from the persisted status and shared backoff policy', async () => {

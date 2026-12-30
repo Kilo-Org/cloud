@@ -19,6 +19,7 @@ import {
   rememberChat,
   renameChat,
   scopeOfChat,
+  summaryOfChat,
   toolsOfSession,
   wipeChats,
 } from './store';
@@ -100,14 +101,17 @@ const watchedDatabase = (database: DatabaseSync, refuseAt?: number) => {
 const recordingDatabase = (database: DatabaseSync) => {
   const plain = chatDatabase(database);
   const queries: { readonly source: string; readonly params: (string | number)[] }[] = [];
+  const rowCounts: number[] = [];
   const db: ChatDatabase = {
     ...plain,
     getAllSync: <T>(source: string, params: (string | number)[]) => {
       queries.push({ source, params });
-      return plain.getAllSync<T>(source, params);
+      const rows = plain.getAllSync<T>(source, params);
+      rowCounts.push(rows.length);
+      return rows;
     },
   };
-  return { db, queries };
+  return { db, queries, rowCounts };
 };
 
 /**
@@ -299,6 +303,69 @@ describe('listChats', () => {
       .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
       .all(...query.params)
       .map(row => String(row.detail));
+    expect(details.filter(detail => detail.includes('parts'))).toEqual([
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+      'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
+    ]);
+    expect(details.some(detail => detail.includes('SCAN parts'))).toBe(false);
+    expect(details.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+  });
+});
+
+describe('summaryOfChat', () => {
+  it('answers the same row the list draws for one chat in its own scope', async () => {
+    await write(conversation('s1', 'kilo/one', 'what is a monad'));
+    await write(conversation('s2', 'kilo/two', 'and a functor'));
+    await write(conversation('s3', 'kilo/one', 'not yours'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    rememberChat(db, { sessionId: 's2', scope: 'me:personal', at: 200 });
+    rememberChat(db, { sessionId: 's3', scope: 'me:acme', at: 300 });
+    renameChat(db, 's2', '  Named chat  ');
+
+    const listed = new Map(listChats(db, 'me:personal').map(chat => [chat.sessionId, chat]));
+    expect(summaryOfChat(db, 'me:personal', 's1')).toEqual(listed.get('s1'));
+    expect(summaryOfChat(db, 'me:personal', 's2')).toEqual(listed.get('s2'));
+    expect(summaryOfChat(db, 'me:personal', 's2')?.title).toBe('  Named chat  ');
+  });
+
+  it('answers null for a missing session or a chat in another scope', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+
+    expect(summaryOfChat(db, 'me:personal', 'missing')).toBeNull();
+    expect(summaryOfChat(db, 'me:acme', 's1')).toBeNull();
+  });
+
+  it('reads one row through the session lookup instead of scanning chats', async () => {
+    await write(
+      Effect.forEach(
+        Array.from({ length: 12 }, (_, index) => index),
+        index => conversation(`s${index}`, 'kilo/one', `question ${index}`)
+      ).pipe(Effect.asVoid)
+    );
+    for (let index = 0; index < 12; index += 1) {
+      rememberChat(db, { sessionId: `s${index}`, scope: 'me:personal', at: index });
+    }
+    const recording = recordingDatabase(database);
+
+    const summary = summaryOfChat(recording.db, 'me:personal', 's7');
+
+    expect(summary?.sessionId).toBe('s7');
+    expect(recording.queries).toHaveLength(1);
+    expect(recording.rowCounts).toEqual([1]);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the summary did not query the database');
+    }
+    const details = database
+      .prepare(`EXPLAIN QUERY PLAN ${query.source}`)
+      .all(...query.params)
+      .map(row => String(row.detail));
+    const chats = details.filter(detail => detail.includes('chats'));
+    expect(chats).toHaveLength(1);
+    expect(chats[0]).toContain('SEARCH chats');
+    expect(chats[0]).toContain('(session_id=?)');
+    expect(details.some(detail => detail.includes('SCAN chats'))).toBe(false);
     expect(details.filter(detail => detail.includes('parts'))).toEqual([
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',
       'SEARCH parts USING INDEX parts_session_id_id (session_id=?)',

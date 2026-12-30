@@ -1,16 +1,8 @@
-import { createBackfillCountRoute, createBackfillPostRoute } from '@/lib/backfills/admin-route';
+import { createBackfillPostRoute } from '@/lib/backfills/admin-route';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
-import { backfillBlockedAtBatch, countMissingBlockedAt } from '@/lib/backfills/blocked-at';
-
-export type BlockedAtCountsResponse = {
-  missing: number;
-};
+import { backfillBlockedAtBatch } from '@/lib/backfills/blocked-at';
 
 export type BlockedAtBackfillResponse = BackfillBatchResult;
-
-export const GET = createBackfillCountRoute<BlockedAtCountsResponse>(async () => ({
-  missing: await countMissingBlockedAt(),
-}));
 
 // One summary row for the run, plus one row per user a batch changed.
 export const POST = createBackfillPostRoute<BlockedAtBackfillResponse>({

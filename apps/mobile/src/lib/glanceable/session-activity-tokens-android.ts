@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- batching and retry share the pending map and release protocol */
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -256,6 +257,25 @@ export async function registerAndroidSessionToken(scope: AndroidSessionScope): P
   nextGeneration(scope.sessionId);
   pending.set(scope.sessionId, { ...scope, authEpoch: currentAuthEpoch() });
   await runRegistration(scope.sessionId);
+}
+
+/**
+ * Register this device's Expo push token for several followed sessions at
+ * once: every follow is queued before a single retry batch shares one device
+ * token lookup and logout reconciliation check across all of them.
+ */
+export async function registerAndroidSessionTokens(
+  scopes: readonly AndroidSessionScope[]
+): Promise<void> {
+  if (isSignOutActive() || scopes.length === 0) {
+    return;
+  }
+  const authEpoch = currentAuthEpoch();
+  for (const scope of scopes) {
+    nextGeneration(scope.sessionId);
+    pending.set(scope.sessionId, { ...scope, authEpoch });
+  }
+  await retryAndroidSessionTokens();
 }
 
 /**

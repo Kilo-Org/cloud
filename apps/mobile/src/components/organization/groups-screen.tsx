@@ -2,6 +2,7 @@ import {
   canManageOrganization,
   isOrganizationGroupsEnabled,
 } from '@kilocode/app-shared/organizations';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -22,10 +23,11 @@ import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { formatNumber } from '@/lib/format';
-import { useOrgGroups } from '@/lib/hooks/use-org-groups-queries';
+import { seedOrgGroupFromList, useOrgGroups } from '@/lib/hooks/use-org-groups-queries';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { useTRPC } from '@/lib/trpc';
 
 const GROUP_FORM_PATH = '/(app)/(tabs)/(3_profile)/organization/group-form' as const;
 
@@ -49,6 +51,8 @@ function GroupsSkeleton() {
  */
 export function OrganizationGroupsScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
@@ -57,6 +61,27 @@ export function OrganizationGroupsScreen() {
   const canManage = canManageOrganization(role);
 
   const openGroupForm = (groupId?: string) => {
+    if (groupId !== undefined && organizationId != null) {
+      // Read freshness at press time: React Query does not re-render when the
+      // stale window elapses, so the render-time `isStale` can outlive it.
+      const listKey = trpc.organizations.groups.list.queryKey({ organizationId });
+      const listQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true });
+      if (
+        listQuery !== undefined &&
+        !listQuery.state.isInvalidated &&
+        !listQuery.isStale() &&
+        groupsQuery.data?.access === 'manager'
+      ) {
+        const group = groupsQuery.data.groups.find(entry => entry.id === groupId);
+        if (group !== undefined) {
+          seedOrgGroupFromList(queryClient, trpc, {
+            organizationId,
+            group,
+            updatedAt: listQuery.state.dataUpdatedAt,
+          });
+        }
+      }
+    }
     router.push({
       pathname: GROUP_FORM_PATH,
       params: groupId === undefined ? {} : { groupId },

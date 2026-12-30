@@ -1,7 +1,6 @@
-import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
-import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
+import { proxyMarketplaceCatalog } from '@/lib/marketplace/catalog-route';
 
+export const dynamic = 'force-static';
 export const revalidate = 3600; // 1 hour
 
 /**
@@ -10,34 +9,6 @@ export const revalidate = 3600; // 1 hour
  * Fetches agents.yaml directly from kilo-marketplace GitHub repo.
  * Uses Next.js ISR with 1 hour revalidation for caching.
  */
-export async function GET(_request: NextRequest) {
-  try {
-    const response = await fetch(MARKETPLACE_CATALOG_URLS.agents);
-
-    if (!response.ok) {
-      console.error(
-        `Failed to fetch agents from GitHub: ${response.status} ${response.statusText}`
-      );
-      return new NextResponse('items: []\n', {
-        status: response.status,
-        headers: { 'Content-Type': 'application/x-yaml' },
-      });
-    }
-
-    const yamlContent = await response.text();
-
-    return new NextResponse(yamlContent, {
-      headers: {
-        'Content-Type': 'application/x-yaml',
-        'Cache-Control': 'public, max-age=3600, s-maxage=3600',
-      },
-    });
-  } catch (error) {
-    console.error('Error fetching agents marketplace data:', error);
-
-    return new NextResponse('items: []\n', {
-      status: 500,
-      headers: { 'Content-Type': 'application/x-yaml' },
-    });
-  }
+export async function GET() {
+  return proxyMarketplaceCatalog('agents');
 }

@@ -5,6 +5,7 @@ import { useState } from 'react';
 import {
   REAUTH_REQUIRED_PARAM,
   reauthRequiredFromSearch,
+  safeAdminReturnPath,
   scrubbedReauthUrl,
 } from '@kilocode/uts-contracts';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
@@ -19,22 +20,16 @@ export function stepUpReauthCallbackUrl(pathname: string): string {
 
 /**
  * Resolves the post-sign-in return path for a re-auth control. A caller-supplied
- * `callbackPath` wins only when it is a same-origin absolute path: it must start
- * with a single `/` (never `//`, which browsers treat as protocol-relative).
- * Anything else falls back to the current pathname, then to `/admin`.
+ * `callbackPath` wins only when the canonical admin return-path validator accepts
+ * it as a same-origin `/admin` path. Anything else falls back to the current
+ * pathname, then to `/admin`.
  */
 export function resolveStepUpCallbackPath(
   callbackPath: string | undefined,
   pathname: string | null | undefined
 ): string {
-  if (
-    callbackPath !== undefined &&
-    callbackPath.startsWith('/') &&
-    !callbackPath.startsWith('//') &&
-    !callbackPath.includes('\\')
-  ) {
-    return callbackPath;
-  }
+  const safeCallbackPath = safeAdminReturnPath(callbackPath);
+  if (safeCallbackPath !== null) return safeCallbackPath;
   return pathname !== null && pathname !== undefined && pathname !== '' ? pathname : '/admin';
 }
 

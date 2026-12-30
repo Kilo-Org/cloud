@@ -32,13 +32,13 @@ async function assertOrganizationAiAttributionAccess(
   organizationId: string
 ) {
   assertSignedOrganizationTarget(ctx, organizationId);
-  const organizationRole = await ensureMemberOrganizationAccess(
-    ctx.user,
-    organizationId,
-    ATTRIBUTION_ORGANIZATION_ROLES
-  );
-  await assertOrganizationSso(ctx, organizationId);
-  return organizationRole;
+  const [membership, sso] = await Promise.allSettled([
+    ensureMemberOrganizationAccess(ctx.user, organizationId, ATTRIBUTION_ORGANIZATION_ROLES),
+    assertOrganizationSso(ctx, organizationId),
+  ]);
+  if (membership.status === 'rejected') throw membership.reason;
+  if (sso.status === 'rejected') throw sso.reason;
+  return membership.value;
 }
 
 /** Translates the Worker client's stable failure classes into tRPC codes without leaking details. */

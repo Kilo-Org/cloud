@@ -12,6 +12,13 @@ import { type NativeRemoteSession, useNativeSession } from './use-native-session
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
+function patchState(
+  state: NativeSessionState,
+  patch: Partial<NativeSessionState>
+): NativeSessionState {
+  return { ...state, ...patch };
+}
+
 function fixture() {
   const listeners: ((state: NativeSessionState) => void)[] = [];
   const connection = {
@@ -191,6 +198,116 @@ describe('native session ownership', () => {
       expect(await remote().send('next', false)).toBe(true);
     });
     expect(original.connection.sendMessage).toHaveBeenCalledTimes(2);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('reuses the projected conversation across unrelated publishes', () => {
+    const original = fixture();
+    const published: { current?: NativeRemoteSession } = {};
+    function Harness() {
+      published.current = useNativeSession(original.client, session);
+      return null;
+    }
+    function remote() {
+      if (!published.current) {
+        throw new Error('Session hook did not mount');
+      }
+      return published.current;
+    }
+    const holder: { current?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      holder.current = TestRenderer.create(createElement(Harness));
+    });
+    const renderer = holder.current;
+    const listener = original.listeners[0];
+    if (!renderer || !listener) {
+      throw new Error('Session did not connect');
+    }
+
+    const projected: NativeSessionState = {
+      ...connected,
+      session: {
+        id: 'ses_one',
+        origin: { directory: '/tmp/one' },
+      } as unknown as NativeSessionState['session'],
+      snapshot: { position: 1, revision: 1 },
+      assetURLs: { 'asset-one': 'https://example.com/one' },
+      unavailableAssetKeys: [],
+      pendingSnapshotMessageIDs: [],
+    };
+    act(() => {
+      listener(projected);
+    });
+    const initial = remote().conversation;
+    expect(initial).toBeDefined();
+
+    act(() => {
+      listener({
+        ...projected,
+        connection: 'disconnected',
+        runnerConnected: false,
+        events: [],
+        commands: { 'next-command': 'delivered' },
+        snapshotFailure: { error: 'read paused' },
+      });
+    });
+    expect(remote().conversation).toBe(initial);
+    expect(remote().pending).toBe(initial?.pending);
+
+    const changes: [string, Partial<NativeSessionState>][] = [
+      [
+        'session',
+        {
+          session: {
+            id: 'ses_two',
+            origin: { directory: '/tmp/two' },
+          } as unknown as NativeSessionState['session'],
+        },
+      ],
+      ['snapshot', { snapshot: { position: 2, revision: 1 } }],
+      [
+        'messages',
+        {
+          messages: [
+            {
+              seq: 1,
+              incomplete: true,
+              message: {
+                id: 'msg_pending',
+              } as unknown as NativeSessionState['messages'][number]['message'],
+            },
+          ],
+        },
+      ],
+      ['assetURLs', { assetURLs: { 'asset-one': 'https://example.com/two' } }],
+      ['unavailableAssetKeys', { unavailableAssetKeys: ['asset-missing'] }],
+      ['pendingSnapshotMessageIDs', { pendingSnapshotMessageIDs: ['msg_pending'] }],
+      [
+        'pending',
+        {
+          pending: {
+            ...connected.pending,
+            permissions: [],
+          },
+        },
+      ],
+      ['error', { error: 'transcript failed' }],
+    ];
+    let previous = initial;
+    let current = projected;
+    for (const [name, patch] of changes) {
+      const nextState = patchState(current, patch);
+      current = nextState;
+      act(() => {
+        listener(nextState);
+      });
+      const next = remote().conversation;
+      expect(next, `${name} should recompute the projected conversation`).not.toBe(previous);
+      previous = next;
+    }
+
     act(() => {
       renderer.unmount();
     });

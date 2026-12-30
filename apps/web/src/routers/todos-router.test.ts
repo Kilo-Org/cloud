@@ -449,26 +449,65 @@ describe('todos ordering', () => {
     expect(await openTitles(list.id)).toEqual(['Third', 'First', 'Fourth']);
   });
 
-  it('returns up-next to-dos from active lists in list then to-do order', async () => {
+  it('returns up-next to-dos from active lists in list then to-do order with list defaults', async () => {
     const caller = callerFor();
-    const top = await caller.lists.create({ name: 'Top', emoji: '🔥' });
+    const top = await caller.lists.create({
+      name: 'Top',
+      emoji: '🔥',
+      gitUrl: 'kilo-org/cloud',
+      mode: 'code',
+      model: 'model-a',
+      variant: 'high',
+    });
     const archived = await caller.lists.create({ name: 'Archived' });
     const bottom = await caller.lists.create({ name: 'Bottom' });
+    const organizationList = await caller.lists.create({
+      organizationId: ORGANIZATION_ID,
+      name: 'Organization',
+      gitUrl: 'kilo-org/org',
+      mode: 'plan',
+      model: 'model-b',
+      variant: null,
+    });
     await caller.items.create({ listId: top.id, title: 'Top later' });
     await caller.items.create({ listId: top.id, title: 'Top now' });
     await caller.items.create({ listId: archived.id, title: 'Hidden' });
     await caller.items.create({ listId: bottom.id, title: 'Bottom one' });
     await caller.items.create({ listId: bottom.id, title: 'Bottom two' });
+    await caller.items.create({ listId: organizationList.id, title: 'Organization task' });
     await caller.lists.update({ id: archived.id, archived: true });
 
-    expect(
-      (await caller.items.upNext({})).map(item => [item.listName, item.listEmoji, item.title])
-    ).toEqual([
+    const personal = await caller.items.upNext({});
+    expect(personal.map(item => [item.listName, item.listEmoji, item.title])).toEqual([
       ['Top', '🔥', 'Top now'],
       ['Top', '🔥', 'Top later'],
       ['Bottom', null, 'Bottom two'],
     ]);
+    expect(personal[0]).toMatchObject({
+      organizationId: null,
+      gitUrl: 'kilo-org/cloud',
+      mode: 'code',
+      model: 'model-a',
+      variant: 'high',
+    });
+    expect(personal[2]).toMatchObject({
+      organizationId: null,
+      gitUrl: null,
+      mode: null,
+      model: null,
+      variant: null,
+    });
     expect((await caller.items.upNext({ limit: 10 })).map(item => item.title)).toHaveLength(4);
+    expect(await caller.items.upNext({ organizationId: ORGANIZATION_ID })).toMatchObject([
+      {
+        title: 'Organization task',
+        organizationId: ORGANIZATION_ID,
+        gitUrl: 'kilo-org/org',
+        mode: 'plan',
+        model: 'model-b',
+        variant: null,
+      },
+    ]);
   });
 });
 

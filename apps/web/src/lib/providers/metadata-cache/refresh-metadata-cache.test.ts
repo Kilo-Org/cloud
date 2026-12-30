@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq, inArray } from 'drizzle-orm';
-import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { ai_gateway_metadata_cache, modelsByProvider } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   openRouterModelsMetadataSource,
@@ -17,18 +17,42 @@ import {
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
-import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import {
+  getExistingProviderSlugs,
+  invalidateProviderSlugsCache,
+  openRouterProvidersSource,
+} from '@/lib/providers/openrouter/sync-providers';
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import {
   modelsDevCatalogSource,
   modelsDevPricingSource,
 } from '@/lib/providers/direct-byok/models-dev';
+import { METADATA_CACHE_VALIDATORS_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
 import {
   findStaleMetadataCacheSources,
+  METADATA_CACHE_FRESH_FOR_MS,
   METADATA_CACHE_STALE_AFTER_MS,
   refreshMetadataCache,
 } from './refresh-metadata-cache';
+
+const mockRedisStore = new Map<string, string>();
+let mockRedisShouldFail = false;
+const mockRedis = {
+  get: jest.fn(async (key: string) => {
+    if (mockRedisShouldFail) throw new Error('redis unavailable');
+    return mockRedisStore.get(key) ?? null;
+  }),
+  set: jest.fn(async (key: string, value: string, _options?: { ex?: number }) => {
+    if (mockRedisShouldFail) throw new Error('redis unavailable');
+    mockRedisStore.set(key, value);
+    return 'OK';
+  }),
+};
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(async () => mockRedis),
+}));
 
 const PROVIDER_MODELS_URL_PREFIX = 'https://openrouter.ai/api/frontend/v1/models/find?';
 const MODEL_ENDPOINTS_URL_PATTERN = /\/models\/.+\/endpoints$/;
@@ -114,6 +138,30 @@ async function readRow(url: string) {
   return row;
 }
 
+function seedValidators(
+  entries: Record<string, { version: string; etag?: string; lastModified?: string }>
+) {
+  mockRedisStore.set(METADATA_CACHE_VALIDATORS_REDIS_KEY, JSON.stringify(entries));
+}
+
+function storedValidators(): Record<
+  string,
+  { version: string; etag?: string; lastModified?: string }
+> {
+  const raw = mockRedisStore.get(METADATA_CACHE_VALIDATORS_REDIS_KEY);
+  return raw ? JSON.parse(raw) : {};
+}
+
+function fetchCallsFor(url: string) {
+  return fetchSpy.mock.calls.filter(([input]) => String(input) === url);
+}
+
+function fetchHeadersFor(url: string) {
+  const [call] = fetchCallsFor(url);
+  if (!call) throw new Error(`no fetch for ${url}`);
+  return new Headers(call[1]?.headers);
+}
+
 function fetchedUrls() {
   return fetchSpy.mock.calls.map(([input]) => String(input));
 }
@@ -124,8 +172,64 @@ function fetchedEndpointsUrls(gatewayApiUrl: string) {
   );
 }
 
+function interceptUpdateBeforeExecution(runBeforeUpdate: () => Promise<void>) {
+  // oxlint-disable-next-line drizzle/enforce-update-with-where -- test spy on db.update
+  const originalUpdate = db.update.bind(db);
+  const updateSpy = jest.spyOn(db, 'update').mockImplementation(((table: unknown) => {
+    const query = (originalUpdate as unknown as (table: unknown) => unknown)(table) as {
+      set: (...args: unknown[]) => unknown;
+    };
+    return new Proxy(query, {
+      get(target, property) {
+        if (property === 'set') {
+          return (...args: unknown[]) => {
+            const setQuery = target.set(...args) as { where: (...wargs: unknown[]) => unknown };
+            return new Proxy(setQuery, {
+              get(setTarget, setProperty) {
+                if (setProperty === 'where') {
+                  return (...wargs: unknown[]) => {
+                    const whereQuery = setTarget.where(...wargs) as {
+                      [key: string]: unknown;
+                    };
+                    return new Proxy(whereQuery, {
+                      get(whereTarget, whereProperty) {
+                        if (whereProperty === 'returning') {
+                          return async (...rargs: unknown[]) => {
+                            await runBeforeUpdate();
+                            const returning = whereTarget.returning as (
+                              ...args: unknown[]
+                            ) => unknown;
+                            return returning.apply(whereTarget, rargs);
+                          };
+                        }
+                        const value = Reflect.get(whereTarget, whereProperty, whereTarget);
+                        return typeof value === 'function' ? value.bind(whereTarget) : value;
+                      },
+                    });
+                  };
+                }
+                const value = Reflect.get(setTarget, setProperty, setTarget);
+                return typeof value === 'function' ? value.bind(setTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }) as unknown as typeof db.update);
+  return { originalUpdate, updateSpy };
+}
+
 beforeEach(async () => {
+  invalidateProviderSlugsCache();
   await db.delete(ai_gateway_metadata_cache).where(sql`true`);
+  await db.delete(modelsByProvider).where(sql`true`);
+  mockRedisStore.clear();
+  mockRedisShouldFail = false;
+  mockRedis.get.mockClear();
+  mockRedis.set.mockClear();
   responses = new Map([
     [openAiServedModelsMetadataSource.url, () => Response.json({ data: [{ id: 'gpt-test' }] })],
     [openRouterModelsMetadataSource.url, () => Response.json(catalogModels())],
@@ -212,6 +316,29 @@ describe('refreshMetadataCache', () => {
       stale_count: 0,
     });
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('invalidates cached provider slugs when the OpenRouter provider list is refreshed', async () => {
+    await db.insert(modelsByProvider).values({
+      data: {
+        providers: [],
+        total_providers: 0,
+        total_models: 0,
+        generated_at: '2026-12-24T00:00:00.000Z',
+      },
+    });
+    await storeRow(openRouterProvidersSource.url, { data: providers(10) }, hoursAgo(1));
+    const initial = await getExistingProviderSlugs();
+    expect(initial).toEqual(Array.from({ length: 10 }, (_, index) => `provider ${index}`));
+
+    respond(openRouterProvidersSource.url, () =>
+      Response.json({ data: providers(10, 'Refreshed') })
+    );
+
+    await refreshMetadataCache({ skipFresh: true });
+
+    const refreshed = await getExistingProviderSlugs();
+    expect(refreshed).toEqual(Array.from({ length: 10 }, (_, index) => `refreshed ${index}`));
   });
 
   it('stores the refreshed OpenRouter embedding inventory, including additions and removals', async () => {
@@ -682,6 +809,392 @@ describe('refreshMetadataCache', () => {
       .from(ai_gateway_metadata_cache);
     expect(rows.some(row => row.url === openRouterGatewayModelsSource.url)).toBe(true);
     expect(rows.some(row => MODEL_ENDPOINTS_URL_PATTERN.test(row.url))).toBe(false);
+  });
+
+  it('scheduled refresh skips fresh sources and refreshes due, missing, and invalid-timestamp sources', async () => {
+    const now = Date.now();
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const freshUpdatedAt = new Date(now - METADATA_CACHE_FRESH_FOR_MS + 1).toISOString();
+      const dueUpdatedAt = new Date(now - 10 * 60_000).toISOString();
+      const freshEndpointUrl = openRouterEndpointsUrl('vendor/model-0');
+      const dueEndpointUrl = openRouterEndpointsUrl('vendor/model-1');
+      const invalidEndpointUrl = openRouterEndpointsUrl('vendor/model-2');
+      const missingEndpointUrl = openRouterEndpointsUrl('vendor/model-3');
+      const freshProviderUrl = openRouterProviderModelsSource('Provider 0').url;
+      const dueProviderUrl = openRouterProviderModelsSource('Provider 1').url;
+      await storeRow(openRouterModelsMetadataSource.url, catalogModels(), freshUpdatedAt);
+      respond(openRouterModelsMetadataSource.url, () => new Response(null, { status: 503 }));
+      await storeRow(modelsDevCatalogSource.url, modelsDevCatalog(), dueUpdatedAt);
+      await storeRow(openRouterProvidersSource.url, { data: providers(10) }, freshUpdatedAt);
+      await storeRow(freshProviderUrl, { data: { models: [] } }, freshUpdatedAt);
+      await storeRow(dueProviderUrl, { data: { models: [] } }, dueUpdatedAt);
+      await storeRow(freshEndpointUrl, { data: { endpoints: [] } }, freshUpdatedAt);
+      await storeRow(dueEndpointUrl, { data: { endpoints: [] } }, dueUpdatedAt);
+      // Postgres accepts infinity for timestamptz, while JavaScript parses it as an invalid date.
+      await storeRow(invalidEndpointUrl, { data: { endpoints: [] } }, 'infinity');
+
+      const summary = await refreshMetadataCache({ skipFresh: true });
+
+      const urls = fetchedUrls();
+      expect(urls).not.toContain(openRouterModelsMetadataSource.url);
+      expect(urls).not.toContain(openRouterProvidersSource.url);
+      expect(urls).not.toContain(freshProviderUrl);
+      expect(urls).not.toContain(freshEndpointUrl);
+      expect(urls).toContain(modelsDevCatalogSource.url);
+      expect(urls).toContain(dueProviderUrl);
+      expect(urls).toContain(dueEndpointUrl);
+      expect(urls).toContain(invalidEndpointUrl);
+      expect(urls).toContain(missingEndpointUrl);
+      expect(new Date((await readRow(freshEndpointUrl)).updated_at).toISOString()).toBe(
+        freshUpdatedAt
+      );
+      expect(new Date((await readRow(freshProviderUrl)).updated_at).toISOString()).toBe(
+        freshUpdatedAt
+      );
+      expect(new Date((await readRow(dueEndpointUrl)).updated_at).getTime()).toBeGreaterThan(
+        Date.parse(dueUpdatedAt)
+      );
+      expect(new Date((await readRow(invalidEndpointUrl)).updated_at).getTime()).toBeGreaterThan(
+        Date.parse(dueUpdatedAt)
+      );
+      expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+      expect(summary.source_count).toBe(new Set(urls).size + 4);
+      expect(staleWarnings()).toEqual([]);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('treats a row verified at the freshness boundary as due', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const freshUrl = openRouterModelsMetadataSource.url;
+      const dueUrl = modelsDevCatalogSource.url;
+      const invalidUrl = openRouterEmbeddingModelsMetadataSource.url;
+      await storeRow(
+        freshUrl,
+        catalogModels(),
+        new Date(now - METADATA_CACHE_FRESH_FOR_MS + 1).toISOString()
+      );
+      await storeRow(
+        dueUrl,
+        modelsDevCatalog(),
+        new Date(now - METADATA_CACHE_FRESH_FOR_MS).toISOString()
+      );
+      // Postgres accepts infinity for timestamptz, while JavaScript parses it as an invalid date.
+      await storeRow(invalidUrl, { data: [] }, 'infinity');
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      const urls = fetchedUrls();
+      expect(urls).not.toContain(freshUrl);
+      expect(urls).toContain(dueUrl);
+      expect(urls).toContain(invalidUrl);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes a row verified on the previous cron tick at the next tick', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const url = openRouterModelsMetadataSource.url;
+      await storeRow(url, catalogModels(), new Date(now - 5 * 60_000 + 5_000).toISOString());
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      expect(fetchedUrls()).toContain(url);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes a row committed after a budget-limited run at the next tick', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const url = openRouterModelsMetadataSource.url;
+      // The previous run spent its full fetch budget, then committed this row 5s later.
+      const committedAt = now - 5 * 60_000 + REFRESH_BUDGET_MS + 5_000;
+      await storeRow(url, catalogModels(), new Date(committedAt).toISOString());
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      expect(fetchedUrls()).toContain(url);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes a row committed at the end of the cron route max duration at the next tick', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const url = openRouterModelsMetadataSource.url;
+      await storeRow(url, catalogModels(), new Date(now - 60_000).toISOString());
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      expect(fetchedUrls()).toContain(url);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('scheduled warm refresh performs no fetch or database work when every row is fresh', async () => {
+    await refreshMetadataCache();
+    fetchSpy.mockClear();
+    const insertSpy = jest.spyOn(db, 'insert');
+    const updateSpy = jest.spyOn(db, 'update');
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(insertSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+    expect(summary.source_count).toBeGreaterThan(0);
+  });
+
+  it('manual refresh still fetches every source even when its row was just verified', async () => {
+    await storeRow(openRouterModelsMetadataSource.url, catalogModels(), new Date().toISOString());
+
+    const summary = await refreshMetadataCache();
+
+    expect(fetchedUrls()).toContain(openRouterModelsMetadataSource.url);
+    expect(summary.failed_count).toBe(0);
+  });
+
+  it('uses a conditional 304 request to advance updated_at without rewriting data', async () => {
+    const url = openRouterModelsMetadataSource.url;
+    const oldData = catalogModels();
+    const oldUpdatedAt = hoursAgo(1);
+    await storeRow(url, oldData, oldUpdatedAt);
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    respond(url, () => new Response(null, { status: 304, headers: { etag: '"v1"' } }));
+    const updateSpy = jest.spyOn(db, 'update');
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchHeadersFor(url).get('if-none-match')).toBe('"v1"');
+    expect(fetchCallsFor(url)).toHaveLength(1);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy.mock.calls[0][0]).toBe(ai_gateway_metadata_cache);
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(oldData);
+    expect(new Date(stored.updated_at).getTime()).toBeGreaterThan(Date.parse(oldUpdatedAt));
+    expect(stored.updated_at).not.toBe(row.updated_at);
+    expect(storedValidators()[url]).toEqual({ version: stored.updated_at, etag: '"v1"' });
+    expect(mockRedis.set).toHaveBeenCalledWith(
+      METADATA_CACHE_VALIDATORS_REDIS_KEY,
+      expect.any(String),
+      { ex: 24 * 60 * 60 }
+    );
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('sends stored validators and writes the new body and validator after a changed 200 response', async () => {
+    const url = modelsDevCatalogSource.url;
+    const oldData = modelsDevCatalog();
+    const oldUpdatedAt = hoursAgo(1);
+    await storeRow(url, oldData, oldUpdatedAt);
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    const changed = { ...oldData, changed: { models: {} } };
+    respond(url, () => Response.json(changed, { headers: { etag: '"v2"' } }));
+    const updateSpy = jest.spyOn(db, 'update');
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchHeadersFor(url).get('if-none-match')).toBe('"v1"');
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(changed);
+    expect(stored.updated_at).not.toBe(row.updated_at);
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(storedValidators()[url]).toEqual({ version: stored.updated_at, etag: '"v2"' });
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('invalidates a stored validator when a 200 response has no validators', async () => {
+    const url = modelsDevCatalogSource.url;
+    await storeRow(url, modelsDevCatalog(), hoursAgo(1));
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    respond(url, () => Response.json({ ...modelsDevCatalog(), changed: { models: {} } }));
+
+    await refreshMetadataCache({ skipFresh: true });
+
+    expect(storedValidators()[url]).toBeUndefined();
+  });
+
+  it('falls back to unconditional fetches when redis fails', async () => {
+    const url = modelsDevCatalogSource.url;
+    const oldData = modelsDevCatalog();
+    await storeRow(url, oldData, hoursAgo(1));
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    const changed = { ...oldData, changed: { models: {} } };
+    respond(url, () => Response.json(changed, { headers: { etag: '"v2"' } }));
+    mockRedisShouldFail = true;
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchHeadersFor(url).get('if-none-match')).toBeNull();
+    expect((await readRow(url)).data).toEqual(changed);
+    expect(summary.failed_count).toBe(0);
+  });
+
+  it('ignores an oversized validator snapshot and fetches unconditionally', async () => {
+    const url = modelsDevCatalogSource.url;
+    await storeRow(url, modelsDevCatalog(), hoursAgo(1));
+    const row = await readRow(url);
+    const oversized = JSON.stringify({
+      [url]: { version: row.updated_at, etag: '"v1"' },
+      padding: 'x'.repeat(600 * 1024),
+    });
+    expect(oversized.length).toBeGreaterThan(512 * 1024);
+    mockRedisStore.set(METADATA_CACHE_VALIDATORS_REDIS_KEY, oversized);
+
+    await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchHeadersFor(url).get('if-none-match')).toBeNull();
+  });
+
+  it('invalidates a validator and retries unconditionally when a 304 row does not parse', async () => {
+    const url = modelsDevCatalogSource.url;
+    await storeRow(url, {}, hoursAgo(1));
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    let calls = 0;
+    respond(url, () => {
+      calls += 1;
+      return calls === 1
+        ? new Response(null, { status: 304, headers: { etag: '"v1"' } })
+        : Response.json(modelsDevCatalog(), { headers: { etag: '"v2"' } });
+    });
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    const callsForUrl = fetchCallsFor(url);
+    expect(callsForUrl).toHaveLength(2);
+    expect(new Headers(callsForUrl[0][1]?.headers).get('if-none-match')).toBe('"v1"');
+    expect(new Headers(callsForUrl[1][1]?.headers).get('if-none-match')).toBeNull();
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(modelsDevCatalog());
+    expect(storedValidators()[url]).toEqual({ version: stored.updated_at, etag: '"v2"' });
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('treats a row updated between the 304 re-read and compare-and-swap as fresh without retrying', async () => {
+    const url = modelsDevCatalogSource.url;
+    await storeRow(url, modelsDevCatalog(), hoursAgo(1));
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    respond(url, () => new Response(null, { status: 304, headers: { etag: '"v1"' } }));
+    const concurrentData = { ...modelsDevCatalog(), concurrent: { models: {} } };
+    const concurrentUpdatedAt = new Date(Date.parse(row.updated_at) + 60_000).toISOString();
+    let raceInjected = false;
+    const { originalUpdate } = interceptUpdateBeforeExecution(async () => {
+      if (raceInjected) return;
+      raceInjected = true;
+      await originalUpdate(ai_gateway_metadata_cache)
+        .set({ data: concurrentData, updated_at: concurrentUpdatedAt })
+        .where(eq(ai_gateway_metadata_cache.url, url));
+    });
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(raceInjected).toBe(true);
+    expect(fetchCallsFor(url)).toHaveLength(1);
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(concurrentData);
+    expect(new Date(stored.updated_at).toISOString()).toBe(concurrentUpdatedAt);
+    expect(storedValidators()[url]).toBeUndefined();
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('retries unconditionally when a 304 row was deleted while the fetch was in flight', async () => {
+    const url = modelsDevCatalogSource.url;
+    await storeRow(url, modelsDevCatalog(), hoursAgo(1));
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    const baseFetch = fetchSpy.getMockImplementation();
+    if (!baseFetch) throw new Error('fetch mock is missing');
+    let calls = 0;
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === url) {
+        calls += 1;
+        if (calls === 1) {
+          await db.delete(ai_gateway_metadata_cache).where(eq(ai_gateway_metadata_cache.url, url));
+          return new Response(null, { status: 304, headers: { etag: '"v1"' } });
+        }
+        return Response.json(modelsDevCatalog(), { headers: { etag: '"v2"' } });
+      }
+      return baseFetch(input, init);
+    });
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    const callsForUrl = fetchCallsFor(url);
+    expect(callsForUrl).toHaveLength(2);
+    expect(new Headers(callsForUrl[0][1]?.headers).get('if-none-match')).toBe('"v1"');
+    expect(new Headers(callsForUrl[1][1]?.headers).get('if-none-match')).toBeNull();
+    const stored = await readRow(url);
+    expect(stored.data).toEqual(modelsDevCatalog());
+    expect(storedValidators()[url]).toEqual({ version: stored.updated_at, etag: '"v2"' });
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('reports a failed retry after a 304 against an invalid row as stale', async () => {
+    const url = modelsDevCatalogSource.url;
+    const staleUpdatedAt = new Date(Date.now() - 2 * DAY_MS).toISOString();
+    await storeRow(url, {}, staleUpdatedAt);
+    const row = await readRow(url);
+    seedValidators({ [url]: { version: row.updated_at, etag: '"v1"' } });
+    let calls = 0;
+    respond(url, () => {
+      calls += 1;
+      return calls === 1
+        ? new Response(null, { status: 304, headers: { etag: '"v1"' } })
+        : new Response(null, { status: 503, statusText: 'Unavailable' });
+    });
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchCallsFor(url)).toHaveLength(2);
+    expect((await readRow(url)).data).toEqual({});
+    expect(summary).toMatchObject({ failed_count: 1, stale_count: 1 });
+    const [warning, ...otherWarnings] = staleWarnings();
+    expect(otherWarnings).toEqual([]);
+    expect(warning).toContain(url);
+  });
+
+  it('does not update removed speculative endpoint rows when their conditional fetch returns 304', async () => {
+    const removedUrl = openRouterEndpointsUrl('vendor/model-removed');
+    await storeRow(
+      openRouterGatewayModelsSource.url,
+      gatewayModelsForIds([...gatewayModelIds().slice(0, 99), 'vendor/model-removed']),
+      hoursAgo(1)
+    );
+    await storeRow(removedUrl, { data: { endpoints: [] } }, hoursAgo(1));
+    const removedRow = await readRow(removedUrl);
+    seedValidators({
+      [removedUrl]: { version: removedRow.updated_at, etag: '"removed"' },
+    });
+    respond(removedUrl, () => new Response(null, { status: 304, headers: { etag: '"removed"' } }));
+    const updateSpy = jest.spyOn(db, 'update');
+
+    const summary = await refreshMetadataCache({ skipFresh: true });
+
+    expect(fetchHeadersFor(removedUrl).get('if-none-match')).toBe('"removed"');
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect((await readRow(removedUrl)).updated_at).toBe(removedRow.updated_at);
+    expect(storedValidators()[removedUrl]).toBeUndefined();
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
   });
 });
 

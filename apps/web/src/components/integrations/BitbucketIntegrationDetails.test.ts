@@ -1,6 +1,5 @@
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { buildConnectedWorkspaceAccessTokenStatus } from '@/components/integrations/BitbucketConnectSetup';
 import {
   BitbucketAdditionalPermissionsWarning,
   getRecoveryGuidance,
@@ -17,7 +16,10 @@ import {
 } from '@/components/profile/account-query-retry';
 
 const mockGetStatusQueryOptions = jest.fn(
-  (_input: { organizationId: string }, _options?: unknown) => ({})
+  (
+    _input: { organizationId: string; includeRepositoriesPreview?: boolean },
+    _options?: unknown
+  ) => ({})
 );
 const mockUseQuery = jest.fn();
 const mockButtons: Array<{
@@ -78,47 +80,6 @@ jest.mock('@/components/ui/button', () => ({
 }));
 
 describe('Bitbucket integration UI state', () => {
-  it('builds connected status from a successful Workspace Access Token mutation', () => {
-    expect(
-      buildConnectedWorkspaceAccessTokenStatus(
-        {
-          integrationId: '33333333-3333-4333-8333-333333333333',
-          workspace: {
-            uuid: '11111111-1111-4111-8111-111111111111',
-            slug: 'acme',
-            displayName: 'Acme Workspace',
-          },
-          credentialVersion: 1,
-          repositoryCount: 1,
-          validatedAt: '2026-06-24T08:00:00.000Z',
-          unexpectedScopes: [],
-        },
-        true
-      )
-    ).toEqual({
-      status: 'connected',
-      recoveryAction: null,
-      method: 'workspace_access_token',
-      integrationId: '33333333-3333-4333-8333-333333333333',
-      integrationStatus: 'active',
-      workspace: {
-        uuid: '11111111-1111-4111-8111-111111111111',
-        slug: 'acme',
-        displayName: 'Acme Workspace',
-      },
-      invalidatedAt: null,
-      invalidationReason: null,
-      lastValidatedAt: '2026-06-24T08:00:00.000Z',
-      unexpectedScopes: [],
-      repositoryCache: {
-        status: 'uninitialized',
-        repositories: [],
-        syncedAt: null,
-      },
-      canManage: true,
-    });
-  });
-
   it('warns without rejecting a token that has additional permissions', () => {
     const html = renderToStaticMarkup(
       createElement(BitbucketAdditionalPermissionsWarning, {
@@ -192,7 +153,7 @@ describe('Bitbucket integration UI state', () => {
       renderDetails();
 
       expect(mockGetStatusQueryOptions).toHaveBeenCalledWith(
-        { organizationId: 'org-1' },
+        { organizationId: 'org-1', includeRepositoriesPreview: true },
         {
           trpc: { context: { skipBatch: true } },
           retry: retryTransientAccountQuery,

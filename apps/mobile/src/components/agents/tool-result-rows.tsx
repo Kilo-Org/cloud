@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -19,7 +20,7 @@ type ToolResultRowsProps = {
  * rows (`path:`) get medium weight; every row stays selectable through the
  * shared `SelectableText`. A truncated model shows the standard marker.
  */
-export function ToolResultRows({
+export const ToolResultRows = memo(function ToolResultRows({
   caption,
   rows,
   truncated = false,
@@ -54,4 +55,4 @@ export function ToolResultRows({
       ) : null}
     </View>
   );
-}
+});

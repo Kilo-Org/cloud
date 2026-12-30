@@ -20,15 +20,16 @@
  * failed rows after 30 days), deletes expired terminal ledger rows across all
  * domains in bounded oldest-expired batches per terminal status (except
  * generation-pinned session teardown rows), and deletes expired `sandbox_v1`
- * receipts without a live claim. The ledger backstop settles other non-terminal
- * ledger rows past `expires_at` as `failed` with `outcome_code:
- * 'expired_unsettled'` (operational residue, never a user outcome event).
+ * receipts without a live claim in bounded oldest-expired batches. The ledger
+ * backstop settles other non-terminal ledger rows past `expires_at` as
+ * `failed` with `outcome_code: 'expired_unsettled'` (operational residue,
+ * never a user outcome event).
  *
  * Delivery is at-least-once; duplicates are possible only in the crash window
  * between send and mark, deduplicated by PostHog on the deterministic
  * `event_uuid` where supported.
  */
-import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
+import { and, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
 import {
@@ -75,6 +76,9 @@ export const EXPIRED_UNSETTLED_OUTCOME_CODE = 'expired_unsettled';
 
 /** Maximum number of terminal rows deleted per status in one retention pass. */
 export const OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
+
+/** Maximum number of stale `sending` rows reclaimed in one pass by default. */
+export const OUTBOX_RECLAIM_LIMIT = 100;
 
 // ----- result types -----------------------------------------------------------
 
@@ -304,19 +308,26 @@ export async function markOutboxFailed(
  * Reclaims `sending` rows whose claim is older than
  * `OUTBOX_STALE_SENDING_WINDOW_MS`: they return to `pending` and become due
  * again. Covers the crash window where a drainer died after claiming.
+ * Reclaims at most `limit` rows, oldest claim first, skipping rows locked by a
+ * concurrent drainer.
  */
 export async function reclaimStaleSendingEvents(
-  database: LedgerDatabase
+  database: LedgerDatabase,
+  limit: number = OUTBOX_RECLAIM_LIMIT
 ): Promise<AnalyticsEventOutboxRow[]> {
+  const boundedLimit = Math.max(1, Math.floor(limit));
   return database
     .update(analytics_event_outbox)
     .set({ status: 'pending', claimed_at: null })
-    .where(
-      and(
-        eq(analytics_event_outbox.status, 'sending'),
-        staleSendingClaimSql(analytics_event_outbox.claimed_at, OUTBOX_STALE_SENDING_WINDOW_MS)
-      )
-    )
+    .where(sql`${analytics_event_outbox.id} IN (
+      SELECT ${analytics_event_outbox.id}
+      FROM ${analytics_event_outbox}
+      WHERE ${analytics_event_outbox.status} = 'sending'
+        AND ${staleSendingClaimSql(analytics_event_outbox.claimed_at, OUTBOX_STALE_SENDING_WINDOW_MS)}
+      ORDER BY ${analytics_event_outbox.claimed_at} ASC, ${analytics_event_outbox.id} ASC
+      LIMIT ${boundedLimit}
+      FOR UPDATE SKIP LOCKED
+    )`)
     .returning();
 }
 
@@ -326,7 +337,8 @@ export async function reclaimStaleSendingEvents(
  * Enforces DEC-01 retention and runs the `expired_unsettled` ledger backstop:
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
- * - deletes expired `sandbox_v1` receipts without a live claim;
+ * - deletes up to `limit` expired `sandbox_v1` receipts without a live claim,
+ *   oldest-expired first;
  * - deletes up to `limit` expired terminal ledger rows per terminal status
  *   across all domains, oldest-expired first, excluding generation-pinned
  *   session teardown rows;
@@ -346,17 +358,21 @@ export async function purgeExpired(
       limit: boundedLimit,
     });
 
-  await database.delete(operation_ledgers).where(
-    and(
-      // Keep the domain predicate literal so prepared plans can use the partial index.
-      sql`${operation_ledgers.domain} = 'sandbox_v1'`,
-      sql`${operation_ledgers.expires_at} < now()`,
-      or(
+  // Expired sandbox receipts are bounded and oldest-expired first. The literal
+  // domain predicate lets the existing partial index supply the order so the
+  // scan stops at the limit.
+  await database.delete(operation_ledgers).where(sql`${operation_ledgers.id} IN (
+    SELECT ${operation_ledgers.id}
+    FROM ${operation_ledgers}
+    WHERE ${operation_ledgers.domain} = 'sandbox_v1'
+      AND ${operation_ledgers.expires_at} < now()
+      AND ${or(
         not(inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)),
         sql`${operation_ledgers.lease_expires_at} < now()`
-      )
-    )
-  );
+      )}
+    ORDER BY ${operation_ledgers.expires_at} ASC
+    LIMIT ${boundedLimit}
+  )`);
 
   // Expired terminal rows in every domain are bounded and oldest-expired first.
   // Literal per-status predicates let the (status, expires_at) index supply the

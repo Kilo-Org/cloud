@@ -9,7 +9,7 @@ import {
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
+import { AccountChangedError, coalesceAccountSave } from '@/lib/hooks/account-save-chain';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
@@ -25,10 +25,11 @@ type SaveOutcome = 'saved' | 'skipped' | 'failed';
 /**
  * Serialized whole-list saves for one profile's Setup commands. `setCommands`
  * replaces every command, so overlapping writes could land out of order and
- * resurrect a superseded list; `chainAccountSave` keeps them FIFO per
- * profile and drops the ones still waiting when the account leaves. The
- * canonical draft record owns the baseline these writes advance on success and
- * the pending count every consumer sees while a write is in flight.
+ * resurrect a superseded list; `coalesceAccountSave` keeps one write in flight
+ * per profile and collapses waiting writes to the latest list, while dropping
+ * any write still waiting when the account leaves. The canonical draft record
+ * owns the baseline these writes advance on success and the pending count every
+ * consumer sees while a write is in flight.
  */
 export function useProfileCommandsSave({
   profileId,
@@ -89,7 +90,8 @@ export function useProfileCommandsSave({
 
   const write = async (nextCommands: string[]): Promise<SaveOutcome> => {
     try {
-      return await chainAccountSave(chainKey, () => send(nextCommands));
+      const result = await coalesceAccountSave(chainKey, () => send(nextCommands));
+      return result.kind === 'superseded' ? 'skipped' : result.value;
     } catch (error) {
       // The person who edited the list has left, so nobody reads a failure.
       if (error instanceof AccountChangedError) {

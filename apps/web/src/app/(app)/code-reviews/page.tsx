@@ -55,12 +55,13 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
         const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
         const queryOptions = { trpc: { abortOnUnmount: true } };
         const results = await Promise.allSettled([
-          queryClient.query(
-            trpc.personalReviewAgent.getGitHubStatus.queryOptions(undefined, queryOptions)
-          ),
-          queryClient.query(
-            trpc.personalReviewAgent.getGitLabStatus.queryOptions(undefined, queryOptions)
-          ),
+          platform === 'gitlab'
+            ? queryClient.query(
+                trpc.personalReviewAgent.getGitLabStatus.queryOptions(undefined, queryOptions)
+              )
+            : queryClient.query(
+                trpc.personalReviewAgent.getGitHubStatus.queryOptions(undefined, queryOptions)
+              ),
           queryClient.query(
             trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform }, queryOptions)
           ),
@@ -90,7 +91,6 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
         userName={user.google_user_name}
         successMessage={search.success}
         errorMessage={search.error}
-        initialPlatform={platform}
         localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
       />
     </HydrationBoundary>

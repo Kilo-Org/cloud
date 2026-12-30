@@ -116,6 +116,7 @@ import {
   buildCloudAgentAttachments,
   useCloudAgentAttachmentUpload,
 } from '@/hooks/useCloudAgentAttachmentUpload';
+import { parseSlashCommand } from './chat-input-attachments';
 import { AttachmentPreviewStrip } from './AttachmentPreviewStrip';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
@@ -520,6 +521,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const { data: bitbucketStatusData, refetch: refetchBitbucketStatus } = useQuery({
     ...trpc.organizations.bitbucket.getStatus.queryOptions({
       organizationId: organizationId ?? '',
+      includeRepositoriesPreview: true,
     }),
     enabled: Boolean(organizationId),
     staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
@@ -929,6 +931,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         void queryClient.invalidateQueries({
           queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
             organizationId,
+            includeRepositoriesPreview: true,
           }),
         });
       },
@@ -946,7 +949,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         // resolves with the fetched data or rejects.
         load: () =>
           queryClient.query(
-            trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })
+            trpc.organizations.bitbucket.getStatus.queryOptions({
+              organizationId,
+              includeRepositoriesPreview: true,
+            })
           ) as Promise<NonNullable<typeof bitbucketStatusData>>,
       });
 
@@ -980,6 +986,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       void queryClient.invalidateQueries({
         queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
           organizationId,
+          includeRepositoriesPreview: true,
         }),
       });
       if (result.status !== 'available') {
@@ -1197,11 +1204,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const creationInput = useMemo(() => {
     const trimmed = prompt.trim();
-    const slashMatch = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(trimmed);
-    const slashCommand =
-      slashMatch && slashCommands.some(command => command.trigger === slashMatch[1])
-        ? { command: slashMatch[1], args: slashMatch[2]?.trim() ?? '' }
-        : null;
+    const slashCommand = parseSlashCommand(trimmed, slashCommands);
     return {
       prompt: trimmed,
       mode,

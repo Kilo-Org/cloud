@@ -20,6 +20,8 @@ type TestMessage = { info: { id: string }; parts: readonly never[] };
 type TranscriptState = {
   data: readonly TestMessage[] | undefined;
   isLoading: boolean;
+  isFetching: boolean;
+  isSuccess: boolean;
   isError: boolean;
   error: { data: { code: string } } | null;
   refetch: Mock<() => void>;
@@ -33,8 +35,6 @@ type LiveRowState = {
         last_activity_at?: string | null;
         updated_at?: string | null;
         total_cost_microdollars: number | null;
-        latest_run_status?: string | null;
-        latest_run_terminal_at?: string | null;
       }
     | undefined;
 };
@@ -72,6 +72,8 @@ const holder = vi.hoisted(
       transcript: {
         data: undefined,
         isLoading: false,
+        isFetching: false,
+        isSuccess: true,
         isError: false,
         error: null,
         refetch: vi.fn<() => void>(),
@@ -109,12 +111,17 @@ vi.mock('@tanstack/react-query', () => ({
     holder.transcriptOptions = options;
     return holder.transcript;
   },
+  useQueryClient: () => ({
+    getQueryState: () => ({
+      fetchStatus: holder.transcript.isFetching ? 'fetching' : 'idle',
+    }),
+  }),
 }));
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getPreviewStatus: {
         queryOptions: (input: { session_id: string }) => ({
           queryKey: ['session-row', input.session_id],
         }),
@@ -385,6 +392,8 @@ export function resetPreviewHolder(): void {
   attentionPhase.acked = false;
   holder.transcript.data = undefined;
   holder.transcript.isLoading = false;
+  holder.transcript.isFetching = false;
+  holder.transcript.isSuccess = true;
   holder.transcript.isError = false;
   holder.transcript.error = null;
   holder.transcript.refetch.mockClear();

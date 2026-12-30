@@ -1,3 +1,4 @@
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { Hono } from 'hono';
 import { awsSetupRequestSchema } from '@kilocode/worker-utils/aws-onboarding-api';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
@@ -87,7 +88,7 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
       }
     } catch (error) {
       // AWS and encryption errors can include sensitive request data. Record and return only fixed codes.
-      const code = error instanceof AwsSetupError ? error.code : 'byoc_aws_setup_unavailable';
+      const code = error instanceof AwsSetupError ? error.code : AWS_SETUP_UNAVAILABLE_CODE;
       logger
         .withFields({
           action: input.action,

@@ -286,7 +286,7 @@ function legacyDiscordGuildCondition(guildId: string) {
  * Rows that record a server: its canonical row, plus a legacy row that carries
  * the server id only in `platform_account_id`.
  */
-function recordsDiscordGuildCondition(guildId: string) {
+export function recordsDiscordGuildCondition(guildId: string) {
   return or(
     eq(platform_integrations.platform_installation_id, guildId),
     legacyDiscordGuildCondition(guildId)
@@ -312,6 +312,37 @@ export async function getInstallationByGuildId(
     // A row that records the server in `platform_installation_id` is the one
     // inbound events resolve to. Prefer it over a legacy row that carries the
     // server id only in `platform_account_id`.
+    .orderBy(
+      sql`${platform_integrations.platform_installation_id} IS NULL`,
+      platform_integrations.id
+    )
+    .limit(1);
+
+  return integration || null;
+}
+
+/**
+ * Narrow sibling of `getInstallationByGuildId` selecting only the fields that
+ * decide whether a connection can act. Inbound gateway events check active
+ * status before any visible side effect, then the bot loads the full row when
+ * it processes the message, so this read avoids detoasting wide JSONB/array
+ * columns just to decide whether to proceed.
+ */
+export async function getInstallationStatusByGuildId(
+  guildId: string
+): Promise<Pick<PlatformIntegration, 'integration_status' | 'suspended_at'> | null> {
+  const [integration] = await db
+    .select({
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.DISCORD),
+        recordsDiscordGuildCondition(guildId)
+      )
+    )
     .orderBy(
       sql`${platform_integrations.platform_installation_id} IS NULL`,
       platform_integrations.id

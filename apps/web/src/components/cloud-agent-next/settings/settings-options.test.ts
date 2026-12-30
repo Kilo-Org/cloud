@@ -154,7 +154,7 @@ describe('settings-options', () => {
       { fullName: 'acme/api', platform: 'github' as const },
     ];
     const remaining = excludeListedRepositories(repositories, [
-      { repositoryFullName: 'ACME/web', repositoryPlatform: 'github' },
+      { repositoryFullName: '  ACME/web  ', repositoryPlatform: 'github' },
     ]);
     expect(remaining.map(repo => `${repo.platform}:${repo.fullName}`)).toEqual([
       'gitlab:acme/web',

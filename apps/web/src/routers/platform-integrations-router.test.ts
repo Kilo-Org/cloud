@@ -2,7 +2,9 @@ import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/global
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { platformIntegrationsRouter } from './platform-integrations-router';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -12,6 +14,10 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray, or } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({ platformIntegrations: platformIntegrationsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 describe('platformIntegrationsRouter', () => {
   let ownerUser: User;
@@ -101,6 +107,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: false,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is suspended',
       },
@@ -209,6 +216,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -230,6 +238,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration requires reauthorization',
       },
@@ -253,6 +262,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is disconnected',
       },
@@ -278,6 +288,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -314,6 +325,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'No GitHub integration found for this organization',
       },
@@ -375,6 +387,7 @@ describe('platformIntegrationsRouter', () => {
       {
         platform: PLATFORM.GITHUB,
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'workflow' },
       },
     ]);

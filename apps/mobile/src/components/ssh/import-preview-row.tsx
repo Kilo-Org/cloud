@@ -1,5 +1,6 @@
 import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { type TFunction } from 'i18next';
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -30,11 +31,15 @@ function warningMessage(t: TFunction, warning: SshConfigWarning): string {
 type ImportPreviewRowProps = Readonly<{
   draft: SshConfigHostDraft;
   checked: boolean;
-  onToggle: () => void;
+  onToggle: (alias: string) => void;
 }>;
 
 /** One host the import will create: what it is, and what needs attention. */
-export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowProps) {
+export const ImportPreviewRow = memo(function ImportPreviewRow({
+  draft,
+  checked,
+  onToggle,
+}: ImportPreviewRowProps) {
   const { t } = useTranslation();
   const target = hostTarget(draft);
   const needsKey = draft.warnings.some(warning => warning.kind === 'needsKey');
@@ -44,7 +49,9 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
       <ChoiceRow
         multi
         selected={checked}
-        onPress={onToggle}
+        onPress={() => {
+          onToggle(draft.alias);
+        }}
         accessibleName={target}
         className="items-start"
       >
@@ -97,4 +104,4 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
       </ChoiceRow>
     </View>
   );
-}
+});

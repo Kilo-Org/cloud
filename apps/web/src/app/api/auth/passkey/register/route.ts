@@ -29,7 +29,13 @@ import {
   type PasskeyEnrollmentCodeRefusal,
   type PasskeyEnrollmentEmailCode,
 } from '@/lib/auth/passkey-enrollment-email-code';
-import { PASSKEY_ENROLLMENT_CODE_LENGTH } from '@/lib/auth/passkey-enrollment-codes';
+import {
+  PASSKEY_ENROLLMENT_CODE_LENGTH,
+  PASSKEY_ENROLLMENT_ERROR_CODES,
+  type PasskeyEnrollmentOptionsResponse,
+  type PasskeyEnrollmentRefusalResponse,
+  type PasskeyEnrollmentSentResponse,
+} from '@/lib/auth/passkey-enrollment-codes';
 import { sendPasskeyEnrollmentCodeEmail } from '@kilocode/web-shared/lib/email';
 import {
   getUserFromAuth,
@@ -183,7 +189,12 @@ async function refuseStaleEnrollment(params: {
     }
   }
 
-  return NextResponse.json({ error: 'REAUTH_REQUIRED' }, { status: 401 });
+  return NextResponse.json(
+    {
+      error: PASSKEY_ENROLLMENT_ERROR_CODES.reauthRequired,
+    } satisfies PasskeyEnrollmentRefusalResponse,
+    { status: 401 }
+  );
 }
 
 /**
@@ -467,7 +478,12 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
   // A session that signed in before browser sessions had ids can not bind a
   // code; signing in again gives it one.
   if (!webSessionId) {
-    return NextResponse.json({ error: 'REAUTH_REQUIRED' }, { status: 401 });
+    return NextResponse.json(
+      {
+        error: PASSKEY_ENROLLMENT_ERROR_CODES.reauthRequired,
+      } satisfies PasskeyEnrollmentRefusalResponse,
+      { status: 401 }
+    );
   }
   const binding = { userId: user.id, email: user.google_user_email, webSessionId };
 
@@ -477,7 +493,12 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
 
   if (!input.emailCode) {
     attempt.action = 'auth.passkey.enrollment_code.verify';
-    return NextResponse.json({ error: 'EMAIL_CODE_REQUIRED' }, { status: 401 });
+    return NextResponse.json(
+      {
+        error: PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeRequired,
+      } satisfies PasskeyEnrollmentRefusalResponse,
+      { status: 401 }
+    );
   }
   const emailCode: PasskeyEnrollmentEmailCode = { binding, ...input.emailCode };
 
@@ -491,7 +512,10 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
         user.google_user_email
       );
       attempt.skipSuccessRow = true;
-      return NextResponse.json({ challengeId, options });
+      return NextResponse.json({
+        challengeId,
+        options,
+      } satisfies PasskeyEnrollmentOptionsResponse);
     }
 
     const credential = await verifyRegistration(
@@ -538,13 +562,24 @@ function emailCodeRefused(refusal: PasskeyEnrollmentCodeRefusal): NextResponse {
   switch (refusal.status) {
     case 'invalid':
       return NextResponse.json(
-        { error: 'EMAIL_CODE_INVALID', attemptsLeft: refusal.attemptsLeft },
+        {
+          error: PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeInvalid,
+          attemptsLeft: refusal.attemptsLeft,
+        } satisfies PasskeyEnrollmentRefusalResponse,
         { status: 401 }
       );
     case 'expired':
-      return NextResponse.json({ error: 'EMAIL_CODE_EXPIRED' }, { status: 401 });
+      return NextResponse.json(
+        {
+          error: PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeExpired,
+        } satisfies PasskeyEnrollmentRefusalResponse,
+        { status: 401 }
+      );
     case 'locked':
-      return tooManyRequests('EMAIL_CODE_LOCKED', refusal.retryAfterSeconds);
+      return tooManyRequests(
+        PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeLocked,
+        refusal.retryAfterSeconds
+      );
   }
 }
 
@@ -585,13 +620,22 @@ async function sendEnrollmentCode(
 ): Promise<NextResponse> {
   const created = await createPasskeyEnrollmentCode(binding);
   if (created.status === 'locked') {
-    return tooManyRequests('EMAIL_CODE_LOCKED', created.retryAfterSeconds);
+    return tooManyRequests(
+      PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeLocked,
+      created.retryAfterSeconds
+    );
   }
   if (created.status === 'cooldown') {
-    return tooManyRequests('EMAIL_CODE_COOLDOWN', created.retryAfterSeconds);
+    return tooManyRequests(
+      PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeCooldown,
+      created.retryAfterSeconds
+    );
   }
   if (created.status === 'hourly_limit') {
-    return tooManyRequests('EMAIL_CODE_HOURLY_LIMIT', created.retryAfterSeconds);
+    return tooManyRequests(
+      PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeHourlyLimit,
+      created.retryAfterSeconds
+    );
   }
 
   const delivery = await sendPasskeyEnrollmentCodeEmail(binding.email, {
@@ -618,12 +662,17 @@ async function sendEnrollmentCode(
         extra: safeFailureMetadata(error),
       });
     }
-    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
+    return NextResponse.json(
+      {
+        error: PASSKEY_ENROLLMENT_ERROR_CODES.emailDeliveryFailed,
+      } satisfies PasskeyEnrollmentRefusalResponse,
+      { status: 502 }
+    );
   }
 
   return NextResponse.json({
     emailCodeId: created.emailCodeId,
     expiresInSeconds: created.expiresInSeconds,
     email: binding.email,
-  });
+  } satisfies PasskeyEnrollmentSentResponse);
 }

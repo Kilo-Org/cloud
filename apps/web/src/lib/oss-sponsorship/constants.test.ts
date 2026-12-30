@@ -1,11 +1,13 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  OSS_SPONSORSHIP_SORT_FIELDS,
   OSS_TIERS,
   OSS_TIER_CONFIG,
   getOssTierName,
   isOssTier,
   normalizeOssCreditsForTier,
   ossTierAllowsCredits,
+  serializeOssSponsorshipListFilters,
 } from './constants';
 
 describe('OSS sponsorship tier registry', () => {
@@ -36,5 +38,53 @@ describe('OSS sponsorship tier registry', () => {
     expect(normalizeOssCreditsForTier(3, 250)).toBe(0);
     expect(normalizeOssCreditsForTier(3, 0)).toBe(0);
     expect(normalizeOssCreditsForTier(1, -5)).toBe(0);
+  });
+});
+
+describe('OSS sponsorship list filters', () => {
+  it('defines the canonical sort fields', () => {
+    expect(OSS_SPONSORSHIP_SORT_FIELDS).toContain('organizationName');
+    expect(OSS_SPONSORSHIP_SORT_FIELDS).toContain('createdAt');
+    expect(new Set(OSS_SPONSORSHIP_SORT_FIELDS).size).toBe(OSS_SPONSORSHIP_SORT_FIELDS.length);
+  });
+
+  it('serializes active filters in canonical order and omits empty values', () => {
+    expect(serializeOssSponsorshipListFilters({}).toString()).toBe('');
+    const params = serializeOssSponsorshipListFilters({
+      search: 'acme',
+      tier: 2,
+      hasKiloAccount: 'yes',
+      hasGitHubIntegration: 'no',
+      hasCodeReviewsEnabled: 'yes',
+      isOnboardingComplete: 'no',
+      sortField: 'organizationName',
+      sortDirection: 'asc',
+    });
+    expect(Array.from(params.entries())).toEqual([
+      ['search', 'acme'],
+      ['tier', '2'],
+      ['hasKiloAccount', 'yes'],
+      ['hasGitHubIntegration', 'no'],
+      ['hasCodeReviewsEnabled', 'yes'],
+      ['isOnboardingComplete', 'no'],
+      ['sortField', 'organizationName'],
+      ['sortDirection', 'asc'],
+    ]);
+    expect(
+      serializeOssSponsorshipListFilters({
+        search: '',
+        tier: undefined,
+        sortField: 'createdAt',
+        sortDirection: 'desc',
+      }).toString()
+    ).toBe('sortField=createdAt&sortDirection=desc');
+  });
+
+  it('ignores unexpected extra keys on filter objects', () => {
+    const extra = {
+      search: 'acme',
+      unexpected: 'ignored',
+    } as Parameters<typeof serializeOssSponsorshipListFilters>[0];
+    expect(serializeOssSponsorshipListFilters(extra).toString()).toBe('search=acme');
   });
 });

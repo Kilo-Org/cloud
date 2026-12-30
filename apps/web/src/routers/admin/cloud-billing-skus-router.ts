@@ -4,6 +4,8 @@ import { isUniqueViolation } from '@/lib/db-errors';
 import {
   BILLING_HEALTH_WINDOW_MS,
   cloudBillingSkuIdSchema,
+  MAX_USAGE_SEARCH_ID_LENGTH,
+  MAX_USAGE_SUBJECT_ID_LENGTH,
   cloudBillingAmountMicrodollars,
   createCloudBillingSkuInputSchema,
   normalizeCloudBillingSkuRate,
@@ -16,7 +18,7 @@ import {
   queryContainerUsageAnalytics,
   type ContainerUsageAnalyticsResult,
 } from '@/lib/cloudflare/container-usage-analytics';
-import { sharedContainerCapacity } from '@/lib/cloudflare/container-capacity';
+import { containerCapacityForService } from '@/lib/cloudflare/container-capacity';
 import { isCloudAgentService } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   cloud_billing_sku,
@@ -53,17 +55,20 @@ const usageSearchSchema = z
   .object({
     search: z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('recent') }),
-      z.object({ kind: z.literal('interval'), id: z.string().trim().min(1).max(512) }),
+      z.object({
+        kind: z.literal('interval'),
+        id: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
+      }),
       z.object({
         kind: z.literal('session'),
-        id: z.string().trim().min(1).max(512),
+        id: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
         start: z.iso.datetime(),
         end: z.iso.datetime(),
       }),
       z.object({
         kind: z.literal('subject'),
         subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
-        subjectId: z.string().trim().min(1).max(256),
+        subjectId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH),
         start: z.iso.datetime(),
         end: z.iso.datetime(),
       }),
@@ -72,7 +77,10 @@ const usageSearchSchema = z
     closeReason: z.enum(CONTAINER_USAGE_CLOSE_REASONS).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     cursor: z
-      .object({ startedAt: z.iso.datetime(), id: z.string().min(1).max(512) })
+      .object({
+        startedAt: z.iso.datetime(),
+        id: z.string().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
+      })
       .strict()
       .optional(),
     limit: z.number().int().min(1).max(100).default(25),
@@ -86,10 +94,10 @@ const usageSearchSchema = z
 
 const chargeSearchSchema = z
   .object({
-    userId: z.string().trim().min(1).max(256).optional(),
+    userId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH).optional(),
     organizationId: z.string().uuid().optional(),
-    intervalId: z.string().trim().min(1).max(512).optional(),
-    sessionId: z.string().trim().min(1).max(512).optional(),
+    intervalId: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH).optional(),
+    sessionId: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
@@ -117,7 +125,7 @@ const chargeSearchSchema = z
 
 const segmentSearchSchema = z
   .object({
-    intervalId: z.string().trim().min(1).max(512),
+    intervalId: z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH),
     afterSeq: z.number().int().positive().optional(),
     limit: z.number().int().min(1).max(500).default(200),
   })
@@ -128,7 +136,7 @@ const MAX_RECONCILIATION_RUNS = 15;
 const usageSummarySchema = z
   .object({
     subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
-    subjectId: z.string().trim().min(1).max(256),
+    subjectId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
   })
@@ -140,10 +148,13 @@ const usageSummarySchema = z
 const usageReconciliationSchema = z
   .object({
     subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
-    subjectId: z.string().trim().min(1).max(256),
+    subjectId: z.string().trim().min(1).max(MAX_USAGE_SUBJECT_ID_LENGTH),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
-    intervalIds: z.array(z.string().trim().min(1).max(512)).min(1).max(MAX_RECONCILIATION_RUNS),
+    intervalIds: z
+      .array(z.string().trim().min(1).max(MAX_USAGE_SEARCH_ID_LENGTH))
+      .min(1)
+      .max(MAX_RECONCILIATION_RUNS),
   })
   .strict()
   .superRefine((input, context) => {
@@ -318,12 +329,11 @@ export type ReconciliationStatus =
   | 'comparison_unavailable';
 
 type MeterReconciliationRow = {
-  key: string;
+  intervalId: string;
   providerInstanceId: string | null;
-  meterInstanceIds: Set<string>;
-  services: Set<string>;
-  skuIds: Set<string>;
-  intervalIds: Set<string>;
+  meterInstanceId: string;
+  service: string;
+  skuId: string;
   acceptedSeconds: number;
   startedAt: string;
   endedAt: string;
@@ -361,45 +371,6 @@ function providerIdentityForMeterRow(row: {
   };
 }
 
-function addMeterReconciliationRow(
-  rows: Map<string, MeterReconciliationRow>,
-  meter: {
-    intervalId: string;
-    service: string;
-    instanceId: string;
-    skuId: string;
-    metadata: unknown;
-    acceptedSeconds: number;
-    startedAt: string;
-    endedAt: string;
-  }
-): void {
-  const providerIdentity = providerIdentityForMeterRow(meter);
-  const key = meter.intervalId;
-  let row = rows.get(key);
-  if (!row) {
-    row = {
-      key,
-      providerInstanceId: providerIdentity.instanceId,
-      meterInstanceIds: new Set(),
-      services: new Set(),
-      skuIds: new Set(),
-      intervalIds: new Set(),
-      acceptedSeconds: 0,
-      startedAt: meter.startedAt,
-      endedAt: meter.endedAt,
-      identityIssue: providerIdentity.issue,
-    };
-    rows.set(key, row);
-  }
-  row.meterInstanceIds.add(meter.instanceId);
-  row.services.add(meter.service);
-  row.skuIds.add(meter.skuId);
-  row.intervalIds.add(meter.intervalId);
-  row.acceptedSeconds += meter.acceptedSeconds;
-  if (providerIdentity.issue) row.identityIssue = providerIdentity.issue;
-}
-
 function providerErrorCode(
   error: ContainerUsageAnalyticsError
 ): 'PRECONDITION_FAILED' | 'BAD_GATEWAY' {
@@ -430,7 +401,7 @@ function normalizedReconciliationRows(
 
   return meterRows.map(meter => {
     const candidates = meter.providerInstanceId
-      ? (providerByRun.get(meter.key) ?? []).filter(
+      ? (providerByRun.get(meter.intervalId) ?? []).filter(
           candidate => candidate.instanceId === meter.providerInstanceId
         )
       : [];
@@ -449,11 +420,11 @@ function normalizedReconciliationRows(
     if (meter.identityIssue) {
       status = 'comparison_unavailable';
       statusDetail = meter.identityIssue;
-    } else if (unavailableRuns.get(meter.key) === 'outside_retention') {
+    } else if (unavailableRuns.get(meter.intervalId) === 'outside_retention') {
       status = 'comparison_unavailable';
       statusDetail = 'This run is outside Cloudflare Analytics retention.';
     } else if (candidates.length === 0) {
-      const usagePartial = partialUsageRunKeys.has(meter.key);
+      const usagePartial = partialUsageRunKeys.has(meter.intervalId);
       status = usagePartial ? 'provider_partial' : 'missing_from_cloudflare';
       statusDetail = usagePartial
         ? 'Cloudflare returned partial data, so this instance cannot be classified as missing.'
@@ -461,12 +432,12 @@ function normalizedReconciliationRows(
     } else if (candidates.length !== 1) {
       status = 'ambiguous_application';
       statusDetail = 'Multiple Cloudflare applications returned this physical instance ID.';
-    } else if (partialUsageRunKeys.has(meter.key)) {
+    } else if (partialUsageRunKeys.has(meter.intervalId)) {
       status = 'provider_partial';
       statusDetail = 'Cloudflare returned only part of the required provider data.';
     } else {
       matchedProvider = candidates[0] ?? null;
-      const provisionedCapacity = sharedContainerCapacity(meter.services);
+      const provisionedCapacity = containerCapacityForService(meter.service);
       if (!provisionedCapacity) {
         status = 'comparison_unavailable';
         statusDetail = 'The recorded service has no single verified provisioned-capacity mapping.';
@@ -501,14 +472,14 @@ function normalizedReconciliationRows(
     }
 
     return {
-      instanceId: meter.providerInstanceId ?? [...meter.meterInstanceIds].sort()[0] ?? 'unknown',
+      instanceId: meter.providerInstanceId ?? meter.meterInstanceId,
       providerInstanceId: meter.providerInstanceId,
-      meterInstanceIds: [...meter.meterInstanceIds].sort(),
-      services: [...meter.services].sort(),
+      meterInstanceIds: [meter.meterInstanceId],
+      services: [meter.service],
       providerApplicationIds,
-      skuIds: [...meter.skuIds].sort(),
-      intervalIds: [...meter.intervalIds].sort(),
-      intervalCount: meter.intervalIds.size,
+      skuIds: [meter.skuId],
+      intervalIds: [meter.intervalId],
+      intervalCount: 1,
       meterAcceptedSeconds: meter.acceptedSeconds,
       meterStartedAt: meter.startedAt,
       meterEndedAt: meter.endedAt,
@@ -576,20 +547,25 @@ export async function reconcileUsageWithCloudflare(
     )
     .orderBy(asc(container_usage_interval.started_at), asc(container_usage_interval.id));
 
-  const grouped = new Map<string, MeterReconciliationRow>();
-  for (const meterSegment of meterSegments) {
-    addMeterReconciliationRow(grouped, {
-      ...meterSegment,
+  const meterRows: MeterReconciliationRow[] = meterSegments.map(meterSegment => {
+    const providerIdentity = providerIdentityForMeterRow(meterSegment);
+    return {
+      intervalId: meterSegment.intervalId,
+      providerInstanceId: providerIdentity.instanceId,
+      meterInstanceId: meterSegment.instanceId,
+      service: meterSegment.service,
+      skuId: meterSegment.skuId,
+      acceptedSeconds: meterSegment.acceptedSeconds,
       startedAt: new Date(meterSegment.startedAt).toISOString(),
       endedAt: new Date(meterSegment.stoppedAt ?? meterSegment.lastSeenAt).toISOString(),
-    });
-  }
-  const meterRows = [...grouped.values()];
+      identityIssue: providerIdentity.issue,
+    };
+  });
   const providerRuns = meterRows.flatMap(row =>
     row.providerInstanceId
       ? [
           {
-            key: row.key,
+            key: row.intervalId,
             instanceId: row.providerInstanceId,
             start: new Date(Date.parse(row.startedAt) - PROVIDER_BOUNDARY_PADDING_MS).toISOString(),
             end: new Date(Date.parse(row.endedAt) + PROVIDER_BOUNDARY_PADDING_MS).toISOString(),
@@ -637,7 +613,7 @@ export async function reconcileUsageWithCloudflare(
     },
     totals: {
       meterAcceptedSeconds: totalMeterSeconds,
-      intervalCount: new Set(meterSegments.map(row => row.intervalId)).size,
+      intervalCount: meterSegments.length,
       meterRuns: rows.length,
       queriedCloudflareRuns: providerRuns.length,
     },
@@ -681,16 +657,26 @@ export const cloudBillingSkusRouter = createTRPCRouter({
       if (input.skuId) {
         sharedPredicates.push(eq(container_usage_interval.cloud_billing_sku_id, input.skuId));
       }
-      const statusPredicate = input.status
-        ? eq(container_usage_interval.status, input.status)
-        : input.closeReason
-          ? eq(container_usage_interval.status, 'closed')
-          : inArray(container_usage_interval.status, ['open', 'closed']);
-      const rows = await db
-        .select()
-        .from(container_usage_interval)
-        .where(and(statusPredicate, ...sharedPredicates))
-        .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+      if (input.status || input.closeReason) {
+        const statusPredicate = eq(container_usage_interval.status, input.status ?? 'closed');
+        const rows = await db
+          .select()
+          .from(container_usage_interval)
+          .where(and(statusPredicate, ...sharedPredicates))
+          .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+          .limit(input.limit);
+        return { items: rows.map(serializeUsageInterval), nextCursor: null };
+      }
+      const recentByStatus = (status: 'open' | 'closed') =>
+        db
+          .select()
+          .from(container_usage_interval)
+          .where(and(eq(container_usage_interval.status, status), ...sharedPredicates))
+          .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+          .limit(input.limit);
+      const rows = await recentByStatus('open')
+        .unionAll(recentByStatus('closed'))
+        .orderBy(sql`"last_seen_at" DESC`, sql`"id" DESC`)
         .limit(input.limit);
       return { items: rows.map(serializeUsageInterval), nextCursor: null };
     }

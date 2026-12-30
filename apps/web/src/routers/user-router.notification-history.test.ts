@@ -1,4 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { userRouter } from '@/routers/user-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { user_notification_history } from '@kilocode/db/schema';
@@ -6,6 +8,8 @@ import { NOTIFICATION_HISTORY_RETENTION_MS } from '@kilocode/notifications/schem
 import { eq, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { listNotificationHistory } from '@/lib/notification-history';
+
+const testRouter = createTRPCRouter({ user: userRouter });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -86,7 +90,7 @@ describe('user.getNotificationHistory', () => {
       idempotency_key: 'page-oldest',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const first = await caller.user.getNotificationHistory({ limit: 2 });
 
     expect(first.items.map(item => item.id)).toEqual([newest.id, middle.id]);
@@ -117,7 +121,7 @@ describe('user.getNotificationHistory', () => {
     const second = await insertHistory(user.id, { created_at: shared, idempotency_key: 'tie-b' });
     const expected = [first.id, second.id].sort().reverse();
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const page1 = await caller.user.getNotificationHistory({ limit: 1 });
     expect(page1.items.map(item => item.id)).toEqual([expected[0]]);
     const page2 = await caller.user.getNotificationHistory({
@@ -132,7 +136,7 @@ describe('user.getNotificationHistory', () => {
     const second = iso(5 * 60 * 1000).slice(0, 19);
     const newer = await insertHistory(user.id, { created_at: `${second}.123900Z` });
     const older = await insertHistory(user.id, { created_at: `${second}.123100Z` });
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     const first = await caller.user.getNotificationHistory({ limit: 1 });
     expect(first.items.map(item => item.id)).toEqual([newer.id]);
@@ -161,7 +165,7 @@ describe('user.getNotificationHistory', () => {
       idempotency_key: 'prune-oldest',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const page1 = await caller.user.getNotificationHistory({ limit: 2 });
     expect(page1.items.map(item => item.id)).toEqual([newer.id, middle.id]);
 
@@ -185,7 +189,7 @@ describe('user.getNotificationHistory', () => {
       created_at: iso(2 * 60 * 1000),
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const filtered = await caller.user.getNotificationHistory({ category: 'balanceAlerts' });
     expect(filtered.items.map(item => item.id)).toEqual([balance.id]);
 
@@ -218,7 +222,7 @@ describe('user.getNotificationHistory', () => {
       idempotency_key: 'exclude-kept-oldest',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const first = await caller.user.getNotificationHistory({
       limit: 1,
       excludePushTypes: ['chat.message', 'instance-lifecycle', 'scheduled-action'],
@@ -243,7 +247,7 @@ describe('user.getNotificationHistory', () => {
       idempotency_key: 'only-retired',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     expect(
       await caller.user.getNotificationHistory({
         excludePushTypes: ['chat.message'],
@@ -261,7 +265,7 @@ describe('user.getNotificationHistory', () => {
       created_at: iso(60 * 1000),
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const all = await caller.user.getNotificationHistory({});
     expect(all.items.map(item => item.id)).toEqual([briefing.id]);
     expect(all.items[0]?.category).toBeNull();
@@ -278,7 +282,7 @@ describe('user.getNotificationHistory', () => {
       idempotency_key: 'window-outside',
     });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const page = await caller.user.getNotificationHistory({});
     expect(page.items.map(item => item.id)).toEqual([inside.id]);
   });
@@ -302,7 +306,7 @@ describe('user.getNotificationHistory', () => {
     // A later crossing of the same threshold is a new dispatch instance.
     await insertHistory(user.id, { ...shared, dedupe_bucket: bucket + 3 });
 
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
     const page = await caller.user.getNotificationHistory({ category: 'balanceAlerts' });
     expect(page.items.map(item => item.pushType)).toEqual(['low_balance', 'low_balance']);
   });
@@ -312,13 +316,13 @@ describe('user.getNotificationHistory', () => {
     const stranger = await insertTestUser();
     await insertHistory(owner.id, { created_at: iso(60 * 1000) });
 
-    const caller = await createCallerForUser(stranger.id);
+    const caller = await createCallerForRouter(testRouter, stranger.id);
     expect(await caller.user.getNotificationHistory({})).toEqual({ items: [], nextCursor: null });
   });
 
   it('rejects a malformed cursor and an out-of-range limit', async () => {
     const user = await insertTestUser();
-    const caller = await createCallerForUser(user.id);
+    const caller = await createCallerForRouter(testRouter, user.id);
 
     await expect(
       caller.user.getNotificationHistory({ cursor: 'not-a-cursor' })

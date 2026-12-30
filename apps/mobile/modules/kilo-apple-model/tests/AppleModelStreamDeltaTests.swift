@@ -27,6 +27,62 @@
       built = next
     }
     precondition(built == full)
+
+    // Coalescing preserves exact Unicode text and order while reducing the
+    // emitted event count, and schedules at most one flush per batch.
+    precondition(
+      AppleModelStreamDelta.coalesceIntervalNanoseconds > 0
+        && AppleModelStreamDelta.coalesceIntervalNanoseconds <= 100_000_000
+    )
+    var coalescer = AppleModelDeltaCoalescer()
+    precondition(coalescer.append("") == false)
+    precondition(coalescer.received == 0)
+    precondition(coalescer.append("he\u{301}") == true)
+    precondition(coalescer.append("llo") == false)
+    precondition(coalescer.append(" 🌍🙂") == false)
+    precondition(coalescer.append("\u{301}") == false)
+    precondition(coalescer.flushScheduled)
+    precondition(coalescer.received == 4)
+    precondition(coalescer.flush() == "he\u{301}llo 🌍🙂\u{301}")
+    precondition(!coalescer.flushScheduled)
+    precondition(coalescer.flush() == nil)
+    precondition(coalescer.emitted == 1)
+
+    // A timer flush emits the pending batch once; a terminal flush emits the
+    // next batch before its terminal event, and an empty terminal flush emits none.
+    precondition(coalescer.append("next") == true)
+    precondition(coalescer.append(" batch") == false)
+    precondition(coalescer.flush() == "next batch")
+    precondition(coalescer.emitted == 2)
+    precondition(coalescer.flush() == nil)
+    precondition(coalescer.emitted == 2)
+    precondition(coalescer.append("terminal") == true)
+    precondition(coalescer.flush() == "terminal")
+    precondition(coalescer.emitted == 3)
+
+    // Cancellation, release, retry, and replacement discard pending data so no
+    // stale event can escape afterwards.
+    precondition(coalescer.append("stale") == true)
+    coalescer.cancel()
+    precondition(!coalescer.flushScheduled)
+    precondition(coalescer.pending == "")
+    precondition(coalescer.flush() == nil)
+    precondition(coalescer.emitted == 3)
+
+    // Work count: many snapshots in one cadence produce one bridge event.
+    var batched = AppleModelDeltaCoalescer()
+    var expected = ""
+    var schedules = 0
+    for index in 0..<200 {
+      let fragment = "x\(index)🙂"
+      expected += fragment
+      if batched.append(fragment) { schedules += 1 }
+    }
+    let event = batched.flush()
+    precondition(event == expected)
+    precondition(batched.received == 200)
+    precondition(batched.emitted == 1)
+    precondition(schedules == 1)
     print("AppleModelStreamDelta: all checks passed")
   }
 }

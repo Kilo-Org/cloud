@@ -262,8 +262,16 @@ describe('dispatchQueuedAnalyticsEvents', () => {
 
     const summary = await dispatchQueuedAnalyticsEvents();
 
+    expect(mockReclaimStaleSendingEvents).toHaveBeenCalledWith(expect.anything(), 100);
     expect(summary.reclaimed).toBe(2);
     expect(summary.claimed).toBe(0);
+  });
+
+  it('passes the resolved batch limit through to stale reclaim', async () => {
+    const summary = await dispatchQueuedAnalyticsEvents({ limit: 7 });
+
+    expect(mockReclaimStaleSendingEvents).toHaveBeenCalledWith(expect.anything(), 7);
+    expect(summary.reclaimed).toBe(0);
   });
 
   it('surfaces the retention purge and ledger backstop counts', async () => {

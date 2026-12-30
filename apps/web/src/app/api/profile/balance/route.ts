@@ -16,45 +16,16 @@ import {
   type DeferredOrganizationMembershipCredential,
 } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { captureException } from '@sentry/nextjs';
 import { NextResponse, type NextRequest } from 'next/server';
-
-const ROUTE = '/api/profile/balance';
-const OPERATION = 'resolve_organization_sso_policy';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
-function rawErrorCode(error: unknown): unknown {
-  if (typeof error !== 'object' || error === null) return undefined;
-  if ('code' in error && error.code !== undefined) return error.code;
-  const cause = 'cause' in error ? error.cause : undefined;
-  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
-  return undefined;
-}
-
-function sanitizedErrorCode(error: unknown): string | undefined {
-  const code = rawErrorCode(error);
-  if (code === undefined || code === null) return undefined;
-  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
-}
+import { reportProfileRouteError } from '../error-reporting';
 
 function reportSsoPolicyResolutionError(error: unknown): void {
-  const errorCode = sanitizedErrorCode(error);
-  console.error(
-    JSON.stringify({
-      event: 'profile.balance.sso_policy_error',
-      route: ROUTE,
-      operation: OPERATION,
-      errorName: sanitizedErrorName(error),
-      ...(errorCode !== undefined && { errorCode }),
-    })
-  );
-  captureException(error, { tags: { route: ROUTE, operation: OPERATION } });
+  reportProfileRouteError({
+    event: 'profile.balance.sso_policy_error',
+    route: '/api/profile/balance',
+    operation: 'resolve_organization_sso_policy',
+    error,
+  });
 }
 
 export async function GET(
@@ -108,6 +79,37 @@ export async function GET(
     return NextResponse.json({ error: 'org_mismatch' }, { status: 403 });
   }
 
+  const shouldCheckSso =
+    organizationId !== undefined &&
+    userBearerFamily !== 'uts' &&
+    !user.is_bot &&
+    botId === undefined &&
+    cloudAgentAuthority === undefined;
+  const ssoProof =
+    shouldCheckSso && webSessionId !== undefined
+      ? browserSsoProof({
+          kiloSourceOrganizationId: ssoSourceOrganizationId,
+          workosOrganizationId: browserSessionSsoOrganization,
+        })
+      : NO_SSO_PROOF;
+  // Start the independent policy lookup alongside the membership read so a cache miss overlaps
+  // the two database round trips. Capture the outcome so a membership refusal or error returns
+  // without waiting for the lookup, leaking an unhandled rejection, or reporting a policy error
+  // the caller never observed. `enforceOrganizationSsoPolicy` still owns the final decision and
+  // reporting once membership succeeds.
+  let pendingPolicy:
+    | Promise<
+        | { ok: true; policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>> }
+        | { ok: false; error: unknown }
+      >
+    | undefined;
+  if (shouldCheckSso && organizationId !== undefined) {
+    pendingPolicy = resolveCachedOrganizationSsoPolicy(organizationId.toLowerCase()).then(
+      policy => ({ ok: true as const, policy }),
+      error => ({ ok: false as const, error })
+    );
+  }
+
   let displayBalanceRow: OrganizationMemberDisplayBalanceRow | null | undefined;
   if (organizationId !== undefined) {
     // A delegated runtime authority keeps its primary membership read; every other caller reads
@@ -132,26 +134,18 @@ export async function GET(
     displayBalanceRow = access.displayBalanceRow;
   }
 
-  if (
-    organizationId !== undefined &&
-    userBearerFamily !== 'uts' &&
-    !user.is_bot &&
-    botId === undefined &&
-    cloudAgentAuthority === undefined
-  ) {
-    const proof =
-      webSessionId !== undefined
-        ? browserSsoProof({
-            kiloSourceOrganizationId: ssoSourceOrganizationId,
-            workosOrganizationId: browserSessionSsoOrganization,
-          })
-        : NO_SSO_PROOF;
+  if (shouldCheckSso && organizationId !== undefined && pendingPolicy !== undefined) {
+    const policyLookup = pendingPolicy;
     const refusal = await enforceOrganizationSsoPolicy({
       organizationId,
-      proof,
+      proof: ssoProof,
       deniedError: 'sso_required',
       onPolicyError: reportSsoPolicyResolutionError,
-      resolvePolicy: resolveCachedOrganizationSsoPolicy,
+      resolvePolicy: async () => {
+        const outcome = await policyLookup;
+        if (!outcome.ok) throw outcome.error;
+        return outcome.policy;
+      },
     });
     if (refusal) return refusal;
   }

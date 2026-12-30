@@ -106,6 +106,31 @@ async function executeLink(
   environment: UtsEnvironment
 ): Promise<Response> {
   const webProvider = webAuthProviderId(input.provider);
+  const observedAt = parseUtsProviderObservedAt(input.observedAt);
+
+  // Planning is read-only and depends only on the validated request input, parsed observedAt, and
+  // deployment environment. Start it before the preflight DB gates so import planning overlaps
+  // them, matching the sibling create route. Keep early planning failures handled until the
+  // earlier fail-closed gates have answered; awaiting the original promise preserves precedence.
+  let readContinuity: ReturnType<typeof createUtsImportContinuityReader> | undefined;
+  let planPromise: ReturnType<typeof planLinkImport> | undefined;
+  if (observedAt !== null) {
+    readContinuity = createUtsImportContinuityReader();
+    planPromise = planLinkImport(
+      {
+        provider: input.provider,
+        subject: input.subject,
+        email: input.email,
+        emailVerified: input.emailVerified,
+        clientId: input.clientId,
+        hostedDomain: input.hostedDomain,
+        observedAt,
+        environment,
+      },
+      { readContinuity }
+    );
+    void planPromise.catch(() => undefined);
+  }
 
   const user = await findUserById(input.accountId);
   if (!user) return json({ outcome: 'refused', reason: 'account_not_found' });
@@ -125,28 +150,14 @@ async function executeLink(
     return json({ outcome: 'refused', reason: 'email_blacklisted' });
   }
 
-  const observedAt = parseUtsProviderObservedAt(input.observedAt);
-  if (observedAt === null) {
+  if (observedAt === null || planPromise === undefined || readContinuity === undefined) {
     return json({ outcome: 'refused', reason: 'proof_unavailable' });
   }
 
   // Gate importability (proof parsing, Anaconda mailbox verification, continuity qualification,
   // and identity-contract validity) before writing to Postgres so a link never wedges the account's
   // UTS mirror snapshot into `unsupported_snapshot`.
-  const readContinuity = createUtsImportContinuityReader();
-  const plan = await planLinkImport(
-    {
-      provider: input.provider,
-      subject: input.subject,
-      email: input.email,
-      emailVerified: input.emailVerified,
-      clientId: input.clientId,
-      hostedDomain: input.hostedDomain,
-      observedAt,
-      environment,
-    },
-    { readContinuity }
-  );
+  const plan = await planPromise;
   if (!plan.importable) {
     return plan.retry
       ? json({ outcome: 'retry' })
@@ -182,6 +193,7 @@ async function executeLink(
           device: null,
         },
         ssoAuthority,
+        existingUser: user,
       }
     );
   } catch (error) {

@@ -148,7 +148,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
   });
 
-  it('prefetches status, config, and models with the full signed-organization context and skips repositories', async () => {
+  it('prefetches the active provider status, config, and models with the full signed-organization context and skips repositories', async () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
@@ -172,7 +172,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     expect(mockListGitLabRepositoriesQueryOptions).not.toHaveBeenCalled();
     const prefetchOptions = { trpc: { abortOnUnmount: true } };
     expect(mockGetGitHubStatusQueryOptions).toHaveBeenCalledWith(undefined, prefetchOptions);
-    expect(mockGetGitLabStatusQueryOptions).toHaveBeenCalledWith(undefined, prefetchOptions);
+    expect(mockGetGitLabStatusQueryOptions).not.toHaveBeenCalled();
     expect(mockGetReviewConfigQueryOptions).toHaveBeenCalledWith(
       { platform: 'github' },
       prefetchOptions
@@ -182,6 +182,22 @@ describe('PersonalReviewAgentPage prefetch', () => {
       prefetchOptions
     );
     expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+    expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
+  });
+
+  it('prefetches only the GitLab status when the GitLab platform is requested', async () => {
+    const PersonalReviewAgentPage = await loadPage();
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ platform: 'gitlab' }),
+    });
+
+    expect(mockGetGitHubStatusQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetGitLabStatusQueryOptions).toHaveBeenCalledWith(undefined, {
+      trpc: { abortOnUnmount: true },
+    });
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
     expect(hydratedQueryData(page, ['gitlabStatus'])).toEqual({ connected: false });
     expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
     expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
@@ -201,7 +217,6 @@ describe('PersonalReviewAgentPage prefetch', () => {
     expect(client?.props).toMatchObject({
       userId: 'user-1',
       userName: 'Test User',
-      initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
   });
@@ -283,22 +298,22 @@ describe('PersonalReviewAgentPage prefetch', () => {
     }
   });
 
-  it('forwards abortOnUnmount to all four prefetched queries', async () => {
+  it('forwards abortOnUnmount to all prefetched queries', async () => {
     const PersonalReviewAgentPage = await loadPage();
     await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
     const prefetchOptions = { trpc: { abortOnUnmount: true } };
     const calls = [
       mockGetGitHubStatusQueryOptions,
-      mockGetGitLabStatusQueryOptions,
       mockGetReviewConfigQueryOptions,
       mockSelectorListQueryOptions,
     ];
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(3);
     for (const mock of calls) {
       expect(mock).toHaveBeenCalledTimes(1);
       expect(mock.mock.calls[0]?.[1]).toEqual(prefetchOptions);
     }
+    expect(mockGetGitLabStatusQueryOptions).not.toHaveBeenCalled();
   });
 
   it('cancels in-flight queries on timeout while keeping settled queries hydrated', async () => {
@@ -307,10 +322,6 @@ describe('PersonalReviewAgentPage prefetch', () => {
       let signalAborted = false;
       mockGetGitHubStatusQueryOptions.mockReturnValueOnce({
         queryKey: ['githubStatus'],
-        queryFn: () => Promise.resolve({ connected: true }),
-      });
-      mockGetGitLabStatusQueryOptions.mockReturnValueOnce({
-        queryKey: ['gitlabStatus'],
         queryFn: ({ signal }) => {
           const { promise, reject } = Promise.withResolvers<unknown>();
           signal.addEventListener('abort', () => {
@@ -339,7 +350,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
       const page = await pagePromise;
 
       expect(signalAborted).toBe(true);
-      expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
+      expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
       expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
       expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
       expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
@@ -357,17 +368,13 @@ describe('PersonalReviewAgentPage prefetch', () => {
         queryKey: ['githubStatus'],
         queryFn: () => Promise.reject(failure),
       });
-      mockGetGitLabStatusQueryOptions.mockReturnValueOnce({
-        queryKey: ['gitlabStatus'],
+      mockGetReviewConfigQueryOptions.mockReturnValueOnce({
+        queryKey: ['reviewConfig'],
         queryFn: ({ signal }) => {
           const { promise, reject } = Promise.withResolvers<unknown>();
           signal.addEventListener('abort', () => reject(new Error('aborted')));
           return promise;
         },
-      });
-      mockGetReviewConfigQueryOptions.mockReturnValueOnce({
-        queryKey: ['reviewConfig'],
-        queryFn: () => Promise.resolve({ actionRequired: null }),
       });
       mockSelectorListQueryOptions.mockReturnValueOnce({
         queryKey: ['models'],

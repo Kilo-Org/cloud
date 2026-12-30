@@ -5,7 +5,13 @@ import {
   makeOkBundle,
   TEST_STS_BROKER_HMAC_KEY,
 } from '@kilocode/secrets-client/testing';
-import { readGitTokenServiceSecret, type GitTokenServiceSecretName } from './secrets';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
+import {
+  BINDINGS,
+  readGitTokenServiceSecret,
+  stsBrokerProof,
+  type GitTokenServiceSecretName,
+} from './secrets';
 
 const NAMES: GitTokenServiceSecretName[] = [
   'NEXTAUTH_SECRET',
@@ -16,6 +22,26 @@ const NAMES: GitTokenServiceSecretName[] = [
   'GITHUB_APP_CLIENT_SECRET',
   'GITLAB_CLIENT_SECRET',
 ];
+
+describe('worker secret contract', () => {
+  it('serves its bindings from the shared contract', () => {
+    expect(BINDINGS).toBe(WORKER_SECRET_CONTRACTS['git-token-service'].bindings);
+  });
+
+  it('selects the development caller only in development', () => {
+    const env = { STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY };
+    expect(stsBrokerProof({ ...env, WORKER_ENV: 'development' })).toMatchObject({
+      caller: 'git-token-service-dev',
+      environment: 'development',
+    });
+    for (const workerEnv of ['production', 'staging', undefined]) {
+      expect(stsBrokerProof({ ...env, WORKER_ENV: workerEnv })).toMatchObject({
+        caller: 'git-token-service',
+        environment: 'production',
+      });
+    }
+  });
+});
 
 describe('readGitTokenServiceSecret', () => {
   it('enforces the shared STS secret reader contract', async () => {

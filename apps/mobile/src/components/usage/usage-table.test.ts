@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- sorting, query parsing and breakdown href contracts share one suite */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
 import { USAGE_RANGE_OPTIONS } from '@/lib/hooks/usage-window';
@@ -13,7 +13,21 @@ import {
   sortUsageTableRows,
   type UsageTableSortKey,
 } from './usage-table';
+import type * as UsageFormatModule from './usage-format';
 import { clearUsageFilters } from './usage-filters';
+
+const humanizeCalls = vi.hoisted(() => [] as { value: string; locale: string }[]);
+
+vi.mock('./usage-format', async importOriginal => {
+  const actual = (await importOriginal()) as typeof UsageFormatModule;
+  return {
+    ...actual,
+    humanizeDimension: (value: string, locale: string) => {
+      humanizeCalls.push({ value, locale });
+      return actual.humanizeDimension(value, locale);
+    },
+  };
+});
 
 function row(overrides: Partial<UsageTableRow> & Pick<UsageTableRow, 'datetime'>): UsageTableRow {
   return {
@@ -178,6 +192,109 @@ describe('sortUsageTableRows', () => {
       }
     );
     expect(sorted.map(item => item.dimensions.user)).toEqual(['user-i', 'user-z']);
+  });
+
+  it('reuses each tied row tie-break signature and skips it without a tie', () => {
+    const tiedCounts: number[] = [];
+    const tied = Array.from({ length: 32 }, (_, index) => {
+      const dimensions = new Proxy(
+        { b: `value-${index}`, a: `value-${index}` },
+        {
+          ownKeys(target) {
+            tiedCounts[index] = (tiedCounts[index] ?? 0) + 1;
+            return Reflect.ownKeys(target);
+          },
+        }
+      );
+      return row({
+        datetime: '2026-12-18T00:00:00.000Z',
+        dimensions: dimensions as UsageTableRow['dimensions'],
+        outputTokens: 10,
+      });
+    });
+    sortUsageTableRows(tied, { key: 'outputTokens', direction: 'asc' }, 'none');
+    expect(tiedCounts.some(count => count > 0)).toBe(true);
+    expect(tiedCounts.every(count => count <= 1)).toBe(true);
+
+    const untiedCounts: number[] = [];
+    const untied = [1, 2].map((outputTokens, index) => {
+      const dimensions = new Proxy(
+        { b: `value-${index}`, a: `value-${index}` },
+        {
+          ownKeys(target) {
+            untiedCounts[index] = (untiedCounts[index] ?? 0) + 1;
+            return Reflect.ownKeys(target);
+          },
+        }
+      );
+      return row({
+        datetime: '2026-12-18T00:00:00.000Z',
+        dimensions: dimensions as UsageTableRow['dimensions'],
+        outputTokens,
+      });
+    });
+    sortUsageTableRows(untied, { key: 'outputTokens', direction: 'asc' }, 'none');
+    expect(untiedCounts).toEqual([]);
+  });
+
+  it('formats each distinct transforming dimension value once per call', () => {
+    humanizeCalls.length = 0;
+    const rows = Array.from({ length: 24 }, (_, index) =>
+      row({
+        datetime: '2026-12-18T00:00:00.000Z',
+        dimensions: { feature: `feature-${index % 3}` },
+        outputTokens: index + 1,
+      })
+    );
+    const enSorted = sortUsageTableRows(rows, { key: 'dimension', direction: 'asc' }, 'feature', {
+      locale: 'en',
+    });
+    expect(enSorted).toHaveLength(24);
+    expect(humanizeCalls).toEqual([
+      { value: 'feature-0', locale: 'en' },
+      { value: 'feature-1', locale: 'en' },
+      { value: 'feature-2', locale: 'en' },
+    ]);
+
+    humanizeCalls.length = 0;
+    sortUsageTableRows(rows, { key: 'dimension', direction: 'asc' }, 'feature', { locale: 'tr' });
+    expect(humanizeCalls).toEqual([
+      { value: 'feature-0', locale: 'tr' },
+      { value: 'feature-1', locale: 'tr' },
+      { value: 'feature-2', locale: 'tr' },
+    ]);
+  });
+
+  it('orders tie-break signatures for empty, single, undefined and multi-key dimensions', () => {
+    const base = { datetime: '2026-12-18T00:00:00.000Z', outputTokens: 5 };
+    const empty = row({ ...base, dimensions: {} });
+    const multi = row({ ...base, dimensions: { b: '2', a: '1' } });
+    const multiReordered = row({ ...base, dimensions: { a: '1', b: '2' } });
+    const single = row({ ...base, dimensions: { feature: 'a' } });
+    const singleUndefined = row({
+      ...base,
+      dimensions: { feature: undefined } as unknown as UsageTableRow['dimensions'],
+    });
+    const sorted = sortUsageTableRows(
+      [single, multi, empty, singleUndefined, multiReordered],
+      { key: 'cost', direction: 'asc' },
+      'none'
+    );
+    expect(sorted).toEqual([empty, multi, multiReordered, singleUndefined, single]);
+  });
+
+  it('returns a fresh array for empty and single-row inputs', () => {
+    const empty: UsageTableRow[] = [];
+    const emptyResult = sortUsageTableRows(empty, { key: 'cost', direction: 'asc' }, 'none');
+    expect(emptyResult).not.toBe(empty);
+    expect(emptyResult).toEqual([]);
+
+    const single = row({ datetime: '2026-12-18T00:00:00.000Z' });
+    const input = [single];
+    const result = sortUsageTableRows(input, { key: 'cost', direction: 'asc' }, 'none');
+    expect(result).not.toBe(input);
+    expect(result).toEqual([single]);
+    expect(result[0]).toBe(single);
   });
 
   it('resets a dimension sort when grouping switches to none', () => {

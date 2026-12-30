@@ -113,14 +113,27 @@ function continuesItem(line: string): boolean {
   return LIST_ITEM.exec(line) === null;
 }
 
+/** Completed lines grouped per chunk, bounding the copy on each append. */
+const CHUNK_LINES = 16;
+
 /**
- * The streaming line scanner's state. `prefix` holds every line before the
+ * One chunk of completed lines, each followed by its newline, in an immutable
+ * chain. Appending a line creates a node that shares the previous chain.
+ */
+type RtlChunk = {
+  readonly text: string;
+  readonly lines: number;
+  readonly previous: RtlChunk | null;
+};
+
+/**
+ * The streaming line scanner's state. `chunks` holds every line before the
  * last, each followed by a newline, and `last` is the last line so far (or
  * `null` before any line). Keeping the last line separate means closing a
  * pending isolate or appending a new line never copies the whole document.
  */
 type RtlScannerState = {
-  prefix: string;
+  chunks: RtlChunk | null;
   last: string | null;
   open: Fence | null;
   indentedCode: boolean;
@@ -149,7 +162,7 @@ type MarkdownRtlIncrementalResult = {
 
 function emptyRtlState(): RtlScannerState {
   return {
-    prefix: '',
+    chunks: null,
     last: null,
     open: null,
     indentedCode: false,
@@ -160,7 +173,7 @@ function emptyRtlState(): RtlScannerState {
 
 function cloneRtlState(state: RtlScannerState): RtlScannerState {
   return {
-    prefix: state.prefix,
+    chunks: state.chunks,
     last: state.last,
     open: state.open === null ? null : { mark: state.open.mark, length: state.open.length },
     indentedCode: state.indentedCode,
@@ -174,7 +187,12 @@ function pushRtlLine(state: RtlScannerState, line: string): void {
     state.last = line;
     return;
   }
-  state.prefix += `${state.last}\n`;
+  const piece = `${state.last}\n`;
+  const chunk = state.chunks;
+  state.chunks =
+    chunk !== null && chunk.lines < CHUNK_LINES
+      ? { text: `${chunk.text}${piece}`, lines: chunk.lines + 1, previous: chunk.previous }
+      : { text: piece, lines: 1, previous: chunk };
   state.last = line;
 }
 
@@ -247,7 +265,15 @@ function emitRtlLine(state: RtlScannerState, rawLine: string): void {
 }
 
 function joinedRtlState(state: RtlScannerState): string {
-  return state.last === null ? '' : `${state.prefix}${state.last}`;
+  if (state.last === null) {
+    return '';
+  }
+  const parts: string[] = [state.last];
+  for (let chunk = state.chunks; chunk !== null; chunk = chunk.previous) {
+    parts.push(chunk.text);
+  }
+  parts.reverse();
+  return parts.join('');
 }
 
 function scanRtlFrom(markdown: string, initial: RtlScannerState, from: number) {

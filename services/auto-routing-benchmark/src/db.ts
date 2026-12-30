@@ -12,6 +12,7 @@ import type {
   PolicySettingOverrides,
   ProductionTokenProfile,
   RoutingTable,
+  CustomRouterActiveBenchmark,
   CustomRouterPausedBenchmark,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -1264,23 +1265,28 @@ export async function listPaidRequestedPairs(
 }
 
 /**
- * The latest paid benchmark request's paused summary for each requested saved pool of one owner.
- * Only a router whose latest request is `paused` has an entry: a newer preparing, active,
- * completed or failed request supersedes an older paused one. Batches every router into one
- * covering-index lookup on IX_paid_benchmark_requests_owner, then reads the affected models in
- * one IX_paid_benchmark_request_cases_status query only when at least one request is paused.
+ * The latest paid benchmark request's live summary for each requested saved pool of one owner.
+ * Only the latest request counts: a newer preparing, active, paused, completed or failed request
+ * supersedes an older one. A paused latest request yields a paused summary; a preparing or active
+ * one yields an active benchmark. Batches every router into one covering-index lookup on
+ * IX_paid_benchmark_requests_owner, then reads the affected models in one
+ * IX_paid_benchmark_request_cases_status query only when at least one request is paused.
  */
-export async function listPausedBenchmarksForRouters(
+export async function listLatestBenchmarkSummariesForRouters(
   db: D1Database,
   input: {
     ownerType: 'user' | 'org';
     ownerId: string;
     routerIds: readonly string[];
   }
-): Promise<Map<string, CustomRouterPausedBenchmark>> {
+): Promise<{
+  paused: Map<string, CustomRouterPausedBenchmark>;
+  active: Map<string, CustomRouterActiveBenchmark>;
+}> {
   const routerIds = [...new Set(input.routerIds)];
   const pausedByRouter = new Map<string, CustomRouterPausedBenchmark>();
-  if (routerIds.length === 0) return pausedByRouter;
+  const activeByRouter = new Map<string, CustomRouterActiveBenchmark>();
+  if (routerIds.length === 0) return { paused: pausedByRouter, active: activeByRouter };
   const latest = await db
     .prepare(
       `SELECT latest.router_id, latest.id, latest.status, latest.pause_reason
@@ -1299,8 +1305,13 @@ export async function listPausedBenchmarksForRouters(
       input.ownerId
     )
     .all<{ router_id: string; id: string; status: string; pause_reason: string | null }>();
+  for (const row of latest.results) {
+    if (row.status === 'preparing' || row.status === 'active') {
+      activeByRouter.set(row.router_id, { status: row.status });
+    }
+  }
   const paused = latest.results.filter(row => row.status === 'paused');
-  if (paused.length === 0) return pausedByRouter;
+  if (paused.length === 0) return { paused: pausedByRouter, active: activeByRouter };
   const cases = await db
     .prepare(
       `SELECT DISTINCT request_id, model
@@ -1322,7 +1333,7 @@ export async function listPausedBenchmarksForRouters(
       pausedModels: modelsByRequest.get(row.id) ?? [],
     });
   }
-  return pausedByRouter;
+  return { paused: pausedByRouter, active: activeByRouter };
 }
 
 /** True while the exact pair is a member of the automatic platform pool. */

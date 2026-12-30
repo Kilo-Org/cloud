@@ -8,6 +8,7 @@ const mockReviseKFactoryDocumentForOwner = jest.fn();
 const mockRetireKFactoryDocumentForOwner = jest.fn();
 const mockReadKFactoryDocumentRevisionForOwner = jest.fn();
 const mockDownloadKFactoryDocumentRevisionForOwner = jest.fn();
+const mockGetKFactoryDocumentRevisionDownloadMetadataForOwner = jest.fn();
 
 jest.mock('@/lib/kfactory/api-access', () => ({
   admitKFactoryApiRequest: mockAdmitKFactoryApiRequest,
@@ -20,6 +21,8 @@ jest.mock('@/lib/kfactory/runtime', () => ({
   retireKFactoryDocumentForOwner: mockRetireKFactoryDocumentForOwner,
   readKFactoryDocumentRevisionForOwner: mockReadKFactoryDocumentRevisionForOwner,
   downloadKFactoryDocumentRevisionForOwner: mockDownloadKFactoryDocumentRevisionForOwner,
+  getKFactoryDocumentRevisionDownloadMetadataForOwner:
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner,
 }));
 
 const ownerId = 'github-owner';
@@ -667,27 +670,32 @@ describe('KFactory document routes', () => {
     expect(downloaded.headers.get('x-content-type-options')).toBe('nosniff');
     await expect(downloaded.text()).resolves.toBe(revisionRead.content);
 
-    const cancel = jest.fn();
-    mockDownloadKFactoryDocumentRevisionForOwner.mockResolvedValueOnce({
-      stream: new ReadableStream({
-        cancel,
-      }),
+    mockDownloadKFactoryDocumentRevisionForOwner.mockClear();
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner.mockResolvedValueOnce({
       fileName: 'prd.md',
       mediaType: 'text/markdown',
     });
     const headed = await HEAD(jsonRequest(downloadUrl, { method: 'HEAD' }), params());
     expect(headed.status).toBe(200);
+    expect(headed.headers.get('cache-control')).toBe('private, no-store');
     expect(headed.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
     expect(headed.headers.get('content-disposition')).toBe('attachment; filename="prd.md"');
-    expect(cancel).toHaveBeenCalled();
+    expect(headed.headers.get('x-content-type-options')).toBe('nosniff');
     await expect(headed.text()).resolves.toBe('');
+    expect(mockDownloadKFactoryDocumentRevisionForOwner).not.toHaveBeenCalled();
+    expect(mockGetKFactoryDocumentRevisionDownloadMetadataForOwner).toHaveBeenCalledWith(
+      ownerId,
+      taskId,
+      documentId,
+      revisionId
+    );
 
     mockDownloadKFactoryDocumentRevisionForOwner.mockResolvedValueOnce(null);
     const missing = await download(jsonRequest(downloadUrl), params());
     expect(missing.status).toBe(404);
     expect(missing.headers.get('cache-control')).toBe('private, no-store');
     expect(missing.headers.get('x-content-type-options')).toBe('nosniff');
-    mockDownloadKFactoryDocumentRevisionForOwner.mockResolvedValueOnce(null);
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner.mockResolvedValueOnce(null);
     const missingHead = await HEAD(jsonRequest(downloadUrl, { method: 'HEAD' }), params());
     expect(missingHead.status).toBe(404);
     expect(missingHead.headers.get('x-content-type-options')).toBe('nosniff');
@@ -696,12 +704,15 @@ describe('KFactory document routes', () => {
     expect(failed.status).toBe(503);
     expect(failed.headers.get('cache-control')).toBe('private, no-store');
     expect(failed.headers.get('x-content-type-options')).toBe('nosniff');
-    mockDownloadKFactoryDocumentRevisionForOwner.mockRejectedValueOnce(new Error('down'));
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner.mockRejectedValueOnce(
+      new Error('down')
+    );
     const failedHead = await HEAD(jsonRequest(downloadUrl, { method: 'HEAD' }), params());
     expect(failedHead.status).toBe(503);
     expect(failedHead.headers.get('x-content-type-options')).toBe('nosniff');
 
     mockDownloadKFactoryDocumentRevisionForOwner.mockClear();
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner.mockClear();
     const invalid = await download(
       jsonRequest(
         `https://example.com/api/kfactory/tasks/${taskId}/documents/${documentId}/revisions/not-a-uuid/download`
@@ -724,5 +735,6 @@ describe('KFactory document routes', () => {
     expect(invalidHead.headers.get('cache-control')).toBe('private, no-store');
     expect(invalidHead.headers.get('x-content-type-options')).toBe('nosniff');
     expect(mockDownloadKFactoryDocumentRevisionForOwner).not.toHaveBeenCalled();
+    expect(mockGetKFactoryDocumentRevisionDownloadMetadataForOwner).not.toHaveBeenCalled();
   });
 });

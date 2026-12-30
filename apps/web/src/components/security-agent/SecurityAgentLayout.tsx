@@ -34,6 +34,11 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useSecurityAgent, useSecurityAgentSetupState } from './SecurityAgentContext';
+import {
+  getSecurityAgentRoutePath,
+  matchSecurityAgentRoute,
+  type SecurityAgentRouteKey,
+} from './security-agent-setup-state';
 
 const SECURITY_AGENT_DOCS_URL = 'https://kilo.ai/docs/deploy-secure/security-reviews';
 
@@ -129,7 +134,7 @@ const SECURITY_AGENT_HELP_CONTENT = {
     docsLabel: 'Read about audit reports',
     docsDescription: 'Periods, filters, evidence, and access',
   },
-  settings: {
+  config: {
     title: 'Settings help',
     description: 'Control repository scope, analysis, automation, notifications, and SLA policy.',
     sections: [
@@ -179,7 +184,7 @@ const SECURITY_AGENT_HELP_CONTENT = {
     docsDescription: 'Setup, analysis, remediation, and settings',
   },
 } satisfies Record<
-  string,
+  SecurityAgentRouteKey | 'overview',
   {
     title: string;
     description: string;
@@ -191,19 +196,8 @@ const SECURITY_AGENT_HELP_CONTENT = {
 >;
 
 export function getSecurityAgentHelpContent(pathname: string, basePath: string) {
-  const relativePath = pathname.startsWith(basePath) ? pathname.slice(basePath.length) : null;
-
-  if (relativePath === '' || relativePath === '/') return SECURITY_AGENT_HELP_CONTENT.dashboard;
-  if (relativePath === '/findings' || relativePath?.startsWith('/findings/')) {
-    return SECURITY_AGENT_HELP_CONTENT.findings;
-  }
-  if (relativePath === '/audit-report' || relativePath?.startsWith('/audit-report/')) {
-    return SECURITY_AGENT_HELP_CONTENT.auditReport;
-  }
-  if (relativePath === '/config' || relativePath?.startsWith('/config/')) {
-    return SECURITY_AGENT_HELP_CONTENT.settings;
-  }
-  return SECURITY_AGENT_HELP_CONTENT.overview;
+  const route = matchSecurityAgentRoute(pathname, basePath);
+  return route === null ? SECURITY_AGENT_HELP_CONTENT.overview : SECURITY_AGENT_HELP_CONTENT[route];
 }
 
 type SecurityAgentLayoutProps = {
@@ -289,7 +283,7 @@ function getSecurityAgentGitHubConnectionStatus({
 
 export function getSecurityAgentNavItems({
   basePath,
-  configPath = `${basePath}/config`,
+  configPath = getSecurityAgentRoutePath(basePath, 'config'),
   showSetupOnly,
   isEnabled,
   canViewAuditReport = true,
@@ -304,23 +298,35 @@ export function getSecurityAgentNavItems({
 }): SecurityAgentNavItem[] {
   const auditReport = {
     label: 'Audit report',
-    href: `${basePath}/audit-report`,
+    href: getSecurityAgentRoutePath(basePath, 'auditReport'),
     icon: FileClock,
     ...(showSetupAnnotation ? { annotation: 'Setup required' } : {}),
   } satisfies SecurityAgentNavItem;
-  const settings = {
+  const config = {
     label: 'Settings',
     href: configPath,
     icon: Settings2,
   } satisfies SecurityAgentNavItem;
 
-  if (showSetupOnly) return [...(canViewAuditReport ? [auditReport] : []), settings];
+  if (showSetupOnly) return [...(canViewAuditReport ? [auditReport] : []), config];
 
   return [
-    { label: 'Dashboard', href: basePath, icon: LayoutDashboard },
-    ...(isEnabled ? [{ label: 'Findings', href: `${basePath}/findings`, icon: ListChecks }] : []),
+    {
+      label: 'Dashboard',
+      href: getSecurityAgentRoutePath(basePath, 'dashboard'),
+      icon: LayoutDashboard,
+    },
+    ...(isEnabled
+      ? [
+          {
+            label: 'Findings',
+            href: getSecurityAgentRoutePath(basePath, 'findings'),
+            icon: ListChecks,
+          },
+        ]
+      : []),
     ...(canViewAuditReport ? [auditReport] : []),
-    settings,
+    config,
   ];
 }
 
@@ -434,7 +440,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
         });
         const input = organizationId ? { organizationId } : undefined;
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(input),

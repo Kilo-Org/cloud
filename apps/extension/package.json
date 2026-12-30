@@ -28,7 +28,7 @@
     "test": "vitest --run",
     "test:watch": "vitest",
     "validate:firefox": "web-ext lint --source-dir .output/firefox-mv3 --no-input",
-    "verify": "pnpm run typecheck && pnpm run lint && pnpm run test",
+    "verify": "node ../../scripts/ci/extension-verify.mjs",
     "postinstall": "wxt prepare"
   },
   "dependencies": {
@@ -70,7 +70,7 @@
     "selenium-webdriver": "^4.45.0",
     "tailwindcss": "4.3.1",
     "typescript": "catalog:",
-    "vite": "8.1.7",
+    "vite": "8.4.4",
     "vitest": "catalog:vitest5",
     "web-ext": "10.4.0",
     "ws": "8.23.2",

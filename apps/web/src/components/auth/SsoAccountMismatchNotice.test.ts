@@ -32,6 +32,10 @@ jest.mock('@/components/auth/UtsSessionProvider', () => {
   };
 });
 const mockAssign = jest.fn();
+const mockToastError = jest.fn();
+jest.mock('sonner', () => ({
+  toast: { error: (...args: unknown[]) => mockToastError(...args) },
+}));
 
 // @swc/jest compiles JSX with the classic runtime, and the component imports no
 // React default, so its `React.createElement` calls need React on the global.
@@ -257,6 +261,7 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
 
   beforeEach(() => {
     mockAssign.mockReset();
+    mockToastError.mockReset();
     mockViewer.status = 'authenticated';
     mockViewer.kiloUserId = undefined;
     global.fetch = utsEndResponder();
@@ -295,6 +300,7 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
       const error = mounted.container.querySelector('[data-sign-out-error]');
       expect(error).not.toBeNull();
       expect(error?.textContent).toContain('try again');
+      expect(mockToastError).toHaveBeenCalledWith("Sign-out isn't confirmed yet.", undefined);
 
       await act(async () => {
         button.click();

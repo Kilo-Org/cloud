@@ -118,7 +118,7 @@ export type BlockBlacklistedDomainsBackfillResponse = {
 const BATCHES_PER_REQUEST = 50;
 const BACKFILL_WORK_BUDGET_MS = 120_000;
 const DB_AND_AUDIT_RESERVE_MS = 30_000;
-const BLOCKED_REASON = 'domainblocked';
+export const BLOCKED_REASON = 'domainblocked';
 
 export async function backfillBlockBlacklistedDomainsBatch(params: {
   /** Null records a scheduled system block. */

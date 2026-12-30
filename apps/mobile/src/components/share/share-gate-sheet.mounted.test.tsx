@@ -131,6 +131,15 @@ const organizationsListMock = vi.hoisted(() => ({
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => organizationsListMock.current,
 }));
+const selectorOptionsMock = vi.hoisted(() => ({
+  current: undefined as
+    | {
+        createdOnPlatform?: string | string[];
+        organizationId?: string | null;
+        enabled?: boolean;
+      }
+    | undefined,
+}));
 const sessionsMock = vi.hoisted(() => ({
   current: {
     storedSessions: [],
@@ -148,6 +157,14 @@ const sessionsMock = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/hooks/use-agent-sessions', () => ({
   useAgentSessions: () => sessionsMock.current,
+  useAgentSessionsSelector: (options: {
+    createdOnPlatform?: string | string[];
+    organizationId?: string | null;
+    enabled?: boolean;
+  }) => {
+    selectorOptionsMock.current = options;
+    return sessionsMock.current;
+  },
 }));
 vi.mock('@/lib/hooks/use-remote-instance-spawn', () => ({
   useRemoteInstanceSpawn: () => ({ spawn: spawnMock }),
@@ -312,6 +329,41 @@ function usedOperationKeys(): (string | undefined)[] {
     call => (call[2] as { operationKey?: string } | undefined)?.operationKey
   );
 }
+
+describe('ShareGateSheet session selector wiring', () => {
+  afterEach(() => {
+    organizationMock.current = { organizationId: null, isLoaded: true };
+    selectorOptionsMock.current = undefined;
+  });
+
+  it('passes the expanded platform filter and organization admission to the selector', async () => {
+    organizationMock.current = { organizationId: 'org-selected', isLoaded: true };
+    const shareId = putSharePayload({ text: 'hello', files: [], failedFiles: [] });
+    const renderer = await mountGate(shareId);
+    expect(selectorOptionsMock.current).toEqual({
+      createdOnPlatform: ['cloud-agent', 'cli'],
+      organizationId: 'org-selected',
+      enabled: true,
+    });
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('disables the selector query while the organization context is not loaded', async () => {
+    organizationMock.current = { organizationId: null, isLoaded: false };
+    const shareId = putSharePayload({ text: 'hello', files: [], failedFiles: [] });
+    const renderer = await mountGate(shareId);
+    expect(selectorOptionsMock.current).toEqual({
+      createdOnPlatform: ['cloud-agent', 'cli'],
+      organizationId: null,
+      enabled: false,
+    });
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
 
 describe('ShareGateSheet spawn operationKey wiring', () => {
   beforeEach(() => {
@@ -635,6 +687,7 @@ describe('ShareGateSheet organization plan gate', () => {
 
   afterEach(() => {
     organizationMock.current = { organizationId: null, isLoaded: true };
+    selectorOptionsMock.current = undefined;
     organizationsListMock.current = {
       data: [{ organizationId: 'org-selected' }],
       isFetched: true,

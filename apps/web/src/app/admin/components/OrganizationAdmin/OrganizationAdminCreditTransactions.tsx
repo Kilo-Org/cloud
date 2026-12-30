@@ -125,6 +125,12 @@ export function OrganizationAdminCreditTransactions({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
       queryKey: trpc.organizations.admin.creditTransactions.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({

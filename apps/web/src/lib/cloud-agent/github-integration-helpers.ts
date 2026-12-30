@@ -16,7 +16,7 @@ import {
   GitHubListingBudgetExceededError,
 } from '@/lib/integrations/platforms/github/listing-budget';
 import { DEMO_SOURCE_OWNER, DEMO_SOURCE_REPO_NAME } from '@/components/cloud-agent/demo-config';
-import { PLATFORM } from '@/lib/integrations/core/constants';
+import { MISSING_GITHUB_INTEGRATION_MESSAGES, PLATFORM } from '@/lib/integrations/core/constants';
 import { listGitHubReviewRepositoryAssignmentsForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import {
   GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
@@ -290,7 +290,7 @@ async function fetchRepositoriesForIntegrations(
   purpose: 'workflow' | 'agent' | 'code_review'
 ): Promise<GitHubRepositoriesResult> {
   if (integrations.length === 0) {
-    return missingIntegrationResponse('No GitHub integration found for this organization');
+    return missingIntegrationResponse(MISSING_GITHUB_INTEGRATION_MESSAGES.org);
   }
 
   try {
@@ -378,7 +378,7 @@ export async function fetchGitHubRepositoriesForUser(
   const integration = await getIntegrationForOwner({ type: 'user', id: userId }, PLATFORM.GITHUB);
 
   if (!integration) {
-    return missingIntegrationResponse('No GitHub integration found for this user');
+    return missingIntegrationResponse(MISSING_GITHUB_INTEGRATION_MESSAGES.user);
   }
 
   if (!isPlatformIntegrationHealthy(integration)) {

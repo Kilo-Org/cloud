@@ -1,13 +1,25 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { and, count, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
+import type pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
-import { kfactoryPgConfig, type KFactoryDatabase } from './database';
-import { KFactoryJournalCursorError, readKFactoryJournalPage } from './journal';
-import { applyKFactoryMigrations } from './migrate';
-import { contentVersions, taskRevisions } from './schema';
+import { KFACTORY_CONTENT_READ_CONCURRENCY } from './content';
+import { KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
+import {
+  KFactoryJournalCursorError,
+  readKFactoryJournalPage,
+  readKFactoryTaskJournalPage,
+} from './journal';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import {
+  contentVersions,
+  taskRevisionMilestones,
+  taskRevisionUnitChecklist,
+  taskRevisionUnitConditions,
+  taskRevisionUnits,
+  taskRevisions,
+} from './schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 import { quickFixWorkflow } from './workflows.fixture';
 import {
@@ -29,6 +41,8 @@ import {
   previewKFactoryTask,
   readKFactoryTaskRevision,
   reviseKFactoryTask,
+  TASK_CONTENT_READ_CONCURRENCY,
+  TASK_CONTENT_REUSE_FAILURE_BUDGET,
   updateKFactoryTaskInputSchema,
   type CreateKFactoryTaskInput,
   type KFactoryTask,
@@ -39,9 +53,13 @@ import {
 function memoryStore(options?: {
   failPutText?: string;
   beforePut?: (text: string) => Promise<void>;
+  beforeGet?: (key: string, call: number) => Promise<void> | void;
 }) {
   const objects = new Map<string, string>();
   let puts = 0;
+  let gets = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
   const store: KFactoryBlobStore = {
     put: async (key, text) => {
       puts += 1;
@@ -50,14 +68,111 @@ function memoryStore(options?: {
       if (options?.failPutText === text) throw new Error('Blob write confirmation failed');
     },
     get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
+      gets += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await options?.beforeGet?.(key, gets);
+        const text = objects.get(key);
+        return text === undefined ? null : new Response(text).body;
+      } finally {
+        inFlight -= 1;
+      }
     },
     delete: async key => {
       objects.delete(key);
     },
   };
-  return { objects, store, puts: () => puts };
+  return {
+    objects,
+    store,
+    puts: () => puts,
+    gets: () => gets,
+    maxInFlight: () => maxInFlight,
+  };
+}
+
+const SNAPSHOT_TABLES = new Set<unknown>([
+  taskRevisionMilestones,
+  taskRevisionUnits,
+  taskRevisionUnitConditions,
+  taskRevisionUnitChecklist,
+]);
+
+type SelectDbExecute = (...args: unknown[]) => Promise<unknown>;
+
+function instrumentedSelectDb(base: KFactoryDatabase) {
+  const stats = {
+    selects: 0,
+    executes: 0,
+    statements: 0,
+    active: 0,
+    maxActive: 0,
+    snapshotActive: 0,
+    maxSnapshotActive: 0,
+  };
+  function wrapBuilder(builder: object, snapshot = false): unknown {
+    return new Proxy(builder, {
+      get(target, prop) {
+        if (prop === 'then') {
+          return (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) => {
+            stats.active += 1;
+            stats.maxActive = Math.max(stats.maxActive, stats.active);
+            if (snapshot) {
+              stats.snapshotActive += 1;
+              stats.maxSnapshotActive = Math.max(stats.maxSnapshotActive, stats.snapshotActive);
+            }
+            return (target as PromiseLike<unknown>).then(
+              value => {
+                stats.active -= 1;
+                if (snapshot) stats.snapshotActive -= 1;
+                return onFulfilled ? onFulfilled(value) : value;
+              },
+              reason => {
+                stats.active -= 1;
+                if (snapshot) stats.snapshotActive -= 1;
+                if (onRejected) return onRejected(reason);
+                throw reason;
+              }
+            );
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args) as object;
+          const isSnapshot = snapshot || (prop === 'from' && SNAPSHOT_TABLES.has(args[0]));
+          return wrapBuilder(result, isSnapshot);
+        };
+      },
+    });
+  }
+  const db = new Proxy(base as object, {
+    get(target, prop) {
+      if (prop === 'select') {
+        return (...args: unknown[]) => {
+          stats.selects += 1;
+          stats.statements += 1;
+          const select = (target as { select: (...selectArgs: unknown[]) => object }).select;
+          return wrapBuilder(select.apply(target, args));
+        };
+      }
+      if (prop === 'execute') {
+        return (...args: unknown[]) => {
+          stats.executes += 1;
+          stats.statements += 1;
+          const execute = (target as { execute: SelectDbExecute }).execute;
+          return execute.apply(target, args);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { db: db as KFactoryDatabase, stats };
 }
 
 async function createConfigurationPin(
@@ -138,41 +253,18 @@ function constraintMessage(error: unknown): string {
 }
 
 describe('KFactory prompt-first tasks with real PostgreSQL', () => {
-  const databaseName = `factory_tasks_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory task tests require loopback PostgreSQL');
-    }
-    url.pathname = '/factory';
-    const config = kfactoryPgConfig(url.toString());
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('factory_tasks_test');
+    pool = testDatabase.pool;
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('creates prompt-only, direct-unit and branching milestone tasks with immutable text and graph reads', async () => {
@@ -1319,6 +1411,246 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     expect(pendingContent).toEqual([{ count: 0 }]);
   });
 
+  it('batchKFactory reuses unchanged task content, bounds reads and stages replacement text when prior blobs are unreadable', async () => {
+    const base = memoryStore();
+    let gets = 0;
+    let activeGets = 0;
+    let peakGets = 0;
+    const store: KFactoryBlobStore = {
+      put: base.store.put,
+      get: async key => {
+        gets += 1;
+        activeGets += 1;
+        peakGets = Math.max(peakGets, activeGets);
+        try {
+          return await base.store.get(key);
+        } finally {
+          activeGets -= 1;
+        }
+      },
+      delete: base.store.delete,
+    };
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const secondPin = await createConfigurationPin(db, store, ownerId);
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Initial prompt',
+      milestones: [{ id: 'm1', plan: 'Plan one', exitCriteria: 'Exit one' }],
+      units: [
+        {
+          id: 'U1',
+          milestoneId: 'm1',
+          description: 'Unit one',
+          checklist: [
+            { id: 'C1', label: 'Label one' },
+            { id: 'C2', label: 'Label two' },
+          ],
+        },
+      ],
+    });
+    const contentIdsFor = async (revisionId: string) => {
+      const [revision] = await db
+        .select({ promptContentId: taskRevisions.promptContentId })
+        .from(taskRevisions)
+        .where(eq(taskRevisions.id, revisionId));
+      const [milestone] = await db
+        .select({
+          planContentId: taskRevisionMilestones.planContentId,
+          exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
+        })
+        .from(taskRevisionMilestones)
+        .where(
+          and(
+            eq(taskRevisionMilestones.revisionId, revisionId),
+            eq(taskRevisionMilestones.milestoneId, 'm1')
+          )
+        );
+      const [unit] = await db
+        .select({ descriptionContentId: taskRevisionUnits.descriptionContentId })
+        .from(taskRevisionUnits)
+        .where(
+          and(eq(taskRevisionUnits.revisionId, revisionId), eq(taskRevisionUnits.unitId, 'U1'))
+        );
+      const checklist = await db
+        .select({
+          id: taskRevisionUnitChecklist.checklistItemId,
+          labelContentId: taskRevisionUnitChecklist.labelContentId,
+        })
+        .from(taskRevisionUnitChecklist)
+        .where(
+          and(
+            eq(taskRevisionUnitChecklist.revisionId, revisionId),
+            eq(taskRevisionUnitChecklist.unitId, 'U1')
+          )
+        );
+      if (!revision || !milestone || !unit) throw new Error('Expected task revision rows');
+      const labels = new Map(checklist.map(item => [item.id, item.labelContentId]));
+      return {
+        promptContentId: revision.promptContentId,
+        planContentId: milestone.planContentId,
+        exitCriteriaContentId: milestone.exitCriteriaContentId,
+        descriptionContentId: unit.descriptionContentId,
+        c1: labels.get('C1'),
+        c2: labels.get('C2'),
+      };
+    };
+    const initialIds = await contentIdsFor(created.currentRevisionId);
+    expect(initialIds.c1).toBeDefined();
+    expect(initialIds.c2).toBeDefined();
+
+    gets = 0;
+    const putsBeforeRepin = base.puts();
+    const repinned = await appliedTaskEdit(db, store, ownerId, created.id, {
+      expectedVersion: 1,
+      ...secondPin,
+    });
+    expect(repinned.version).toBe(2);
+    expect(gets).toBe(0);
+    expect(base.puts()).toBe(putsBeforeRepin);
+    const firstRevision = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      created.id,
+      created.currentRevisionId
+    );
+    expect(firstRevision?.prompt).toBe('Initial prompt');
+    expect(firstRevision?.units[0]?.checklist[1]?.label).toBe('Label two');
+
+    gets = 0;
+    peakGets = 0;
+    const putsBeforeEdit = base.puts();
+    const mixedKey = `batch-mixed-${randomUUID()}`;
+    const mixedInput = {
+      expectedVersion: 2,
+      prompt: 'Initial prompt',
+      milestones: [{ id: 'm1', plan: 'Plan one', exitCriteria: 'Exit two' }],
+      units: [
+        {
+          id: 'U1',
+          milestoneId: 'm1',
+          description: 'Unit one',
+          checklist: [
+            { id: 'C1', label: 'Label one' },
+            { id: 'C2', label: 'Label two changed' },
+          ],
+        },
+      ],
+    };
+    const edited = await appliedTaskEdit(db, store, ownerId, created.id, mixedInput, mixedKey);
+    expect(edited.version).toBe(3);
+    expect(gets).toBe(6);
+    expect(peakGets).toBe(TASK_CONTENT_READ_CONCURRENCY);
+    expect(base.puts()).toBe(putsBeforeEdit + 2);
+    const editedIds = await contentIdsFor(edited.currentRevisionId);
+    expect(editedIds.promptContentId).toBe(initialIds.promptContentId);
+    expect(editedIds.planContentId).toBe(initialIds.planContentId);
+    expect(editedIds.exitCriteriaContentId).not.toBe(initialIds.exitCriteriaContentId);
+    expect(editedIds.descriptionContentId).toBe(initialIds.descriptionContentId);
+    expect(editedIds.c1).toBe(initialIds.c1);
+    expect(editedIds.c2).not.toBe(initialIds.c2);
+    const mixedRevision = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      created.id,
+      edited.currentRevisionId
+    );
+    expect(mixedRevision?.prompt).toBe('Initial prompt');
+    expect(mixedRevision?.milestones[0]?.exitCriteria).toBe('Exit two');
+    expect(mixedRevision?.units[0]?.checklist[1]?.label).toBe('Label two changed');
+    const secondRevision = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      created.id,
+      repinned.currentRevisionId
+    );
+    expect(secondRevision?.prompt).toBe('Initial prompt');
+    expect(secondRevision?.milestones[0]?.exitCriteria).toBe('Exit one');
+
+    const putsBeforeReplay = base.puts();
+    const replayed = await reviseKFactoryTask(db, store, {
+      ownerId,
+      taskId: created.id,
+      idempotencyKey: mixedKey,
+      input: mixedInput,
+    });
+    expect(replayed).toEqual({ status: 'replayed', response: edited });
+    expect(base.puts()).toBe(putsBeforeReplay);
+    const stale = await reviseKFactoryTask(db, store, {
+      ownerId,
+      taskId: created.id,
+      idempotencyKey: `batch-stale-${randomUUID()}`,
+      input: { expectedVersion: 2, prompt: 'Stale prompt' },
+    });
+    expect(stale).toEqual({ status: 'stale_version' });
+    expect(base.puts()).toBe(putsBeforeReplay);
+
+    base.objects.delete(`content/${editedIds.promptContentId}`);
+    gets = 0;
+    const putsBeforeReplacement = base.puts();
+    const replaced = await appliedTaskEdit(db, store, ownerId, created.id, {
+      expectedVersion: 3,
+      prompt: 'Initial prompt',
+    });
+    expect(replaced.version).toBe(4);
+    expect(gets).toBe(1);
+    expect(base.puts()).toBe(putsBeforeReplacement + 1);
+    const replacedIds = await contentIdsFor(replaced.currentRevisionId);
+    expect(replacedIds.promptContentId).not.toBe(editedIds.promptContentId);
+    const replacedRead = await taskOrThrow(db, store, ownerId, created.id);
+    expect(replacedRead.prompt).toBe('Initial prompt');
+    expect(replacedRead.units[0]?.checklist[1]?.label).toBe('Label two changed');
+  });
+
+  it('stops best-effort content reuse reads after a bounded failure budget', async () => {
+    const base = memoryStore();
+    let unavailable = false;
+    let gets = 0;
+    const store: KFactoryBlobStore = {
+      put: base.store.put,
+      get: async key => {
+        gets += 1;
+        if (unavailable) throw new Error('Blob store unavailable');
+        return base.store.get(key);
+      },
+      delete: base.store.delete,
+    };
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const unitCount = TASK_CONTENT_REUSE_FAILURE_BUDGET + TASK_CONTENT_READ_CONCURRENCY + 8;
+    const units = Array.from({ length: unitCount }, (_, index) => ({
+      id: `U${index}`,
+      description: `Unit ${index} description`,
+    }));
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Stable prompt',
+      units,
+    });
+    unavailable = true;
+    gets = 0;
+    const putsBefore = base.puts();
+    const edited = await appliedTaskEdit(db, store, ownerId, created.id, {
+      expectedVersion: 1,
+      prompt: 'Stable prompt',
+      units,
+    });
+    expect(edited.version).toBe(2);
+    expect(gets).toBeLessThanOrEqual(
+      TASK_CONTENT_REUSE_FAILURE_BUDGET + TASK_CONTENT_READ_CONCURRENCY
+    );
+    expect(gets).toBeLessThan(unitCount + 1);
+    expect(base.puts()).toBe(putsBefore + unitCount + 1);
+    unavailable = false;
+    const readBack = await taskOrThrow(db, store, ownerId, created.id);
+    expect(readBack.prompt).toBe('Stable prompt');
+    expect(readBack.units).toHaveLength(unitCount);
+    expect(readBack.units[unitCount - 1]?.description).toBe(`Unit ${unitCount - 1} description`);
+  });
+
   it('leaves the previous revision readable after a failed upload and discards staged content', async () => {
     const { store, objects } = memoryStore({ failPutText: 'rejected task text' });
     const ownerId = `owner-${randomUUID()}`;
@@ -1462,6 +1794,72 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     );
   });
 
+  it('reads and validates a task journal page in a single SQL statement', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const task = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Journal prompt.',
+    });
+    await appliedTaskEdit(db, store, ownerId, task.id, {
+      expectedVersion: 1,
+      prompt: 'Edited journal prompt.',
+    });
+
+    const { db: countedDb, stats } = instrumentedSelectDb(db);
+    const firstPage = await readKFactoryTaskJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+    });
+    expect(firstPage).toMatchObject({ status: 'ok', nextCursor: expect.any(String) });
+    expect(stats.statements).toBe(1);
+    if (firstPage.status !== 'ok') throw new Error('Expected journal page');
+
+    stats.statements = 0;
+    const secondPage = await readKFactoryTaskJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+      cursor: firstPage.nextCursor,
+    });
+    expect(secondPage).toMatchObject({ status: 'ok', nextCursor: null });
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    await expect(
+      readKFactoryTaskJournalPage(countedDb, {
+        ownerId,
+        taskId: task.id,
+        limit: 1,
+        cursor: 'not-a-cursor',
+      })
+    ).rejects.toBeInstanceOf(KFactoryJournalCursorError);
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    await expect(
+      readKFactoryTaskJournalPage(countedDb, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        cursor: 'not-a-cursor',
+      })
+    ).resolves.toEqual({ status: 'not_found' });
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    const legacyPage = await readKFactoryJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+      cursor: firstPage.nextCursor,
+    });
+    expect(legacyPage.entries).toHaveLength(1);
+    expect(stats.statements).toBe(1);
+  });
+
   it('chunks large condition and checklist inserts below the PostgreSQL bind-parameter limit', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
@@ -1507,6 +1905,65 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     );
   }, 180000);
 
+  it('reuses warm cached content text and bounds uncached blob read concurrency', async () => {
+    const { store, gets, maxInFlight } = memoryStore({
+      beforeGet: async () => {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      },
+    });
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const units = Array.from({ length: 12 }, (_, index) => ({
+      id: `u${index}`,
+      description: `Unit description ${index}`,
+    }));
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Cache and concurrency prompt.',
+      units,
+    });
+    const getsBefore = gets();
+
+    const first = await taskOrThrow(db, store, ownerId, created.id);
+    const contentCount = 1 + units.length;
+    expect(first.prompt).toBe('Cache and concurrency prompt.');
+    expect(gets() - getsBefore).toBe(contentCount);
+    expect(maxInFlight()).toBeLessThanOrEqual(KFACTORY_CONTENT_READ_CONCURRENCY);
+    expect(maxInFlight()).toBeGreaterThan(1);
+
+    const second = await taskOrThrow(db, store, ownerId, created.id);
+    expect(second).toEqual(first);
+    expect(gets() - getsBefore).toBe(contentCount);
+  });
+
+  it('loads the current task snapshot with reduced, pool-bounded parallel queries', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const created = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Parallel query prompt.',
+      milestones: [{ id: 'm1', plan: 'Milestone plan.' }],
+      units: [
+        {
+          id: 'u1',
+          milestoneId: 'm1',
+          description: 'Unit description.',
+          checklist: [{ id: 'c1', label: 'Checklist label.' }],
+        },
+      ],
+    });
+
+    const { db: countedDb, stats } = instrumentedSelectDb(db);
+    const read = await taskOrThrow(countedDb, store, ownerId, created.id);
+    expect(read.prompt).toBe('Parallel query prompt.');
+    expect(read.units).toHaveLength(1);
+    expect(stats.selects).toBe(8);
+    expect(stats.maxSnapshotActive).toBeGreaterThan(1);
+    expect(stats.maxSnapshotActive).toBeLessThanOrEqual(KFACTORY_PG_POOL_MAX);
+    expect(stats.maxActive).toBeLessThanOrEqual(KFACTORY_PG_POOL_MAX);
+  });
+
   it('enforces deferred task constraints and rejects direct invalid task reference rows', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;
@@ -1517,7 +1974,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       milestones: [{ id: 'm1' }],
       units: [{ id: 'A', milestoneId: 'm1', description: 'Unit A.' }],
     });
-    const constraint = await client!.query<{
+    const constraint = await pool!.query<{
       condeferrable: boolean;
       condeferred: boolean;
       definition: string;
@@ -1532,7 +1989,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
 
     const otherRevisionId = randomUUID();
     await expect(
-      client!.query('update factory.tasks set current_revision_id = $1 where id = $2', [
+      pool!.query('update factory.tasks set current_revision_id = $1 where id = $2', [
         otherRevisionId,
         task.id,
       ])
@@ -1542,7 +1999,7 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       currentRevisionId: task.currentRevisionId,
     });
 
-    const badCondition = await client!
+    const badCondition = await pool!
       .query(
         `insert into factory.task_revision_unit_conditions
          (revision_id, unit_id, position, condition, prerequisite_unit_id, prerequisite_state)

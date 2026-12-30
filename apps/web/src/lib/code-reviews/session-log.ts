@@ -15,6 +15,7 @@ export type SessionLogEntry = {
 
 export type SessionLogConversionOptions = {
   includeFullAssistantText?: boolean;
+  errorsOnly?: boolean;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -61,7 +62,7 @@ export function v2SnapshotToLogEntries(
     const parts = Array.isArray(message.parts) ? message.parts : [];
 
     if (role === 'user') {
-      if (options.includeFullAssistantText) continue;
+      if (options.errorsOnly || options.includeFullAssistantText) continue;
       const textContent = parts
         .map(asRecord)
         .filter((p): p is Record<string, unknown> => p?.type === 'text')
@@ -88,9 +89,10 @@ export function v2SnapshotToLogEntries(
           typeof p.tool === 'string' ? p.tool : typeof p.name === 'string' ? p.name : undefined;
         const state = asRecord(p.state);
         const status = typeof state?.status === 'string' ? state.status : undefined;
-        const input = asRecord(state?.input);
 
         let detail: string | undefined;
+        const input =
+          status === 'error' || !options.errorsOnly ? asRecord(state?.input) : undefined;
         if (input) {
           const filePath = input.filePath ?? input.file_path ?? input.path;
           const command = input.command;
@@ -108,7 +110,7 @@ export function v2SnapshotToLogEntries(
             message: `Tool: ${toolName ?? 'unknown'} — error`,
             content: errorStr ?? detail,
           });
-        } else {
+        } else if (!options.errorsOnly) {
           entries.push({
             timestamp: baseTs,
             eventType: 'tool',
@@ -120,6 +122,7 @@ export function v2SnapshotToLogEntries(
       }
 
       if (partType === 'text') {
+        if (options.errorsOnly) continue;
         const text = typeof p.text === 'string' ? p.text.trim() : undefined;
         if (!text) continue;
         if (options.includeFullAssistantText) {
@@ -144,6 +147,8 @@ export function v2SnapshotToLogEntries(
       entries.push({ timestamp: baseTs, eventType: 'error', message: `Error: ${errorMsg}` });
     }
   }
+
+  if (options.errorsOnly) return entries;
 
   const omitted =
     typeof snapshot.incompleteMessageCount === 'number' &&
@@ -170,10 +175,10 @@ export function v1CloudMessagesToLogEntries(
 
   for (const msg of cloudMessages) {
     if (!msg || typeof msg !== 'object') continue;
-    const ts = toIsoTimestamp(msg.ts);
 
     if (msg.type === 'user') {
-      if (options.includeFullAssistantText) continue;
+      if (options.errorsOnly || options.includeFullAssistantText) continue;
+      const ts = toIsoTimestamp(msg.ts);
       const text = (textOf(msg.text) || textOf(msg.content)).trim();
       if (text) {
         entries.push({ timestamp: ts, eventType: 'info', message: text });
@@ -182,6 +187,9 @@ export function v1CloudMessagesToLogEntries(
     }
 
     if (msg.type !== 'assistant') continue;
+
+    if (options.errorsOnly && msg.say !== 'error') continue;
+    const ts = toIsoTimestamp(msg.ts);
 
     const logEntry = cloudMessageToLogEntry(msg, ts, options);
     if (logEntry) entries.push(logEntry);
@@ -207,6 +215,17 @@ function cloudMessageToLogEntry(
   ts: string,
   options: SessionLogConversionOptions
 ): SessionLogEntry | null {
+  if (options.errorsOnly && msg.say !== 'error') return null;
+
+  if (msg.say === 'error') {
+    const text = (textOf(msg.text) || textOf(msg.content)).trim();
+    return {
+      timestamp: ts,
+      eventType: 'error',
+      message: `Error: ${text}`,
+    };
+  }
+
   if (msg.say === 'tool' || msg.ask === 'tool' || msg.ask === 'command') {
     const meta = asRecord(msg.metadata);
     const toolName =
@@ -242,15 +261,6 @@ function cloudMessageToLogEntry(
       return { timestamp: ts, eventType: 'text', message: 'Assistant response', content: text };
     }
     return { timestamp: ts, eventType: 'text', message: text };
-  }
-
-  if (msg.say === 'error') {
-    const text = (textOf(msg.text) || textOf(msg.content)).trim();
-    return {
-      timestamp: ts,
-      eventType: 'error',
-      message: `Error: ${text}`,
-    };
   }
 
   return null;

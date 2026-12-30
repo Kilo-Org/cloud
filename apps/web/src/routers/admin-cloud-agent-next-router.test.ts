@@ -1,5 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { adminCloudAgentNextRouter } from '@/routers/admin-cloud-agent-next-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   cloud_agent_session_runs,
@@ -8,6 +10,10 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ cloudAgentNext: adminCloudAgentNextRouter }),
+});
 
 const START_DATE = '2035-01-10T00:00:00.000Z';
 const END_DATE = '2035-01-11T00:00:00.000Z';
@@ -229,9 +235,15 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('requires admin access and rejects invalid or overlong intervals', async () => {
-    const regularCaller = await createSessionCallerForUser(regularUser.id);
-    const adminCaller = await createSessionCallerForUser(adminUser.id);
+    const regularCaller = await createSessionCallerForRouter(testRouter, regularUser.id);
+    const adminCaller = await createSessionCallerForRouter(testRouter, adminUser.id);
     await expect(regularCaller.admin.cloudAgentNext.getHealthOverview(interval())).rejects.toThrow(
+      'Admin access required'
+    );
+    await expect(regularCaller.admin.cloudAgentNext.getHealthSummary(interval())).rejects.toThrow(
+      'Admin access required'
+    );
+    await expect(regularCaller.admin.cloudAgentNext.getHealthTopErrors(interval())).rejects.toThrow(
       'Admin access required'
     );
     await expect(
@@ -254,6 +266,12 @@ describe('adminCloudAgentNextRouter', () => {
         adminCaller.admin.cloudAgentNext.getHealthOverview(invalidInterval)
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       await expect(
+        adminCaller.admin.cloudAgentNext.getHealthSummary(invalidInterval)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        adminCaller.admin.cloudAgentNext.getHealthTopErrors(invalidInterval)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
         adminCaller.admin.cloudAgentNext.listHealthErrorSessions({
           ...invalidInterval,
           ...matchingError,
@@ -263,7 +281,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('summarizes health and ranks operational errors without interruptions', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.summary).toEqual({
@@ -335,6 +353,50 @@ describe('adminCloudAgentNextRouter', () => {
     expect(JSON.stringify(health.topErrors)).not.toContain('wrapper_start_failed');
   });
 
+  it('serves summary and top errors separately with the same results as the overview', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const { result: summary, queries: summaryQueries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthSummary(interval())
+    );
+    const { result: allTopErrors, queries: allTopErrorQueries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthTopErrors(interval())
+    );
+    const { result: platformTopErrors, queries: platformTopErrorQueries } =
+      await captureSelectQueries(() =>
+        caller.admin.cloudAgentNext.getHealthTopErrors({
+          ...interval(),
+          responsibility: 'platform',
+        })
+      );
+    const { result: overview, queries: overviewQueries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthOverview(interval())
+    );
+    const { result: platformOverview } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.getHealthOverview({
+        ...interval(),
+        responsibility: 'platform',
+      })
+    );
+
+    expect(summary).toEqual(overview.summary);
+    expect(allTopErrors).toEqual({
+      topErrors: overview.topErrors,
+      errorTotals: overview.errorTotals,
+    });
+    expect(platformTopErrors).toEqual({
+      topErrors: platformOverview.topErrors,
+      errorTotals: platformOverview.errorTotals,
+    });
+    expect(summaryQueries).toHaveLength(3);
+    expect(summaryQueries.every(query => !query.sql.includes('DISTINCT'))).toBe(true);
+    expect(allTopErrorQueries).toHaveLength(2);
+    expect(platformTopErrorQueries).toHaveLength(2);
+    expect(
+      platformTopErrorQueries.every(query => query.params.some(param => param === 'platform'))
+    ).toBe(true);
+    expect(overviewQueries).toHaveLength(4);
+  });
+
   it('normalizes unrecognized non-null failure responsibilities to unknown', async () => {
     await db
       .update(cloud_agent_sessions)
@@ -352,7 +414,7 @@ describe('adminCloudAgentNextRouter', () => {
       error_message_redacted: 'Legacy classification diagnostic',
       error_expires_at: DIAGNOSTIC_EXPIRES_AT,
     });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const unknownHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -436,7 +498,7 @@ describe('adminCloudAgentNextRouter', () => {
       failure_responsibility: 'provider',
       failure_reason: 'provider_unavailable',
     });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const allHealth = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const providerHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -481,7 +543,7 @@ describe('adminCloudAgentNextRouter', () => {
       .update(cloud_agent_sessions)
       .set({ failure_responsibility: 'provider', failure_reason: 'provider_unavailable' })
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailed));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const providerHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -521,7 +583,7 @@ describe('adminCloudAgentNextRouter', () => {
         message_id: `msg_admin_repeated_${index}`,
       }))
     );
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
@@ -577,7 +639,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('excludes runs whose session falls outside the 90-day retention window', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.summary.failedRuns).toBe(2);
@@ -616,7 +678,7 @@ describe('adminCloudAgentNextRouter', () => {
   ] as const)(
     'filters top errors by $responsibility without changing the global summary',
     async ({ responsibility, events, groups, diagnostics }) => {
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const allHealth = await caller.admin.cloudAgentNext.getHealthOverview(interval());
       const health = await caller.admin.cloudAgentNext.getHealthOverview({
         ...interval(),
@@ -664,7 +726,7 @@ describe('adminCloudAgentNextRouter', () => {
       { ...matchingRun, message_id: 'msg_admin_top_group_repeat_1' },
       { ...matchingRun, message_id: 'msg_admin_top_group_repeat_2' },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const platformHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -681,7 +743,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('returns null rates when there are no assessed outcomes', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview({
       startDate: '2035-01-12T00:00:00.000Z',
       endDate: '2035-01-13T00:00:00.000Z',
@@ -715,7 +777,7 @@ describe('adminCloudAgentNextRouter', () => {
       .update(cloud_agent_sessions)
       .set({ failure_at: END_DATE })
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailedLater));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
@@ -773,7 +835,7 @@ describe('adminCloudAgentNextRouter', () => {
           error_expires_at: DIAGNOSTIC_EXPIRES_AT,
         },
       ]);
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const error = {
         source: 'run',
         stage,
@@ -836,7 +898,7 @@ describe('adminCloudAgentNextRouter', () => {
           terminal_at: at(9),
         },
       ]);
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const { result: sessions, queries } = await captureSelectQueries(() =>
         caller.admin.cloudAgentNext.listHealthErrorSessions({
           ...interval(),
@@ -854,7 +916,12 @@ describe('adminCloudAgentNextRouter', () => {
         lastSeen: at(9),
         matchingEvents: 2,
       });
-      expect(queries).toHaveLength(3);
+      expect(queries).toHaveLength(2);
+      const pageQuery = queries.find(
+        query => /group by/i.test(query.sql) && /\blimit\b/i.test(query.sql)
+      );
+      expect(pageQuery).toBeDefined();
+      expect(pageQuery!.sql).toMatch(/COUNT\(\*\) OVER/i);
       const hydrationQuery = queries.find(query => /distinct on/i.test(query.sql));
       expect(hydrationQuery).toBeDefined();
       expect(hydrationQuery!.sql).toMatch(/\bin \(/i);
@@ -917,7 +984,7 @@ describe('adminCloudAgentNextRouter', () => {
         terminal_at: END_DATE,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
       ...matchingError,
@@ -959,7 +1026,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_message_redacted: diagnostic,
         error_expires_at: expiresAt,
       });
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
         ...matchingError,
@@ -1018,7 +1085,7 @@ describe('adminCloudAgentNextRouter', () => {
         .update(cloud_agent_sessions)
         .set({ error_message_redacted: diagnostic, error_expires_at: expiresAt })
         .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailed));
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
         source: 'setup',
@@ -1094,7 +1161,7 @@ describe('adminCloudAgentNextRouter', () => {
         failure_reason: 'rate_limited',
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const setupSessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
       source: 'setup',
@@ -1203,7 +1270,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       })
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailedLater));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1237,7 +1304,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1265,7 +1332,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1291,7 +1358,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1313,7 +1380,7 @@ describe('adminCloudAgentNextRouter', () => {
           eq(cloud_agent_session_runs.message_id, 'msg_admin_failed_predispatch')
         )
       );
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1324,7 +1391,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('defers diagnostic lookups and counts distinct sessions without a duplicate query', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const overviewSelect = jest.spyOn(db, 'select');
     const overviewExecute = jest.spyOn(db, 'execute');
@@ -1346,15 +1413,15 @@ describe('adminCloudAgentNextRouter', () => {
         ...matchingError,
       });
       expect(sessions.totalSessions).toBe(1);
-      // Bounded page query, distinct-session count subquery, and separate count query.
-      expect(drilldownSelect).toHaveBeenCalledTimes(3);
+      // Bounded page query carrying the windowed distinct-session count; hydration uses selectDistinctOn.
+      expect(drilldownSelect).toHaveBeenCalledTimes(1);
     } finally {
       drilldownSelect.mockRestore();
     }
   });
 
   it('aggregates only narrow page keys and skips hydration when no sessions match', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const { result: sessions, queries } = await captureSelectQueries(() =>
       caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
@@ -1363,13 +1430,14 @@ describe('adminCloudAgentNextRouter', () => {
     );
 
     expect(sessions.totalSessions).toBe(1);
-    expect(queries).toHaveLength(3);
-    expect(queries.map(query => query.sql).join('\n')).not.toMatch(/COUNT\(\*\) OVER/i);
+    expect(queries).toHaveLength(2);
+    expect(queries.map(query => query.sql).join('\n')).toMatch(/COUNT\(\*\) OVER/i);
 
     const pageQuery = queries.find(
       query => /group by/i.test(query.sql) && /\blimit\b/i.test(query.sql)
     );
     expect(pageQuery).toBeDefined();
+    expect(pageQuery!.sql).toMatch(/COUNT\(\*\) OVER/i);
     expect(pageQuery!.sql).not.toContain('error_message_redacted');
     expect(pageQuery!.sql).not.toContain('kilo_session_id');
     expect(pageQuery!.sql).not.toContain('sandbox_id');
@@ -1390,7 +1458,55 @@ describe('adminCloudAgentNextRouter', () => {
     );
 
     expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
-    expect(empty.queries).toHaveLength(2);
+    expect(empty.queries).toHaveLength(1);
     expect(empty.queries.some(query => /distinct on/i.test(query.sql))).toBe(false);
+  });
+
+  it('counts setup sessions in the same single query as the page without buffering diagnostics', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const { result: sessions, queries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(sessions.totalSessions).toBe(1);
+    expect(sessions.rows).toEqual([
+      expect.objectContaining({
+        cloudAgentSessionId: ids.setupFailed,
+        diagnostic: 'Initial admission failed',
+        matchingEvents: 1,
+      }),
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
+    const subqueryStart = queries[0].sql.indexOf('from (select');
+    const subqueryEnd = queries[0].sql.indexOf(') as', subqueryStart);
+    expect(subqueryStart).toBeGreaterThanOrEqual(0);
+    const setupPageQuery = queries[0].sql.slice(subqueryStart, subqueryEnd);
+    expect(setupPageQuery).toMatch(/COUNT\(\*\) OVER/i);
+    expect(setupPageQuery).not.toContain('error_message_redacted');
+    expect(setupPageQuery).not.toContain('kilo_session_id');
+
+    const empty = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        startDate: '2035-01-12T00:00:00.000Z',
+        endDate: '2035-01-13T00:00:00.000Z',
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
+    expect(empty.queries).toHaveLength(1);
+    expect(empty.queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
   });
 });

@@ -1,7 +1,10 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+import {
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+} from '@kilocode/db/user-data-export-file';
 import { isActiveUserDataExportStatus } from '@kilocode/uts-contracts';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
 import {
@@ -12,12 +15,21 @@ import {
   type ExportHealthInput,
   type ExportStatus,
 } from './user-data-export-health';
-import { listConditions } from './user-data-exports-router';
+import {
+  buildExportSummarySql,
+  buildNeedsAttentionListSql,
+  listConditions,
+} from './user-data-exports-router';
 import {
   setDataExportRecoveryAuditSinkForTest,
   type DataExportRecoveryAuditEvent,
 } from './user-data-export-recovery-audit';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminUserDataExportsRouter } from './user-data-exports-router';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -29,6 +41,12 @@ import {
   organizations,
   type User,
 } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ userDataExports: adminUserDataExportsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@/lib/user-data-export-worker-client', () => ({
   dispatchUserDataExport: jest.fn(),
@@ -346,6 +364,44 @@ describe('adminUserDataExportsRouter', () => {
         page: 401,
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('pages and clamps needs-attention lists with snapshot totals', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const first = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      page: 1,
+      limit: 2,
+    });
+    const second = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      page: 2,
+      limit: 2,
+    });
+    const clamped = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      page: 3,
+      limit: 2,
+    });
+
+    expect(first.pagination).toMatchObject({ page: 1, limit: 2, total: 4, totalPages: 2 });
+    expect(first.rows).toHaveLength(2);
+    expect(second.pagination).toMatchObject({ page: 2, limit: 2, total: 4, totalPages: 2 });
+    expect(second.rows).toHaveLength(2);
+    const firstIds = first.rows.map(row => row.id);
+    const secondIds = second.rows.map(row => row.id);
+    expect(new Set([...firstIds, ...secondIds]).size).toBe(4);
+    expect(clamped.pagination).toMatchObject({ page: 1, limit: 2, total: 4, totalPages: 2 });
+    expect(clamped.rows.map(row => row.id)).toEqual(firstIds);
+
+    const empty = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      status: 'expired',
+      emailStatus: 'failed',
+    });
+    expect(empty.pagination).toMatchObject({ page: 1, total: 0, totalPages: 0 });
+    expect(empty.rows).toEqual([]);
+    expect(Number.isNaN(Date.parse(empty.asOf))).toBe(false);
   });
 
   it('returns legacy part aggregates, outbox history, and redacted failure details', async () => {
@@ -1217,6 +1273,338 @@ describe('adminUserDataExportsRouter', () => {
       'SELECT DISTINCT export_id FROM user_data_export_parts'
     );
     expect(needsAttentionSql).not.toContain('lp.export_id');
+  });
+
+  it('splits summary and consolidates needs-attention lists into one snapshot query', () => {
+    const dialect = new PgDialect();
+    const legacyPartsLookup =
+      /EXISTS\s*\(\s*SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts\.export_id = e\.id\s*\)/;
+
+    const summary = dialect.sqlToQuery(buildExportSummarySql());
+    expect(summary.sql).not.toMatch(legacyPartsLookup);
+    expect(summary.sql).not.toContain('SELECT DISTINCT export_id FROM user_data_export_parts');
+    expect(summary.sql).toContain('legacy_part_exports');
+    expect(summary.sql).toMatch(/p\.export_id > l\.export_id/);
+    const activeSummaryAt = summary.sql.indexOf('active_summary AS');
+    const inactiveSummaryAt = summary.sql.indexOf('inactive_summary AS');
+    const summaryOutboxAt = summary.sql.indexOf('LEFT JOIN user_data_export_outbox');
+    expect(summaryOutboxAt).toBeGreaterThan(activeSummaryAt);
+    expect(summaryOutboxAt).toBeLessThan(inactiveSummaryAt);
+    expect(summary.sql.indexOf('LEFT JOIN user_data_export_outbox', summaryOutboxAt + 1)).toBe(-1);
+
+    const list = dialect.sqlToQuery(
+      buildNeedsAttentionListSql({ page: 1, limit: 25, health: 'needs_attention' })
+    );
+    expect(list.sql).not.toMatch(legacyPartsLookup);
+    expect(list.sql).not.toContain('SELECT DISTINCT export_id FROM user_data_export_parts');
+    expect(list.sql).toContain('legacy_part_exports');
+    expect(list.sql).toMatch(/p\.export_id > l\.export_id/);
+    expect(list.sql).toContain('filtered AS MATERIALIZED');
+    expect(list.sql).toContain('p.has_persisted_parts');
+    expect(list.sql).toContain('LIMIT 25');
+    expect(list.sql).not.toContain('OFFSET');
+    const filteredStart = list.sql.indexOf('filtered AS MATERIALIZED');
+    const metaStart = list.sql.indexOf('meta AS (SELECT count(*)', filteredStart);
+    const filteredSql = list.sql.slice(filteredStart, metaStart);
+    expect(filteredSql).toContain('LEFT JOIN legacy_part_exports lp ON lp.export_id = e.id');
+    expect(filteredSql).toContain('(lp.export_id IS NOT NULL) AS has_persisted_parts');
+    const listOutboxAt = filteredSql.indexOf('LEFT JOIN user_data_export_outbox');
+    const inactiveAt = filteredSql.indexOf('WHERE e.status NOT IN');
+    expect(listOutboxAt).toBeGreaterThan(-1);
+    expect(listOutboxAt).toBeLessThan(inactiveAt);
+    expect(filteredSql.indexOf('LEFT JOIN user_data_export_outbox', listOutboxAt + 1)).toBe(-1);
+
+    const page2 = dialect.sqlToQuery(
+      buildNeedsAttentionListSql({ page: 2, limit: 25, health: 'needs_attention' })
+    );
+    expect(page2.sql).toContain('25::bigint < (SELECT m.total FROM meta m)');
+    expect(page2.sql).toContain('25::bigint >= (SELECT m.total FROM meta m)');
+    expect(page2.sql).toContain('LIMIT 25 OFFSET 25');
+    expect(page2.sql).toContain('LIMIT 25 OFFSET 0');
+
+    const inactiveOnly = dialect.sqlToQuery(
+      buildNeedsAttentionListSql({
+        page: 1,
+        limit: 25,
+        health: 'needs_attention',
+        status: 'expired',
+      })
+    );
+    const inactiveFilteredStart = inactiveOnly.sql.indexOf('filtered AS MATERIALIZED');
+    const inactiveMetaStart = inactiveOnly.sql.indexOf(
+      'meta AS (SELECT count(*)',
+      inactiveFilteredStart
+    );
+    const inactiveFilteredSql = inactiveOnly.sql.slice(inactiveFilteredStart, inactiveMetaStart);
+    expect(inactiveFilteredSql).not.toContain('user_data_export_outbox');
+    expect(inactiveFilteredSql).not.toContain('UNION ALL');
+    expect(inactiveOnly.sql).not.toMatch(legacyPartsLookup);
+
+    const failedOnly = dialect.sqlToQuery(
+      buildNeedsAttentionListSql({
+        page: 1,
+        limit: 25,
+        health: 'needs_attention',
+        status: 'failed',
+      })
+    );
+    const failedFilteredStart = failedOnly.sql.indexOf('filtered AS MATERIALIZED');
+    const failedMetaStart = failedOnly.sql.indexOf('meta AS (SELECT count(*)', failedFilteredStart);
+    const failedFilteredSql = failedOnly.sql.slice(failedFilteredStart, failedMetaStart);
+    expect(failedFilteredSql).not.toContain('user_data_export_outbox');
+    expect(failedFilteredSql).not.toContain('legacy_part_exports');
+    expect(failedOnly.sql).not.toContain('legacy_part_exports');
+    expect(failedOnly.sql.match(/user_data_export_parts/g)).toHaveLength(1);
+    expect(failedOnly.sql.indexOf('user_data_export_parts')).toBeGreaterThan(
+      failedOnly.sql.indexOf('page_rows AS')
+    );
+  });
+
+  it('matches legacy needs-attention totals across export state combinations', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const now = Date.now();
+    const past = new Date(now - 86_400_000).toISOString();
+    const future = new Date(now + 86_400_000).toISOString();
+    const sentAt = new Date(now - 60_000).toISOString();
+    const inserted = await db
+      .insert(user_data_exports)
+      .values([
+        {
+          kilo_user_id: owner.id,
+          status: 'ready',
+          snapshot_at: past,
+          r2_object_key: `exports/${crypto.randomUUID()}/kilo-data-export.jsonl.gz`,
+          size_bytes: 512,
+          completed_at: past,
+          expires_at: future,
+          email_status: 'sent',
+          email_sent_at: sentAt,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: owner.id,
+          status: 'ready',
+          snapshot_at: past,
+          r2_object_key: `exports/${crypto.randomUUID()}/kilo-data-export.jsonl.gz`,
+          size_bytes: 512,
+          completed_at: past,
+          expires_at: future,
+          email_status: 'sent',
+          email_sent_at: sentAt,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: owner.id,
+          status: 'ready',
+          snapshot_at: past,
+          r2_object_key: `exports/${crypto.randomUUID()}/kilo-data-export.jsonl.gz`,
+          size_bytes: 512,
+          completed_at: past,
+          expires_at: future,
+          email_status: 'failed',
+          requested_at: past,
+        },
+        {
+          kilo_user_id: owner.id,
+          status: 'expired',
+          snapshot_at: past,
+          expires_at: past,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: owner.id,
+          status: 'expired',
+          snapshot_at: past,
+          expires_at: past,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: owner.id,
+          status: 'failed',
+          snapshot_at: past,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: owner.id,
+          status: 'failed',
+          snapshot_at: past,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: regularUser.id,
+          status: 'queued',
+          snapshot_at: past,
+          requested_at: past,
+        },
+        {
+          kilo_user_id: recoveryOwner.id,
+          status: 'queued',
+          snapshot_at: past,
+          requested_at: past,
+        },
+      ])
+      .returning({ id: user_data_exports.id });
+    exportIds = [...exportIds, ...inserted.map(row => row.id)];
+    const [
+      readyWithParts,
+      readyWithoutParts,
+      readyFailedEmail,
+      expiredWithParts,
+      expiredWithoutParts,
+      failedWithParts,
+      failedWithoutParts,
+      queuedWithParts,
+      queuedWithoutParts,
+    ] = inserted;
+    if (
+      !readyWithParts ||
+      !readyWithoutParts ||
+      !readyFailedEmail ||
+      !expiredWithParts ||
+      !expiredWithoutParts ||
+      !failedWithParts ||
+      !failedWithoutParts ||
+      !queuedWithParts ||
+      !queuedWithoutParts
+    )
+      throw new Error('Expected parity export fixtures');
+    await db.insert(user_data_export_outbox).values([
+      { export_id: queuedWithParts.id, generation: 0, sent_at: sentAt },
+      { export_id: queuedWithoutParts.id, generation: 0, sent_at: sentAt },
+    ]);
+    await db.insert(user_data_export_parts).values([
+      { export_id: readyWithParts.id, part_number: 1, etag: 'ready-part', size_bytes: 64 },
+      { export_id: expiredWithParts.id, part_number: 1, etag: 'expired-part', size_bytes: 64 },
+      { export_id: failedWithParts.id, part_number: 1, etag: 'failed-part', size_bytes: 64 },
+      { export_id: queuedWithParts.id, part_number: 1, etag: 'queued-part', size_bytes: 64 },
+    ]);
+
+    const summary = await caller.admin.userDataExports.summary();
+    const summaryHealth = buildExportHealthSql(sql`${summary.asOf}::timestamptz`);
+    const legacySummary = await db.execute<{
+      active: number | string;
+      ready: number | string;
+      expired: number | string;
+      needs_attention: number | string;
+      stale_leases: number | string;
+      pending_dispatches: number | string;
+      failed: number | string;
+      cleanup_due: number | string;
+      email_unhealthy: number | string;
+      oldest_pending_at: string | Date | null;
+    }>(sql`
+      SELECT
+        count(*) FILTER (WHERE ${summaryHealth.active})::text AS active,
+        count(*) FILTER (WHERE e.status = 'ready')::text AS ready,
+        count(*) FILTER (WHERE e.status = 'expired')::text AS expired,
+        count(*) FILTER (WHERE ${summaryHealth.needsAttention})::text AS needs_attention,
+        count(*) FILTER (WHERE ${summaryHealth.staleLease})::text AS stale_leases,
+        count(*) FILTER (WHERE ${summaryHealth.pendingDispatch})::text AS pending_dispatches,
+        count(*) FILTER (WHERE ${summaryHealth.failed})::text AS failed,
+        count(*) FILTER (WHERE ${summaryHealth.cleanupDue})::text AS cleanup_due,
+        count(*) FILTER (WHERE ${summaryHealth.emailUnhealthy})::text AS email_unhealthy,
+        min(o.available_at) FILTER (WHERE ${summaryHealth.pendingDispatch}) AS oldest_pending_at
+      FROM user_data_exports e
+      LEFT JOIN user_data_export_outbox o
+        ON o.export_id = e.id
+        AND o.generation = e.dispatch_generation
+        AND o.operation = ${EXPORT_MESSAGE_OPERATION}
+    `);
+    const legacyRow = legacySummary.rows[0];
+    const dueDeletions = await db.execute<{ due: string }>(sql`
+      SELECT count(*)::text AS due
+      FROM user_data_export_object_deletions
+      WHERE available_at <= now()
+    `);
+    expect({
+      active: summary.active,
+      ready: summary.ready,
+      expired: summary.expired,
+      needsAttention: summary.needsAttention,
+      staleLeases: summary.staleLeases,
+      pendingDispatches: summary.pendingDispatches,
+      failed: summary.failed,
+      cleanupDue: summary.cleanupDue - Number(dueDeletions.rows[0]?.due ?? 0),
+      emailUnhealthy: summary.emailUnhealthy,
+      oldestPendingAt: summary.oldestPendingAt,
+    }).toEqual({
+      active: Number(legacyRow?.active ?? 0),
+      ready: Number(legacyRow?.ready ?? 0),
+      expired: Number(legacyRow?.expired ?? 0),
+      needsAttention: Number(legacyRow?.needs_attention ?? 0),
+      staleLeases: Number(legacyRow?.stale_leases ?? 0),
+      pendingDispatches: Number(legacyRow?.pending_dispatches ?? 0),
+      failed: Number(legacyRow?.failed ?? 0),
+      cleanupDue: Number(legacyRow?.cleanup_due ?? 0),
+      emailUnhealthy: Number(legacyRow?.email_unhealthy ?? 0),
+      oldestPendingAt: legacyRow?.oldest_pending_at
+        ? new Date(legacyRow.oldest_pending_at).toISOString()
+        : null,
+    });
+
+    const statuses: (ExportStatus | undefined)[] = [
+      undefined,
+      'queued',
+      'processing',
+      'finalizing',
+      'ready',
+      'failed',
+      'expired',
+    ];
+    const emailStatuses: (ExportEmailStatus | undefined)[] = [
+      undefined,
+      'pending',
+      'sending',
+      'sent',
+      'failed',
+    ];
+    const searches: (string | undefined)[] = [
+      undefined,
+      owner.google_user_email,
+      readyWithParts.id,
+    ];
+    const dialect = new PgDialect();
+    for (const status of statuses) {
+      for (const emailStatus of emailStatuses) {
+        for (const search of searches) {
+          const input = {
+            page: 1,
+            limit: 25,
+            health: 'needs_attention' as const,
+            ...(status ? { status } : {}),
+            ...(emailStatus ? { emailStatus } : {}),
+            ...(search ? { search } : {}),
+          };
+          const listed = await caller.admin.userDataExports.list(input);
+          const legacyHealth = buildExportHealthSql(sql`${listed.asOf}::timestamptz`);
+          const filterWhere = listConditions({ ...input, health: 'all' });
+          const filterSql = dialect.sqlToQuery(filterWhere).sql;
+          const whereClause = filterSql
+            ? sql`${filterWhere} AND ${legacyHealth.needsAttention}`
+            : sql`WHERE ${legacyHealth.needsAttention}`;
+          const baseline = await db.execute<{ total: string }>(sql`
+            SELECT count(*)::text AS total
+            FROM user_data_exports e
+            LEFT JOIN user_data_export_outbox o
+              ON o.export_id = e.id
+              AND o.generation = e.dispatch_generation
+              AND o.operation = ${EXPORT_MESSAGE_OPERATION}
+            ${whereClause}
+          `);
+          expect({
+            status: status ?? null,
+            emailStatus: emailStatus ?? null,
+            search: search ? 'set' : 'none',
+            total: listed.pagination.total,
+          }).toEqual({
+            status: status ?? null,
+            emailStatus: emailStatus ?? null,
+            search: search ? 'set' : 'none',
+            total: Number(baseline.rows[0]?.total ?? 0),
+          });
+        }
+      }
+    }
   });
 
   it('keeps SQL export-health predicates in exact parity with classifyExportHealth', async () => {

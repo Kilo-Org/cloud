@@ -70,8 +70,11 @@ type SessionContextSheetProps = {
   visible: boolean;
   info: SessionContextInfo | undefined;
   sessionId: string;
-  /** The runtime id that addresses this session's sandbox, or null when it has none. */
-  cloudAgentSessionId: string | null;
+  /**
+   * The runtime id that addresses this session's sandbox, null when the settled
+   * session row has none, or undefined while the row is still unresolved.
+   */
+  cloudAgentSessionId: string | null | undefined;
   organizationId: string | undefined;
   /** Message the copied link resumes at; null copies the session link without a position. */
   anchorMessageId: string | null;
@@ -214,6 +217,11 @@ export function SessionContextSheet({
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const manager = useOptionalSessionManager();
+  // A missing id while the row is unresolved is not proof the session has no
+  // Cloud Agent; only the settled null is. Keep the sandbox and compute reads
+  // keyed off "there is an id" as before, and let the changes row see the
+  // unresolved state so it does not send a read-only hint for a Cloud Agent.
+  const settledCloudAgentSessionId = cloudAgentSessionId ?? null;
   const runningOn = useRunningOnLabel(activeSessionType, ownerConnectionId, visible);
   const idCopy = useCopyRowFeedback(
     async () => {
@@ -266,7 +274,7 @@ export function SessionContextSheet({
   // fresh. A session with no compute scope (or another payer) answers nothing
   // and the model cost stands alone.
   const computeCharges = useSessionComputeCharges({
-    cloudAgentSessionId,
+    cloudAgentSessionId: settledCloudAgentSessionId,
     organizationId,
     poll: false,
   });
@@ -427,9 +435,9 @@ export function SessionContextSheet({
             onClose={onClose}
           />
 
-          {cloudAgentSessionId === null ? null : (
+          {settledCloudAgentSessionId === null ? null : (
             <SandboxTerminalRow
-              cloudAgentSessionId={cloudAgentSessionId}
+              cloudAgentSessionId={settledCloudAgentSessionId}
               organizationId={organizationId}
               title={sessionTitle}
               onClose={onClose}
@@ -469,7 +477,7 @@ export function SessionContextSheet({
         <SessionShareSection sessionId={sessionId} visible={visible} />
 
         <SessionSandboxSection
-          cloudAgentSessionId={cloudAgentSessionId}
+          cloudAgentSessionId={settledCloudAgentSessionId}
           organizationId={organizationId}
           startFailed={cloudStatusType === 'error'}
           isReadOnly={isReadOnly}
@@ -544,7 +552,7 @@ export function SessionContextSheet({
             <RowGroup>
               {visibleModels.map(model => (
                 <ModelRow
-                  key={`${model.providerID}:${model.modelID}`}
+                  key={JSON.stringify([model.providerID, model.modelID])}
                   model={model}
                   modelOptions={modelOptions}
                 />
@@ -566,7 +574,7 @@ export function SessionContextSheet({
         />
 
         <SessionPreviewRowSlot
-          cloudAgentSessionId={cloudAgentSessionId}
+          cloudAgentSessionId={settledCloudAgentSessionId}
           organizationId={organizationId}
         />
       </ScrollView>
@@ -692,7 +700,7 @@ function SessionChangesRow({
   onClose,
 }: Readonly<{
   sessionId: string;
-  cloudAgentSessionId: string | null;
+  cloudAgentSessionId: string | null | undefined;
   organizationId: string | undefined;
   onClose: () => void;
 }>) {
@@ -713,11 +721,21 @@ function SessionChangesRow({
         onClose();
         void (async () => {
           const { router } = await import('expo-router');
+          // Only a settled session row can say it has no Cloud Agent. While
+          // the row is unresolved, omit both the hint and the id so the
+          // changes route waits for its own metadata instead of speculating
+          // a read-only diff for a Cloud Agent session.
+          const cloudParams: Record<string, string> = {};
+          if (cloudAgentSessionId === null) {
+            cloudParams.readOnly = '1';
+          } else if (cloudAgentSessionId !== undefined) {
+            cloudParams.cloudAgentSessionId = cloudAgentSessionId;
+          }
           router.push({
             pathname: '/(app)/session-changes/[session-id]',
             params: {
               'session-id': sessionId,
-              ...(cloudAgentSessionId === null ? {} : { cloudAgentSessionId }),
+              ...cloudParams,
               ...(organizationId === undefined ? {} : { organizationId }),
             },
           });

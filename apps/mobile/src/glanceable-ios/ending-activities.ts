@@ -38,7 +38,7 @@ export type EndingActivity = {
   id: string;
   instance: Activity;
   update: Promise<void> | null;
-  token: Promise<string | null>;
+  token: Promise<string | null> | null;
   intent: EndIntent;
   pending: Promise<void> | null;
 };
@@ -119,7 +119,7 @@ export function endExtra(instance: Activity, id: string): void {
     id,
     instance,
     update: null,
-    token: readEndingToken(instance),
+    token: null,
     intent: { dismissMs: null, props: null },
     pending: null,
   };

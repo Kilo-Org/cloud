@@ -22,7 +22,9 @@ import {
 import {
   HEALTH_ERROR_NULL_DEFAULTS,
   HealthErrorSessionsFilterSchema,
+  HealthIntervalFilterSchema,
   HealthOverviewFilterSchema,
+  type CloudAgentFailureResponsibilityFilter,
   type CloudAgentHealthError,
   type CloudAgentHealthInterval,
 } from '@/app/admin/api/cloud-agent-next/health-query-input';
@@ -125,305 +127,468 @@ function ratio(part: number, total: number): number | null {
   return total === 0 ? null : part / total;
 }
 
-export const adminCloudAgentNextRouter = createTRPCRouter({
-  getHealthOverview: adminProcedure.input(HealthOverviewFilterSchema).query(async ({ input }) => {
-    const sessionStage = coalesceNullDefault<string>(
+type HealthSummaryRow = {
+  completed: number | string | null | undefined;
+  failed: number | string | null | undefined;
+  interrupted: number | string | null | undefined;
+  platformFailures: number | string | null | undefined;
+  providerFailures: number | string | null | undefined;
+  userFailures: number | string | null | undefined;
+  unknownFailures: number | string | null | undefined;
+};
+
+type SetupAggregateRow = {
+  stage: string;
+  code: string;
+  responsibility: CloudAgentFailureResponsibility;
+  reason: CloudAgentFailureReason;
+  count: number | string | null | undefined;
+  knownSandboxes: number | string | null | undefined;
+  sessionsWithoutSandbox: number | string | null | undefined;
+};
+
+type RunAggregateRow = {
+  stage: string;
+  code: string;
+  responsibility: CloudAgentFailureResponsibility;
+  reason: CloudAgentFailureReason;
+  count: number | string | null | undefined;
+  affectedSessions: number | string | null | undefined;
+  knownSandboxes: number | string | null | undefined;
+  sessionsWithoutSandbox: number | string | null | undefined;
+};
+
+type HealthSummary = {
+  completedRuns: number;
+  failedRuns: number;
+  interruptedRuns: number;
+  sessionsObserved: number;
+  setupFailures: number;
+  platformFailures: number;
+  providerFailures: number;
+  userFailures: number;
+  unknownFailures: number;
+  runFailureRate: number | null;
+  setupFailureRate: number | null;
+};
+
+const responsibilitySummaryKeys = {
+  platform: 'platformFailures',
+  provider: 'providerFailures',
+  user: 'userFailures',
+  unknown: 'unknownFailures',
+} as const satisfies Record<
+  CloudAgentFailureResponsibility,
+  'platformFailures' | 'providerFailures' | 'userFailures' | 'unknownFailures'
+>;
+
+function sessionErrorColumns() {
+  return {
+    stage: coalesceNullDefault<string>(
       cloud_agent_sessions.failure_stage,
       HEALTH_ERROR_NULL_DEFAULTS.setup.stage
-    );
-    const sessionCode = coalesceNullDefault<string>(
+    ),
+    code: coalesceNullDefault<string>(
       cloud_agent_sessions.failure_code,
       HEALTH_ERROR_NULL_DEFAULTS.setup.code
-    );
-    const runStage = coalesceNullDefault<string>(
-      cloud_agent_session_runs.failure_stage,
-      HEALTH_ERROR_NULL_DEFAULTS.run.stage
-    );
-    const runCode = coalesceNullDefault<string>(
-      cloud_agent_session_runs.failure_code,
-      HEALTH_ERROR_NULL_DEFAULTS.run.code
-    );
-    const sessionResponsibility = normalizedResponsibilitySql(
-      cloud_agent_sessions.failure_responsibility
-    );
-    const sessionReason = coalesceNullDefault<CloudAgentFailureReason>(
+    ),
+    responsibility: normalizedResponsibilitySql(cloud_agent_sessions.failure_responsibility),
+    reason: coalesceNullDefault<CloudAgentFailureReason>(
       cloud_agent_sessions.failure_reason,
       HEALTH_ERROR_NULL_DEFAULTS.setup.reason
-    );
-    const runResponsibility = normalizedResponsibilitySql(
-      cloud_agent_session_runs.failure_responsibility
-    );
-    const runReason = coalesceNullDefault<CloudAgentFailureReason>(
+    ),
+  };
+}
+
+function runErrorColumns() {
+  return {
+    stage: coalesceNullDefault<string>(
+      cloud_agent_session_runs.failure_stage,
+      HEALTH_ERROR_NULL_DEFAULTS.run.stage
+    ),
+    code: coalesceNullDefault<string>(
+      cloud_agent_session_runs.failure_code,
+      HEALTH_ERROR_NULL_DEFAULTS.run.code
+    ),
+    responsibility: normalizedResponsibilitySql(cloud_agent_session_runs.failure_responsibility),
+    reason: coalesceNullDefault<CloudAgentFailureReason>(
       cloud_agent_session_runs.failure_reason,
       HEALTH_ERROR_NULL_DEFAULTS.run.reason
-    );
-    const selectedRunResponsibility =
-      input.responsibility === 'all'
-        ? undefined
-        : eqNormalizedResponsibility(
-            cloud_agent_session_runs.failure_responsibility,
-            input.responsibility
-          );
-    const [summaryRows, setupRows, runErrorRows, sessionCountRows] = await Promise.all([
-      db
-        .select({
-          completed: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'completed')`,
-          failed: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed')`,
-          interrupted: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'interrupted')`,
-          platformFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'platform')`,
-          providerFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'provider')`,
-          userFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'user')`,
-          unknownFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'unknown')`,
-        })
-        .from(cloud_agent_session_runs)
-        .innerJoin(
-          cloud_agent_sessions,
-          eq(
-            cloud_agent_session_runs.cloud_agent_session_id,
-            cloud_agent_sessions.cloud_agent_session_id
-          )
-        )
-        .where(and(...terminalRunIntervalConditions(input))),
-      db
-        .select({
-          stage: sessionStage,
-          code: sessionCode,
-          responsibility: sessionResponsibility,
-          reason: sessionReason,
-          count: sql<number>`COUNT(*)`,
-          knownSandboxes: sql<number>`COUNT(DISTINCT ${cloud_agent_sessions.sandbox_id})`,
-          sessionsWithoutSandbox: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_sessions.sandbox_id} IS NULL)`,
-        })
-        .from(cloud_agent_sessions)
-        .where(
+    ),
+  };
+}
+
+function summaryQuery(input: CloudAgentHealthInterval) {
+  const runResponsibility = normalizedResponsibilitySql(
+    cloud_agent_session_runs.failure_responsibility
+  );
+  return db
+    .select({
+      completed: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'completed')`,
+      failed: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed')`,
+      interrupted: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'interrupted')`,
+      platformFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'platform')`,
+      providerFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'provider')`,
+      userFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'user')`,
+      unknownFailures: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_session_runs.status} = 'failed' AND ${runResponsibility} = 'unknown')`,
+    })
+    .from(cloud_agent_session_runs)
+    .innerJoin(
+      cloud_agent_sessions,
+      eq(
+        cloud_agent_session_runs.cloud_agent_session_id,
+        cloud_agent_sessions.cloud_agent_session_id
+      )
+    )
+    .where(and(...terminalRunIntervalConditions(input)));
+}
+
+function setupResponsibilityCountsQuery(input: CloudAgentHealthInterval) {
+  const sessionResponsibility = normalizedResponsibilitySql(
+    cloud_agent_sessions.failure_responsibility
+  );
+  return db
+    .select({
+      responsibility: sessionResponsibility,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(cloud_agent_sessions)
+    .where(
+      and(
+        isNotNull(cloud_agent_sessions.failure_at),
+        gte(cloud_agent_sessions.failure_at, input.startDate),
+        lt(cloud_agent_sessions.failure_at, input.endDate),
+        retainedSessionCondition()
+      )
+    )
+    .groupBy(sessionResponsibility);
+}
+
+function setupErrorRowsQuery(
+  input: CloudAgentHealthInterval,
+  responsibility: CloudAgentFailureResponsibilityFilter
+) {
+  const columns = sessionErrorColumns();
+  const selectedResponsibility =
+    responsibility === 'all'
+      ? undefined
+      : eqNormalizedResponsibility(cloud_agent_sessions.failure_responsibility, responsibility);
+  return db
+    .select({
+      ...columns,
+      count: sql<number>`COUNT(*)`,
+      knownSandboxes: sql<number>`COUNT(DISTINCT ${cloud_agent_sessions.sandbox_id})`,
+      sessionsWithoutSandbox: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_sessions.sandbox_id} IS NULL)`,
+    })
+    .from(cloud_agent_sessions)
+    .where(
+      and(
+        isNotNull(cloud_agent_sessions.failure_at),
+        gte(cloud_agent_sessions.failure_at, input.startDate),
+        lt(cloud_agent_sessions.failure_at, input.endDate),
+        retainedSessionCondition(),
+        selectedResponsibility
+      )
+    )
+    .groupBy(columns.stage, columns.code, columns.responsibility, columns.reason)
+    .orderBy(columns.stage, columns.code, columns.responsibility, columns.reason);
+}
+
+function runErrorRowsQuery(
+  input: CloudAgentHealthInterval,
+  responsibility: CloudAgentFailureResponsibilityFilter
+) {
+  const columns = runErrorColumns();
+  const selectedResponsibility =
+    responsibility === 'all'
+      ? undefined
+      : eqNormalizedResponsibility(cloud_agent_session_runs.failure_responsibility, responsibility);
+  return db
+    .select({
+      ...columns,
+      count: sql<number>`COUNT(*)`,
+      affectedSessions: sql<number>`COUNT(DISTINCT ${cloud_agent_session_runs.cloud_agent_session_id})`,
+      knownSandboxes: sql<number>`COUNT(DISTINCT ${cloud_agent_sessions.sandbox_id})`,
+      sessionsWithoutSandbox: sql<number>`COUNT(DISTINCT ${cloud_agent_session_runs.cloud_agent_session_id}) FILTER (WHERE ${cloud_agent_sessions.sandbox_id} IS NULL)`,
+    })
+    .from(cloud_agent_session_runs)
+    .innerJoin(
+      cloud_agent_sessions,
+      eq(
+        cloud_agent_session_runs.cloud_agent_session_id,
+        cloud_agent_sessions.cloud_agent_session_id
+      )
+    )
+    .where(
+      and(
+        eq(cloud_agent_session_runs.status, 'failed'),
+        selectedResponsibility,
+        ...terminalRunIntervalConditions(input)
+      )
+    )
+    .groupBy(columns.stage, columns.code, columns.responsibility, columns.reason);
+}
+
+function sessionCountQuery(input: CloudAgentHealthInterval) {
+  return db
+    .select({ sessionsObserved: sql<number>`COUNT(*)` })
+    .from(cloud_agent_sessions)
+    .where(
+      and(
+        // Setup rate denominator: sessions exposed to setup in the window —
+        // created in it, or whose session-level setup failure occurred in it.
+        // The failure set (failure_at) is always a subset of this population.
+        or(
           and(
-            isNotNull(cloud_agent_sessions.failure_at),
+            gte(cloud_agent_sessions.created_at, input.startDate),
+            lt(cloud_agent_sessions.created_at, input.endDate)
+          ),
+          and(
             gte(cloud_agent_sessions.failure_at, input.startDate),
-            lt(cloud_agent_sessions.failure_at, input.endDate),
-            retainedSessionCondition()
-          )
-        )
-        .groupBy(sessionStage, sessionCode, sessionResponsibility, sessionReason)
-        .orderBy(sessionStage, sessionCode, sessionResponsibility, sessionReason),
-      db
-        .select({
-          stage: runStage,
-          code: runCode,
-          responsibility: runResponsibility,
-          reason: runReason,
-          count: sql<number>`COUNT(*)`,
-          affectedSessions: sql<number>`COUNT(DISTINCT ${cloud_agent_session_runs.cloud_agent_session_id})`,
-          knownSandboxes: sql<number>`COUNT(DISTINCT ${cloud_agent_sessions.sandbox_id})`,
-          sessionsWithoutSandbox: sql<number>`COUNT(DISTINCT ${cloud_agent_session_runs.cloud_agent_session_id}) FILTER (WHERE ${cloud_agent_sessions.sandbox_id} IS NULL)`,
-        })
-        .from(cloud_agent_session_runs)
-        .innerJoin(
-          cloud_agent_sessions,
-          eq(
-            cloud_agent_session_runs.cloud_agent_session_id,
-            cloud_agent_sessions.cloud_agent_session_id
-          )
-        )
-        .where(
-          and(
-            eq(cloud_agent_session_runs.status, 'failed'),
-            selectedRunResponsibility,
-            ...terminalRunIntervalConditions(input)
-          )
-        )
-        .groupBy(runStage, runCode, runResponsibility, runReason),
-      db
-        .select({ sessionsObserved: sql<number>`COUNT(*)` })
-        .from(cloud_agent_sessions)
-        .where(
-          and(
-            // Setup rate denominator: sessions exposed to setup in the window —
-            // created in it, or whose session-level setup failure occurred in it.
-            // The failure set (failure_at) is always a subset of this population.
-            or(
-              and(
-                gte(cloud_agent_sessions.created_at, input.startDate),
-                lt(cloud_agent_sessions.created_at, input.endDate)
-              ),
-              and(
-                gte(cloud_agent_sessions.failure_at, input.startDate),
-                lt(cloud_agent_sessions.failure_at, input.endDate)
-              )
-            ),
-            retainedSessionCondition()
+            lt(cloud_agent_sessions.failure_at, input.endDate)
           )
         ),
-    ]);
-    const row = summaryRows[0];
-    const summary = {
-      completedRuns: count(row?.completed),
-      failedRuns: count(row?.failed),
-      interruptedRuns: count(row?.interrupted),
-      sessionsObserved: count(sessionCountRows[0]?.sessionsObserved),
-      setupFailures: 0,
-      platformFailures: count(row?.platformFailures),
-      providerFailures: count(row?.providerFailures),
-      userFailures: count(row?.userFailures),
-      unknownFailures: count(row?.unknownFailures),
-      runFailureRate: null as number | null,
-      setupFailureRate: null as number | null,
-    };
-    const responsibilitySummaryKeys = {
-      platform: 'platformFailures',
-      provider: 'providerFailures',
-      user: 'userFailures',
-      unknown: 'unknownFailures',
-    } as const satisfies Record<
-      CloudAgentFailureResponsibility,
-      'platformFailures' | 'providerFailures' | 'userFailures' | 'unknownFailures'
-    >;
-    const setupErrors: HealthError[] = [];
-    for (const setupRow of setupRows) {
-      const occurrences = count(setupRow.count);
-      summary.setupFailures += occurrences;
-      summary[responsibilitySummaryKeys[setupRow.responsibility]] += occurrences;
-      if (input.responsibility !== 'all' && setupRow.responsibility !== input.responsibility) {
-        continue;
-      }
-      setupErrors.push({
-        source: 'setup',
-        stage: setupRow.stage,
-        code: setupRow.code,
-        responsibility: setupRow.responsibility,
-        reason: setupRow.reason,
-        count: occurrences,
-        affectedSessions: occurrences,
-        knownSandboxes: count(setupRow.knownSandboxes),
-        sessionsWithoutSandbox: count(setupRow.sessionsWithoutSandbox),
-        latestDiagnostic: null,
-      });
-    }
-    const errors = [
-      ...setupErrors,
-      ...runErrorRows.map(
-        runRow =>
-          ({
-            source: 'run',
-            stage: runRow.stage,
-            code: runRow.code,
-            responsibility: runRow.responsibility,
-            reason: runRow.reason,
-            count: count(runRow.count),
-            affectedSessions: count(runRow.affectedSessions),
-            knownSandboxes: count(runRow.knownSandboxes),
-            sessionsWithoutSandbox: count(runRow.sessionsWithoutSandbox),
-            latestDiagnostic: null,
-          }) satisfies HealthError
-      ),
-    ].sort(
-      (left, right) =>
-        right.count - left.count ||
-        left.source.localeCompare(right.source) ||
-        left.stage.localeCompare(right.stage) ||
-        left.code.localeCompare(right.code) ||
-        left.reason.localeCompare(right.reason)
+        retainedSessionCondition()
+      )
     );
-    const topErrors = errors.slice(0, 10);
-    const errorTotals = {
-      groups: errors.length,
-      events: errors.reduce((total, error) => total + error.count, 0),
-    };
-    const latestDiagnostics = new Map<string, string>();
-    if (topErrors.length > 0) {
-      const branches = topErrors.map((error, index) => {
-        if (error.source === 'setup') {
-          const setupWhere = and(
-            eqOrNullDefault(
-              cloud_agent_sessions.failure_stage,
-              error.stage,
-              HEALTH_ERROR_NULL_DEFAULTS.setup.stage
-            ),
-            eqOrNullDefault(
-              cloud_agent_sessions.failure_code,
-              error.code,
-              HEALTH_ERROR_NULL_DEFAULTS.setup.code
-            ),
-            eqNormalizedResponsibility(
-              cloud_agent_sessions.failure_responsibility,
-              error.responsibility
-            ),
-            eqOrNullDefault(
-              cloud_agent_sessions.failure_reason,
-              error.reason,
-              HEALTH_ERROR_NULL_DEFAULTS.setup.reason
-            ),
-            isNotNull(cloud_agent_sessions.failure_at),
-            gte(cloud_agent_sessions.failure_at, input.startDate),
-            lt(cloud_agent_sessions.failure_at, input.endDate),
-            retainedSessionCondition(),
-            diagnosticNotExpired(cloud_agent_sessions.error_expires_at)
-          );
-          return sql`SELECT ${index}::int AS index, (
-            SELECT ${cloud_agent_sessions.error_message_redacted}
-            FROM ${cloud_agent_sessions}
-            WHERE ${setupWhere}
-            ORDER BY ${desc(cloud_agent_sessions.failure_at)}, ${desc(cloud_agent_sessions.cloud_agent_session_id)}
-            LIMIT 1
-          ) AS diagnostic`;
-        }
-        const runWhere = and(
-          eq(cloud_agent_session_runs.status, 'failed'),
+}
+
+function buildHealthSummary(
+  summaryRow: HealthSummaryRow | undefined,
+  setupRows: ReadonlyArray<{
+    responsibility: CloudAgentFailureResponsibility;
+    count: number | string | null | undefined;
+  }>,
+  sessionsObserved: number | string | null | undefined
+): HealthSummary {
+  const summary: HealthSummary = {
+    completedRuns: count(summaryRow?.completed),
+    failedRuns: count(summaryRow?.failed),
+    interruptedRuns: count(summaryRow?.interrupted),
+    sessionsObserved: count(sessionsObserved),
+    setupFailures: 0,
+    platformFailures: count(summaryRow?.platformFailures),
+    providerFailures: count(summaryRow?.providerFailures),
+    userFailures: count(summaryRow?.userFailures),
+    unknownFailures: count(summaryRow?.unknownFailures),
+    runFailureRate: null,
+    setupFailureRate: null,
+  };
+  for (const setupRow of setupRows) {
+    const occurrences = count(setupRow.count);
+    summary.setupFailures += occurrences;
+    summary[responsibilitySummaryKeys[setupRow.responsibility]] += occurrences;
+  }
+  summary.runFailureRate = failureRate(summary.failedRuns, summary.completedRuns);
+  summary.setupFailureRate = ratio(summary.setupFailures, summary.sessionsObserved);
+  return summary;
+}
+
+function setupErrorRowsToErrors(
+  setupRows: ReadonlyArray<SetupAggregateRow>,
+  responsibility: CloudAgentFailureResponsibilityFilter
+): HealthError[] {
+  const errors: HealthError[] = [];
+  for (const setupRow of setupRows) {
+    if (responsibility !== 'all' && setupRow.responsibility !== responsibility) {
+      continue;
+    }
+    const occurrences = count(setupRow.count);
+    errors.push({
+      source: 'setup',
+      stage: setupRow.stage,
+      code: setupRow.code,
+      responsibility: setupRow.responsibility,
+      reason: setupRow.reason,
+      count: occurrences,
+      affectedSessions: occurrences,
+      knownSandboxes: count(setupRow.knownSandboxes),
+      sessionsWithoutSandbox: count(setupRow.sessionsWithoutSandbox),
+      latestDiagnostic: null,
+    });
+  }
+  return errors;
+}
+
+function runErrorRowsToErrors(runRows: ReadonlyArray<RunAggregateRow>): HealthError[] {
+  return runRows.map(
+    runRow =>
+      ({
+        source: 'run',
+        stage: runRow.stage,
+        code: runRow.code,
+        responsibility: runRow.responsibility,
+        reason: runRow.reason,
+        count: count(runRow.count),
+        affectedSessions: count(runRow.affectedSessions),
+        knownSandboxes: count(runRow.knownSandboxes),
+        sessionsWithoutSandbox: count(runRow.sessionsWithoutSandbox),
+        latestDiagnostic: null,
+      }) satisfies HealthError
+  );
+}
+
+function rankTopErrors(setupErrors: HealthError[], runErrors: HealthError[]) {
+  const errors = [...setupErrors, ...runErrors].sort(
+    (left, right) =>
+      right.count - left.count ||
+      left.source.localeCompare(right.source) ||
+      left.stage.localeCompare(right.stage) ||
+      left.code.localeCompare(right.code) ||
+      left.reason.localeCompare(right.reason)
+  );
+  const topErrors = errors.slice(0, 10);
+  const errorTotals = {
+    groups: errors.length,
+    events: errors.reduce((total, error) => total + error.count, 0),
+  };
+  return { topErrors, errorTotals };
+}
+
+async function attachLatestDiagnostics(
+  topErrors: HealthError[],
+  input: CloudAgentHealthInterval
+): Promise<HealthError[]> {
+  const latestDiagnostics = new Map<string, string>();
+  if (topErrors.length > 0) {
+    const branches = topErrors.map((error, index) => {
+      if (error.source === 'setup') {
+        const setupWhere = and(
           eqOrNullDefault(
-            cloud_agent_session_runs.failure_stage,
+            cloud_agent_sessions.failure_stage,
             error.stage,
-            HEALTH_ERROR_NULL_DEFAULTS.run.stage
+            HEALTH_ERROR_NULL_DEFAULTS.setup.stage
           ),
           eqOrNullDefault(
-            cloud_agent_session_runs.failure_code,
+            cloud_agent_sessions.failure_code,
             error.code,
-            HEALTH_ERROR_NULL_DEFAULTS.run.code
+            HEALTH_ERROR_NULL_DEFAULTS.setup.code
           ),
           eqNormalizedResponsibility(
-            cloud_agent_session_runs.failure_responsibility,
+            cloud_agent_sessions.failure_responsibility,
             error.responsibility
           ),
           eqOrNullDefault(
-            cloud_agent_session_runs.failure_reason,
+            cloud_agent_sessions.failure_reason,
             error.reason,
-            HEALTH_ERROR_NULL_DEFAULTS.run.reason
+            HEALTH_ERROR_NULL_DEFAULTS.setup.reason
           ),
-          ...terminalRunIntervalConditions(input),
-          diagnosticNotExpired(cloud_agent_session_runs.error_expires_at)
+          isNotNull(cloud_agent_sessions.failure_at),
+          gte(cloud_agent_sessions.failure_at, input.startDate),
+          lt(cloud_agent_sessions.failure_at, input.endDate),
+          retainedSessionCondition(),
+          diagnosticNotExpired(cloud_agent_sessions.error_expires_at)
         );
         return sql`SELECT ${index}::int AS index, (
-          SELECT ${cloud_agent_session_runs.error_message_redacted}
-          FROM ${cloud_agent_session_runs}
-          INNER JOIN ${cloud_agent_sessions}
-            ON ${cloud_agent_session_runs.cloud_agent_session_id} = ${cloud_agent_sessions.cloud_agent_session_id}
-          WHERE ${runWhere}
-          ORDER BY ${desc(cloud_agent_session_runs.terminal_at)}, ${desc(cloud_agent_session_runs.message_id)}, ${desc(cloud_agent_session_runs.cloud_agent_session_id)}
+          SELECT ${cloud_agent_sessions.error_message_redacted}
+          FROM ${cloud_agent_sessions}
+          WHERE ${setupWhere}
+          ORDER BY ${desc(cloud_agent_sessions.failure_at)}, ${desc(cloud_agent_sessions.cloud_agent_session_id)}
           LIMIT 1
         ) AS diagnostic`;
-      });
-      const { rows: diagnosticRows } = await db.execute<{
-        index: number;
-        diagnostic: string | null;
-      }>(sql`${sql.join(branches, sql` UNION ALL `)}`);
-      for (const diagnosticRow of diagnosticRows) {
-        if (!diagnosticRow.diagnostic) continue;
-        const error = topErrors[Number(diagnosticRow.index)];
-        if (!error) continue;
-        latestDiagnostics.set(
-          diagnosticKey(error.source, error.stage, error.code, error.responsibility, error.reason),
-          diagnosticRow.diagnostic
-        );
       }
+      const runWhere = and(
+        eq(cloud_agent_session_runs.status, 'failed'),
+        eqOrNullDefault(
+          cloud_agent_session_runs.failure_stage,
+          error.stage,
+          HEALTH_ERROR_NULL_DEFAULTS.run.stage
+        ),
+        eqOrNullDefault(
+          cloud_agent_session_runs.failure_code,
+          error.code,
+          HEALTH_ERROR_NULL_DEFAULTS.run.code
+        ),
+        eqNormalizedResponsibility(
+          cloud_agent_session_runs.failure_responsibility,
+          error.responsibility
+        ),
+        eqOrNullDefault(
+          cloud_agent_session_runs.failure_reason,
+          error.reason,
+          HEALTH_ERROR_NULL_DEFAULTS.run.reason
+        ),
+        ...terminalRunIntervalConditions(input),
+        diagnosticNotExpired(cloud_agent_session_runs.error_expires_at)
+      );
+      return sql`SELECT ${index}::int AS index, (
+        SELECT ${cloud_agent_session_runs.error_message_redacted}
+        FROM ${cloud_agent_session_runs}
+        INNER JOIN ${cloud_agent_sessions}
+          ON ${cloud_agent_session_runs.cloud_agent_session_id} = ${cloud_agent_sessions.cloud_agent_session_id}
+        WHERE ${runWhere}
+        ORDER BY ${desc(cloud_agent_session_runs.terminal_at)}, ${desc(cloud_agent_session_runs.message_id)}, ${desc(cloud_agent_session_runs.cloud_agent_session_id)}
+        LIMIT 1
+      ) AS diagnostic`;
+    });
+    const { rows: diagnosticRows } = await db.execute<{
+      index: number;
+      diagnostic: string | null;
+    }>(sql`${sql.join(branches, sql` UNION ALL `)}`);
+    for (const diagnosticRow of diagnosticRows) {
+      if (!diagnosticRow.diagnostic) continue;
+      const error = topErrors[Number(diagnosticRow.index)];
+      if (!error) continue;
+      latestDiagnostics.set(
+        diagnosticKey(error.source, error.stage, error.code, error.responsibility, error.reason),
+        diagnosticRow.diagnostic
+      );
     }
-    const topErrorsWithDiagnostics = topErrors.map(error => ({
-      ...error,
-      latestDiagnostic:
-        latestDiagnostics.get(
-          diagnosticKey(error.source, error.stage, error.code, error.responsibility, error.reason)
-        ) ?? null,
-    }));
-    summary.runFailureRate = failureRate(summary.failedRuns, summary.completedRuns);
-    summary.setupFailureRate = ratio(summary.setupFailures, summary.sessionsObserved);
+  }
+  return topErrors.map(error => ({
+    ...error,
+    latestDiagnostic:
+      latestDiagnostics.get(
+        diagnosticKey(error.source, error.stage, error.code, error.responsibility, error.reason)
+      ) ?? null,
+  }));
+}
+
+export const adminCloudAgentNextRouter = createTRPCRouter({
+  getHealthOverview: adminProcedure.input(HealthOverviewFilterSchema).query(async ({ input }) => {
+    const [summaryRows, setupRows, runErrorRows, sessionCountRows] = await Promise.all([
+      summaryQuery(input),
+      setupErrorRowsQuery(input, 'all'),
+      runErrorRowsQuery(input, input.responsibility),
+      sessionCountQuery(input),
+    ]);
+    const summary = buildHealthSummary(
+      summaryRows[0],
+      setupRows,
+      sessionCountRows[0]?.sessionsObserved
+    );
+    const { topErrors, errorTotals } = rankTopErrors(
+      setupErrorRowsToErrors(setupRows, input.responsibility),
+      runErrorRowsToErrors(runErrorRows)
+    );
+    const topErrorsWithDiagnostics = await attachLatestDiagnostics(topErrors, input);
     return { summary, topErrors: topErrorsWithDiagnostics, errorTotals };
+  }),
+
+  getHealthSummary: adminProcedure.input(HealthIntervalFilterSchema).query(async ({ input }) => {
+    const [summaryRows, setupResponsibilityRows, sessionCountRows] = await Promise.all([
+      summaryQuery(input),
+      setupResponsibilityCountsQuery(input),
+      sessionCountQuery(input),
+    ]);
+    return buildHealthSummary(
+      summaryRows[0],
+      setupResponsibilityRows,
+      sessionCountRows[0]?.sessionsObserved
+    );
+  }),
+
+  getHealthTopErrors: adminProcedure.input(HealthOverviewFilterSchema).query(async ({ input }) => {
+    const [setupRows, runErrorRows] = await Promise.all([
+      setupErrorRowsQuery(input, input.responsibility),
+      runErrorRowsQuery(input, input.responsibility),
+    ]);
+    const { topErrors, errorTotals } = rankTopErrors(
+      setupErrorRowsToErrors(setupRows, input.responsibility),
+      runErrorRowsToErrors(runErrorRows)
+    );
+    const topErrorsWithDiagnostics = await attachLatestDiagnostics(topErrors, input);
+    return { topErrors: topErrorsWithDiagnostics, errorTotals };
   }),
 
   listHealthErrorSessions: adminProcedure
@@ -455,33 +620,41 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           lt(cloud_agent_sessions.failure_at, input.endDate),
           retainedSessionCondition()
         );
-        const [totals, rows] = await Promise.all([
-          db
-            .select({ total: sql<number>`COUNT(*)` })
-            .from(cloud_agent_sessions)
-            .where(where),
-          db
-            .select({
-              cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id,
-              kiloSessionId: cloud_agent_sessions.kilo_session_id,
-              sandboxId: cloud_agent_sessions.sandbox_id,
-              messageId: cloud_agent_sessions.initial_message_id,
-              diagnostic: sql<
-                string | null
-              >`CASE WHEN ${diagnosticNotExpired(cloud_agent_sessions.error_expires_at)} THEN ${cloud_agent_sessions.error_message_redacted} ELSE NULL END`,
-              diagnosticExpiresAt: cloud_agent_sessions.error_expires_at,
-              occurredAt: cloud_agent_sessions.failure_at,
-            })
-            .from(cloud_agent_sessions)
-            .where(where)
-            .orderBy(
-              desc(cloud_agent_sessions.failure_at),
-              desc(cloud_agent_sessions.cloud_agent_session_id)
-            )
-            .limit(HEALTH_ERROR_SESSION_LIMIT),
-        ]);
+        const setupPage = db
+          .select({
+            cloudAgentSessionId: cloud_agent_sessions.cloud_agent_session_id,
+            occurredAt: cloud_agent_sessions.failure_at,
+            totalSessions: sql<number>`COUNT(*) OVER ()`.as('total_sessions'),
+          })
+          .from(cloud_agent_sessions)
+          .where(where)
+          .orderBy(
+            desc(cloud_agent_sessions.failure_at),
+            desc(cloud_agent_sessions.cloud_agent_session_id)
+          )
+          .limit(HEALTH_ERROR_SESSION_LIMIT)
+          .as('setup_session_page');
+        const rows = await db
+          .select({
+            cloudAgentSessionId: setupPage.cloudAgentSessionId,
+            kiloSessionId: cloud_agent_sessions.kilo_session_id,
+            sandboxId: cloud_agent_sessions.sandbox_id,
+            messageId: cloud_agent_sessions.initial_message_id,
+            diagnostic: sql<
+              string | null
+            >`CASE WHEN ${diagnosticNotExpired(cloud_agent_sessions.error_expires_at)} THEN ${cloud_agent_sessions.error_message_redacted} ELSE NULL END`,
+            diagnosticExpiresAt: cloud_agent_sessions.error_expires_at,
+            occurredAt: setupPage.occurredAt,
+            totalSessions: setupPage.totalSessions,
+          })
+          .from(setupPage)
+          .innerJoin(
+            cloud_agent_sessions,
+            eq(setupPage.cloudAgentSessionId, cloud_agent_sessions.cloud_agent_session_id)
+          )
+          .orderBy(desc(setupPage.occurredAt), desc(setupPage.cloudAgentSessionId));
         return {
-          totalSessions: count(totals[0]?.total),
+          totalSessions: count(rows[0]?.totalSessions),
           limit: HEALTH_ERROR_SESSION_LIMIT,
           rows: rows.map(row => ({
             cloudAgentSessionId: row.cloudAgentSessionId,
@@ -521,8 +694,13 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         ),
         ...terminalRunIntervalConditions(input)
       );
-      const distinctSessionCounts = db
-        .select({ cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id })
+      const pageRows = await db
+        .select({
+          cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
+          occurredAt: sql<string>`MAX(${cloud_agent_session_runs.terminal_at})`.as('occurred_at'),
+          matchingEvents: sql<number>`COUNT(*)`.as('matching_events'),
+          totalSessions: sql<number>`COUNT(*) OVER ()`.as('total_sessions'),
+        })
         .from(cloud_agent_session_runs)
         .innerJoin(
           cloud_agent_sessions,
@@ -533,32 +711,12 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         )
         .where(where)
         .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
-        .as('distinct_matching_sessions');
-      const [pageRows, totalRows] = await Promise.all([
-        db
-          .select({
-            cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
-            occurredAt: sql<string>`MAX(${cloud_agent_session_runs.terminal_at})`.as('occurred_at'),
-            matchingEvents: sql<number>`COUNT(*)`.as('matching_events'),
-          })
-          .from(cloud_agent_session_runs)
-          .innerJoin(
-            cloud_agent_sessions,
-            eq(
-              cloud_agent_session_runs.cloud_agent_session_id,
-              cloud_agent_sessions.cloud_agent_session_id
-            )
-          )
-          .where(where)
-          .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
-          .orderBy(
-            sql`MAX(${cloud_agent_session_runs.terminal_at}) DESC`,
-            desc(cloud_agent_session_runs.cloud_agent_session_id)
-          )
-          .limit(HEALTH_ERROR_SESSION_LIMIT),
-        db.select({ total: sql<number>`COUNT(*)` }).from(distinctSessionCounts),
-      ]);
-      const totalSessions = count(totalRows[0]?.total);
+        .orderBy(
+          sql`MAX(${cloud_agent_session_runs.terminal_at}) DESC`,
+          desc(cloud_agent_session_runs.cloud_agent_session_id)
+        )
+        .limit(HEALTH_ERROR_SESSION_LIMIT);
+      const totalSessions = count(pageRows[0]?.totalSessions);
       if (pageRows.length === 0) {
         return { totalSessions, limit: HEALTH_ERROR_SESSION_LIMIT, rows: [] };
       }

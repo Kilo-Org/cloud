@@ -15,6 +15,15 @@ const viewSource = stripJavaComments(
     'utf8'
   )
 );
+const terminalViewSource = stripJavaComments(
+  readFileSync(
+    new URL(
+      'android/src/main/java/ai/kilo/reactnativessh/terminal/ReactNativeSshTerminalView.kt',
+      import.meta.url
+    ),
+    'utf8'
+  )
+);
 
 function stripJavaComments(source: string): string {
   let result = '';
@@ -141,6 +150,66 @@ function translateInstanceMethod(source: string, name: string): string {
   return `function ${header[1]}(${params}) ${translateJava(body)}`;
 }
 
+function extractKotlinFunction(source: string, name: string): string {
+  const pattern = new RegExp(`\\bfun\\s+${name}\\s*\\(`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing Kotlin function: ${name}`);
+  const open = source.indexOf('{', match.index);
+  const close = findClosingBrace(source, open);
+  return source.slice(match.index, close + 1);
+}
+
+function extractKotlinDoubleConstant(source: string, name: string): number {
+  const pattern = new RegExp(`const\\s+val\\s+${name}\\s*=\\s*([\\d_.]+)\\s*`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing Kotlin constant: ${name}`);
+  return Number((match[1] ?? '').replaceAll('_', ''));
+}
+
+function translateKotlinFontMethod(source: string, name: string): string {
+  const method = extractKotlinFunction(source, name);
+  const header = /^fun\s+(\w+)\s*\(([^)]*)\)\s*\{/.exec(method);
+  if (!header) throw new Error(`Unsupported Kotlin function header: ${name}`);
+  const params = (header[2] ?? '')
+    .split(',')
+    .map(param => param.trim())
+    .filter(Boolean)
+    .map(param => param.split(':')[0]?.trim())
+    .join(', ');
+  const body = method.slice(method.indexOf('{'));
+  let js = body;
+  js = js.replaceAll(/\bval\s+(\w+)\s*=/g, 'let $1 =');
+  js = js.replaceAll(
+    /fontFamily\?\.takeIf\s*\{\s*it\.isNotEmpty\(\)\s*\}/g,
+    '(fontFamily !== null && fontFamily.length > 0 ? fontFamily : null)'
+  );
+  js = js.replaceAll(/\b([A-Z][A-Z0-9_]*)\.toInt\(\)/g, '__TRUNC_$1__');
+  js = js.replaceAll(/\b([\w.]+)\.toDouble\(\)/g, '$1');
+  js = js.replaceAll(/\(([^()]*)\)\.roundToInt\(\)/g, 'Math.round($1)');
+  js = js.replaceAll(/\(([^()]*\([^()]*\)[^()]*)\)\.roundToInt\(\)/g, 'Math.round($1)');
+  js = js.replaceAll(/\b([\w.]+)\.roundToInt\(\)/g, 'Math.round($1)');
+  js = js.replaceAll(
+    /\(([^()]+)\)\.coerceIn\(([^,]+),\s*([^)]+)\)/g,
+    'Math.min(Math.max($1, $2), $3)'
+  );
+  js = js.replaceAll(
+    /\b([\w.]+)\.coerceIn\(([^,]+),\s*([^)]+)\)/g,
+    'Math.min(Math.max($1, $2), $3)'
+  );
+  js = js.replaceAll(/__TRUNC_([A-Z0-9_]+)__/g, 'Math.trunc($1)');
+  js = js.replaceAll(/\b([\w.]+)\.toInt\(\)/g, 'Math.trunc($1)');
+  js = js.replace(
+    /TerminalViewEvents\.emit\(this,\s*"onFontSizeChange",\s*Bundle\(\)\.apply\s*\{\s*putInt\("fontSize",\s*(\w+)\)\s*\}\)/,
+    'events.push({ name: "onFontSizeChange", fontSize: $1 })'
+  );
+  js = js
+    .replaceAll(/\bappliedFontFamily\b/g, 'state.appliedFontFamily')
+    .replaceAll(/\bfontSizePx\b/g, 'state.fontSizePx')
+    .replaceAll(/\bscaleAccumulator\b/g, 'state.scaleAccumulator')
+    .replaceAll(/\b1f\b/g, '1');
+  return `function ${header[1]}(${params}) ${js}`;
+}
+
 function widthForText(text: string): number {
   return 7.5 + (text.codePointAt(0) ?? 0) * 0.01;
 }
@@ -190,7 +259,9 @@ type WidthCacheHarness = {
   keys: number[];
   values: number[];
   timestamps: number[];
-  state: { size: number; accessClock: number };
+  prevLinks: number[];
+  nextLinks: number[];
+  state: { size: number; head: number; tail: number };
   asciiMeasures: number[];
   clock: { nowNanos: number };
   measure(codePoint: number): number;
@@ -207,8 +278,9 @@ function createWidthCacheHarness(): WidthCacheHarness {
   const keys = Array.from({ length: tableSize }, () => 0);
   const values = Array.from({ length: tableSize }, () => 0);
   const timestamps = Array.from({ length: tableSize }, () => 0);
-  const access = Array.from({ length: tableSize }, () => 0);
-  const state = { size: 0, accessClock: 0 };
+  const prevLinks = Array.from({ length: tableSize }, () => -1);
+  const nextLinks = Array.from({ length: tableSize }, () => -1);
+  const state = { size: 0, head: -1, tail: -1 };
   const asciiMeasures = Array.from({ length: 127 }, (_value, index) => 4 + index / 100);
   const clock = { nowNanos: 1_000_000_000 };
   const program = [
@@ -217,13 +289,15 @@ function createWidthCacheHarness(): WidthCacheHarness {
     translateInstanceMethod(rendererSource, 'glyphWidthCacheIndex'),
     translateInstanceMethod(rendererSource, 'isGlyphWidthCacheFresh'),
     translateInstanceMethod(rendererSource, 'putGlyphWidth'),
+    translateInstanceMethod(rendererSource, 'touchGlyphWidthSlot'),
     translateInstanceMethod(rendererSource, 'evictLeastRecentlyUsedGlyphWidth'),
     translateInstanceMethod(rendererSource, 'removeGlyphWidthSlot'),
     translateInstanceMethod(rendererSource, 'clearGlyphWidthCache'),
   ]
     .join('\n')
     .replaceAll(/\bmGlyphWidthCacheSize\b/g, 'state.size')
-    .replaceAll(/\bmGlyphWidthCacheAccessClock\b/g, 'state.accessClock');
+    .replaceAll(/\bmGlyphWidthCacheHead\b/g, 'state.head')
+    .replaceAll(/\bmGlyphWidthCacheTail\b/g, 'state.tail');
   const source = [
     `'use strict';`,
     program,
@@ -235,7 +309,8 @@ function createWidthCacheHarness(): WidthCacheHarness {
     'mGlyphWidthCacheKeys',
     'mGlyphWidthCacheValues',
     'mGlyphWidthCacheTimestamps',
-    'mGlyphWidthCacheAccess',
+    'mGlyphWidthCachePrev',
+    'mGlyphWidthCacheNext',
     'GLYPH_WIDTH_CACHE_MAX_SIZE',
     'GLYPH_WIDTH_CACHE_TTL_NANOS',
     'GLYPH_WIDTH_CACHE_TABLE_SIZE',
@@ -248,12 +323,13 @@ function createWidthCacheHarness(): WidthCacheHarness {
     keysArg: number[],
     valuesArg: number[],
     timestampsArg: number[],
-    accessArg: number[],
+    prevArg: number[],
+    nextArg: number[],
     maxArg: number,
     ttlArg: number,
     tableSizeArg: number,
     tableMaskArg: number,
-    stateArg: { size: number; accessClock: number }
+    stateArg: { size: number; head: number; tail: number }
   ) => WidthCacheMethods;
   const methods = factory(
     paint,
@@ -261,7 +337,8 @@ function createWidthCacheHarness(): WidthCacheHarness {
     keys,
     values,
     timestamps,
-    access,
+    prevLinks,
+    nextLinks,
     maxSize,
     ttlNanos,
     tableSize,
@@ -278,6 +355,8 @@ function createWidthCacheHarness(): WidthCacheHarness {
     keys,
     values,
     timestamps,
+    prevLinks,
+    nextLinks,
     state,
     asciiMeasures,
     clock,
@@ -314,6 +393,85 @@ function createFakeRenderer(
       events.push('clear');
     },
   };
+}
+
+type TerminalFontHarness = {
+  terminal: {
+    calls: string[];
+    clears: number;
+    reconstructs: number;
+    setTextSize(textSize: number): void;
+    setTypeface(typeface: string): void;
+  };
+  events: { name: string; fontSize?: number }[];
+  state: { fontSizePx: number; appliedFontFamily: string | null; scaleAccumulator: number };
+  applyFontFamily(fontFamily: string | null): void;
+  applyFontSize(fontSizeDp: number): void;
+  changeFontSize(deltaDp: number): void;
+};
+
+function createTerminalFontHarness(density = 2): TerminalFontHarness {
+  const minFontSizeDp = extractKotlinDoubleConstant(terminalViewSource, 'MIN_FONT_SIZE_DP');
+  const maxFontSizeDp = extractKotlinDoubleConstant(terminalViewSource, 'MAX_FONT_SIZE_DP');
+  const defaultFontSizeDp = extractKotlinDoubleConstant(terminalViewSource, 'DEFAULT_FONT_SIZE_DP');
+  const dpSize = (dp: number): number => Math.round(dp * density);
+  const events: TerminalFontHarness['events'] = [];
+  const state: TerminalFontHarness['state'] = {
+    fontSizePx: dpSize(defaultFontSizeDp),
+    appliedFontFamily: null,
+    scaleAccumulator: 1,
+  };
+  const terminal: TerminalFontHarness['terminal'] = {
+    calls: [],
+    clears: 0,
+    reconstructs: 0,
+    setTextSize(textSize: number) {
+      this.calls.push(`setTextSize:${textSize}`);
+      this.clears++;
+      this.reconstructs++;
+    },
+    setTypeface(typeface: string) {
+      this.calls.push(`setTypeface:${typeface}`);
+      this.clears++;
+      this.reconstructs++;
+    },
+  };
+  const program = [
+    translateKotlinFontMethod(terminalViewSource, 'applyFontFamily'),
+    translateKotlinFontMethod(terminalViewSource, 'applyFontSize'),
+    translateKotlinFontMethod(terminalViewSource, 'changeFontSize'),
+  ].join('\n');
+  const factory = new Function(
+    'state',
+    'terminal',
+    'resolveTypeface',
+    'dpSize',
+    'density',
+    'events',
+    'MIN_FONT_SIZE_DP',
+    'MAX_FONT_SIZE_DP',
+    `'use strict';\n${program}\nreturn { applyFontFamily, applyFontSize, changeFontSize };`
+  ) as (
+    stateArg: TerminalFontHarness['state'],
+    terminalArg: TerminalFontHarness['terminal'],
+    resolveTypefaceArg: (fontFamily: string | null) => string,
+    dpSizeArg: (dp: number) => number,
+    densityArg: () => number,
+    eventsArg: TerminalFontHarness['events'],
+    minArg: number,
+    maxArg: number
+  ) => Pick<TerminalFontHarness, 'applyFontFamily' | 'applyFontSize' | 'changeFontSize'>;
+  const methods = factory(
+    state,
+    terminal,
+    fontFamily => (fontFamily === null || fontFamily === '' ? 'monospace' : fontFamily),
+    dpSize,
+    () => density,
+    events,
+    minFontSizeDp,
+    maxFontSizeDp
+  );
+  return { terminal, events, state, ...methods };
 }
 
 function createViewRunner(
@@ -422,6 +580,70 @@ describe('Android TerminalRenderer glyph width cache', () => {
     expect(harness.state.size).toBe(maxSize);
   });
 
+  it('evicts the least recently used entry without scanning the table', () => {
+    const evictMethod = extractMethod(rendererSource, 'evictLeastRecentlyUsedGlyphWidth');
+    expect(evictMethod).not.toMatch(/\b(?:for|while)\s*\(/);
+    expect(evictMethod).toContain('removeGlyphWidthSlot(mGlyphWidthCacheTail)');
+
+    const harness = createWidthCacheHarness();
+    const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
+    const first = 0x100;
+    for (let i = 0; i < maxSize; i++) harness.measure(first + i);
+    // Touch the two oldest entries so the third oldest becomes the eviction victim.
+    harness.measure(first);
+    harness.measure(first + 1);
+    harness.measure(first + maxSize);
+    expect(harness.paint.calls).toHaveLength(maxSize + 1);
+    const measuredBefore = harness.paint.calls.length;
+    harness.measure(first);
+    harness.measure(first + 1);
+    harness.measure(first + maxSize);
+    expect(harness.paint.calls).toHaveLength(measuredBefore);
+    harness.measure(first + 2);
+    expect(harness.paint.calls).toHaveLength(measuredBefore + 1);
+    expect(harness.state.size).toBe(maxSize);
+  });
+
+  it('keeps LRU links consistent after backward-shift deletion', () => {
+    const harness = createWidthCacheHarness();
+    const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
+    const first = 0x100;
+    for (let i = 0; i < maxSize; i++) harness.measure(first + i);
+    const linkedSlots: number[] = [];
+    let slot = harness.state.head;
+    while (slot !== -1) {
+      linkedSlots.push(slot);
+      slot = harness.nextLinks[slot] ?? -1;
+    }
+    expect(linkedSlots).toHaveLength(maxSize);
+    expect(new Set(linkedSlots).size).toBe(maxSize);
+    expect(harness.state.tail).toBe(linkedSlots.at(-1));
+
+    // Repeatedly fill and evict to exercise backwards-shift moves under LRU updates.
+    for (let i = 0; i < maxSize * 3; i++) {
+      harness.measure(first + maxSize + i);
+    }
+    expect(harness.state.size).toBe(maxSize);
+    const afterSlots: number[] = [];
+    slot = harness.state.head;
+    while (slot !== -1) {
+      afterSlots.push(slot);
+      slot = harness.nextLinks[slot] ?? -1;
+    }
+    expect(afterSlots).toHaveLength(maxSize);
+    expect(new Set(afterSlots).size).toBe(maxSize);
+    expect(harness.state.tail).toBe(afterSlots.at(-1));
+
+    const callsBefore = harness.paint.calls.length;
+    for (let i = 0; i < 32; i++) {
+      const codePoint = first + maxSize * 4 + i;
+      const width = harness.measure(codePoint);
+      expect(width).toBe(widthForText(String.fromCodePoint(codePoint)));
+      expect(harness.measure(codePoint)).toBe(width);
+    }
+    expect(harness.paint.calls).toHaveLength(callsBefore + 32);
+  });
+
   it('re-measures entries after the cache TTL and rejects timestamps in the future', () => {
     const harness = createWidthCacheHarness();
     const ttlNanos = extractLongConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TTL_NANOS');
@@ -446,6 +668,8 @@ describe('Android TerminalRenderer glyph width cache', () => {
     harness.measure(codePoint);
     harness.clear();
     expect(harness.state.size).toBe(0);
+    expect(harness.state.head).toBe(-1);
+    expect(harness.state.tail).toBe(-1);
     expect(harness.keys.every(key => key === 0)).toBe(true);
     harness.measure(codePoint);
     expect(harness.paint.calls).toHaveLength(2);
@@ -490,5 +714,95 @@ describe('Android TerminalRenderer glyph width cache', () => {
     expect(typefaceEvents).toEqual(['clear', 'construct', 'updateSize', 'invalidate']);
     expect(typefaceState.mRenderer?.mTextSize).toBe(18);
     expect(typefaceState.mRenderer?.mTypeface).toBe('new-typeface');
+  });
+});
+
+describe('Android terminal font prop updates', () => {
+  it('skips native setter work for repeated identical font size props', () => {
+    const harness = createTerminalFontHarness();
+    for (let i = 0; i < 100; i++) harness.applyFontSize(13);
+    expect(harness.terminal.calls).toEqual([]);
+    expect(harness.terminal.reconstructs).toBe(0);
+    expect(harness.terminal.clears).toBe(0);
+    expect(harness.state.fontSizePx).toBe(26);
+
+    harness.applyFontSize(13.1);
+    expect(harness.terminal.calls).toEqual([]);
+
+    harness.applyFontSize(18);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36']);
+    expect(harness.terminal.reconstructs).toBe(1);
+    expect(harness.terminal.clears).toBe(1);
+
+    harness.applyFontSize(18);
+    harness.applyFontSize(36);
+    harness.applyFontSize(100);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:72']);
+    expect(harness.state.fontSizePx).toBe(72);
+
+    harness.applyFontSize(0);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:72', 'setTextSize:14']);
+    expect(harness.state.fontSizePx).toBe(14);
+  });
+
+  it('skips native setter work for repeated and default-normalized font family props', () => {
+    const harness = createTerminalFontHarness();
+    harness.applyFontFamily(null);
+    harness.applyFontFamily('');
+    expect(harness.terminal.calls).toEqual([]);
+    expect(harness.terminal.reconstructs).toBe(0);
+    expect(harness.terminal.clears).toBe(0);
+
+    harness.applyFontFamily('FiraCode');
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode']);
+    expect(harness.terminal.reconstructs).toBe(1);
+    expect(harness.terminal.clears).toBe(1);
+
+    for (let i = 0; i < 100; i++) harness.applyFontFamily('FiraCode');
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode']);
+
+    harness.applyFontFamily(null);
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode', 'setTypeface:monospace']);
+    harness.applyFontFamily('');
+    expect(harness.terminal.calls).toEqual(['setTypeface:FiraCode', 'setTypeface:monospace']);
+
+    harness.applyFontFamily('JetBrainsMono');
+    expect(harness.terminal.calls).toEqual([
+      'setTypeface:FiraCode',
+      'setTypeface:monospace',
+      'setTypeface:JetBrainsMono',
+    ]);
+    expect(harness.terminal.reconstructs).toBe(3);
+    expect(harness.terminal.clears).toBe(3);
+  });
+
+  it('emits pinch zoom font changes only for real size changes', () => {
+    const harness = createTerminalFontHarness();
+    harness.changeFontSize(1);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28']);
+    expect(harness.events).toEqual([{ name: 'onFontSizeChange', fontSize: 14 }]);
+    expect(harness.state.fontSizePx).toBe(28);
+    expect(harness.state.scaleAccumulator).toBe(1);
+
+    harness.changeFontSize(0);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28']);
+    expect(harness.events).toHaveLength(1);
+
+    harness.changeFontSize(30);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72']);
+    expect(harness.events).toEqual([
+      { name: 'onFontSizeChange', fontSize: 14 },
+      { name: 'onFontSizeChange', fontSize: 36 },
+    ]);
+    expect(harness.state.fontSizePx).toBe(72);
+
+    harness.changeFontSize(1);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72']);
+    expect(harness.events).toHaveLength(2);
+
+    harness.changeFontSize(-1);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72', 'setTextSize:70']);
+    expect(harness.events).toHaveLength(3);
+    expect(harness.state.fontSizePx).toBe(70);
   });
 });

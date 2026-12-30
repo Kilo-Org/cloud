@@ -21,7 +21,7 @@ import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
-import { useChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
+import { useChat, useChatPlace, useChatSummary } from '@/lib/chat/use-chat';
 import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
 import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
 import { asMessages } from '@/lib/chat/turns';
@@ -115,11 +115,9 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   const { organizationId } = useOrganization();
   const place = useChatPlace();
   const { state, send, stop, retry, selectTarget } = useChat(place, opened);
-  const { chats, rename } = useChatList(place);
-  const chatsById = useMemo(() => new Map(chats.map(chat => [chat.sessionId, chat])), [chats]);
+  const { summary, rename } = useChatSummary(place, state.sessionId);
   // A chat is listed once its session is written. Until then it has no row to name.
-  const summary = chatsById.get(state.sessionId);
-  const title = summary === undefined || summary.title === '' ? t('common.chat') : summary.title;
+  const title = summary === null || summary.title === '' ? t('common.chat') : summary.title;
   // The sheet's whole model — the Kilo control, the settings-tools group switch
   // and the remote servers — is read here. The header draws its dot from the
   // Kilo view, so the control and the sheet cannot disagree.
@@ -414,7 +412,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
           <ChatTitle
             title={title}
             initialValue={summary?.title ?? ''}
-            canRename={summary !== undefined}
+            canRename={summary !== null}
             onRename={async name => {
               await rename(state.sessionId, name);
             }}

@@ -200,6 +200,107 @@ describe('stsSsoAuthority domain-set cache', () => {
     expect(resolveCalls()).toBe(2);
   });
 
+  it('keeps an isolate-wide domain-set refresh alive after the caller aborts', async () => {
+    const domainsGate = Promise.withResolvers<Response>();
+    const seenCalls: Array<{ signal?: AbortSignal; timeoutMs?: number }> = [];
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          seenCalls.push({ signal: call.signal, timeoutMs: call.timeoutMs });
+          return { status: 'sent', response: await domainsGate.promise };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+    const resolveCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH).length;
+
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+    const controller = new AbortController();
+    const cold = sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true, signal: controller.signal, timeoutMs: 5 }
+    );
+    expect(seenCalls).toHaveLength(1);
+    expect(seenCalls[0]?.signal).toBeUndefined();
+    expect(seenCalls[0]?.timeoutMs).toBeUndefined();
+
+    let coldSettled = false;
+    void cold.then(() => {
+      coldSettled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(coldSettled).toBe(false);
+    expect(resolveCalls()).toBe(0);
+
+    controller.abort();
+    expect(await cold).toEqual({ outcome: 'retry' });
+    expect(resolveCalls()).toBe(0);
+
+    domainsGate.resolve(Response.json({ outcome: 'ok', domains: ['corp.example'] }));
+    await Promise.allSettled(waitUntilPromises);
+
+    const warm = await sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true }
+    );
+    expect(warm).toEqual({ outcome: 'not_found' });
+    expect(postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH)).toHaveLength(1);
+  });
+
+  it('bounds a timeout-scoped cold caller while the isolate-wide refresh keeps running', async () => {
+    const domainsGate = Promise.withResolvers<Response>();
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          return { status: 'sent', response: await domainsGate.promise };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+    const domainsCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH).length;
+    const resolveCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH).length;
+
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+    const cold = sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true, timeoutMs: 5 }
+    );
+    expect(domainsCalls()).toBe(1);
+
+    let coldSettled = false;
+    void cold.then(() => {
+      coldSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(4);
+    expect(coldSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await cold).toEqual({ outcome: 'retry' });
+    expect(coldSettled).toBe(true);
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(1);
+
+    domainsGate.resolve(Response.json({ outcome: 'ok', domains: ['corp.example'] }));
+    await Promise.allSettled(waitUntilPromises);
+
+    const warm = await sso(
+      { kind: 'domain', domain: 'gmail.com' },
+      { allowCachedDomainMiss: true }
+    );
+    expect(warm).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toBe(1);
+  });
+
   it('backs off failed expired domain-set fetches and retries after the backoff elapses', async () => {
     let domainsStatus = 200;
     const postSpy = vi

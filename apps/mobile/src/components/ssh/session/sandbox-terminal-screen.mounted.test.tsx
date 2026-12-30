@@ -21,9 +21,16 @@ type TerminalOptions = {
   organizationId?: string;
 };
 
+type ActiveSessionsData = { sessions: ActiveRow[] };
+type ActiveSessionsSelector = (data: ActiveSessionsData) => ActiveRow | undefined;
+type ActiveSessionsOptions = {
+  organizationId?: string | null;
+  select?: ActiveSessionsSelector;
+};
+
 const state = vi.hoisted(() => ({
   activeSessions: { data: { sessions: [] as ActiveRow[] } },
-  activeSessionsOptions: undefined as { organizationId?: string | null } | undefined,
+  activeSessionsOptions: undefined as ActiveSessionsOptions | undefined,
   terminalOptions: undefined as TerminalOptions | undefined,
   organization: { organizationId: null as string | null },
 }));
@@ -33,9 +40,11 @@ vi.mock('@/lib/active-sessions-live', async () => {
   return { CLOUD_AGENT_CONNECTION_ID: shared.CLOUD_AGENT_CONNECTION_ID };
 });
 vi.mock('@/lib/active-sessions-query', () => ({
-  useActiveSessions: (options?: { organizationId?: string | null }) => {
+  useActiveSessions: (options?: ActiveSessionsOptions) => {
     state.activeSessionsOptions = options;
-    return state.activeSessions;
+    return {
+      data: options?.select ? options.select(state.activeSessions.data) : state.activeSessions.data,
+    };
   },
 }));
 vi.mock('@/lib/organization-context', () => ({
@@ -163,7 +172,8 @@ it('follows the live active row for the header title and terminal organization s
     sessionTitle: 'Route title',
   });
 
-  expect(state.activeSessionsOptions).toEqual({ organizationId: null });
+  expect(state.activeSessionsOptions?.organizationId).toBeNull();
+  expect(state.activeSessionsOptions?.select).toBeTypeOf('function');
   expect(headerTitle(renderer)).toBe('Live title');
   expect(state.terminalOptions).toEqual({
     cloudAgentSessionId: 'cloud-s1',
@@ -230,7 +240,8 @@ it('matches the live-sync scope over the route organization scope', () => {
     sessionTitle: 'Route title',
   });
 
-  expect(state.activeSessionsOptions).toEqual({ organizationId: 'selected-org' });
+  expect(state.activeSessionsOptions?.organizationId).toBe('selected-org');
+  expect(state.activeSessionsOptions?.select).toBeTypeOf('function');
   expect(headerTitle(renderer)).toBe('Live title');
   expect(state.terminalOptions).toEqual({
     cloudAgentSessionId: 'cloud-s1',
@@ -259,4 +270,50 @@ it('uses the unnamed fallback for a live placeholder title and repaints on user-
     rememberUserSessionTitle('s1', placeholder);
   });
   expect(headerTitle(renderer)).toBe(placeholder);
+});
+
+it('selects the matching live row by reference with a stable selector callback', () => {
+  const matching = row('s1', { title: 'Live title', organizationId: 'live-org' });
+  const unrelated = row('s2', { title: 'Unrelated' });
+  state.activeSessions = { data: { sessions: [unrelated, matching] } };
+  const renderer = renderScreen({
+    cloudAgentSessionId: 'cloud-s1',
+    organizationId: 'route-org',
+    sessionTitle: 'Route title',
+  });
+
+  const selector = state.activeSessionsOptions?.select;
+  expect(selector).toBeTypeOf('function');
+  expect(selector?.(state.activeSessions.data)).toBe(matching);
+
+  // Unrelated rows changing their identity must not change the selected row.
+  state.activeSessions = {
+    data: { sessions: [row('s2', { title: 'Unrelated updated' }), matching] },
+  };
+  act(() => {
+    renderer.update(
+      <SandboxTerminalScreen
+        cloudAgentSessionId="cloud-s1"
+        organizationId="route-org"
+        sessionTitle="Route title"
+      />
+    );
+  });
+  expect(state.activeSessionsOptions?.select).toBe(selector);
+  expect(selector?.(state.activeSessions.data)).toBe(matching);
+
+  // The predicate requires both the cloud-agent connection and session id.
+  expect(
+    selector?.({
+      sessions: [
+        row('s1', { connectionId: 'other-connection' }),
+        row('s3', { cloudAgentSessionId: 'cloud-other' }),
+      ],
+    })
+  ).toBeUndefined();
+
+  // A changed matching row selects the new cached row reference.
+  const renamed = row('s1', { title: 'Renamed live', organizationId: 'renamed-org' });
+  state.activeSessions = { data: { sessions: [renamed] } };
+  expect(selector?.(state.activeSessions.data)).toBe(renamed);
 });

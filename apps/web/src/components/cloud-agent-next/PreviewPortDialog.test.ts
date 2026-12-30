@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, skipToken } from '@tanstack/react-query';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import type { PreviewPortDialog as PreviewPortDialogComponent } from './PreviewPortDialog';
+import type { useOpenPreview as UseOpenPreview } from './use-preview';
+import type { usePreviewController as UsePreviewController } from './use-preview-controller';
 
 type PreviewResult = {
   services: Array<{ port: number; name: string; description?: string }>;
@@ -29,6 +31,8 @@ const mockCreatePersonal =
 const mockCreateOrganization =
   jest.fn<(input: CreatePreviewInput) => Promise<{ url: string; expiresAt: number }>>();
 const mockToastError = jest.fn<(message: string) => void>();
+const mockPreviewOptions =
+  jest.fn<() => Promise<{ enabled: false } | { enabled: true; urlTemplate: string }>>();
 
 function listOptions(
   kind: 'personal' | 'organization',
@@ -50,6 +54,12 @@ const mockTrpc = {
       mutationOptions: jest.fn(() => ({
         mutationKey: ['create-preview', 'personal'],
         mutationFn: mockCreatePersonal,
+      })),
+    },
+    getPreviewOptions: {
+      queryOptions: jest.fn((input: unknown) => ({
+        queryKey: ['preview-options', input],
+        queryFn: mockPreviewOptions,
       })),
     },
   },
@@ -110,9 +120,13 @@ jest.mock('@/components/ui/dialog', () => {
 });
 
 let PreviewPortDialog: typeof PreviewPortDialogComponent;
+let useOpenPreview: typeof UseOpenPreview;
+let usePreviewController: typeof UsePreviewController;
 
 beforeAll(async () => {
   ({ PreviewPortDialog } = await import('./PreviewPortDialog'));
+  ({ useOpenPreview } = await import('./use-preview'));
+  ({ usePreviewController } = await import('./use-preview-controller'));
 });
 
 type TestWindow = Window & typeof globalThis;
@@ -174,11 +188,14 @@ describe('PreviewPortDialog', () => {
     target: PreviewTarget;
     organizationId?: string;
   }) {
+    const { openPreview, isOpening } = useOpenPreview(organizationId);
     return createElement(PreviewPortDialog, {
       open,
       onOpenChange,
       target,
       organizationId,
+      openPreview,
+      isOpening,
     });
   }
 
@@ -281,6 +298,10 @@ describe('PreviewPortDialog', () => {
       .mockReset()
       .mockResolvedValue({ url: 'https://preview.test/organization', expiresAt: 1 });
     mockToastError.mockClear();
+    mockPreviewOptions.mockReset().mockResolvedValue({
+      enabled: true,
+      urlTemplate: 'https://preview.test/{port}',
+    });
     mockTrpc.cloudAgentNext.listPreviewServices.queryOptions.mockClear();
     mockTrpc.organizations.cloudAgentNext.listPreviewServices.queryOptions.mockClear();
     mockTrpc.cloudAgentNext.createPreview.mutationOptions.mockClear();
@@ -588,5 +609,101 @@ describe('PreviewPortDialog', () => {
     });
     expect(mockCreateOrganization).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  function ControllerHarness() {
+    const preview = usePreviewController({
+      selectedWorktreeId: undefined,
+      sessionId,
+      canOpenPreview: true,
+      organizationId: undefined,
+    });
+    return createElement(
+      'div',
+      null,
+      createElement(
+        'button',
+        { 'data-testid': 'open-dialog', onClick: preview.openDialog },
+        'Open dialog'
+      ),
+      preview.links
+        ? createElement(
+            'button',
+            { 'data-testid': 'chat-link', onClick: () => preview.links?.open(5173, '/') },
+            'Chat link'
+          )
+        : null,
+      preview.dialog ? createElement(PreviewPortDialog, preview.dialog) : null
+    );
+  }
+
+  function renderController() {
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ControllerHarness)
+        )
+      )
+    );
+  }
+
+  function buttonByTestId(testId: string): HTMLElement {
+    const button = dom.container.querySelector(`[data-testid="${testId}"]`);
+    if (!button) throw new Error(`Button not rendered: ${testId}`);
+    return button as HTMLElement;
+  }
+
+  it('shares the single-flight guard and pending state with chat links', async () => {
+    let resolveCreate!: (result: { url: string; expiresAt: number }) => void;
+    mockPersonalList.mockResolvedValue(running([{ name: 'Vite', port: 5173 }]));
+    mockCreatePersonal.mockReturnValue(new Promise(r => (resolveCreate = r)));
+
+    renderController();
+    await settle();
+    click(buttonByTestId('chat-link'));
+    click(buttonByTestId('open-dialog'));
+    await settle();
+
+    expect(mockWindowOpen).toHaveBeenCalledTimes(1);
+    expect(mockCreatePersonal).toHaveBeenCalledTimes(1);
+    expect((buttonByLabel('Open Vite on port 5173') as HTMLButtonElement).disabled).toBe(true);
+    expect((buttonByText('Refresh') as HTMLButtonElement).disabled).toBe(true);
+    expect(portInput().disabled).toBe(true);
+
+    click(buttonByTestId('chat-link'));
+    await settle();
+    expect(mockWindowOpen).toHaveBeenCalledTimes(1);
+    expect(mockCreatePersonal).toHaveBeenCalledTimes(1);
+
+    resolveCreate({ url: 'https://preview.test/personal', expiresAt: 1 });
+    await settle();
+    expect((buttonByLabel('Open Vite on port 5173') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('blocks chat links and reflects pending state for dialog opens', async () => {
+    let resolveCreate!: (result: { url: string; expiresAt: number }) => void;
+    mockPersonalList.mockResolvedValue(running([{ name: 'Vite', port: 5173 }]));
+    mockCreatePersonal.mockReturnValue(new Promise(r => (resolveCreate = r)));
+
+    renderController();
+    await settle();
+    click(buttonByTestId('open-dialog'));
+    await settle();
+    click(buttonByLabel('Open Vite on port 5173'));
+    await settle();
+
+    expect(mockWindowOpen).toHaveBeenCalledTimes(1);
+    expect(mockCreatePersonal).toHaveBeenCalledTimes(1);
+
+    click(buttonByTestId('chat-link'));
+    await settle();
+    expect(mockWindowOpen).toHaveBeenCalledTimes(1);
+    expect(mockCreatePersonal).toHaveBeenCalledTimes(1);
+
+    resolveCreate({ url: 'https://preview.test/personal', expiresAt: 1 });
+    await settle();
+    expect(mockCreatePersonal).toHaveBeenCalledTimes(1);
   });
 });

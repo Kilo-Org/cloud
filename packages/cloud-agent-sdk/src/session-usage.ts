@@ -1,3 +1,4 @@
+import { kilo2PartPosition } from './kilo2-source-messages';
 import { getStepFinishRoutedModel } from './part-utils';
 import type { MessageInfo, Part } from './types';
 
@@ -27,24 +28,31 @@ type SessionUsageMessage = {
   parts: ReadonlyArray<Part>;
 };
 
-type TokenSource = {
-  input: number;
-  output: number;
-  reasoning: number;
-  cache: { read: number; write: number };
-};
+type TokenSource =
+  | {
+      input?: unknown;
+      output?: unknown;
+      reasoning?: unknown;
+      cache?: { read?: unknown; write?: unknown } | null;
+    }
+  | null
+  | undefined;
 
-function validCount(count: number): number {
-  return Number.isFinite(count) && count > 0 ? count : 0;
+function validCount(count: unknown): number {
+  return typeof count === 'number' && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+function validStepCost(cost: unknown): number | undefined {
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
 }
 
 function sanitizeTokens(tokens: TokenSource): SessionUsageSummaryTokens {
   return {
-    input: validCount(tokens.input),
-    output: validCount(tokens.output),
-    reasoning: validCount(tokens.reasoning),
-    cacheRead: validCount(tokens.cache.read),
-    cacheWrite: validCount(tokens.cache.write),
+    input: validCount(tokens?.input),
+    output: validCount(tokens?.output),
+    reasoning: validCount(tokens?.reasoning),
+    cacheRead: validCount(tokens?.cache?.read),
+    cacheWrite: validCount(tokens?.cache?.write),
   };
 }
 
@@ -53,6 +61,12 @@ function hasTaskToolPart(parts: ReadonlyArray<Part>): boolean {
     if (part.type === 'tool' && part.tool === 'task') return true;
   }
   return false;
+}
+
+function isKilo2Message(message: SessionUsageMessage): boolean {
+  return message.parts.some(
+    part => typeof part.id === 'string' && kilo2PartPosition(message.info.id, part.id) !== undefined
+  );
 }
 
 /**
@@ -100,23 +114,35 @@ export function getSessionUsageSummary(
     const stepFinishParts = message.parts.filter(part => part.type === 'step-finish');
 
     if (stepFinishParts.length > 0) {
+      let hasValidStepCost = false;
+      let fallbackModel: { providerID: string; modelID: string } | undefined;
       for (const part of stepFinishParts) {
         if (part.type !== 'step-finish') continue;
         const routed = getStepFinishRoutedModel(part);
-        addStep(
-          routed?.providerID ?? info.providerID,
-          routed?.modelID ?? info.modelID,
-          validCount(part.cost),
-          sanitizeTokens(part.tokens)
-        );
+        const providerID = routed?.providerID ?? info.providerID;
+        const modelID = routed?.modelID ?? info.modelID;
+        const stepCost = validStepCost(part.cost);
+        if (stepCost !== undefined) hasValidStepCost = true;
+        fallbackModel ??= { providerID, modelID };
+        addStep(providerID, modelID, stepCost ?? 0, sanitizeTokens(part.tokens));
+      }
+      if (!hasValidStepCost && fallbackModel) {
+        const foldedWrapper = !isKilo2Message(message) && hasTaskToolPart(message.parts);
+        const fallbackCost = foldedWrapper ? 0 : validCount(info.cost);
+        if (fallbackCost > 0) {
+          const key = JSON.stringify([fallbackModel.providerID, fallbackModel.modelID]);
+          const existing = grouped.get(key);
+          if (existing) existing.costUsd += fallbackCost;
+        }
       }
       continue;
     }
 
+    const foldedWrapper = !isKilo2Message(message) && hasTaskToolPart(message.parts);
     addStep(
       info.providerID,
       info.modelID,
-      hasTaskToolPart(message.parts) ? 0 : validCount(info.cost),
+      foldedWrapper ? 0 : validCount(info.cost),
       sanitizeTokens(info.tokens)
     );
   }

@@ -6,6 +6,15 @@ import { credit_transactions, kilo_pass_issuance_items, kilocode_users } from '@
 import { isPaidCreditReportingSql, paidCreditPrincipalSql } from './paidCreditReporting';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../types/pagination';
 import { excludeOrganizationConsumptionTransactionsSql } from '@kilocode/worker-utils/organization-consumption';
+import type {
+  AdminCreditTransaction,
+  AdminCreditTransactionsSummary,
+} from '../types/admin-credit-transactions';
+
+export type {
+  AdminCreditTransaction,
+  AdminCreditTransactionsSummary,
+} from '../types/admin-credit-transactions';
 
 export {
   ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX,
@@ -322,27 +331,7 @@ export async function getCreditTransactionsForOrganizationPage(
 export const ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE = DEFAULT_PAGE_SIZE;
 export const ADMIN_CREDIT_TRANSACTIONS_MAX_PAGE_SIZE = MAX_PAGE_SIZE;
 
-export type AdminUserCreditTransaction = {
-  id: string;
-  amount_microdollars: number;
-  expiration_baseline_microdollars_used: number | null;
-  is_free: boolean;
-  description: string | null;
-  stripe_payment_id: string | null;
-  credit_category: string | null;
-  expiry_date: string | null;
-  paid_credit_policy: string | null;
-  credit_source: string | null;
-  created_at: string;
-  created_by_kilo_user_id: string | null;
-  created_by_user_name: string | null;
-  created_by_user_email: string | null;
-};
-
-export type AdminCreditTransactionsSummary = {
-  total_count: number;
-  total_microdollars: number;
-};
+export type AdminUserCreditTransaction = AdminCreditTransaction;
 
 export type AdminCreditTransactionsPage = {
   entries: AdminUserCreditTransaction[];

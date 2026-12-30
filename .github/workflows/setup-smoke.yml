@@ -68,7 +68,6 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
-          lfs: true
           persist-credentials: false
         env:
           # Disable Blacksmith's old v1 git mirror refresh (3x120s timeout in

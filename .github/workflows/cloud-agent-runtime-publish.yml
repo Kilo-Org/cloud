@@ -24,8 +24,8 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
-    # Both jobs run on allowlisted x86_64 KWF fast runners so they pass the Kilo-Org IP allow list
-    # and share the same x86_64 GitHub Actions cache partition for cloud-agent-runtime-published-v1-* markers.
+    # admit runs on allowlisted x86_64 KWF fast runners and publish-sts runs on GitHub-hosted x86_64,
+    # sharing the same x86_64 GitHub Actions cache partition for cloud-agent-runtime-published-v1-* markers.
     runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     outputs:

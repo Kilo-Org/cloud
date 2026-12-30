@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request එක වෙනස් වූ බැවින් මෙම සමාලෝචනය ප්‍රතිස්ථාපනය විය.",
       "cancelReasonCancelled": "මෙම සමාලෝචනය අවලංගු කරන ලදී.",
       "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය.",
-      "gitlabCredentialRejected": "මෙම සමාලෝචනය සූදානම් කරන අතරතුර GitLab සම්බන්ධ කළ ප්‍රවේශ තොරතුරු ප්‍රතික්ෂේප කළේය."
+      "gitlabCredentialRejected": "මෙම සමාලෝචනය සූදානම් කරන අතරතුර GitLab සම්බන්ධ කළ ප්‍රවේශ තොරතුරු ප්‍රතික්ෂේප කළේය.",
+      "selectAttempt": "උත්සාහය තෝරන්න",
+      "attemptNumber": "උත්සාහය {{number}}"
     },
     "reviewMemory": {
       "title": "සමාලෝචන මතකය",

@@ -71,7 +71,7 @@ const nextConfig = {
       {
         key: 'Access-Control-Expose-Headers',
         value:
-          'Retry-After, retry-after-ms, WWW-Authenticate, x-should-retry, x-request-id, request-id, x-kilo-resolved-model',
+          'Retry-After, retry-after-ms, WWW-Authenticate, x-should-retry, x-request-id, request-id, x-kilo-resolved-model, x-kilo-credits-fallback',
       },
       { key: 'Access-Control-Max-Age', value: '86400' },
     ];

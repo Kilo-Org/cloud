@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ի pull request-ը փոխվել է, ուստի այս ստուգումը փոխարինվել է։",
       "cancelReasonCancelled": "Այս ստուգումը չեղարկվել է։",
       "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։",
-      "gitlabCredentialRejected": "GitLab-ը մերժեց կապված հավատարմագիրը՝ այս ստուգումը նախապատրաստելիս։"
+      "gitlabCredentialRejected": "GitLab-ը մերժեց կապված հավատարմագիրը՝ այս ստուգումը նախապատրաստելիս։",
+      "selectAttempt": "Ընտրել փորձը",
+      "attemptNumber": "Փորձ {{number}}"
     },
     "reviewMemory": {
       "title": "Ստուգումների հիշողություն",

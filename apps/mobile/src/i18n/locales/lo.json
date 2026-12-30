@@ -1363,7 +1363,9 @@
       "cancelReasonBitbucketPullRequestChanged": "pull request ຂອງ Bitbucket ມີການປ່ຽນແປງ, ດັ່ງນັ້ນການກວດສອບນີ້ຈຶ່ງຖືກແທນທີ່.",
       "cancelReasonCancelled": "ການກວດສອບນີ້ຖືກຍົກເລີກ.",
       "cancelReasonInterrupted": "ການກວດສອບນີ້ຖືກຢຸດຊົ່ວຄາວ.",
-      "gitlabCredentialRejected": "GitLab ປະຕິເສດຂໍ້ມູນຢືນຢັນທີ່ເຊື່ອມຕໍ່ໄວ້ ໃນຂະນະທີ່ກຳລັງກະກຽມການກວດທານນີ້."
+      "gitlabCredentialRejected": "GitLab ປະຕິເສດຂໍ້ມູນຢືນຢັນທີ່ເຊື່ອມຕໍ່ໄວ້ ໃນຂະນະທີ່ກຳລັງກະກຽມການກວດທານນີ້.",
+      "selectAttempt": "ເລືອກການພະຍາຍາມ",
+      "attemptNumber": "ການພະຍາຍາມ {{number}}"
     },
     "reviewMemory": {
       "title": "ຄວາມຈຳສຳລັບການກວດສອບ",

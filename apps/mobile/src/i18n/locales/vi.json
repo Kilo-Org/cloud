@@ -887,7 +887,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request trên Bitbucket đã thay đổi nên phiên rà soát này đã được thay thế.",
       "cancelReasonCancelled": "Phiên rà soát này đã bị hủy.",
       "cancelReasonInterrupted": "Phiên rà soát này đã bị gián đoạn.",
-      "gitlabCredentialRejected": "GitLab đã từ chối thông tin xác thực được kết nối trong khi chuẩn bị rà soát này."
+      "gitlabCredentialRejected": "GitLab đã từ chối thông tin xác thực được kết nối trong khi chuẩn bị rà soát này.",
+      "selectAttempt": "Chọn lần thử",
+      "attemptNumber": "Lần thử {{number}}"
     },
     "reviewList": {
       "configureProvider": "Cấu hình nhà cung cấp",

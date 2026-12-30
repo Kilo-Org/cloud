@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "د Bitbucket د پولې غوښتنه بدله شوه، نو دا بیاکتنه بدله شوه.",
       "cancelReasonCancelled": "دا بیاکتنه لغوه شوه.",
       "cancelReasonInterrupted": "دا بیاکتنه وخته پریښودل شوه.",
-      "gitlabCredentialRejected": "GitLab د دې بیاکتنې د چمتو کولو پر مهال نښلول شوې اعتبارنامه رد کړه."
+      "gitlabCredentialRejected": "GitLab د دې بیاکتنې د چمتو کولو پر مهال نښلول شوې اعتبارنامه رد کړه.",
+      "selectAttempt": "هڅه غوره کړئ",
+      "attemptNumber": "هڅه {{number}}"
     },
     "reviewMemory": {
       "title": "د بیاکتنې حافظه",

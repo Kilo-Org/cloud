@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten ändrades, så denna granskning ersattes.",
       "cancelReasonCancelled": "Denna granskning avbröts.",
       "cancelReasonInterrupted": "Denna granskning avbröts.",
-      "gitlabCredentialRejected": "GitLab avvisade den anslutna autentiseringsuppgiften när granskningen förbereddes."
+      "gitlabCredentialRejected": "GitLab avvisade den anslutna autentiseringsuppgiften när granskningen förbereddes.",
+      "selectAttempt": "Välj försök",
+      "attemptNumber": "Försök {{number}}"
     },
     "reviewMemory": {
       "title": "Granskningsminne",

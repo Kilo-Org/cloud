@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್ ಬದಲಾಗಿರುವುದರಿಂದ, ಈ ಪರಿಶೀಲನೆಯನ್ನು ಬದಲಿಸಲಾಗಿದೆ.",
       "cancelReasonCancelled": "ಈ ಪರಿಶೀಲನೆಯನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ.",
       "cancelReasonInterrupted": "ಈ ಪರಿಶೀಲನೆಯು ಅಡಚಣೆಗೊಳಗಾಯಿತು.",
-      "gitlabCredentialRejected": "ಈ ಪರಿಶೀಲನೆಯನ್ನು ಸಿದ್ಧಪಡಿಸುವಾಗ ಸಂಪರ್ಕಿತ ರುಜುವಾತನ್ನು GitLab ತಿರಸ್ಕರಿಸಿದೆ."
+      "gitlabCredentialRejected": "ಈ ಪರಿಶೀಲನೆಯನ್ನು ಸಿದ್ಧಪಡಿಸುವಾಗ ಸಂಪರ್ಕಿತ ರುಜುವಾತನ್ನು GitLab ತಿರಸ್ಕರಿಸಿದೆ.",
+      "selectAttempt": "ಪ್ರಯತ್ನವನ್ನು ಆಯ್ಕೆಮಾಡಿ",
+      "attemptNumber": "ಪ್ರಯತ್ನ {{number}}"
     },
     "reviewMemory": {
       "title": "ಪರಿಶೀಲನೆಯ ಸ್ಮರಣೆ",

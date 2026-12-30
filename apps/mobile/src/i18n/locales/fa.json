@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "درخواست ادغام Bitbucket تغییر کرد، بنابراین این بازبینی جایگزین شد.",
       "cancelReasonCancelled": "این بازبینی لغو شد.",
       "cancelReasonInterrupted": "این بازبینی متوقف شد.",
-      "gitlabCredentialRejected": "GitLab هنگام آماده‌سازی این بازبینی، اعتبارنامهٔ متصل را رد کرد."
+      "gitlabCredentialRejected": "GitLab هنگام آماده‌سازی این بازبینی، اعتبارنامهٔ متصل را رد کرد.",
+      "selectAttempt": "انتخاب تلاش",
+      "attemptNumber": "تلاش {{number}}"
     },
     "reviewMemory": {
       "title": "حافظه بازبینی",

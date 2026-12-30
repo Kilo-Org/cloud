@@ -13,11 +13,10 @@ import {
   getAgentConfigForOwner,
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
-import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
+import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import { StoredCodeReviewSandboxAllocationSchema } from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
-import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/webhook-sync';
@@ -52,6 +51,7 @@ import {
 } from '@/routers/code-review-input-bounds';
 import {
   buildDefaultReviewConfig,
+  buildStoredReviewConfig,
   buildStoredReviewConfigSnapshot,
   mapStoredReviewConfig,
 } from '@/routers/code-review-config-mapping';
@@ -315,18 +315,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
           });
         }
 
-        // Per-repository model overrides are independent of the trigger selection —
-        // they apply in both 'all' and 'selected' modes. IDs are numeric for personal
-        // (GitHub/GitLab) integrations, enforced by the input schema.
-        const repositoryModelOverrides: RepositoryModelOverride[] = (
-          input.repositoryModelOverrides ?? []
-        ).map(override => ({
-          repository_id: override.repositoryId,
-          repo_full_name: override.repoFullName,
-          model_slug: override.modelSlug,
-          thinking_effort: override.thinkingEffort ?? null,
-        }));
-
         const authorizesScope =
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
@@ -336,29 +324,29 @@ export const personalReviewAgentRouter = createTRPCRouter({
           owner,
           platform,
           previousConfig,
-          config: {
-            review_style: input.reviewStyle,
-            focus_areas: input.focusAreas,
-            custom_instructions: input.customInstructions || null,
-            model_slug: input.modelSlug,
-            thinking_effort: input.thinkingEffort ?? null,
-            gate_threshold: input.gateThreshold ?? 'off',
-            repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: deduplicatedSelectedRepositoryIds,
-            manually_added_repositories: input.manuallyAddedRepositories || [],
-            repository_model_overrides: repositoryModelOverrides,
-            ...storedExclusionFieldsForWrite(input),
-            disable_review_md: input.disableReviewMd ?? true,
-            review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
-            skip_bot_pull_requests: input.skipBotPullRequests ?? true,
+          // Per-repository model overrides are independent of the trigger selection —
+          // they apply in both 'all' and 'selected' modes.
+          config: buildStoredReviewConfig({
+            platform,
+            scope: 'personal',
+            reviewStyle: input.reviewStyle,
+            focusAreas: input.focusAreas,
+            customInstructions: input.customInstructions,
+            modelSlug: input.modelSlug,
+            thinkingEffort: input.thinkingEffort,
+            gateThreshold: input.gateThreshold,
+            repositorySelectionMode,
+            selectedRepositoryIds: deduplicatedSelectedRepositoryIds,
+            manuallyAddedRepositories: input.manuallyAddedRepositories,
+            repositoryModelOverrides: input.repositoryModelOverrides,
+            disableReviewMd: input.disableReviewMd,
+            reviewGuidelineSourceRepositories: input.reviewGuidelineSourceRepositories,
+            skipBotPullRequests: input.skipBotPullRequests,
             // A client that does not know this setting must not reset it. The
             // upsert preserves the stored value when the key is absent.
-            ...(input.autoResolveFixedThreads !== undefined
-              ? { auto_resolve_fixed_threads: input.autoResolveFixedThreads }
-              : {}),
-            review_memory_enabled: false,
-            review_analytics_enabled: false,
-          },
+            autoResolveFixedThreads: input.autoResolveFixedThreads,
+            exclusionFields: storedExclusionFieldsForWrite(input),
+          }),
           authorizesScope,
           gitlabSettlement: {
             enroll: true,
@@ -495,15 +483,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
           ? 'selected'
           : (merged.repositorySelectionMode ?? 'all');
 
-        const repositoryModelOverrides: RepositoryModelOverride[] = (
-          merged.repositoryModelOverrides ?? []
-        ).map(override => ({
-          repository_id: override.repositoryId,
-          repo_full_name: override.repoFullName,
-          model_slug: override.modelSlug,
-          thinking_effort: override.thinkingEffort ?? null,
-        }));
-
         const patchesSelection =
           input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined;
         if (isGitLab && (patchesSelection || input.manuallyAddedRepositories !== undefined)) {
@@ -528,34 +507,30 @@ export const personalReviewAgentRouter = createTRPCRouter({
           owner,
           platform,
           previousConfig,
-          config: {
-            review_style: merged.reviewStyle ?? 'balanced',
-            focus_areas: merged.focusAreas ?? [],
-            custom_instructions: merged.customInstructions ?? null,
-            model_slug: merged.modelSlug ?? PRIMARY_DEFAULT_MODEL,
-            thinking_effort: merged.thinkingEffort ?? null,
-            gate_threshold: merged.gateThreshold ?? 'off',
-            repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: deduplicatedEffectiveSelectedRepositoryIds.filter(
-              (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-            ),
-            manually_added_repositories: merged.manuallyAddedRepositories ?? [],
-            repository_model_overrides: repositoryModelOverrides,
-            ...storedExclusionFieldsForWrite(input),
-            disable_review_md: merged.disableReviewMd ?? true,
-            review_guideline_source_repositories: merged.reviewGuidelineSourceRepositories ?? [],
-            // `skipBotPullRequests` is GitHub-only. Mobile exposes it, so the
-            // patch schema accepts it; a patch that omits it keeps the stored
-            // value (field-merge), never the bare default.
-            skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
+          config: buildStoredReviewConfig({
+            platform,
+            scope: 'personal',
+            reviewStyle: merged.reviewStyle,
+            focusAreas: merged.focusAreas,
+            customInstructions: merged.customInstructions,
+            modelSlug: merged.modelSlug,
+            thinkingEffort: merged.thinkingEffort,
+            gateThreshold: merged.gateThreshold,
+            repositorySelectionMode,
+            selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+            manuallyAddedRepositories: merged.manuallyAddedRepositories,
+            repositoryModelOverrides: merged.repositoryModelOverrides,
+            disableReviewMd: merged.disableReviewMd,
+            reviewGuidelineSourceRepositories: merged.reviewGuidelineSourceRepositories,
+            skipBotPullRequests: merged.skipBotPullRequests,
             // Omission preserves the stored value atomically in the upsert, so a
             // PATCH built from an earlier read cannot turn the setting back on.
-            ...(input.autoResolveFixedThreads !== undefined
-              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
-              : {}),
-            review_memory_enabled: false,
-            review_analytics_enabled: false,
-          },
+            autoResolveFixedThreads:
+              input.autoResolveFixedThreads !== undefined
+                ? merged.autoResolveFixedThreads
+                : undefined,
+            exclusionFields: storedExclusionFieldsForWrite(input),
+          }),
           authorizesScope,
           gitlabSettlement: {
             enroll:

@@ -30,6 +30,8 @@ import {
 import { storeGitLabOAuthIntegration } from '@/lib/integrations/platforms/gitlab/oauth-integration-writer';
 import { oauthStateHash } from '@/lib/integrations/oauth/callback-safety';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 function buildGitLabRedirectPath(
   state: Pick<VerifiedGitLabOAuthState, 'owner' | 'returnTo'> | null | undefined,
@@ -74,6 +76,8 @@ function gitLabOAuthSentryContext(searchParams: URLSearchParams): {
  * Exchanges the authorization code for tokens and stores the integration.
  */
 export async function handleGitLabOAuthCallback(request: NextRequest) {
+  let customCredentials: Awaited<ReturnType<typeof getGitLabOAuthCredentials>> | undefined;
+  let tokens: Awaited<ReturnType<typeof exchangeGitLabOAuthCode>> | undefined;
   try {
     const searchParams = request.nextUrl.searchParams;
     const code = searchParams.get('code');
@@ -166,7 +170,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL(redirectPath, APP_URL));
     }
 
-    const customCredentials = customCredentialsRef
+    customCredentials = customCredentialsRef
       ? ((await getGitLabOAuthCredentials(customCredentialsRef)) ?? undefined)
       : undefined;
 
@@ -181,7 +185,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL(redirectPath, APP_URL));
     }
 
-    const tokens = await exchangeGitLabOAuthCode(code, normalizedInstanceUrl, customCredentials);
+    tokens = await exchangeGitLabOAuthCode(code, normalizedInstanceUrl, customCredentials);
 
     const gitlabUser = await fetchGitLabUser(tokens.access_token, normalizedInstanceUrl);
 
@@ -190,7 +194,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       repositories = await fetchGitLabProjects(tokens.access_token, normalizedInstanceUrl);
     } catch (repoError) {
       // Non-fatal - user can refresh later
-      console.error('Failed to fetch GitLab projects:', repoError);
+      console.error('Failed to fetch GitLab projects:', safeDbErrorLog(repoError));
     }
 
     const tokenExpiresAt = calculateTokenExpiry(tokens.created_at, tokens.expires_in);
@@ -225,20 +229,28 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(new URL(successPath, APP_URL));
   } catch (error) {
-    console.error('Error handling GitLab OAuth callback:', error);
+    console.error('Error handling GitLab OAuth callback:', safeDbErrorLog(error));
 
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
 
     const denialCode = organizationAccessDenialErrorCode(error);
     if (!denialCode) {
-      captureException(error, {
-        tags: {
-          endpoint: 'gitlab/callback',
-          source: 'gitlab_oauth',
-        },
-        extra: gitLabOAuthSentryContext(searchParams),
-      });
+      captureException(
+        sanitizeErrorForTelemetry(
+          error,
+          [customCredentials?.clientSecret, tokens?.access_token, tokens?.refresh_token].filter(
+            (secret): secret is string => typeof secret === 'string' && secret.length > 0
+          )
+        ),
+        {
+          tags: {
+            endpoint: 'gitlab/callback',
+            source: 'gitlab_oauth',
+          },
+          extra: gitLabOAuthSentryContext(searchParams),
+        }
+      );
     }
 
     const redirectPath = buildGitLabRedirectPath(

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Codsiga jiidista (pull request) ee Bitbucket ayaa isbedelay, sidaa darteed dib-u-eegistan waxaa lagu beddelay mid cusub.",
       "cancelReasonCancelled": "Dib-u-eegistan waa la joojiyay.",
       "cancelReasonInterrupted": "Dib-u-eegistan ayaa la gooyay.",
-      "gitlabCredentialRejected": "GitLab waxay diiday aqoonsiga xiriirka intii dib-u-eegistan la diyaarinayay."
+      "gitlabCredentialRejected": "GitLab waxay diiday aqoonsiga xiriirka intii dib-u-eegistan la diyaarinayay.",
+      "selectAttempt": "Dooro isku day",
+      "attemptNumber": "Isku day {{number}}"
     },
     "reviewMemory": {
       "title": "Xusuusta dib-u-eegista",

@@ -20,6 +20,7 @@ import {
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { failClosedOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import {
   ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
@@ -402,19 +403,6 @@ async function assertMemberOrganizationAccessAndSso(
   await ensureMemberOrganizationAccess(ctx.user, organizationId);
   const sso = await ssoSettled;
   if (!sso.ok) throw sso.error;
-}
-
-/**
- * Non-UTS credentials without verified browser-session SSO provenance (legacy
- * bearer tokens and cookies without `webSessionId`) still answer to an
- * organization's live SSO policy; an empty `browserSso` makes them fail closed
- * instead of letting `assertOrganizationSso` skip the policy read. UTS
- * credentials keep their existing bearer-specific provenance rules.
- */
-function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx: T): T {
-  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
-  if (ctx.browserSso !== undefined) return ctx;
-  return { ...ctx, browserSso: {} };
 }
 
 export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {

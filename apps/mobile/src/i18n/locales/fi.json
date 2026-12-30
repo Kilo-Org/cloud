@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketin vetopyyntö muuttui, joten tämä katselmointi korvattiin.",
       "cancelReasonCancelled": "Tämä katselmointi peruttiin.",
       "cancelReasonInterrupted": "Tämä katselmointi keskeytyi.",
-      "gitlabCredentialRejected": "GitLab hylkäsi yhdistetyn tunnistetiedon tätä katselmointia valmisteltaessa."
+      "gitlabCredentialRejected": "GitLab hylkäsi yhdistetyn tunnistetiedon tätä katselmointia valmisteltaessa.",
+      "selectAttempt": "Valitse yritys",
+      "attemptNumber": "Yritys {{number}}"
     },
     "reviewMemory": {
       "title": "Katselmointimuisti",

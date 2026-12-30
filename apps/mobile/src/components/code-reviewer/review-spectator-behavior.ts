@@ -1,5 +1,8 @@
 import {
+  type CodeReviewStatus,
   getCodeReviewDisplayBehavior,
+  isCodeReviewStatus,
+  isInFlightReviewStatus,
   isTerminalReviewStatus,
   mergeSessionMessages as mergeSessionMessagesShared,
   readSessionMessagesCursor as readSessionMessagesCursorShared,
@@ -7,6 +10,8 @@ import {
   type SessionMessagesEntriesAdapter,
   type SessionMessagesResult,
 } from '@kilocode/app-shared/code-review';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { type TFunction } from 'i18next';
 import {
   type GetSessionMessagesResult,
   type SpectatorRow,
@@ -14,6 +19,110 @@ import {
 } from '@/components/code-reviewer/review-spectator-rows';
 
 export { getCodeReviewDisplayBehavior } from '@kilocode/app-shared/code-review';
+
+type ReviewDetailResult = inferRouterOutputs<MobileRouter>['codeReviews']['get'];
+type ReviewAttemptRecord = Extract<ReviewDetailResult, { success: true }>['attempts'][number];
+
+export type ReviewAttemptSummary = Pick<
+  ReviewAttemptRecord,
+  | 'id'
+  | 'attempt_number'
+  | 'status'
+  | 'retry_reason'
+  | 'session_id'
+  | 'cli_session_id'
+  | 'terminal_reason'
+>;
+
+const ATTEMPT_STATUS_KEY = {
+  pending: 'common.pending',
+  queued: 'common.queued',
+  running: 'common.running',
+  completed: 'common.completed',
+  failed: 'common.failed',
+  cancelled: 'common.cancelled',
+  interrupted: 'codeReviewer.status.interrupted',
+} satisfies Record<CodeReviewStatus, string>;
+
+function titleCaseStatus(status: string): string {
+  return status.slice(0, 1).toLocaleUpperCase() + status.slice(1);
+}
+
+/** Localize an attempt status with the same status keys the review rows use. */
+export function formatReviewAttemptStatusLabel(status: string, t: TFunction): string {
+  return isCodeReviewStatus(status) ? t(ATTEMPT_STATUS_KEY[status]) : titleCaseStatus(status);
+}
+
+/** Order attempts from oldest to newest by attempt number. */
+export function orderReviewAttempts(
+  attempts: readonly ReviewAttemptSummary[]
+): ReviewAttemptSummary[] {
+  return [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
+}
+
+function resolveDefaultAttemptId(
+  orderedAttempts: readonly ReviewAttemptSummary[]
+): string | undefined {
+  const latestAttempt = orderedAttempts.at(-1);
+  if (latestAttempt === undefined) {
+    return undefined;
+  }
+  if (isInFlightReviewStatus(latestAttempt.status)) {
+    return latestAttempt.id;
+  }
+  for (let index = orderedAttempts.length - 1; index >= 0; index -= 1) {
+    const attempt = orderedAttempts[index];
+    if (attempt?.status === 'completed') {
+      return attempt.id;
+    }
+  }
+  return latestAttempt.id;
+}
+
+/**
+ * Pick the latest attempt while it is in flight, otherwise the latest completed
+ * attempt, falling back to the latest attempt when none completed.
+ */
+export function resolveDefaultReviewAttemptId(
+  attempts: readonly ReviewAttemptSummary[]
+): string | undefined {
+  return resolveDefaultAttemptId(orderReviewAttempts(attempts));
+}
+
+/**
+ * Resolve the attempt the transcript queries follow: the chosen attempt when it
+ * still exists, otherwise the computed default attempt.
+ */
+export function resolveEffectiveReviewAttemptId(
+  attempts: readonly ReviewAttemptSummary[],
+  selectedAttemptId: string | undefined
+): string | undefined {
+  const orderedAttempts = orderReviewAttempts(attempts);
+  if (
+    selectedAttemptId !== undefined &&
+    orderedAttempts.some(attempt => attempt.id === selectedAttemptId)
+  ) {
+    return selectedAttemptId;
+  }
+  return resolveDefaultAttemptId(orderedAttempts);
+}
+
+/** Build the compact picker label: attempt number, status, and session/reason fallback. */
+export function formatReviewAttemptLabel(attempt: ReviewAttemptSummary, t: TFunction): string {
+  const parts = [
+    t('codeReviewer.reviewDetail.attemptNumber', { number: attempt.attempt_number }),
+    formatReviewAttemptStatusLabel(attempt.status, t),
+  ];
+  const sessionId = attempt.session_id ?? attempt.cli_session_id;
+  if (sessionId) {
+    parts.push(sessionId.length > 12 ? `${sessionId.slice(0, 12)}...` : sessionId);
+  } else if (attempt.terminal_reason) {
+    parts.push(attempt.terminal_reason);
+  } else if (attempt.retry_reason) {
+    parts.push(attempt.retry_reason.replaceAll('_', ' '));
+  }
+  return parts.join(' · ');
+}
 
 type SessionMessageEntry = Extract<GetSessionMessagesResult, { success: true }>['entries'][number];
 

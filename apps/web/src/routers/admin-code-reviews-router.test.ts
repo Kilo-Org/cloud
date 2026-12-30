@@ -1,4 +1,4 @@
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createSessionCallerForRouter } from '@/routers/router-test-caller';
 import { adminCodeReviewsRouter } from '@/routers/admin-code-reviews-router';
@@ -11,7 +11,7 @@ import {
   organizations,
   type User,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 const mockRedisGet = jest.fn();
 const mockRedisSet = jest.fn();
@@ -1771,5 +1771,116 @@ describe('adminCodeReviewsRouter', () => {
         errors.details.find(row => row.errorType === repeatedMessage)?.lastOccurrence
       );
     }
+  });
+
+  describe('searchUsers', () => {
+    const searchUserIds: string[] = [];
+
+    afterAll(async () => {
+      if (searchUserIds.length === 0) return;
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, searchUserIds));
+    });
+
+    it('returns no users and skips database reads for a blank query', async () => {
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+      const readSelectSpy = jest.spyOn(readDb, 'select');
+      const primarySelectSpy = jest.spyOn(db, 'select');
+
+      const result = await caller.admin.codeReviews.searchUsers({ query: '   ' });
+
+      expect(result).toEqual([]);
+      expect(readSelectSpy).not.toHaveBeenCalled();
+      expect(primarySelectSpy).not.toHaveBeenCalled();
+    });
+
+    it('trims query input and returns mapped results', async () => {
+      const id = `trimmed-search-${Date.now()}`;
+      const user = await insertTestUser({
+        id,
+        google_user_email: 'trimmed-search@example.com',
+        google_user_name: 'Trimmed Search',
+      });
+      searchUserIds.push(user.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+
+      const result = await caller.admin.codeReviews.searchUsers({ query: `  ${id}  ` });
+
+      expect(result).toEqual([
+        {
+          id: user.id,
+          email: user.google_user_email,
+          name: user.google_user_name,
+        },
+      ]);
+    });
+
+    it('escapes ILIKE wildcards so search text matches literally', async () => {
+      const suffix = Date.now();
+      const user = await insertTestUser({
+        id: `escape-search-${suffix}`,
+        google_user_email: `escape-search-${suffix}@example.com`,
+        google_user_name: `Escape Search ${suffix}`,
+      });
+      searchUserIds.push(user.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+
+      const percent = await caller.admin.codeReviews.searchUsers({ query: '%' });
+      const underscore = await caller.admin.codeReviews.searchUsers({ query: '_' });
+
+      expect(percent).toEqual([]);
+      expect(underscore).toEqual([]);
+    });
+
+    it('orders deterministically by created_at DESC then id ASC', async () => {
+      const suffix = Date.now();
+      const olderB = await insertTestUser({
+        id: `order-search-b-${suffix}`,
+        google_user_email: `order-search-b-${suffix}@example.com`,
+        google_user_name: 'Order Search B',
+        created_at: '2035-01-01T00:00:00.000Z',
+      });
+      const olderA = await insertTestUser({
+        id: `order-search-a-${suffix}`,
+        google_user_email: `order-search-a-${suffix}@example.com`,
+        google_user_name: 'Order Search A',
+        created_at: '2035-01-01T00:00:00.000Z',
+      });
+      const newer = await insertTestUser({
+        id: `order-search-new-${suffix}`,
+        google_user_email: `order-search-new-${suffix}@example.com`,
+        google_user_name: 'Order Search New',
+        created_at: '2035-01-02T00:00:00.000Z',
+      });
+      searchUserIds.push(olderB.id, olderA.id, newer.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+
+      const result = await caller.admin.codeReviews.searchUsers({
+        query: `order-search-`,
+      });
+
+      expect(result.map(user => user.id)).toEqual([newer.id, olderA.id, olderB.id]);
+    });
+
+    it('limits results to 20 rows', async () => {
+      const prefix = `limit-search-${Date.now()}`;
+      const users = await Promise.all(
+        Array.from({ length: 21 }, (_, index) => {
+          const tag = String(index).padStart(2, '0');
+          return insertTestUser({
+            id: `${prefix}-${tag}`,
+            google_user_email: `${prefix}-${tag}@example.com`,
+            google_user_name: `Limit Search ${tag}`,
+          });
+        })
+      );
+      searchUserIds.push(...users.map(user => user.id));
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+
+      const result = await caller.admin.codeReviews.searchUsers({
+        query: `${prefix}-`,
+      });
+
+      expect(result).toHaveLength(20);
+    });
   });
 });

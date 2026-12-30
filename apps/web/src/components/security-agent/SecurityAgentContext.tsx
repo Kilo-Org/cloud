@@ -19,6 +19,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
+  isActiveSecurityCommand,
   SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   type SecurityCommandType,
 } from '@kilocode/app-shared/security-agent';
@@ -260,10 +261,6 @@ export type SecurityAgentCommand = {
   lastErrorRedacted: string | null;
 };
 
-export function isActiveSecurityAgentCommand(command: SecurityAgentCommand): boolean {
-  return command.status === 'accepted' || command.status === 'running';
-}
-
 function areSecurityAgentCommandsEqual(
   left: readonly SecurityAgentCommand[],
   right: readonly SecurityAgentCommand[]
@@ -294,7 +291,7 @@ export function getSecurityAgentCommandStatusBatches(commandIds: Iterable<string
 export function shouldPollSecurityAgentCommandStatuses(
   commands: readonly SecurityAgentCommand[] | undefined
 ): boolean {
-  return commands?.some(isActiveSecurityAgentCommand) ?? false;
+  return commands?.some(isActiveSecurityCommand) ?? false;
 }
 
 type SecurityAgentCommandQuery = {
@@ -316,11 +313,11 @@ export function mergeSecurityAgentActiveCommands(
 ): SecurityAgentCommand[] {
   const activeCommands = new Map<string, SecurityAgentCommand>();
   for (const command of recoveredCommands) {
-    if (isActiveSecurityAgentCommand(command)) activeCommands.set(command.id, command);
+    if (isActiveSecurityCommand(command)) activeCommands.set(command.id, command);
   }
   for (const command of polledCommands) {
     if (!command) continue;
-    if (isActiveSecurityAgentCommand(command)) {
+    if (isActiveSecurityCommand(command)) {
       activeCommands.set(command.id, command);
     } else {
       activeCommands.delete(command.id);
@@ -358,7 +355,7 @@ export function getUnprocessedTerminalSecurityAgentCommands(
 ): SecurityAgentCommand[] {
   return commands.filter((command): command is SecurityAgentCommand => {
     if (!command) return false;
-    return !isActiveSecurityAgentCommand(command) && !processedTerminalCommandIds.has(command.id);
+    return !isActiveSecurityCommand(command) && !processedTerminalCommandIds.has(command.id);
   });
 }
 

@@ -1,6 +1,9 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import {
+  organizationWorkflowGitHubConnectionSql,
+  SecurityCommandFailureResultCode,
+} from '@kilocode/db';
 import {
   github_app_installations,
   kilocode_users,
@@ -75,7 +78,7 @@ async function classifyGitHubDismissalResponse(
       ? { outcome: 'retryable', reason: 'rate_limited' }
       : {
           outcome: 'failed',
-          resultCode: 'GITHUB_DISMISSAL_PERMISSION_DENIED',
+          resultCode: SecurityCommandFailureResultCode.GithubDismissalPermissionDenied,
           lastErrorRedacted:
             'GitHub denied permission to dismiss this Dependabot alert. Verify the GitHub App can write vulnerability alerts, then retry.',
         };
@@ -83,7 +86,7 @@ async function classifyGitHubDismissalResponse(
   if (response.status === 401) {
     return {
       outcome: 'failed',
-      resultCode: 'GITHUB_AUTH_INVALID',
+      resultCode: SecurityCommandFailureResultCode.GithubAuthInvalid,
       lastErrorRedacted:
         'GitHub authentication failed while dismissing this Dependabot alert. Re-authorize the GitHub App, then retry.',
     };
@@ -95,7 +98,7 @@ async function classifyGitHubDismissalResponse(
   if (response.status === 404) {
     return {
       outcome: 'failed',
-      resultCode: 'GITHUB_ALERT_UNAVAILABLE',
+      resultCode: SecurityCommandFailureResultCode.GithubAlertUnavailable,
       lastErrorRedacted:
         'GitHub could not find this Dependabot alert, or the GitHub App cannot access it. The finding was not dismissed locally. Refresh findings and repository access, then retry.',
     };
@@ -103,7 +106,7 @@ async function classifyGitHubDismissalResponse(
   if (response.status === 400) {
     return {
       outcome: 'failed',
-      resultCode: 'GITHUB_DISMISSAL_REQUEST_REJECTED',
+      resultCode: SecurityCommandFailureResultCode.GithubDismissalRequestRejected,
       lastErrorRedacted:
         'GitHub rejected the Dependabot dismissal request. Refresh the finding, then retry.',
     };
@@ -264,7 +267,7 @@ export async function processSecurityFindingDismissal(params: {
       dismissed: false,
       findingSource: null,
       commandStatus: 'failed',
-      resultCode: 'FINDING_UNAVAILABLE',
+      resultCode: SecurityCommandFailureResultCode.FindingUnavailable,
     };
   }
 
@@ -295,7 +298,7 @@ export async function processSecurityFindingDismissal(params: {
         dismissed: false,
         findingSource: finding.source,
         commandStatus: 'failed',
-        resultCode: 'INVALID_DISMISS_TARGET',
+        resultCode: SecurityCommandFailureResultCode.InvalidDismissTarget,
       };
     }
 
@@ -421,18 +424,18 @@ export async function processSecurityFindingDismissal(params: {
       const failure =
         integrations.length === 0
           ? {
-              resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+              resultCode: SecurityCommandFailureResultCode.GithubTokenUnavailable,
               lastErrorRedacted:
                 'No active GitHub workflow integration is available. Re-authorize GitHub App, then retry.',
             }
           : repositoryIntegrations.length === 0
             ? {
-                resultCode: 'REPOSITORY_UNAVAILABLE',
+                resultCode: SecurityCommandFailureResultCode.RepositoryUnavailable,
                 lastErrorRedacted:
                   'GitHub App no longer has access to this repository. Refresh repository access, then retry.',
               }
             : {
-                resultCode: 'GITHUB_DISMISSAL_PERMISSION_REQUIRED',
+                resultCode: SecurityCommandFailureResultCode.GithubDismissalPermissionRequired,
                 lastErrorRedacted:
                   'GitHub App needs write access to Dependabot alerts to dismiss this finding. Update its permissions, then retry.',
               };
@@ -473,7 +476,7 @@ export async function processSecurityFindingDismissal(params: {
               dismissed: false,
               findingSource: finding.source,
               commandStatus: 'failed' as const,
-              resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+              resultCode: SecurityCommandFailureResultCode.GithubTokenUnavailable,
               lastErrorRedacted:
                 'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
             },

@@ -6,6 +6,12 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import {
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
+  SecurityCommandFailureResultCode,
+} from '@kilocode/app-shared/security-agent';
 import type { WorkerDb } from './client';
 import * as schema from './schema';
 import {
@@ -18,6 +24,9 @@ import {
   DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT,
   deleteRetainedSecurityAgentCommands,
   listActiveSecurityAgentCommandsForOwner,
+  markSecurityAgentCommandQueueAdmissionFailed,
+  markSecurityAgentCommandRetriesExhausted,
+  reconcileStaleSecurityAgentCommands,
 } from './security-agent-command-repository';
 
 const MIGRATION_TAG = '0503_security_agent_commands_active_indexes';
@@ -94,6 +103,18 @@ describe('security_agent_commands active partial indexes', () => {
         params: [],
       },
     });
+  });
+
+  it('derives the status check constraint from the canonical shared status list', () => {
+    const config = getTableConfig(schema.security_agent_commands);
+    const statusCheck = config.checks.find(
+      check => check.name === 'security_agent_commands_status_check'
+    );
+    const dialect = new PgDialect();
+    expect(statusCheck).toBeDefined();
+    expect(dialect.sqlToQuery(statusCheck!.value as SQL).sql).toBe(
+      `"security_agent_commands"."status" IN (${SECURITY_COMMAND_STATUS_SQL})`
+    );
   });
 
   it('keeps the pre-existing indexes and check constraints unchanged', () => {
@@ -181,8 +202,51 @@ describe('listActiveSecurityAgentCommandsForOwner', () => {
     expect(recorder.queries).toHaveLength(1);
     const query = recorder.queries[0];
     if (!query) throw new Error('expected a select query');
-    expect(query.sql).toContain(`"security_agent_commands"."status" IN ('accepted', 'running')`);
+    expect(query.sql).toContain(
+      `"security_agent_commands"."status" IN (${SECURITY_COMMAND_ACTIVE_STATUS_SQL})`
+    );
     expect(query.params).toEqual(['owner-1']);
+  });
+});
+
+function recordingUpdateDb() {
+  const sets: Record<string, unknown>[] = [];
+  const db = {
+    update: () => ({
+      set: (values: Record<string, unknown>) => {
+        sets.push(values);
+        return {
+          where: () => ({
+            returning: () => Promise.resolve([{ id: 'command-1', status: 'failed' }]),
+          }),
+        };
+      },
+    }),
+  } as unknown as Pick<WorkerDb, 'delete' | 'insert' | 'select' | 'update'>;
+
+  return { db, sets };
+}
+
+describe('security_agent_commands canonical failure codes', () => {
+  it('writes canonical failure result codes and terminal timestamps on repository transitions', async () => {
+    const recorder = recordingUpdateDb();
+
+    await markSecurityAgentCommandQueueAdmissionFailed(recorder.db, 'command-1');
+    await markSecurityAgentCommandRetriesExhausted(recorder.db, 'command-1');
+    await reconcileStaleSecurityAgentCommands(recorder.db, {
+      acceptedBefore: new Date('2026-04-01T12:00:00.000Z'),
+      runningBefore: new Date('2026-04-01T12:00:00.000Z'),
+    });
+
+    expect(recorder.sets.map(values => values.result_code)).toEqual([
+      SecurityCommandFailureResultCode.QueueAdmissionFailed,
+      SecurityCommandFailureResultCode.QueueRetriesExhausted,
+      SecurityCommandFailureResultCode.CommandStalled,
+      SecurityCommandFailureResultCode.CommandStalled,
+    ]);
+    for (const values of recorder.sets) {
+      expect(values.completed_at).toBeDefined();
+    }
   });
 });
 
@@ -203,7 +267,7 @@ describe('deleteRetainedSecurityAgentCommands', () => {
     if (!query) throw new Error('expected a delete query');
     expect(query.sql).toContain('"security_agent_commands"."id" IN (');
     expect(query.sql).toMatch(/SELECT id\s+FROM security_agent_commands/);
-    expect(query.sql).toMatch(/WHERE status IN \('succeeded', 'failed', 'no_op'\)/);
+    expect(query.sql).toContain(`WHERE status IN (${SECURITY_COMMAND_TERMINAL_STATUS_SQL})`);
     expect(query.sql).toMatch(/AND updated_at < \$\d+/);
     expect(query.sql).toMatch(/LIMIT \$\d+/);
     expect(query.sql).toContain('FOR UPDATE SKIP LOCKED');

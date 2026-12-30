@@ -29,11 +29,13 @@ vi.mock('@kilocode/db', async importOriginal => {
   const {
     isTerminalSecurityAgentCommandTransitionOutcome,
     requireSecurityAgentCommandTransitionOrTerminal,
+    SecurityCommandFailureResultCode,
   } = await importOriginal<typeof DbModule>();
   return {
     createOrFindSecurityAgentCommandByOperationKey: vi.fn(),
     createSecurityAgentCommand: vi.fn(),
     isTerminalSecurityAgentCommandTransitionOutcome,
+    SecurityCommandFailureResultCode,
     markSecurityAgentCommandQueueAdmissionFailed: vi.fn(),
     markSecurityAgentCommandRetriesExhausted: vi.fn(),
     requireSecurityAgentCommandTransitionOrTerminal,

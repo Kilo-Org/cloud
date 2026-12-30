@@ -6,6 +6,53 @@ export const SECURITY_COMMAND_TYPES = [
 ] as const;
 export type SecurityCommandType = (typeof SECURITY_COMMAND_TYPES)[number];
 
+export const SECURITY_COMMAND_STATUSES = [
+  'accepted',
+  'running',
+  'succeeded',
+  'failed',
+  'no_op',
+] as const;
+export type SecurityCommandStatus = (typeof SECURITY_COMMAND_STATUSES)[number];
+
+export const SECURITY_COMMAND_ACTIVE_STATUSES = [
+  'accepted',
+  'running',
+] as const satisfies readonly SecurityCommandStatus[];
+export type SecurityCommandActiveStatus = (typeof SECURITY_COMMAND_ACTIVE_STATUSES)[number];
+
+export const SECURITY_COMMAND_TERMINAL_STATUSES = [
+  'succeeded',
+  'failed',
+  'no_op',
+] as const satisfies readonly SecurityCommandStatus[];
+export type SecurityCommandTerminalStatus = (typeof SECURITY_COMMAND_TERMINAL_STATUSES)[number];
+
+export function isActiveSecurityCommandStatus(
+  status: string
+): status is SecurityCommandActiveStatus {
+  return SECURITY_COMMAND_ACTIVE_STATUSES.some(active => active === status);
+}
+
+export function isTerminalSecurityCommandStatus(
+  status: string
+): status is SecurityCommandTerminalStatus {
+  return SECURITY_COMMAND_TERMINAL_STATUSES.some(terminal => terminal === status);
+}
+
+function statusSqlList(statuses: readonly SecurityCommandStatus[]): string {
+  return statuses.map(status => `'${status}'`).join(', ');
+}
+
+/** SQL list literal derived from the ordered canonical status list. */
+export const SECURITY_COMMAND_STATUS_SQL = statusSqlList(SECURITY_COMMAND_STATUSES);
+/** SQL list literal derived from the active status list. */
+export const SECURITY_COMMAND_ACTIVE_STATUS_SQL = statusSqlList(SECURITY_COMMAND_ACTIVE_STATUSES);
+/** SQL list literal derived from the terminal status list. */
+export const SECURITY_COMMAND_TERMINAL_STATUS_SQL = statusSqlList(
+  SECURITY_COMMAND_TERMINAL_STATUSES
+);
+
 // Maximum number of command ids accepted by securityAgent.getCommandStatuses
 // in a single request (server Zod validation and client batch sizes).
 export const SECURITY_COMMAND_STATUS_BATCH_LIMIT = 100;
@@ -81,7 +128,7 @@ export type SecurityCommand = {
 };
 
 export function isActiveSecurityCommand(command: SecurityCommand): boolean {
-  return command.status === 'accepted' || command.status === 'running';
+  return isActiveSecurityCommandStatus(command.status);
 }
 
 export function mergeTrackedCommandIds(
@@ -115,73 +162,95 @@ export function getSecurityCommandInvalidationScopes(
 //
 // Each code also carries a semantic category so non-English surfaces can map
 // curated codes to localized copy without duplicating this table.
+export const SecurityCommandFailureResultCode = {
+  OwnerCapReached: 'OWNER_CAP_REACHED',
+  GithubTokenUnavailable: 'GITHUB_TOKEN_UNAVAILABLE',
+  GithubAuthInvalid: 'GITHUB_AUTH_INVALID',
+  FindingUnavailable: 'FINDING_UNAVAILABLE',
+  RepositoryUnavailable: 'REPOSITORY_UNAVAILABLE',
+  InvalidDismissTarget: 'INVALID_DISMISS_TARGET',
+  CommandStalled: 'COMMAND_STALLED',
+  QueueRetriesExhausted: 'QUEUE_RETRIES_EXHAUSTED',
+  QueueAdmissionFailed: 'QUEUE_ADMISSION_FAILED',
+  GithubDismissalPermissionRequired: 'GITHUB_DISMISSAL_PERMISSION_REQUIRED',
+  GithubDismissalPermissionDenied: 'GITHUB_DISMISSAL_PERMISSION_DENIED',
+  GithubAlertUnavailable: 'GITHUB_ALERT_UNAVAILABLE',
+  GithubDismissalRequestRejected: 'GITHUB_DISMISSAL_REQUEST_REJECTED',
+  InsufficientCredits: 'INSUFFICIENT_CREDITS',
+} as const;
+
+export type SecurityCommandFailureResultCode =
+  (typeof SecurityCommandFailureResultCode)[keyof typeof SecurityCommandFailureResultCode];
+
 const FAILURE_DESCRIPTOR_BY_RESULT_CODE = {
-  OWNER_CAP_REACHED: {
+  [SecurityCommandFailureResultCode.OwnerCapReached]: {
     category: 'owner_cap_reached',
     message: 'Analysis capacity is full. Wait for an active analysis to finish, then retry.',
   },
-  GITHUB_TOKEN_UNAVAILABLE: {
+  [SecurityCommandFailureResultCode.GithubTokenUnavailable]: {
     category: 'github_auth_invalid',
     message: 'GitHub authorization needs attention. Re-authorize GitHub App, then retry.',
   },
-  GITHUB_AUTH_INVALID: {
+  [SecurityCommandFailureResultCode.GithubAuthInvalid]: {
     category: 'github_auth_invalid',
     message: 'GitHub authorization needs attention. Re-authorize GitHub App, then retry.',
   },
-  FINDING_UNAVAILABLE: {
+  [SecurityCommandFailureResultCode.FindingUnavailable]: {
     category: 'finding_unavailable',
     message: 'Finding is no longer available. Refresh findings and retry if it remains open.',
   },
-  REPOSITORY_UNAVAILABLE: {
+  [SecurityCommandFailureResultCode.RepositoryUnavailable]: {
     category: 'repository_unavailable',
     message:
       'Repository is no longer available to GitHub App. Refresh repository access, then retry.',
   },
-  INVALID_DISMISS_TARGET: {
+  [SecurityCommandFailureResultCode.InvalidDismissTarget]: {
     category: 'invalid_dismiss_target',
     message: 'Finding cannot be dismissed because its Dependabot target is invalid.',
   },
-  COMMAND_STALLED: {
+  [SecurityCommandFailureResultCode.CommandStalled]: {
     category: 'command_stalled',
     message: 'Queued action did not finish in time. Retry action.',
   },
-  QUEUE_RETRIES_EXHAUSTED: {
+  [SecurityCommandFailureResultCode.QueueRetriesExhausted]: {
     category: 'queue_retries_exhausted',
     message: 'Action could not be completed after several attempts. Retry action.',
   },
-  QUEUE_ADMISSION_FAILED: {
+  [SecurityCommandFailureResultCode.QueueAdmissionFailed]: {
     category: 'queue_admission_failed',
     message: 'Queued action could not be admitted. Retry action.',
   },
   // Codes the security-sync and security-auto-analysis workers fail commands
   // with; each carries the same curated sentence in the worker's
   // lastErrorRedacted, so the table owns it here instead.
-  GITHUB_DISMISSAL_PERMISSION_REQUIRED: {
+  [SecurityCommandFailureResultCode.GithubDismissalPermissionRequired]: {
     category: 'github_auth_invalid',
     message:
       'GitHub App needs write access to Dependabot alerts to dismiss this finding. Update its permissions, then retry.',
   },
-  GITHUB_DISMISSAL_PERMISSION_DENIED: {
+  [SecurityCommandFailureResultCode.GithubDismissalPermissionDenied]: {
     category: 'github_auth_invalid',
     message:
       'GitHub denied permission to dismiss this Dependabot alert. Verify the GitHub App can write vulnerability alerts, then retry.',
   },
-  GITHUB_ALERT_UNAVAILABLE: {
+  [SecurityCommandFailureResultCode.GithubAlertUnavailable]: {
     category: 'finding_unavailable',
     message:
       'GitHub could not find this Dependabot alert, or the GitHub App cannot access it. The finding was not dismissed locally. Refresh findings and repository access, then retry.',
   },
-  GITHUB_DISMISSAL_REQUEST_REJECTED: {
+  [SecurityCommandFailureResultCode.GithubDismissalRequestRejected]: {
     category: 'finding_unavailable',
     message: 'GitHub rejected the Dependabot dismissal request. Refresh the finding, then retry.',
   },
-  INSUFFICIENT_CREDITS: {
+  [SecurityCommandFailureResultCode.InsufficientCredits]: {
     category: 'insufficient_credits',
     message: 'Not enough credits for this action. Add credits, then retry.',
   },
-} as const satisfies Record<string, { category: string; message: string }>;
+} as const satisfies Record<
+  SecurityCommandFailureResultCode,
+  { category: string; message: string }
+>;
 
-export type SecurityCommandFailureResultCode = keyof typeof FAILURE_DESCRIPTOR_BY_RESULT_CODE;
 export type SecurityCommandFailureCategory =
   (typeof FAILURE_DESCRIPTOR_BY_RESULT_CODE)[SecurityCommandFailureResultCode]['category'];
 export type SecurityCommandFailureDescriptor = {

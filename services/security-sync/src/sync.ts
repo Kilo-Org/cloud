@@ -12,6 +12,7 @@ import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
   recordSecurityAgentRepositorySyncAttempt,
+  SecurityCommandFailureResultCode,
   recordSecurityAgentRepositorySyncFailure,
   recordSecurityAgentRepositorySyncSuccess,
 } from '@kilocode/db';
@@ -2592,7 +2593,10 @@ export async function syncOwner(params: {
       repoFullName,
       failureCode: 'REPOSITORY_UNAVAILABLE',
     });
-    return { ...createEmptySyncResult(), commandResultCode: 'REPOSITORY_UNAVAILABLE' };
+    return {
+      ...createEmptySyncResult(),
+      commandResultCode: SecurityCommandFailureResultCode.RepositoryUnavailable,
+    };
   }
 
   if (isRecentTimestamp(config.authInvalidAt, AUTH_INVALID_SHORT_CIRCUIT_MS)) {
@@ -2909,7 +2913,7 @@ export async function syncOwner(params: {
   // cannot be classified as inaccessible by this run.
   if (
     totalResult.commandResultCode !== 'GITHUB_TOKEN_DENIED' &&
-    totalResult.commandResultCode !== 'GITHUB_AUTH_INVALID' &&
+    totalResult.commandResultCode !== SecurityCommandFailureResultCode.GithubAuthInvalid &&
     (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0)
   ) {
     try {
@@ -3120,7 +3124,7 @@ async function syncRepo(params: {
       );
       return {
         ...createAuthInvalidSyncResult([repoFullName]),
-        commandResultCode: 'GITHUB_AUTH_INVALID',
+        commandResultCode: SecurityCommandFailureResultCode.GithubAuthInvalid,
       };
     }
     // The token service has no usable association for this installation. Minting again for the

@@ -3,6 +3,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   isTerminalSecurityAgentCommandTransitionOutcome,
   markSecurityAgentCommandRetriesExhausted,
+  SecurityCommandFailureResultCode,
   requireSecurityAgentCommandTransitionOrTerminal,
   transitionSecurityAgentCommandWithCurrentState,
   type SecurityAgentCommandTransitionOutcome,
@@ -538,7 +539,10 @@ export async function processManualAnalysisStart(params: {
         nextRetryAt: null,
       },
     });
-    return { status: 'failed', resultCode: 'INSUFFICIENT_CREDITS' };
+    return {
+      status: 'failed',
+      resultCode: SecurityCommandFailureResultCode.InsufficientCredits,
+    };
   }
   if (!result.started) {
     if (result.failureNeedsLifecycleTransition) {
@@ -629,13 +633,16 @@ function manualAnalysisCommandTerminalState(result: {
     case 'duplicate':
       return { status: 'no_op', resultCode: 'ALREADY_IN_PROGRESS' };
     case 'owner-cap':
-      return { status: 'failed', resultCode: 'OWNER_CAP_REACHED' };
+      return { status: 'failed', resultCode: SecurityCommandFailureResultCode.OwnerCapReached };
     case 'finding-missing':
-      return { status: 'failed', resultCode: 'FINDING_UNAVAILABLE' };
+      return { status: 'failed', resultCode: SecurityCommandFailureResultCode.FindingUnavailable };
     case 'actor-missing':
       return { status: 'failed', resultCode: 'ACTOR_RESOLUTION_FAILED' };
     case 'token-missing':
-      return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
+      return {
+        status: 'failed',
+        resultCode: SecurityCommandFailureResultCode.GithubTokenUnavailable,
+      };
     case 'failed':
       return { status: 'failed', resultCode: result.resultCode ?? 'ANALYSIS_LAUNCH_FAILED' };
   }
@@ -859,7 +866,9 @@ export async function consumeManualAnalysisBatch(
         command_type: 'start_analysis',
         owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
         attempts: message.attempts,
-        result_code: exhaustionOutcome?.transitioned ? 'QUEUE_RETRIES_EXHAUSTED' : undefined,
+        result_code: exhaustionOutcome?.transitioned
+          ? SecurityCommandFailureResultCode.QueueRetriesExhausted
+          : undefined,
         error_type: error instanceof Error ? error.name : 'UnknownError',
         ...traceLogFields(trace),
       });

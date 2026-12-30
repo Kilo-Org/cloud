@@ -5,10 +5,19 @@ import {
   getSecurityCommandFailureMessage,
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
+  isActiveSecurityCommandStatus,
+  isTerminalSecurityCommandStatus,
   mergeTrackedCommandIds,
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
   SECURITY_COMMAND_FAILURE_RESULT_CODES,
+  SECURITY_COMMAND_STATUSES,
   SECURITY_COMMAND_STATUS_BATCH_LIMIT,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_TERMINAL_STATUSES,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
   SECURITY_COMMAND_TYPES,
+  SecurityCommandFailureResultCode,
   type SecurityCommand,
 } from './commands';
 
@@ -30,6 +39,44 @@ describe('security agent command helpers', () => {
     expect(isActiveSecurityCommand(command({ status: 'accepted' }))).toBe(true);
     expect(isActiveSecurityCommand(command({ status: 'running' }))).toBe(true);
     expect(isActiveSecurityCommand(command({ status: 'succeeded' }))).toBe(false);
+  });
+
+  it('partitions canonical command statuses into active and terminal sets with matching SQL', () => {
+    expect(SECURITY_COMMAND_STATUSES).toEqual([
+      'accepted',
+      'running',
+      'succeeded',
+      'failed',
+      'no_op',
+    ]);
+    expect(SECURITY_COMMAND_ACTIVE_STATUSES).toEqual(['accepted', 'running']);
+    expect(SECURITY_COMMAND_TERMINAL_STATUSES).toEqual(['succeeded', 'failed', 'no_op']);
+    expect([...SECURITY_COMMAND_ACTIVE_STATUSES, ...SECURITY_COMMAND_TERMINAL_STATUSES]).toEqual(
+      SECURITY_COMMAND_STATUSES
+    );
+    const terminal: readonly string[] = SECURITY_COMMAND_TERMINAL_STATUSES;
+    expect(SECURITY_COMMAND_ACTIVE_STATUSES.some(status => terminal.includes(status))).toBe(false);
+
+    for (const status of SECURITY_COMMAND_STATUSES) {
+      expect(isActiveSecurityCommandStatus(status)).toBe(
+        (SECURITY_COMMAND_ACTIVE_STATUSES as readonly string[]).includes(status)
+      );
+      expect(isTerminalSecurityCommandStatus(status)).toBe(terminal.includes(status));
+    }
+    expect(SECURITY_COMMAND_STATUS_SQL).toBe(
+      "'accepted', 'running', 'succeeded', 'failed', 'no_op'"
+    );
+    expect(SECURITY_COMMAND_ACTIVE_STATUS_SQL).toBe("'accepted', 'running'");
+    expect(SECURITY_COMMAND_TERMINAL_STATUS_SQL).toBe("'succeeded', 'failed', 'no_op'");
+  });
+
+  it('derives the curated failure result code registry from one canonical map', () => {
+    expect(Object.values(SecurityCommandFailureResultCode)).toEqual(
+      SECURITY_COMMAND_FAILURE_RESULT_CODES
+    );
+    expect(new Set(SECURITY_COMMAND_FAILURE_RESULT_CODES).size).toBe(
+      Object.keys(SecurityCommandFailureResultCode).length
+    );
   });
 
   it('invalidates sync data across the full web scope superset', () => {

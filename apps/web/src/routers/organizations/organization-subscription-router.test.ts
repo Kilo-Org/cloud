@@ -837,7 +837,8 @@ describe('seat count updates', () => {
       5,
       5,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
   });
@@ -878,7 +879,8 @@ describe('seat count updates', () => {
       140,
       150,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
   });
 
@@ -906,7 +908,8 @@ describe('seat count updates', () => {
       4,
       5,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
       organizationId,
@@ -944,7 +947,8 @@ describe('seat count updates', () => {
       6,
       7,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).toHaveBeenCalledWith({
       organizationId,
@@ -995,7 +999,8 @@ describe('seat count updates', () => {
       6,
       5,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
     expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
   });
@@ -1117,7 +1122,8 @@ describe('seat count updates', () => {
       3,
       2,
       {},
-      expect.objectContaining({ userId: user.id })
+      expect.objectContaining({ userId: user.id }),
+      expect.objectContaining({ id: subscriptionId })
     );
   });
 

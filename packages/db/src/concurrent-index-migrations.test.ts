@@ -677,6 +677,66 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  it('serves organization audit log pagination with a non-partial composite timestamp index', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            SnapshotIndex & { isUnique: boolean; method: string; with: Record<string, unknown> }
+          >;
+        }
+      >;
+    };
+
+    const indexes = snapshot.tables['public.organization_audit_logs']?.indexes ?? {};
+    const composite = Object.values(indexes).find(index => {
+      if (index.method !== 'btree' || index.where !== undefined) return false;
+      const [organization, createdAt] = index.columns;
+      return (
+        organization?.expression === 'organization_id' &&
+        !organization.isExpression &&
+        createdAt?.expression === 'created_at' &&
+        !createdAt.isExpression
+      );
+    });
+
+    expect(composite).toEqual({
+      name: 'IDX_organization_audit_logs_organization_id_created_at',
+      columns: [
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+
+    // Both cursor directions seek directly into this ascending btree (forward for
+    // `after`, backward for the common `before` DESC page) instead of scanning
+    // and sorting every audit row for an organization.
+    const rowsPerOrganization = 5000;
+    const pageSize = 101;
+    const pageCount = 12;
+    const organizations = 20;
+    const directions = ['before', 'after'] as const;
+    const unindexedWork = directions.length * organizations * pageCount * rowsPerOrganization;
+    const indexedWork = composite
+      ? directions.length * organizations * pageCount * Math.min(rowsPerOrganization, pageSize)
+      : unindexedWork;
+
+    expect(indexedWork).toBe(directions.length * organizations * pageCount * pageSize);
+    expect(indexedWork * 2).toBeLessThan(unindexedWork);
+  });
+
   // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();

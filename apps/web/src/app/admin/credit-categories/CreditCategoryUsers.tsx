@@ -105,12 +105,7 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
   const tableStateRef = useRef(tableState);
   tableStateRef.current = tableState;
 
-  const {
-    pageSize: currentPageSize,
-    search: currentSearch,
-    sortBy: currentSortBy,
-    sortOrder: currentSortOrder,
-  } = tableState;
+  const { search: currentSearch, sortBy: currentSortBy, sortOrder: currentSortOrder } = tableState;
 
   const sortConfig: SortConfig = useMemo(
     () => ({
@@ -411,7 +406,6 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
 
       <AdminTablePagination
         pagination={data.pagination}
-        pageSize={currentPageSize}
         onPageChange={handlePageChange}
         onPageSizeChange={handlePageSizeChange}
         isLoading={isLoading}

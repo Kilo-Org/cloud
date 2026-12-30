@@ -2,6 +2,7 @@ import {
   CONTAINER_USAGE_INTERVAL_STATUSES,
   CONTAINER_USAGE_SUBJECT_TYPES,
 } from '@kilocode/db/schema-types';
+import { MAX_USAGE_SEARCH_ID_LENGTH, MAX_USAGE_SUBJECT_ID_LENGTH } from '@/lib/cloud-billing-sku';
 import {
   buildUsageSearchParams,
   clearUsageSearchParams,
@@ -199,22 +200,28 @@ describe('parseAppliedUsageSearch', () => {
     ).toBe('recent');
     expect(
       parseAppliedUsageSearch(
-        new URLSearchParams(`kind=user&value=${'a'.repeat(257)}`),
+        new URLSearchParams(`kind=user&value=${'a'.repeat(MAX_USAGE_SUBJECT_ID_LENGTH + 1)}`),
         FALLBACK_WINDOW
       ).kind
     ).toBe('recent');
     expect(
       parseAppliedUsageSearch(
-        new URLSearchParams(`kind=interval&value=${'a'.repeat(513)}`),
+        new URLSearchParams(`kind=interval&value=${'a'.repeat(MAX_USAGE_SEARCH_ID_LENGTH + 1)}`),
         FALLBACK_WINDOW
       ).kind
     ).toBe('recent');
     expect(
       parseAppliedUsageSearch(
-        new URLSearchParams(`kind=user&value=${'a'.repeat(256)}`),
+        new URLSearchParams(`kind=user&value=${'a'.repeat(MAX_USAGE_SUBJECT_ID_LENGTH)}`),
         FALLBACK_WINDOW
       ).kind
     ).toBe('user');
+    expect(
+      parseAppliedUsageSearch(
+        new URLSearchParams(`kind=interval&value=${'a'.repeat(MAX_USAGE_SEARCH_ID_LENGTH)}`),
+        FALLBACK_WINDOW
+      ).kind
+    ).toBe('interval');
   });
 });
 
@@ -224,9 +231,11 @@ describe('isSessionUsageSearch', () => {
     expect(isSessionUsageSearch(new URLSearchParams('kind=session&value=session-1'))).toBe(true);
     expect(isSessionUsageSearch(new URLSearchParams('kind=user&value=user-1'))).toBe(false);
     expect(isSessionUsageSearch(new URLSearchParams('sessionId=%20'))).toBe(false);
-    expect(isSessionUsageSearch(new URLSearchParams(`kind=session&value=${'a'.repeat(513)}`))).toBe(
-      false
-    );
+    expect(
+      isSessionUsageSearch(
+        new URLSearchParams(`kind=session&value=${'a'.repeat(MAX_USAGE_SEARCH_ID_LENGTH + 1)}`)
+      )
+    ).toBe(false);
   });
 });
 

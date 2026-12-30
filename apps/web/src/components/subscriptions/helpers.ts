@@ -132,11 +132,18 @@ export function isInfoStatus(status: string): boolean {
   return status === 'trialing';
 }
 
-export function formatKiloPassPrice(tier: KiloPassTier, cadence: KiloPassCadence): string {
+export function getKiloPassPriceParts(tier: KiloPassTier, cadence: KiloPassCadence) {
   const monthlyPrice = getMonthlyPriceUsd(tier);
-  return cadence === KiloPassCadence.Yearly
-    ? `${formatDollars(monthlyPrice * 12)}/year`
-    : `${formatDollars(monthlyPrice)}/month`;
+  const isYearly = cadence === KiloPassCadence.Yearly;
+  return {
+    amount: formatDollars(isYearly ? monthlyPrice * 12 : monthlyPrice),
+    cadenceLabel: isYearly ? '/year' : '/month',
+  };
+}
+
+export function formatKiloPassPrice(tier: KiloPassTier, cadence: KiloPassCadence): string {
+  const { amount, cadenceLabel } = getKiloPassPriceParts(tier, cadence);
+  return `${amount}${cadenceLabel}`;
 }
 
 export function formatKiloPassTierLabel(tier: KiloPassTier): string {

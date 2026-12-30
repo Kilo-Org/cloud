@@ -2,6 +2,10 @@ import { request as httpsRequest, type RequestOptions as HttpsRequestOptions } f
 import { request as httpRequest, type ClientRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import {
+  EGRESS_TLS_12_COMPAT_CIPHERS,
+  EGRESS_TLS_COMPAT_CURVES,
+} from '../../../packages/worker-utils/src/egress-tls.js';
 import { EgressTransportError, isPublicAddress } from './destination.js';
 import { isIncomingMessageBody } from './http-message.js';
 
@@ -11,9 +15,8 @@ export type HttpsRequestFactory = (options: HttpsRequestOptions) => ClientReques
 // Prefer TLS 1.3 + CNSA 2.0/1.0 hybrid curves first, and restrict any TLS 1.2 fallback to ECDHE+AEAD only (NSA CSA REQ-2.8).
 export const publicEgressTls = {
   minVersion: 'TLSv1.2',
-  ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
-  ciphers:
-    'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256',
+  ecdhCurve: EGRESS_TLS_COMPAT_CURVES,
+  ciphers: EGRESS_TLS_12_COMPAT_CIPHERS,
 } as const;
 
 export type PublicResolver = (hostname: string, signal: AbortSignal) => Promise<readonly string[]>;

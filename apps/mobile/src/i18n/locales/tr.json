@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Yenilenme tarihi",
     "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
     "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
-    "staleRefresh": "Kodlama Planlarınız yenilenemedi."
+    "staleRefresh": "Kodlama Planlarınız yenilenemedi.",
+    "cancelDialogTitle": "{{plan}} iptal edilsin mi?",
+    "cancelDialogMessage": "{{plan}} aboneliğiniz {{date}} tarihine kadar etkin kalır. Bu tarihte faturalandırma durur, {{provider}} anahtarını değiştirmediyseniz Kilo yüklü anahtarı siler ve bu abonelik için verilen kimlik bilgisini iptal eder.",
+    "cancelAtPeriodEnd": "Dönem sonunda iptal et",
+    "keepSubscription": "Aboneliği koru",
+    "cancelled": "Kodlama Planı aboneliği dönem sonunda iptal edilecek",
+    "detailEmptyTitle": "Abonelik bulunamadı",
+    "detailEmptyDescription": "Bu Kodlama Planı aboneliği artık kullanılamıyor."
   },
   "ssh": {
     "title": "SSH",

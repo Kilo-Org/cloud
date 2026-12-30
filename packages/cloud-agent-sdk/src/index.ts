@@ -228,6 +228,13 @@ export {
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
 
+export { getSessionUsageSummary } from './session-usage';
+export type {
+  SessionUsageSummary,
+  SessionUsageSummaryModel,
+  SessionUsageSummaryTokens,
+} from './session-usage';
+
 export {
   selectOlderMessagesHeaderState,
   shouldAnnounceOlderMessagesArrival,

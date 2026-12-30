@@ -85,7 +85,7 @@ const degradedRow: DataExportListRow = {
     execution: 'lease_recovery_due',
     dispatch: 'backoff',
     email: 'not_applicable',
-    reasons: ['lease_recovery_due', 'outbox_dispatch_retry'],
+    reasons: ['lease_recovery_due', 'outbox_dispatch_retry', 'retired_generator_state'],
     automaticWork: {
       workerClaim: true,
       reconcileToQueued: true,
@@ -158,7 +158,7 @@ describe('DataExportsTable', () => {
     expect(html).toContain('OK');
     expect(html).toContain('Degraded');
     expect(html).toContain('Lease recovery due');
-    expect(html).toContain('2 reasons');
+    expect(html).toContain('3 reasons');
 
     expect(html).toContain('Ready');
     expect(html).toContain('Processing');
@@ -204,6 +204,44 @@ describe('DataExportsTable', () => {
     expect(html).toContain(`title="${longEmail}"`);
     expect(html).toContain(`title="${longName}"`);
     expect(html).toContain('truncate');
+  });
+
+  it('derives legacy generator state from server health reasons instead of currentSource', () => {
+    const legacyByReasonHtml = renderToStaticMarkup(
+      React.createElement(DataExportsTable, {
+        rows: [
+          {
+            ...healthyRow,
+            health: {
+              ...healthyRow.health,
+              reasons: ['retired_generator_state'],
+            },
+          },
+        ],
+        asOf: summaryFixture.asOf,
+        isLoading: false,
+      })
+    );
+    const oneShotWithoutReasonHtml = renderToStaticMarkup(
+      React.createElement(DataExportsTable, {
+        rows: [
+          {
+            ...degradedRow,
+            health: {
+              ...degradedRow.health,
+              reasons: ['lease_recovery_due', 'outbox_dispatch_retry'],
+            },
+          },
+        ],
+        asOf: summaryFixture.asOf,
+        isLoading: false,
+      })
+    );
+
+    expect(legacyByReasonHtml).toContain('Legacy generator state');
+    expect(legacyByReasonHtml).not.toContain('One-shot export');
+    expect(oneShotWithoutReasonHtml).toContain('One-shot export');
+    expect(oneShotWithoutReasonHtml).not.toContain('Legacy generator state');
   });
 
   it('renders skeleton rows while loading without rows', () => {

@@ -22,8 +22,10 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+  failClosedOrganizationSsoContext,
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
   ssoProofFromContext,
+  type OrganizationSsoProofContext,
 } from '@/lib/organizations/organization-sso-admission';
 import {
   loadEffectiveMembershipSsoRows,
@@ -379,14 +381,6 @@ type SessionIngestBrowserContext = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
-export type OrganizationSsoContext = {
-  userBearerFamily?: 'uts';
-  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
-  signedOrganizationId?: string;
-  utsSignedOrganizationId?: string;
-  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
-};
-
 /**
  * Checks organization membership and live SSO policy concurrently. Membership is
  * awaited first so a denied caller answers with the membership error without
@@ -394,7 +388,7 @@ export type OrganizationSsoContext = {
  * succeeds, and settling it avoids unhandled rejections.
  */
 async function assertMemberOrganizationAccessAndSso(
-  ctx: { user: { id: string } } & OrganizationSsoContext,
+  ctx: { user: { id: string } } & OrganizationSsoProofContext,
   organizationId: string,
   ssoContext: Parameters<typeof assertOrganizationSso>[0] = failClosedOrganizationSsoContext(ctx)
 ): Promise<void> {
@@ -404,20 +398,7 @@ async function assertMemberOrganizationAccessAndSso(
   if (!sso.ok) throw sso.error;
 }
 
-/**
- * Non-UTS credentials without verified browser-session SSO provenance (legacy
- * bearer tokens and cookies without `webSessionId`) still answer to an
- * organization's live SSO policy; an empty `browserSso` makes them fail closed
- * instead of letting `assertOrganizationSso` skip the policy read. UTS
- * credentials keep their existing bearer-specific provenance rules.
- */
-function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx: T): T {
-  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
-  if (ctx.browserSso !== undefined) return ctx;
-  return { ...ctx, browserSso: {} };
-}
-
-export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
+export function organizationSsoProof(ctx: OrganizationSsoProofContext): SsoProof {
   return ssoProofFromContext(ctx);
 }
 
@@ -541,7 +522,7 @@ async function loadAccountWideOrganizationSso(
  * organization omitted from the map must fail closed instead of being skipped.
  */
 function assertAccountWideSsoPolicies(
-  ctx: OrganizationSsoContext,
+  ctx: OrganizationSsoProofContext,
   accountWide: AccountWideOrganizationSso
 ): void {
   const proof = organizationSsoProof(ctx);
@@ -569,7 +550,7 @@ function preloadedSsoFailure(error: unknown): TRPCError {
  * instead of resolving them a second time.
  */
 async function assertAccountWideOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+  ctx: OrganizationSsoProofContext & { user: { id: string } },
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
   const accountWide = await loadAccountWideOrganizationSso(ctx.user.id, deadlineAt);
@@ -585,7 +566,7 @@ async function assertAccountWideOrganizationSso(
  * credential does not satisfy.
  */
 async function filterActiveSessionsByOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+  ctx: OrganizationSsoProofContext & { user: { id: string } },
   sessions: ActiveSession[],
   deadlineAt?: number,
   preloadedSso?: PreloadedSso

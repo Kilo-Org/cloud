@@ -114,6 +114,14 @@ export {
   registrationVersionSql,
 } from './push-registration-version';
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
+export {
+  coalesceCloudAgentFailureDefaultSql,
+  eqNormalizedCloudAgentFailureResponsibilitySql,
+  eqOrCloudAgentFailureDefaultSql,
+  normalizedCloudAgentFailureResponsibilitySql,
+  unknownCloudAgentFailureResponsibilitySql,
+  type CloudAgentFailureNullDefault,
+} from './cloud-agent-failure-sql';
 export { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 export {
   activeOrganizationOwnerSql,

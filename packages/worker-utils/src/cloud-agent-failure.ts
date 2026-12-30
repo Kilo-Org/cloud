@@ -14,7 +14,9 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 
 export {
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS,
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  KNOWN_CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   SANDBOX_UNREACHABLE_MESSAGE,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/app-shared/cloud-agent';

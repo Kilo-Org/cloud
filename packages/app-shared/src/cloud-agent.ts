@@ -237,6 +237,28 @@ export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
 ] as const;
 
 export type CloudAgentFailureResponsibility = (typeof CLOUD_AGENT_FAILURE_RESPONSIBILITIES)[number];
+/** Known responsibilities other than the `unknown` catch-all bucket. */
+export const KNOWN_CLOUD_AGENT_FAILURE_RESPONSIBILITIES =
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(responsibility => responsibility !== 'unknown');
+
+/**
+ * Null-column fallback values shared by admin health reporting and outcome
+ * telemetry for both setup and run failures.
+ */
+export const CLOUD_AGENT_FAILURE_NULL_DEFAULTS = {
+  setup: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+  run: {
+    stage: 'unknown',
+    code: 'unclassified',
+    responsibility: 'unknown',
+    reason: 'unclassified',
+  },
+} as const;
 
 /**
  * Canonical bounds for the slash-command catalog shared by the remote CLI

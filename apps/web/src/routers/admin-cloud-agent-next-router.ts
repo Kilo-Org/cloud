@@ -1,9 +1,14 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  coalesceCloudAgentFailureDefaultSql,
+  eqNormalizedCloudAgentFailureResponsibilitySql,
+  eqOrCloudAgentFailureDefaultSql,
+  normalizedCloudAgentFailureResponsibilitySql,
+} from '@kilocode/db';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import { and, desc, eq, gte, isNotNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import {
-  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   type CloudAgentFailureReason,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
@@ -37,43 +42,6 @@ function retainedSessionCondition(): SQL {
 
 function diagnosticNotExpired(expiresAt: SQLWrapper): SQL {
   return sql`${expiresAt} > now()`;
-}
-
-type NullColumnDefault = 'unknown' | 'unclassified';
-
-const KNOWN_FAILURE_RESPONSIBILITIES = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
-  responsibility => responsibility !== 'unknown'
-);
-
-function coalesceNullDefault<TReturn extends string>(
-  column: SQLWrapper,
-  nullDefault: NullColumnDefault
-): SQL<TReturn> {
-  return sql<TReturn>`COALESCE(${column}, ${sql.raw(`'${nullDefault}'`)})`;
-}
-
-function eqOrNullDefault(column: SQLWrapper, value: string, nullDefault: string): SQL {
-  return value === nullDefault
-    ? sql`(${column} = ${value} OR ${column} IS NULL)`
-    : sql`${column} = ${value}`;
-}
-
-const KNOWN_FAILURE_RESPONSIBILITIES_SQL = sql.join(
-  KNOWN_FAILURE_RESPONSIBILITIES.map(responsibility => sql.raw(`'${responsibility}'`)),
-  sql`, `
-);
-
-function normalizedResponsibilitySql(column: SQLWrapper): SQL<CloudAgentFailureResponsibility> {
-  return sql<CloudAgentFailureResponsibility>`CASE WHEN ${column} IN (${KNOWN_FAILURE_RESPONSIBILITIES_SQL}) THEN ${column} ELSE 'unknown' END`;
-}
-
-function eqNormalizedResponsibility(
-  column: SQLWrapper,
-  value: CloudAgentFailureResponsibility
-): SQL {
-  return value === 'unknown'
-    ? sql`(${column} IS NULL OR ${column} NOT IN (${KNOWN_FAILURE_RESPONSIBILITIES_SQL}))`
-    : sql`${column} = ${value}`;
 }
 
 function diagnosticKey(
@@ -110,18 +78,21 @@ function setupFailureGroupConditions(
   input: CloudAgentHealthInterval
 ): SQL[] {
   return [
-    eqOrNullDefault(
+    eqOrCloudAgentFailureDefaultSql(
       cloud_agent_sessions.failure_stage,
       group.stage,
       HEALTH_ERROR_NULL_DEFAULTS.setup.stage
     ),
-    eqOrNullDefault(
+    eqOrCloudAgentFailureDefaultSql(
       cloud_agent_sessions.failure_code,
       group.code,
       HEALTH_ERROR_NULL_DEFAULTS.setup.code
     ),
-    eqNormalizedResponsibility(cloud_agent_sessions.failure_responsibility, group.responsibility),
-    eqOrNullDefault(
+    eqNormalizedCloudAgentFailureResponsibilitySql(
+      cloud_agent_sessions.failure_responsibility,
+      group.responsibility
+    ),
+    eqOrCloudAgentFailureDefaultSql(
       cloud_agent_sessions.failure_reason,
       group.reason,
       HEALTH_ERROR_NULL_DEFAULTS.setup.reason
@@ -136,21 +107,21 @@ function setupFailureGroupConditions(
 function runFailureGroupConditions(group: FailureGroupKey, input: CloudAgentHealthInterval): SQL[] {
   return [
     eq(cloud_agent_session_runs.status, 'failed'),
-    eqOrNullDefault(
+    eqOrCloudAgentFailureDefaultSql(
       cloud_agent_session_runs.failure_stage,
       group.stage,
       HEALTH_ERROR_NULL_DEFAULTS.run.stage
     ),
-    eqOrNullDefault(
+    eqOrCloudAgentFailureDefaultSql(
       cloud_agent_session_runs.failure_code,
       group.code,
       HEALTH_ERROR_NULL_DEFAULTS.run.code
     ),
-    eqNormalizedResponsibility(
+    eqNormalizedCloudAgentFailureResponsibilitySql(
       cloud_agent_session_runs.failure_responsibility,
       group.responsibility
     ),
-    eqOrNullDefault(
+    eqOrCloudAgentFailureDefaultSql(
       cloud_agent_session_runs.failure_reason,
       group.reason,
       HEALTH_ERROR_NULL_DEFAULTS.run.reason
@@ -233,16 +204,18 @@ const responsibilitySummaryKeys = {
 
 function sessionErrorColumns() {
   return {
-    stage: coalesceNullDefault<string>(
+    stage: coalesceCloudAgentFailureDefaultSql(
       cloud_agent_sessions.failure_stage,
       HEALTH_ERROR_NULL_DEFAULTS.setup.stage
     ),
-    code: coalesceNullDefault<string>(
+    code: coalesceCloudAgentFailureDefaultSql(
       cloud_agent_sessions.failure_code,
       HEALTH_ERROR_NULL_DEFAULTS.setup.code
     ),
-    responsibility: normalizedResponsibilitySql(cloud_agent_sessions.failure_responsibility),
-    reason: coalesceNullDefault<CloudAgentFailureReason>(
+    responsibility: normalizedCloudAgentFailureResponsibilitySql(
+      cloud_agent_sessions.failure_responsibility
+    ),
+    reason: coalesceCloudAgentFailureDefaultSql<CloudAgentFailureReason>(
       cloud_agent_sessions.failure_reason,
       HEALTH_ERROR_NULL_DEFAULTS.setup.reason
     ),
@@ -251,16 +224,18 @@ function sessionErrorColumns() {
 
 function runErrorColumns() {
   return {
-    stage: coalesceNullDefault<string>(
+    stage: coalesceCloudAgentFailureDefaultSql(
       cloud_agent_session_runs.failure_stage,
       HEALTH_ERROR_NULL_DEFAULTS.run.stage
     ),
-    code: coalesceNullDefault<string>(
+    code: coalesceCloudAgentFailureDefaultSql(
       cloud_agent_session_runs.failure_code,
       HEALTH_ERROR_NULL_DEFAULTS.run.code
     ),
-    responsibility: normalizedResponsibilitySql(cloud_agent_session_runs.failure_responsibility),
-    reason: coalesceNullDefault<CloudAgentFailureReason>(
+    responsibility: normalizedCloudAgentFailureResponsibilitySql(
+      cloud_agent_session_runs.failure_responsibility
+    ),
+    reason: coalesceCloudAgentFailureDefaultSql<CloudAgentFailureReason>(
       cloud_agent_session_runs.failure_reason,
       HEALTH_ERROR_NULL_DEFAULTS.run.reason
     ),
@@ -268,7 +243,7 @@ function runErrorColumns() {
 }
 
 function summaryQuery(input: CloudAgentHealthInterval) {
-  const runResponsibility = normalizedResponsibilitySql(
+  const runResponsibility = normalizedCloudAgentFailureResponsibilitySql(
     cloud_agent_session_runs.failure_responsibility
   );
   return db
@@ -293,7 +268,7 @@ function summaryQuery(input: CloudAgentHealthInterval) {
 }
 
 function setupResponsibilityCountsQuery(input: CloudAgentHealthInterval) {
-  const sessionResponsibility = normalizedResponsibilitySql(
+  const sessionResponsibility = normalizedCloudAgentFailureResponsibilitySql(
     cloud_agent_sessions.failure_responsibility
   );
   return db
@@ -321,7 +296,10 @@ function setupErrorRowsQuery(
   const selectedResponsibility =
     responsibility === 'all'
       ? undefined
-      : eqNormalizedResponsibility(cloud_agent_sessions.failure_responsibility, responsibility);
+      : eqNormalizedCloudAgentFailureResponsibilitySql(
+          cloud_agent_sessions.failure_responsibility,
+          responsibility
+        );
   return db
     .select({
       ...columns,
@@ -351,7 +329,10 @@ function runErrorRowsQuery(
   const selectedResponsibility =
     responsibility === 'all'
       ? undefined
-      : eqNormalizedResponsibility(cloud_agent_session_runs.failure_responsibility, responsibility);
+      : eqNormalizedCloudAgentFailureResponsibilitySql(
+          cloud_agent_session_runs.failure_responsibility,
+          responsibility
+        );
   return db
     .select({
       ...columns,

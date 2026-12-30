@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { CLOUD_AGENT_FAILURE_NULL_DEFAULTS } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   HEALTH_ERROR_NULL_DEFAULTS,
   HealthErrorSessionsFilterSchema,
@@ -6,6 +7,14 @@ import {
   HealthOverviewFilterSchema,
   healthErrorSessionsInput,
 } from './health-query-input';
+
+describe('HEALTH_ERROR_NULL_DEFAULTS', () => {
+  it('references the canonical shared defaults and normalizes setup stage to unknown', () => {
+    expect(HEALTH_ERROR_NULL_DEFAULTS).toBe(CLOUD_AGENT_FAILURE_NULL_DEFAULTS);
+    expect(HEALTH_ERROR_NULL_DEFAULTS.setup.stage).toBe('unknown');
+    expect(HEALTH_ERROR_NULL_DEFAULTS.run.stage).toBe('unknown');
+  });
+});
 
 describe('healthErrorSessionsInput', () => {
   it('keeps the exact aggregated responsibility and reason in drill-down input', () => {

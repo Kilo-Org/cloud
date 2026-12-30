@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { eq } from 'drizzle-orm';
-import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS,
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+} from '@kilocode/app-shared/cloud-agent';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
@@ -1196,7 +1199,7 @@ describe('shared enum derivation', () => {
     const fake = makeDb([[], []]);
     await readOutcomeAggregate(fake.db as never, { window, retentionCutoff: retentionCutoffIso });
 
-    const [runSelect] = fake.selects;
+    const [runSelect, setupSelect] = fake.selects;
     const render = (expression: SQL) =>
       usageDb()
         .select({ expression })
@@ -1218,6 +1221,15 @@ describe('shared enum derivation', () => {
     const responsibility = render(runSelect.responsibility as SQL);
     expect(responsibility.sql).toContain(
       `"failure_responsibility" not in (${quoted(knownResponsibilities)})`
+    );
+
+    const runStage = render(runSelect.failureStage as SQL);
+    expect(runStage.sql).toContain(
+      `coalesce("cloud_agent_session_runs"."failure_stage", '${CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.stage}')`
+    );
+    const setupStage = render(setupSelect.failureStage as SQL);
+    expect(setupStage.sql).toContain(
+      `coalesce("cloud_agent_sessions"."failure_stage", '${CLOUD_AGENT_FAILURE_NULL_DEFAULTS.setup.stage}')`
     );
 
     const runtimeHarness = render(runSelect.runtimeHarness as SQL);

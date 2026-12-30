@@ -1,4 +1,8 @@
 import { and, eq, gt, gte, lt, sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import {
+  coalesceCloudAgentFailureDefaultSql,
+  normalizedCloudAgentFailureResponsibilitySql,
+} from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
@@ -8,7 +12,7 @@ import {
 } from '@kilocode/db/schema';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import {
-  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS,
   CloudAgentFailureCodeSchema,
   CloudAgentFailureReasonSchema,
   CloudAgentFailureStageSchema,
@@ -133,15 +137,9 @@ type DatabaseTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0]
 
 export const originBucketExpression: SQL<ProductOrigin> = sql<ProductOrigin>`case when ${cli_sessions_v2.created_on_platform} = 'code-review' then 'code-review' when ${cli_sessions_v2.created_on_platform} is null or ${cli_sessions_v2.created_on_platform} = 'unknown' then 'unknown' else 'other' end`;
 
-const KNOWN_FAILURE_RESPONSIBILITIES = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
-  responsibility => responsibility !== 'unknown'
-);
-
 function sqlStringList(values: readonly string[]): SQL {
   return sql.raw(values.map(value => `'${value.replaceAll("'", "''")}'`).join(', '));
 }
-
-const unknownResponsibilityCondition: SQL = sql`(${cloud_agent_session_runs.failure_responsibility} is null or ${cloud_agent_session_runs.failure_responsibility} not in (${sqlStringList(KNOWN_FAILURE_RESPONSIBILITIES)}))`;
 
 export function generationExpression(sessionId: AnyColumn): SQL<OutcomeGeneration> {
   return sql<OutcomeGeneration>`case when left(${sessionId}, ${CONTROL_PLANE_SESSION_PREFIX.length}) = ${CONTROL_PLANE_SESSION_PREFIX} then 'control' else 'legacy' end`;
@@ -151,13 +149,29 @@ const runtimeHarnessExpression: SQL<RuntimeHarnessBucket> = sql<RuntimeHarnessBu
 
 const roleExpression: SQL<OutcomeRole> = sql<OutcomeRole>`case when ${cloud_agent_session_runs.message_id} = ${cloud_agent_sessions.initial_message_id} then 'initial' else 'follow_up' end`;
 
-const responsibilityBucketExpression: SQL<FailureResponsibility> = sql<FailureResponsibility>`case when ${unknownResponsibilityCondition} then 'unknown' else ${cloud_agent_session_runs.failure_responsibility} end`;
+const responsibilityBucketExpression: SQL<FailureResponsibility> =
+  normalizedCloudAgentFailureResponsibilitySql(cloud_agent_session_runs.failure_responsibility);
 
-const runFailureStageExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_stage}, 'unknown')`;
-const runFailureCodeExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_code}, 'unclassified')`;
-const runFailureReasonExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_reason}, 'unclassified')`;
-const sessionFailureStageExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_sessions.failure_stage}, 'unknown')`;
-const sessionFailureCodeExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_sessions.failure_code}, 'unclassified')`;
+const runFailureStageExpression: SQL<string> = coalesceCloudAgentFailureDefaultSql(
+  cloud_agent_session_runs.failure_stage,
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.stage
+);
+const runFailureCodeExpression: SQL<string> = coalesceCloudAgentFailureDefaultSql(
+  cloud_agent_session_runs.failure_code,
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.code
+);
+const runFailureReasonExpression: SQL<string> = coalesceCloudAgentFailureDefaultSql(
+  cloud_agent_session_runs.failure_reason,
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.reason
+);
+const sessionFailureStageExpression: SQL<string> = coalesceCloudAgentFailureDefaultSql(
+  cloud_agent_sessions.failure_stage,
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS.setup.stage
+);
+const sessionFailureCodeExpression: SQL<string> = coalesceCloudAgentFailureDefaultSql(
+  cloud_agent_sessions.failure_code,
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS.setup.code
+);
 
 function parseKnownLabel<T extends string>(
   schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
@@ -168,23 +182,38 @@ function parseKnownLabel<T extends string>(
 }
 
 function normalizeFailureStage(value: string): string {
-  return parseKnownLabel(CloudAgentFailureStageSchema, value) ?? 'unknown';
+  return (
+    parseKnownLabel(CloudAgentFailureStageSchema, value) ??
+    CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.stage
+  );
 }
 
 function normalizeFailureCode(value: string): string {
-  return parseKnownLabel(CloudAgentFailureCodeSchema, value) ?? 'unclassified';
+  return (
+    parseKnownLabel(CloudAgentFailureCodeSchema, value) ??
+    CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.code
+  );
 }
 
 function normalizeFailureReason(value: string): string {
-  return parseKnownLabel(CloudAgentFailureReasonSchema, value) ?? 'unclassified';
+  return (
+    parseKnownLabel(CloudAgentFailureReasonSchema, value) ??
+    CLOUD_AGENT_FAILURE_NULL_DEFAULTS.run.reason
+  );
 }
 
 function normalizeSessionFailureStage(value: string): string {
-  return parseKnownLabel(CloudAgentSessionFailureStageSchema, value) ?? 'unknown';
+  return (
+    parseKnownLabel(CloudAgentSessionFailureStageSchema, value) ??
+    CLOUD_AGENT_FAILURE_NULL_DEFAULTS.setup.stage
+  );
 }
 
 function normalizeSessionFailureCode(value: string): string {
-  return parseKnownLabel(CloudAgentSessionFailureCodeSchema, value) ?? 'unclassified';
+  return (
+    parseKnownLabel(CloudAgentSessionFailureCodeSchema, value) ??
+    CLOUD_AGENT_FAILURE_NULL_DEFAULTS.setup.code
+  );
 }
 
 function retainedWindow(

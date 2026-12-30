@@ -415,14 +415,17 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'workspace step excludes: cloud-agent-next, web and mobile always; extension in full mode; harness-sdk when selected',
+    rule: 'workspace step excludes: cloud-agent-next, web and mobile always; extension outside merge_group (full mode included); harness-sdk when selected',
     check: () => {
       assert.ok(
         CI_TEXT.includes(
           'excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)'
         )
       );
-      assert.ok(CI_TEXT.includes('excludes+=(--exclude apps/extension)'));
+      assert.match(
+        CI_TEXT,
+        /if \[ "\$\{GITHUB_EVENT_NAME:-\}" != "merge_group" \]; then\n\s+excludes\+=\(--exclude apps\/extension\)\n\s+fi/
+      );
       assert.ok(CI_TEXT.includes('excludes+=(--exclude packages/harness-sdk)'));
     },
   },
@@ -1041,7 +1044,7 @@ function runCase(fixture, scratchDir, caseDef) {
     const args = ['bash', 'scripts/changed-workspaces.sh'];
     if (opts.full) args.push('--all');
     for (const excluded of WORKSPACE_STEP_EXCLUDES) args.push('--exclude', excluded);
-    if (opts.full) args.push('--exclude', 'apps/extension');
+    if (opts.full || event !== 'merge_group') args.push('--exclude', 'apps/extension');
     if (harnessSdkFlag) args.push('--exclude', 'packages/harness-sdk');
     for (const included of affected.test_only_dirs) args.push('--include', included);
     rawWorkspaceRows = JSON.parse(
@@ -1744,6 +1747,14 @@ const CASES = [
     name: 'extension source',
     event: 'pull_request',
     mutate: mutateText('apps/extension/src/index.ts', 'export const ext = 2;\n'),
+    spot: ({ doc }) => {
+      assert.ok(
+        !rowsByFamily(doc, 'workspace-tests').some(id =>
+          id.startsWith('workspace-tests/kilo-extension#')
+        ),
+        'pull_request emits no kilo-extension workspace rows'
+      );
+    },
   },
   {
     name: 'extension source',
@@ -1754,6 +1765,12 @@ const CASES = [
       assert.ok(extension.includes('extension/verify'), 'verify runs on merge_group');
       assert.ok(extension.includes('extension/build-firefox'), 'build-firefox runs on merge_group');
       assert.equal(extension.filter(id => id.startsWith('extension/e2e-chrome-')).length, 4);
+      assert.deepEqual(
+        rowsByFamily(doc, 'workspace-tests')
+          .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
+          .sort(),
+        Array.from({ length: 8 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+      );
     },
   },
   {
@@ -3207,9 +3224,11 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
   const laneOf = id => doc.obligations.find(row => row.id === id)?.profile;
   assert.equal(laneOf('workspace-tests/cloudflare-latency-ingest').lane, 'fast');
   assert.equal(laneOf('workspace-tests/kilo-mcp').lane, 'isolated');
-  assert.equal(laneOf('workspace-tests/kilo-extension#shard-1').lane, 'isolated');
-  assert.equal(laneOf('workspace-tests/kilo-extension#shard-1').executesTests, false);
   assert.equal(laneOf('workspace-tests/leaf').lane, 'normal');
+  assert.ok(
+    !doc.obligations.some(row => row.id.startsWith('workspace-tests/kilo-extension#')),
+    'a pull_request selects no kilo-extension workspace rows'
+  );
 
   const mg = buildSelectedObligations(
     baseInput({
@@ -3217,8 +3236,47 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
       workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
     })
   );
-  const mgRow = mg.obligations.find(row => row.id === 'workspace-tests/kilo-extension#shard-1');
-  assert.equal(mgRow.profile.executesTests, undefined);
+  const mgRows = mg.obligations.filter(row => row.id.startsWith('workspace-tests/kilo-extension#'));
+  assert.deepEqual(
+    mgRows.map(row => row.id).sort(),
+    Array.from({ length: 8 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+  );
+  for (const row of mgRows) {
+    assert.equal(row.profile.lane, 'isolated');
+    assert.equal(row.profile.executesTests, undefined);
+  }
+});
+
+test('pull_request omits kilo-extension workspace rows while merge_group keeps all 8 shards', () => {
+  for (const changedFile of ['apps/extension/src/index.ts', 'apps/web/src/main.ts']) {
+    const doc = buildSelectedObligations(
+      baseInput({
+        eventName: 'pull_request',
+        changedFiles: [changedFile],
+        workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
+      })
+    );
+    assert.ok(
+      !rowsByFamily(doc, 'workspace-tests').some(id =>
+        id.startsWith('workspace-tests/kilo-extension#')
+      ),
+      `${changedFile} pull_request emits no kilo-extension workspace rows`
+    );
+  }
+
+  const mergeGroup = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/extension/src/index.ts'],
+      workspaceRows: [{ name: 'kilo-extension', dir: 'apps/extension' }],
+    })
+  );
+  assert.deepEqual(
+    rowsByFamily(mergeGroup, 'workspace-tests')
+      .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
+      .sort(),
+    Array.from({ length: 8 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+  );
 });
 
 test('validator rejects malformed files and executesTests metadata', () => {

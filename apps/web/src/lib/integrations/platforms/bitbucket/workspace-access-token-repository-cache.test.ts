@@ -282,6 +282,40 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
     expect(updated?.syncedAt).not.toBe(CACHED_AT);
   });
 
+  it.each([
+    ['a cross-workspace repository', [{ ...CACHED_REPOSITORY, full_name: 'other/widgets' }]],
+    [
+      'a duplicate repository id',
+      [
+        { ...CACHED_REPOSITORY },
+        { ...CACHED_REPOSITORY, name: 'gadgets', full_name: 'acme/gadgets' },
+      ],
+    ],
+    [
+      'a duplicate repository full name',
+      [
+        { ...CACHED_REPOSITORY },
+        {
+          ...CACHED_REPOSITORY,
+          id: '00000000-0000-4000-8000-000000000004',
+          name: 'gadgets',
+        },
+      ],
+    ],
+  ] as const)(
+    'reports an uninitialized summary when cached repositories contain %s',
+    async (_label, repositories) => {
+      await insertStaticIntegration(organization.id, user.id, {
+        repositories: [...repositories],
+      });
+
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        status: 'connected',
+        repositoryCache: { status: 'uninitialized', repositoryCount: 0, syncedAt: null },
+      });
+    }
+  );
+
   it('treats a stored repository list longer than the maximum repository count as an absent cache', async () => {
     const tooLong = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_, index) => ({
       ...CACHED_REPOSITORY,

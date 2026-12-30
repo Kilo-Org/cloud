@@ -1,16 +1,19 @@
-import React from 'react';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BitbucketRepositoryCacheSection,
   RefreshFeedback,
 } from '@/components/integrations/BitbucketRepositoryCacheSection';
 import { formatBitbucketWorkspaceAccessTokenRequiredPermissions } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const mockSetQueryData = jest.fn();
 const mockInvalidateQueries = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
 const mockListRepositoriesQueryOptions = jest.fn();
+let mockUseQueryOptions: { queryKey?: readonly unknown[] } | undefined;
 let mockRefreshOptions: { onSuccess?: (result: { status: string }) => void } | undefined;
 let mockListRepositoriesResult: {
   data?: unknown;
@@ -34,7 +37,12 @@ jest.mock('@/lib/trpc/utils', () => ({
         listRepositories: {
           queryOptions: (input: unknown, options?: unknown) => {
             mockListRepositoriesQueryOptions(input, options);
-            return { queryKey: ['listRepositories', input] };
+            return {
+              queryKey: [
+                ['organizations', 'bitbucket', 'listRepositories'],
+                { input, type: 'query' },
+              ],
+            };
           },
           queryKey: (input: unknown) => ['listRepositories', input],
         },
@@ -64,7 +72,10 @@ jest.mock('@tanstack/react-query', () => ({
     mockRefreshOptions = options;
     return { mutate: jest.fn(), isPending: false };
   },
-  useQuery: () => mockListRepositoriesResult,
+  useQuery: (options: { queryKey?: readonly unknown[] }) => {
+    mockUseQueryOptions = options;
+    return mockListRepositoriesResult;
+  },
   useQueryClient: () => ({
     setQueryData: mockSetQueryData,
     invalidateQueries: mockInvalidateQueries,
@@ -113,7 +124,10 @@ describe('BitbucketRepositoryCacheSection permission guidance', () => {
 
 type CacheSectionStatus = Parameters<typeof BitbucketRepositoryCacheSection>[0]['status'];
 
-function connectedStatus(repositoryCount = 1): CacheSectionStatus {
+function connectedStatus(
+  repositoryCount = 1,
+  syncedAt = '2026-01-01T00:00:00.000Z'
+): CacheSectionStatus {
   return {
     status: 'connected',
     method: 'oauth',
@@ -123,7 +137,7 @@ function connectedStatus(repositoryCount = 1): CacheSectionStatus {
     repositoryCache: {
       status: 'available',
       repositoryCount,
-      syncedAt: '2026-01-01T00:00:00.000Z',
+      syncedAt,
     },
   } as unknown as CacheSectionStatus;
 }
@@ -138,12 +152,12 @@ const availablePage = {
   syncedAt: '2026-01-01T00:00:00.000Z',
 };
 
-function renderCacheSection(repositoryCount = 1) {
+function renderCacheSection(repositoryCount = 1, status = connectedStatus(repositoryCount)) {
   mockRefreshOptions = undefined;
   return renderToStaticMarkup(
     React.createElement(BitbucketRepositoryCacheSection, {
       organizationId: 'org-1',
-      status: connectedStatus(repositoryCount),
+      status,
     })
   );
 }
@@ -155,6 +169,7 @@ describe('BitbucketRepositoryCacheSection refresh result caching', () => {
     mockToastSuccess.mockClear();
     mockToastError.mockClear();
     mockListRepositoriesQueryOptions.mockClear();
+    mockUseQueryOptions = undefined;
     mockListRepositoriesResult = {
       data: availablePage,
       isPending: false,
@@ -184,6 +199,127 @@ describe('BitbucketRepositoryCacheSection refresh result caching', () => {
 
     expect(mockSetQueryData).toHaveBeenCalledTimes(1);
     expect(mockToastSuccess).toHaveBeenCalledWith('Bitbucket repositories refreshed');
+  });
+
+  it('renders an uninitialized page response without pagination controls', () => {
+    mockListRepositoriesResult = {
+      data: {
+        status: 'uninitialized',
+        repositories: [],
+        totalCount: 0,
+        limit: 25,
+        offset: 0,
+        hasMore: false,
+        syncedAt: null,
+      },
+      isPending: false,
+      isError: false,
+      isFetching: false,
+    };
+
+    const html = renderCacheSection(60);
+
+    expect(html).toContain('The repository cache has not been initialized.');
+    expect(html).not.toContain('Showing');
+    expect(html).not.toContain('Next');
+  });
+
+  it('shows a zero range for an empty available page after paging forward', async () => {
+    const dom = installLinkedom();
+    const root = createRoot(dom.container);
+    try {
+      mockListRepositoriesResult = {
+        data: {
+          ...availablePage,
+          totalCount: 60,
+          hasMore: true,
+        },
+        isPending: false,
+        isError: false,
+        isFetching: false,
+      };
+
+      await act(async () => {
+        root.render(
+          React.createElement(BitbucketRepositoryCacheSection, {
+            organizationId: 'org-1',
+            status: connectedStatus(60),
+          })
+        );
+      });
+      expect(dom.container.textContent).toContain('Showing 1–1 of 60');
+
+      mockListRepositoriesResult = {
+        data: {
+          ...availablePage,
+          repositories: [],
+          totalCount: 60,
+          offset: 25,
+          hasMore: false,
+        },
+        isPending: false,
+        isError: false,
+        isFetching: false,
+      };
+      const nextButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Next')
+      );
+      expect(nextButton).toBeDefined();
+      await act(async () => {
+        nextButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      });
+
+      expect(dom.container.textContent).toContain('Showing 0–0 of 60');
+      expect(dom.container.textContent).not.toContain('Showing 0–25');
+      expect(mockListRepositoriesQueryOptions).toHaveBeenLastCalledWith(
+        {
+          organizationId: 'org-1',
+          integrationId: 'integration-1',
+          limit: 25,
+          offset: 25,
+        },
+        { enabled: true }
+      );
+    } finally {
+      await act(async () => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('keys paginated repository queries by the cache syncedAt', () => {
+    renderCacheSection(60, connectedStatus(60, '2026-01-01T00:00:00.000Z'));
+    const firstKey = mockUseQueryOptions?.queryKey;
+
+    renderCacheSection(60, connectedStatus(60, '2026-01-02T00:00:00.000Z'));
+    const secondKey = mockUseQueryOptions?.queryKey;
+
+    expect(firstKey).toEqual([
+      ['organizations', 'bitbucket', 'listRepositories'],
+      {
+        input: {
+          organizationId: 'org-1',
+          integrationId: 'integration-1',
+          limit: 25,
+          offset: 0,
+        },
+        type: 'query',
+        cacheSyncedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    expect(secondKey).toEqual([
+      ['organizations', 'bitbucket', 'listRepositories'],
+      {
+        input: {
+          organizationId: 'org-1',
+          integrationId: 'integration-1',
+          limit: 25,
+          offset: 0,
+        },
+        type: 'query',
+        cacheSyncedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(firstKey).not.toEqual(secondKey);
   });
 
   it('shows the total cache count and renders one page of repositories from the paginated procedure', () => {

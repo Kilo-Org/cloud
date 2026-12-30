@@ -121,26 +121,31 @@ export function BitbucketRepositoryCacheSection({
     setPageOffset(0);
   }, [integrationId, cache.syncedAt]);
 
-  const listRepositoriesQuery = useQuery(
-    trpc.organizations.bitbucket.listRepositories.queryOptions(
-      {
-        organizationId,
-        integrationId: integrationId ?? '',
-        limit: REPOSITORY_PAGE_SIZE,
-        offset: pageOffset,
-      },
-      { enabled: integrationId !== null && hasCachedRepositories }
-    )
+  const listRepositoriesOptions = trpc.organizations.bitbucket.listRepositories.queryOptions(
+    {
+      organizationId,
+      integrationId: integrationId ?? '',
+      limit: REPOSITORY_PAGE_SIZE,
+      offset: pageOffset,
+    },
+    { enabled: integrationId !== null && hasCachedRepositories }
   );
-  const pageRepositories =
-    listRepositoriesQuery.data?.status === 'available'
-      ? listRepositoriesQuery.data.repositories
-      : [];
+  const [listRepositoriesPath, listRepositoriesKeyOptions] = listRepositoriesOptions.queryKey;
+  const listRepositoriesKeyOptionsWithCache = {
+    ...listRepositoriesKeyOptions,
+    cacheSyncedAt: cache.status === 'available' ? cache.syncedAt : 'uninitialized',
+  };
+  const listRepositoriesQuery = useQuery({
+    ...listRepositoriesOptions,
+    queryKey: [listRepositoriesPath, listRepositoriesKeyOptionsWithCache],
+  });
+  const availablePage =
+    listRepositoriesQuery.data?.status === 'available' ? listRepositoriesQuery.data : null;
+  const pageRepositories = availablePage?.repositories ?? [];
   const totalCount = cache.status === 'available' ? cache.repositoryCount : 0;
-  const hasMore =
-    listRepositoriesQuery.data?.status === 'available'
-      ? listRepositoriesQuery.data.hasMore
-      : pageOffset + REPOSITORY_PAGE_SIZE < totalCount;
+  const hasMore = availablePage?.hasMore ?? false;
+  const pageStart = pageRepositories.length === 0 ? 0 : pageOffset + 1;
+  const pageEnd = pageRepositories.length === 0 ? 0 : pageOffset + pageRepositories.length;
 
   useEffect(() => {
     if (previousValidation.current === status.lastValidatedAt) return;
@@ -228,33 +233,34 @@ export function BitbucketRepositoryCacheSection({
           <p className="text-muted-foreground text-sm">
             The repository cache is initialized and contains no repositories.
           </p>
+        ) : listRepositoriesQuery.isPending ? (
+          <p className="text-muted-foreground text-sm">Loading repositories...</p>
+        ) : listRepositoriesQuery.isError ? (
+          <p className="text-muted-foreground text-sm">
+            The cached repositories could not be loaded.
+          </p>
+        ) : !availablePage ? (
+          <p className="text-muted-foreground text-sm">
+            The repository cache has not been initialized. Refresh repositories to try again.
+          </p>
         ) : (
           <>
-            {listRepositoriesQuery.isPending ? (
-              <p className="text-muted-foreground text-sm">Loading repositories...</p>
-            ) : listRepositoriesQuery.isError ? (
-              <p className="text-muted-foreground text-sm">
-                The cached repositories could not be loaded.
-              </p>
-            ) : (
-              <ul className="border-border max-h-72 divide-y overflow-y-auto border-y">
-                {pageRepositories.map(repository => (
-                  <li
-                    key={repository.id}
-                    className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <span className="font-mono text-sm break-all">{repository.fullName}</span>
-                    <Badge variant="secondary" className="shrink-0">
-                      {repository.private ? 'Private' : 'Public'}
-                    </Badge>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <ul className="border-border max-h-72 divide-y overflow-y-auto border-y">
+              {pageRepositories.map(repository => (
+                <li
+                  key={repository.id}
+                  className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <span className="font-mono text-sm break-all">{repository.fullName}</span>
+                  <Badge variant="secondary" className="shrink-0">
+                    {repository.private ? 'Private' : 'Public'}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-muted-foreground text-xs">
-                Showing {pageRepositories.length === 0 ? 0 : pageOffset + 1}–
-                {pageOffset + pageRepositories.length} of {totalCount}
+                Showing {pageStart}–{pageEnd} of {totalCount}
               </p>
               <div className="flex gap-2">
                 <Button

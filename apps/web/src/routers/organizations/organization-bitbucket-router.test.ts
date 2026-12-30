@@ -676,6 +676,52 @@ describe('organization Bitbucket router', () => {
     });
   });
 
+  it('returns uninitialized pages when an OAuth credential is revoked or its workspace binding changed', async () => {
+    const integration = await insertActiveOAuthIntegration(organization.id, owner.id);
+    const caller = await createCallerForUser(member.id);
+
+    await db
+      .update(platform_oauth_credentials)
+      .set({ revoked_at: VALIDATED_AT })
+      .where(eq(platform_oauth_credentials.platform_integration_id, integration.id));
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).resolves.toMatchObject({ status: 'uninitialized' });
+
+    await db
+      .update(platform_oauth_credentials)
+      .set({ revoked_at: null })
+      .where(eq(platform_oauth_credentials.platform_integration_id, integration.id));
+    await db
+      .update(platform_integrations)
+      .set({ platform_account_login: 'other' })
+      .where(eq(platform_integrations.id, integration.id));
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).resolves.toMatchObject({ status: 'uninitialized' });
+  });
+
+  it('returns uninitialized pages when a workspace access token credential is missing', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    await db
+      .delete(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
+    const caller = await createCallerForUser(member.id);
+
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).resolves.toMatchObject({ status: 'uninitialized' });
+  });
+
   it('treats an oversized cached repository list as uninitialized for pages', async () => {
     const integration = await insertStaticIntegration(organization.id, owner.id);
     const repositories = Array.from({ length: 5001 }, (_, index) => ({

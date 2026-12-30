@@ -6,6 +6,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BitbucketOAuthCredentialRowSchema,
   BitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   CachedBitbucketRepositorySchema,
@@ -24,6 +25,7 @@ import {
   organization_memberships,
   platform_access_token_credentials,
   platform_integrations,
+  platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import {
   fenceInstallationWorkGrants,
@@ -58,6 +60,7 @@ import {
 } from './workspace-access-token-organization-authorization';
 import {
   belongsToBitbucketWorkspace as belongsToWorkspace,
+  bitbucketRepositoryCacheValidSql,
   getCachedBitbucketRepositories,
   invalidateBitbucketRepositoryCache,
   parseCachedBitbucketRepositories,
@@ -160,6 +163,13 @@ async function loadIntegration(
       : sql<
           number | null
         >`case when ${sql.join(repositoryCountGates, sql` and `)} then (case when jsonb_typeof(${platform_integrations.repositories}) = 'array' then jsonb_array_length(${platform_integrations.repositories}) else null end) else null end`;
+  const repositoryCacheValid =
+    options.includeRepositoryCount === false
+      ? sql<boolean>`false`
+      : bitbucketRepositoryCacheValidSql(
+          sql`${platform_integrations.repositories}`,
+          sql`${platform_integrations.platform_account_login}`
+        );
   const member = memberUserId
     ? exists(
         connection
@@ -183,6 +193,7 @@ async function loadIntegration(
       workspaceSlug: platform_integrations.platform_account_login,
       metadata: platform_integrations.metadata,
       repositoryCount,
+      repositoryCacheValid,
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       authInvalidAt: platform_integrations.auth_invalid_at,
       authInvalidReason: platform_integrations.auth_invalid_reason,
@@ -432,10 +443,12 @@ export function uninitializedBitbucketRepositoryCacheSummary(): Extract<
 
 export function bitbucketRepositoryCacheSummary(
   repositoryCount: number | null,
-  repositoriesSyncedAt: string | null
+  repositoriesSyncedAt: string | null,
+  repositoryCacheValid = true
 ): BitbucketRepositoryCacheSummary {
   const syncedAt = toIsoTimestamp(repositoriesSyncedAt);
   if (
+    !repositoryCacheValid ||
     repositoryCount === null ||
     !Number.isInteger(repositoryCount) ||
     repositoryCount < 0 ||
@@ -488,7 +501,8 @@ export async function getBitbucketWorkspaceAccessTokenStatus(organizationId: str
       integration.workspace && integration.credentialProfile
         ? bitbucketRepositoryCacheSummary(
             integration.row.repositoryCount,
-            integration.row.repositoriesSyncedAt
+            integration.row.repositoriesSyncedAt,
+            integration.row.repositoryCacheValid === true
           )
         : uninitializedBitbucketRepositoryCacheSummary(),
   };
@@ -604,14 +618,27 @@ export async function listBitbucketOrganizationRepositories(input: {
     .select({
       integrationType: platform_integrations.integration_type,
       integrationStatus: platform_integrations.integration_status,
+      installationId: platform_integrations.platform_installation_id,
+      suspendedAt: platform_integrations.suspended_at,
+      authInvalidAt: platform_integrations.auth_invalid_at,
       workspaceUuid: platform_integrations.platform_account_id,
       workspaceSlug: platform_integrations.platform_account_login,
       metadata: platform_integrations.metadata,
+      oauthCredential: platform_oauth_credentials,
+      accessTokenCredential: platform_access_token_credentials,
       repositoryCount,
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       repositoriesPage,
     })
     .from(platform_integrations)
+    .leftJoin(
+      platform_oauth_credentials,
+      eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
+    )
+    .leftJoin(
+      platform_access_token_credentials,
+      eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
+    )
     .where(
       and(
         eq(platform_integrations.id, integrationId),
@@ -631,15 +658,45 @@ export async function listBitbucketOrganizationRepositories(input: {
     if (!metadata.success || metadata.data.state !== 'active') {
       return uninitializedRepositoryPage(limit, offset);
     }
+    const credential = BitbucketOAuthCredentialRowSchema.safeParse(row.oauthCredential);
+    if (!credential.success || credential.data.revoked_at !== null) {
+      return uninitializedRepositoryPage(limit, offset);
+    }
+    if (
+      row.installationId !== metadata.data.workspace.uuid ||
+      row.workspaceUuid !== metadata.data.workspace.uuid ||
+      row.workspaceSlug !== metadata.data.workspace.slug
+    ) {
+      return uninitializedRepositoryPage(limit, offset);
+    }
     workspace = parseBitbucketWorkspaceIdentity({
       uuid: metadata.data.workspace.uuid,
       slug: metadata.data.workspace.slug,
     });
   } else if (row.integrationType === BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE) {
-    workspace = parseBitbucketWorkspaceIdentity({
+    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
+    const credential = BitbucketWorkspaceAccessTokenCredentialRowSchema.safeParse(
+      row.accessTokenCredential
+    );
+    const workspaceIdentity = parseBitbucketWorkspaceIdentity({
       uuid: row.workspaceUuid,
       slug: row.workspaceSlug,
     });
+    const usable =
+      metadata.success &&
+      !hasBitbucketWorkspaceDisconnectingMetadata(row.metadata) &&
+      workspaceIdentity !== null &&
+      row.installationId === null &&
+      credential.success &&
+      credential.data.platform_integration_id === integrationId &&
+      hasRequiredBitbucketWorkspaceAccessTokenScopes(credential.data.provider_scopes) &&
+      isPlatformIntegrationHealthy({
+        integration_status: row.integrationStatus,
+        suspended_at: row.suspendedAt,
+        auth_invalid_at: row.authInvalidAt,
+      });
+    if (!usable) return uninitializedRepositoryPage(limit, offset);
+    workspace = workspaceIdentity;
   }
   if (!workspace) return uninitializedRepositoryPage(limit, offset);
 

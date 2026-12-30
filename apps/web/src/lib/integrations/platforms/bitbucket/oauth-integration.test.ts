@@ -105,6 +105,55 @@ describe('getBitbucketOAuthIntegrationStatus repository cache', () => {
     });
   });
 
+  it.each([
+    ['a cross-workspace repository', [{ ...CACHED_REPOSITORY, full_name: 'other/widgets' }]],
+    [
+      'a duplicate repository id',
+      [
+        { ...CACHED_REPOSITORY },
+        { ...CACHED_REPOSITORY, name: 'gadgets', full_name: 'acme/gadgets' },
+      ],
+    ],
+    [
+      'a duplicate repository full name',
+      [
+        { ...CACHED_REPOSITORY },
+        {
+          ...CACHED_REPOSITORY,
+          id: '00000000-0000-4000-8000-000000000004',
+          name: 'gadgets',
+        },
+      ],
+    ],
+    [
+      'a malformed repository row',
+      [{ ...CACHED_REPOSITORY, private: 'yes' as unknown as boolean }],
+    ],
+  ] as const)(
+    'reports an uninitialized cache when cached repositories contain %s',
+    async (_label, repositories) => {
+      await insertActiveIntegration(user.id, [...repositories]);
+
+      await expect(
+        getBitbucketOAuthIntegrationStatus({ type: 'user', id: user.id }, true, user.id)
+      ).resolves.toMatchObject({
+        status: 'connected',
+        integrationStatus: 'active',
+        workspace: {
+          uuid: WORKSPACE.uuid,
+          slug: WORKSPACE.slug,
+          displayName: WORKSPACE.name,
+        },
+        authorizingNickname: 'bucket-user',
+        repositoryCache: {
+          status: 'uninitialized',
+          repositoryCount: 0,
+          syncedAt: null,
+        },
+      });
+    }
+  );
+
   it('reports an uninitialized cache when repositories were never synced', async () => {
     const integration = await insertActiveIntegration(user.id);
     await db

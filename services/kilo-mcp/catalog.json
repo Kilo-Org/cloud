@@ -27281,6 +27281,52 @@
     ],
     "searchBlob": "organizations.bitbucket.getStatus Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. organizations bitbucket getstatus organizationid organizationId"
   },
+  "organizations.bitbucket.listRepositories": {
+    "path": "organizations.bitbucket.listRepositories",
+    "kind": "query",
+    "summary": "List cached Bitbucket repositories for an organization integration, paginated by limit and offset.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "organizations",
+      "bitbucket",
+      "listrepositories",
+      "organizationid",
+      "integrationid",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "organizations.bitbucket.listRepositories List cached Bitbucket repositories for an organization integration, paginated by limit and offset. organizations bitbucket listrepositories organizationid integrationid limit offset organizationId integrationId limit offset"
+  },
   "organizations.bitbucket.refreshRepositories": {
     "path": "organizations.bitbucket.refreshRepositories",
     "kind": "mutation",

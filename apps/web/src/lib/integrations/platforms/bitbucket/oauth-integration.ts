@@ -17,6 +17,7 @@ import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BitbucketCachedRepositoryListResultSchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { bitbucketRepositoryCacheValidSql } from './workspace-access-token-repository-cache-parse';
 
 function ownerCondition(owner: Owner) {
   return owner.type === 'user'
@@ -64,9 +65,11 @@ function emptyRepositoryCache(): Extract<
 
 function readCachedRepositorySummary(
   repositoryCount: number | null,
-  repositoriesSyncedAt: string | null
+  repositoriesSyncedAt: string | null,
+  repositoryCacheValid: boolean
 ): BitbucketRepositoryCacheSummary {
   if (
+    !repositoryCacheValid ||
     repositoryCount === null ||
     !Number.isInteger(repositoryCount) ||
     repositoryCount < 0 ||
@@ -103,6 +106,10 @@ async function findBitbucketOAuthIntegration(owner: Owner) {
         then jsonb_array_length(${platform_integrations.repositories})
         else null
       end`,
+      repositoryCacheValid: bitbucketRepositoryCacheValidSql(
+        sql`${platform_integrations.repositories}`,
+        sql<string | null>`${platform_integrations.metadata} #>> '{workspace,slug}'`
+      ),
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       nickname: platform_oauth_credentials.provider_subject_login,
       authorizedByUserId: platform_oauth_credentials.authorized_by_user_id,
@@ -175,7 +182,11 @@ export async function getBitbucketOAuthIntegrationStatus(
       recoveryAction: null,
       workspace: projectWorkspace(metadata.data.workspace),
       authorizingNickname,
-      repositoryCache: readCachedRepositorySummary(row.repositoryCount, row.repositoriesSyncedAt),
+      repositoryCache: readCachedRepositorySummary(
+        row.repositoryCount,
+        row.repositoriesSyncedAt,
+        row.repositoryCacheValid === true
+      ),
     };
   }
 

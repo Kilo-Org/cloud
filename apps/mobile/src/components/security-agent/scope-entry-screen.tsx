@@ -85,7 +85,9 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
     enabled: isOrganizationScope,
   });
   const capability = useSecurityAgentCapability(scope);
-  const recovery = useRetrySecurityAgentSettings(scope, { repositories: 'count' });
+  const recovery = useRetrySecurityAgentSettings(scope, {
+    repositories: isOrganizationScope ? 'count' : false,
+  });
   const connectivity = useCommittedConnectivityStatus();
   const isConnectivityKnown = connectivity !== 'unknown';
   const access = classifyOrganizationScopeAccess({

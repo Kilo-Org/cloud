@@ -115,6 +115,7 @@ vi.mock('@/components/organization/scope-access-denied-screen', () => ({
   ScopeAccessDeniedScreen: 'ScopeAccessDeniedScreen',
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -670,6 +671,12 @@ describe.each([
       onlineManager.setOnline(false);
       const root = await mount('personal', Screen);
       await retry(root);
+      if (presentation === 'inline') {
+        // The offline entry retry excludes the disabled repository count; the
+        // mounted settings screen owns that read and resumes it once online.
+        onlineManager.setOnline(true);
+        await advanceBy();
+      }
       expect(host(root, 'CenteredState')).toHaveLength(0);
       expect(host(root, 'TabScreenScrollView')).toHaveLength(1);
       expect(host(root, 'Switch')[0]?.props.value).toBe(false);
@@ -758,6 +765,45 @@ describe.each([
 });
 
 describe('ScopeEntryScreen retry recovery', () => {
+  it('does not refetch the disabled repository count after personal GitHub setup', async () => {
+    configData.isEnabled = true;
+    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
+    const root = await mount('personal');
+    expect(host(root, 'SecurityAgentSetup')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+    const requestCount = (procedure: string) =>
+      transport.mock.calls.filter(([input]) => procedureFor(input) === procedure).length;
+    const permissionRequests = requestCount('getPermissionStatus');
+    const configRequests = requestCount('getConfig');
+
+    permissionData = { hasIntegration: true, hasPermissions: true, reauthorizeUrl: null };
+    const onConnected = host(root, 'SecurityAgentSetup')[0]?.props
+      .onConnected as () => Promise<void>;
+    await act(onConnected);
+    await advanceBy();
+
+    expect(requestCount('getPermissionStatus')).toBeGreaterThan(permissionRequests);
+    expect(requestCount('getConfig')).toBeGreaterThan(configRequests);
+    expect(host(root, 'DashboardScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+  });
+
+  it('does not refetch the disabled repository count when retrying personal entry', async () => {
+    configData.isEnabled = true;
+    deniedProcedures = new Set(['getConfig']);
+    const root = await mount('personal');
+    expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+
+    deniedProcedures = new Set();
+    await retry(root);
+    await advanceBy();
+    await advanceBy();
+
+    expect(host(root, 'DashboardScreen')).toHaveLength(1);
+    expect(repositoryCountRequests()).toHaveLength(0);
+  });
+
   it('shows progress while a retry runs and a fresh message when it fails again', async () => {
     unreachableProcedures = new Set(['getConfig']);
     const root = await mount('personal');

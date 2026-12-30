@@ -929,6 +929,73 @@ describe('NotificationHistoryScreen', () => {
     expect(byType('Cell')).toHaveLength(3);
   });
 
+  it('keeps hidden cached categories when foreground refresh reconciles the visible one', async () => {
+    state.pageSize = 1;
+    state.rows = [
+      row({ id: 'balance-1', category: 'balanceAlerts' }),
+      row({ id: 'balance-2', category: 'balanceAlerts' }),
+      row({ id: 'session-1', category: 'sessionStatus' }),
+      row({ id: 'session-2', category: 'sessionStatus' }),
+    ];
+    const queryClient = staleQueryClient();
+
+    await mountWith(queryClient);
+    await waitFor(() => byType('Cell').length === 1);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    press(withText(byType('Button'), 'Session status'));
+    await waitFor(
+      () => byType('Cell').length === 1 && state.historyInputs.at(-1)?.category === 'sessionStatus'
+    );
+    await waitFor(() => queryClient.isFetching() === 0);
+    act(() => {
+      state.listProps?.onEndReached?.();
+    });
+    await waitFor(() => byType('Cell').length === 2);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    press(withText(byType('Button'), 'Balance alerts'));
+    await waitFor(
+      () => byType('Cell').length === 1 && state.historyInputs.at(-1)?.category === 'balanceAlerts'
+    );
+    await waitFor(() => queryClient.isFetching() === 0);
+    act(() => {
+      state.listProps?.onEndReached?.();
+    });
+    await waitFor(() => byType('Cell').length === 2);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    const registration = foregroundRefresh.calls.findLast(
+      call => call.options?.onRefresh !== undefined
+    );
+    const onRefresh = registration?.options?.onRefresh;
+    if (!onRefresh) {
+      throw new Error('foreground refresh onRefresh handler not registered');
+    }
+    state.requests = [];
+    await act(async () => {
+      await onRefresh();
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    expect(state.requests).toEqual([{ category: 'balanceAlerts', pageParam: undefined }]);
+
+    state.requests = [];
+    const gate = Promise.withResolvers<undefined>();
+    state.historyGate = gate.promise;
+    press(withText(byType('Button'), 'Session status'));
+    await waitFor(() => state.requests.length === 1);
+
+    expect(state.requests).toEqual([{ category: 'sessionStatus', pageParam: undefined }]);
+    expect(byType('Cell')).toHaveLength(2);
+
+    state.historyGate = undefined;
+    await act(async () => {
+      gate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+  });
+
   it('retries page one when a reconnect follows a failed cold open', async () => {
     state.historyError = new Error('offline');
     state.preferencesError = new Error('offline');

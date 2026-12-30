@@ -250,7 +250,7 @@ function NotificationHistoryView({
   // retained page). The profile layout's recovery scope still covers this read.
   useRouteForegroundRefresh([[['user', 'getNotificationHistory']]], {
     recoveryScope: false,
-    onRefresh: () => reconcileFirstPage(queryClient, pathKey),
+    onRefresh: () => reconcileFirstPage(queryClient, queryKey, { exact: true }),
   });
 
   const flatItems = useMemo(

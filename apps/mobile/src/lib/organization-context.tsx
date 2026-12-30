@@ -179,6 +179,11 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
   // construction; only a NEW snapshot (a refetch) missing the selection means
   // the membership vanished server-side.
   const selectionListSeen = useRef<readonly OrgListEntry[] | undefined>(undefined);
+  // Mirrors the latest membership list so `setOrganizationId` can snapshot its
+  // baseline without depending on list identity: a refetch that keeps the
+  // selection valid must not recreate the callback or the context value.
+  const organizationsRef = useRef(organizations);
+  organizationsRef.current = organizations;
 
   const restore = useCallback(async () => {
     generation.current += 1;
@@ -453,7 +458,7 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       // and the snapshot it was made against becomes the selection's baseline
       // (the picker only offers organizations from that snapshot).
       recoveringRef.current = undefined;
-      selectionListSeen.current = organizations;
+      selectionListSeen.current = organizationsRef.current;
       // An explicit selection always settles a pending default, even when it
       // matches the placeholder published while waiting; otherwise the default
       // would publish later and override the user's choice.
@@ -517,7 +522,7 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       }));
       void persist(id);
     },
-    [token, persist, state.selection, organizations]
+    [token, persist, state.selection]
   );
 
   // A stored selection can go stale server-side: the host removes the

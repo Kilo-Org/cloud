@@ -28,7 +28,6 @@ export default async function KiloPassSubscriptionPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await runBoundedServerPrefetch({
     queryClient,
-    cancelOnTimeout: false,
     prefetch: async ({ isTimedOut, deadlineAt }) => {
       const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (isTimedOut() || Date.now() >= deadlineAt) return;
@@ -38,16 +37,21 @@ export default async function KiloPassSubscriptionPage() {
         queryClient,
       });
       const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
+      const prefetchOptions = { trpc: { abortOnUnmount: true } };
       const queries: Promise<unknown>[] = [
-        queryClient.query(trpc.kiloPass.getState.queryOptions()),
-        queryClient.query(trpc.kiloPass.getCreditHistory.queryOptions({})),
+        queryClient.query(trpc.kiloPass.getState.queryOptions(undefined, prefetchOptions)),
+        queryClient.query(trpc.kiloPass.getCreditHistory.queryOptions({}, prefetchOptions)),
       ];
       if (providerManagement.canViewBillingHistory) {
-        queries.push(queryClient.query(trpc.kiloPass.getBillingHistory.queryOptions({})));
+        queries.push(
+          queryClient.query(trpc.kiloPass.getBillingHistory.queryOptions({}, prefetchOptions))
+        );
       }
       const results = await Promise.allSettled(queries);
       for (const result of results) {
-        if (result.status === 'rejected') reportServerPrefetchError(result.reason);
+        if (result.status === 'rejected' && !isTimedOut()) {
+          reportServerPrefetchError(result.reason);
+        }
       }
     },
   });

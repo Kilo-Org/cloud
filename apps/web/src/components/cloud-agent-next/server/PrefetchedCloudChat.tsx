@@ -8,7 +8,6 @@ import {
   type CachedSessionSnapshotPage,
   type CloudAgentSessionId,
   type CloudSessionSnapshotPage,
-  type FetchedSessionData,
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
@@ -24,7 +23,7 @@ import {
 } from '@/routers/cli-sessions-v2-router';
 import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
 import { readOrganizationCloudAgentSessionMessagesPage } from '@/routers/organizations/organization-cloud-agent-next-router';
-import { normalizeAlias } from '../session-config';
+import { toFetchedSessionData } from '../fetched-session-data';
 import {
   fetchWebCloudSessionSnapshotPage,
   fetchWebSessionSnapshotPage,
@@ -299,28 +298,7 @@ async function seedCachedTranscript(
   }
   if (signal.aborted || !page) return;
 
-  const data: FetchedSessionData = {
-    kiloSessionId: sessionId,
-    cloudAgentSessionId: loaded.cloud_agent_session_id as CloudAgentSessionId | null,
-    title: null,
-    organizationId: loaded.organization_id,
-    gitUrl: null,
-    gitBranch: runtimeState?.branchName ?? null,
-    worktreeId: loaded.cloud_agent_worktree_id ?? null,
-    environmentId: runtimeState?.environmentId ?? null,
-    mode: normalizeAlias(runtimeState?.mode),
-    model: runtimeState?.model ?? null,
-    variant: runtimeState?.variant ?? null,
-    repository: runtimeState?.githubRepo ?? null,
-    isInitiated: Boolean(runtimeState?.initiatedAt),
-    isPreparingAsync: Boolean(runtimeState && !runtimeState.preparedAt),
-    routeReady: runtimeState?.routeReady,
-    prompt: runtimeState?.prompt ?? null,
-    initialMessageId: runtimeState?.initialMessageId ?? null,
-    runtimeAgents: runtimeState?.runtimeAgents,
-    associatedPr: null,
-    totalCostMicrodollars: null,
-  };
+  const data = toFetchedSessionData(sessionId, { ...loaded, runtimeState });
   // Settings are cached only for Cloud Agent sessions, as the SDK caches them.
   const isCloudAgent = data.cloudAgentSessionId !== null && runtimeState !== null;
   queryClient.setQueryData(

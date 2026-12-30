@@ -38,7 +38,7 @@ jobs:
     if: >-
       github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
       inputs.target_environment == 'production'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     # Best-effort, like the upload step it replaces: a failed upload never fails
     # the deploy that called it.
@@ -116,6 +116,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.handoff.outputs.artifact_id != '' }}

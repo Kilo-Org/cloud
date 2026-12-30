@@ -20,6 +20,7 @@ import { SecretUnavailableError } from '../src/errors';
 import {
   brokerProofFromEnv,
   createStsSourceReadMarker,
+  createWorkerBrokerProof,
   createWorkerSecrets,
   parseWorkerEnvironment,
   requireWorkerEnvironment,
@@ -248,6 +249,32 @@ describe('workerBrokerProofFromEnv', () => {
     expect(() =>
       workerBrokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
     ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+  });
+});
+
+describe('createWorkerBrokerProof', () => {
+  it('resolves a dynamic caller per environment and defaults to production', () => {
+    type Env = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: string };
+    const proof = createWorkerBrokerProof<Env>(
+      env => (env.WORKER_ENV === 'development' ? 'svc-dev' : 'svc'),
+      env => env.WORKER_ENV
+    );
+    const env = { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+    expect(proof({ ...env, WORKER_ENV: 'development' })).toEqual({
+      key: BROKER_KEY,
+      caller: 'svc-dev',
+      environment: 'development',
+    });
+    expect(proof({ ...env, WORKER_ENV: 'production' })).toEqual({
+      key: BROKER_KEY,
+      caller: 'svc',
+      environment: 'production',
+    });
+    expect(createWorkerBrokerProof<Env>('svc')(env)).toEqual({
+      key: BROKER_KEY,
+      caller: 'svc',
+      environment: 'production',
+    });
   });
 });
 

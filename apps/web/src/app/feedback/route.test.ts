@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { submitUserFeedback } from '@/lib/feedback/submit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { POST } from './route';
@@ -60,6 +61,19 @@ describe('POST /feedback', () => {
 
     expect(response.status).toBe(413);
     expect(mockedSubmit).not.toHaveBeenCalled();
+  });
+
+  it('maps a BAD_REQUEST submission error to 400', async () => {
+    mockedSubmit.mockRejectedValueOnce(
+      new TRPCError({ code: 'BAD_REQUEST', message: 'Feedback cannot contain NUL characters' })
+    );
+
+    const response = await post({ feedback_text: 'bad\u0000text' }, sameOrigin);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Feedback cannot contain NUL characters',
+    });
   });
 
   it.each([

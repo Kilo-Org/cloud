@@ -684,7 +684,7 @@ export function releaseReviewConfigSave(
   sender.touchedAt = Date.now();
   if (outcome === 'success') {
     if (sender.baseData !== undefined) {
-      sender.baseData = { ...sender.baseData, ...meta.batch.patch };
+      sender.baseData = mergeConfigPatch(sender.baseData, meta.batch.patch);
     }
   } else if (options.applyCache !== false) {
     applyFailedPatchRollback(sender, meta);
@@ -793,7 +793,9 @@ function applyOptimisticPatch(
   queryKey: readonly unknown[],
   patch: ConfigPatch
 ): void {
-  queryClient.setQueryData<ReviewConfigData>(queryKey, old => (old ? { ...old, ...patch } : old));
+  queryClient.setQueryData<ReviewConfigData>(queryKey, old =>
+    old ? mergeConfigPatch(old, patch) : old
+  );
 }
 
 type ApplyReviewConfigSaveInput = {

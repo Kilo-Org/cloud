@@ -1,5 +1,4 @@
 import { type ComponentType, type ReactNode } from 'react';
-import { useWindowDimensions } from 'react-native';
 
 import { type LucideProps } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
@@ -13,7 +12,7 @@ import {
   type ToneKey,
 } from '@/lib/agent-color';
 import { LARGE_FONT_SCALE, useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
-import { isNarrowLayout } from '@/lib/narrow-layout';
+import { useIsNarrowLayout } from '@/lib/narrow-layout-context';
 
 type ConfigureRowProps = {
   icon: ComponentType<LucideProps>;
@@ -127,7 +126,7 @@ export function ConfigureRow({
   className,
   testID,
 }: Readonly<ConfigureRowProps>) {
-  const { width } = useWindowDimensions();
+  const narrowLayout = useIsNarrowLayout();
   const fontScale = useLiveFontScale();
   // At a large font scale the row stacks the icon above the title block so a
   // long label never clips against the chevron in a side row. A narrow window
@@ -136,7 +135,7 @@ export function ConfigureRow({
   // fits and Android breaks it mid-word ("Gene ral", 160 dp, e1, 2026-09-21).
   // Both cases get the stacked presentation, which hands the title the row's
   // full width.
-  const stack = fontScale >= LARGE_FONT_SCALE || isNarrowLayout(width);
+  const stack = fontScale >= LARGE_FONT_SCALE || narrowLayout;
   // A settings list is not a list of agents: hashing each title into the agent
   // hue ramp gave one list (Language / Trusted hosts / Device sessions) three
   // different accents, and a title never picks a hue here.

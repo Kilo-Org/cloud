@@ -98,6 +98,9 @@ export const watchPrCiInboxRedisKey = (input: {
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
+/** Bounded snapshot of upstream HTTP validators for stored metadata; see refresh-metadata-cache. */
+export const METADATA_CACHE_VALIDATORS_REDIS_KEY = redisKey('metadata-cache:validators:v1');
+
 /** Cooldown claim per monitored replication slot and risk state; see replication-health cron. */
 export const replicationHealthSlotAlertRedisKey = (slotName: string, riskState: string) =>
   redisKey(`db-replication-health:slot-alert:v1:${slotName}:${riskState}`);

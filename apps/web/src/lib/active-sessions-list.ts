@@ -205,6 +205,7 @@ const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
 
 type EnrichmentRow = {
   session_id: string;
+  cloud_agent_session_id: string | null;
   cloud_agent_worktree_id: string | null;
   created_on_platform: string | null;
   created_at: string;
@@ -247,7 +248,6 @@ type EnrichmentRow = {
 type CloudCandidateRow = EnrichmentRow & {
   git_url: string | null;
   git_branch: string | null;
-  cloud_agent_session_id: string | null;
   /**
    * The tray's own liveness proof, selected alongside the candidate columns
    * with the same EXISTS clause the WHERE liveness predicate uses: true when
@@ -348,6 +348,9 @@ function mapEnrichedHeartbeatSession(
   }
   if (row.total_cost_microdollars != null) {
     mapped.totalCostMicrodollars = row.total_cost_microdollars;
+  }
+  if (row.cloud_agent_session_id != null) {
+    mapped.cloudAgentSessionId = row.cloud_agent_session_id;
   }
   const associatedPr = associatedPrFromRow(row);
   if (associatedPr) {
@@ -1252,6 +1255,7 @@ async function listHeartbeatAndCloudSessions({
             db
               .select({
                 session_id: cli_sessions_v2.session_id,
+                cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
                 cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
                 created_on_platform: cli_sessions_v2.created_on_platform,
                 created_at: cli_sessions_v2.created_at,

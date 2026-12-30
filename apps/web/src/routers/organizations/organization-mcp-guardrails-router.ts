@@ -75,7 +75,20 @@ const McpCatalogSourceSchema = z.enum(['kilo_marketplace', 'mcp_registry']);
 
 const GuardrailNameSchema = z.string().trim().min(1).max(MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH);
 const GuardrailDescriptionSchema = z.string().trim().max(500);
-const McpIdentityKeySchema = z.string().min(1).max(MAX_MCP_IDENTITY_KEY_LENGTH);
+/** PostgreSQL rejects NUL in text parameters and control characters never occur in real keys. */
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const McpIdentityKeySchema = z
+  .string()
+  .min(1)
+  .max(MAX_MCP_IDENTITY_KEY_LENGTH)
+  .refine(value => !hasControlCharacter(value), 'Invalid identity key.');
 const VersionSpecInputSchema = z.string().max(MAX_SEMVER_LENGTH).nullable().optional();
 
 const GuardrailIdInputSchema = OrganizationIdInputSchema.extend({ guardrailId: z.uuid() });
@@ -240,22 +253,44 @@ function approvedName(
   return clipDisplayName(registryName) || clipDisplayName(eventName) || defaultCustomName(target);
 }
 
-async function resolveAddInput(input: z.infer<typeof AddInputSchema>): Promise<{
+type CustomAddInputFields = Pick<z.infer<typeof AddCustomInputSchema>, 'target' | 'name'>;
+type RegistryAddInputFields = Pick<
+  z.infer<typeof AddFromRegistryInputSchema>,
+  'source' | 'identityKey'
+>;
+
+type PreparedGuardrailAdd = {
   target: McpTarget;
   name: string;
   description: string | null;
   source: OrganizationGuardrailSource;
-}> {
-  if (input.source === 'custom') {
-    const target = targetFromCustomInput(input.target);
-    return {
-      target,
-      name: input.name ?? defaultCustomName(target),
-      description: null,
-      source: { registry: 'custom', id: null },
-    };
-  }
-  const item = await loadCatalogItem(input.source, input.sourceId);
+  versionSpec: string | null;
+  identityKey: string;
+};
+
+function prepareCustomAdd(
+  input: CustomAddInputFields,
+  versionRequest: RequestedVersionSpec
+): PreparedGuardrailAdd {
+  const target = targetFromCustomInput(input.target);
+  const name = input.name ?? defaultCustomName(target);
+  const identityKey = identityKeyForAllowList(target);
+  const versionSpec = versionSpecForTarget(target, versionRequest);
+  return {
+    target,
+    name,
+    description: null,
+    source: { registry: 'custom', id: null },
+    versionSpec,
+    identityKey,
+  };
+}
+
+function prepareRegistryAdd(
+  input: RegistryAddInputFields,
+  item: McpCatalogItem,
+  versionRequest: RequestedVersionSpec
+): PreparedGuardrailAdd {
   const variant = item.variants.find(
     candidate => candidate.eligible && candidate.identityKey === input.identityKey
   );
@@ -265,12 +300,22 @@ async function resolveAddInput(input: z.infer<typeof AddInputSchema>): Promise<{
       message: 'That option changed in the registry. Refresh the results and try again.',
     });
   }
-  return {
-    target: variant.target,
-    name: clipDisplayName(item.name) || defaultCustomName(variant.target),
-    description: item.description.trim().slice(0, 500) || null,
-    source: { registry: input.source, id: item.sourceId },
-  };
+  const target = variant.target;
+  const name = clipDisplayName(item.name) || defaultCustomName(target);
+  const description = item.description.trim().slice(0, 500) || null;
+  const source: OrganizationGuardrailSource = { registry: input.source, id: item.sourceId };
+  const identityKey = identityKeyForAllowList(target);
+  const versionSpec = versionSpecForTarget(target, versionRequest);
+  return { target, name, description, source, versionSpec, identityKey };
+}
+
+async function resolveAddInput(
+  input: z.infer<typeof AddInputSchema>,
+  versionRequest: RequestedVersionSpec
+): Promise<PreparedGuardrailAdd> {
+  if (input.source === 'custom') return prepareCustomAdd(input, versionRequest);
+  const item = await loadCatalogItem(input.source, input.sourceId);
+  return prepareRegistryAdd(input, item, versionRequest);
 }
 
 type CatalogResolution =
@@ -413,15 +458,7 @@ type AddManyOutcome =
   | { ok: true; guardrail: ReturnType<typeof serializeGuardrail> }
   | { ok: false; code: string; message: string };
 
-type PreparedAdd = {
-  index: number;
-  target: McpTarget;
-  name: string;
-  description: string | null;
-  source: OrganizationGuardrailSource;
-  versionSpec: string | null;
-  identityKey: string;
-};
+type PreparedAdd = PreparedGuardrailAdd & { index: number };
 
 const MAX_CATALOG_LOOKUP_CONCURRENCY = 6;
 const CATALOG_LOOKUP_TIMED_OUT = Symbol('catalog-lookup-timed-out');
@@ -577,19 +614,7 @@ export async function prepareAddMany(
     try {
       const versionRequest = requestedVersionSpec(input);
       if (input.source === 'custom') {
-        const target = targetFromCustomInput(input.target);
-        const name = input.name ?? defaultCustomName(target);
-        const identityKey = identityKeyForAllowList(target);
-        const versionSpec = versionSpecForTarget(target, versionRequest);
-        prepared.push({
-          index,
-          target,
-          name,
-          description: null,
-          source: { registry: 'custom', id: null },
-          versionSpec,
-          identityKey,
-        });
+        prepared.push({ index, ...prepareCustomAdd(input, versionRequest) });
         return;
       }
       const key = `${input.source}\u0000${input.sourceId}`;
@@ -624,26 +649,8 @@ export async function prepareAddMany(
       outcomes[index] = { ok: false, code: result.code, message: result.message };
       continue;
     }
-    const item = result.item;
-    const variant = item.variants.find(
-      candidate => candidate.eligible && candidate.identityKey === input.identityKey
-    );
-    if (!variant?.eligible) {
-      outcomes[index] = {
-        ok: false,
-        code: 'CONFLICT',
-        message: 'That option changed in the registry. Refresh the results and try again.',
-      };
-      continue;
-    }
     try {
-      const target = variant.target;
-      const name = clipDisplayName(item.name) || defaultCustomName(target);
-      const description = item.description.trim().slice(0, 500) || null;
-      const source: OrganizationGuardrailSource = { registry: input.source, id: item.sourceId };
-      const identityKey = identityKeyForAllowList(target);
-      const versionSpec = versionSpecForTarget(target, versionRequest);
-      prepared.push({ index, target, name, description, source, versionSpec, identityKey });
+      prepared.push({ index, ...prepareRegistryAdd(input, result.item, versionRequest) });
     } catch (error) {
       if (error instanceof TRPCError) outcomes[index] = failureFromError(error);
       else throw error;
@@ -675,6 +682,82 @@ function connectionFilters(
 
 function toIsoString(value: string | Date): string {
   return new Date(value).toISOString();
+}
+
+const LEGACY_CONNECTIONS_CURSOR_MAX = Number.MAX_SAFE_INTEGER;
+const CONNECTIONS_CURSOR_MAX_LENGTH = 4096;
+const CONNECTIONS_KEYSET_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
+
+type ParsedConnectionsCursor =
+  | { kind: 'offset'; offset: number }
+  | { kind: 'keyset'; lastSeenAt: string; identityKey: string };
+
+function isValidKeysetTimestamp(value: string): boolean {
+  const match = CONNECTIONS_KEYSET_TIMESTAMP_PATTERN.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return daysInMonth !== undefined && day <= daysInMonth;
+}
+
+function encodeConnectionsCursor(lastSeenAt: string, identityKey: string): string {
+  return Buffer.from(JSON.stringify({ lastSeenAt, identityKey }), 'utf8').toString('base64url');
+}
+
+function parseConnectionsCursor(
+  cursor: number | string | null | undefined
+): ParsedConnectionsCursor {
+  if (cursor === undefined || cursor === null) return { kind: 'offset', offset: 0 };
+  if (typeof cursor === 'number') return { kind: 'offset', offset: cursor };
+  if (
+    cursor.length === 0 ||
+    cursor.length > CONNECTIONS_CURSOR_MAX_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(cursor)
+  ) {
+    badRequest('Invalid connections cursor.');
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    badRequest('Invalid connections cursor.');
+  }
+  if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) {
+    badRequest('Invalid connections cursor.');
+  }
+  const record = decoded as Record<string, unknown>;
+  const keys = Object.keys(record);
+  const lastSeenAtValue = record.lastSeenAt;
+  const identityKeyValue = record.identityKey;
+  if (
+    keys.length !== 2 ||
+    !Object.prototype.hasOwnProperty.call(record, 'lastSeenAt') ||
+    !Object.prototype.hasOwnProperty.call(record, 'identityKey') ||
+    typeof lastSeenAtValue !== 'string' ||
+    typeof identityKeyValue !== 'string'
+  ) {
+    badRequest('Invalid connections cursor.');
+  }
+  const lastSeenAt = lastSeenAtValue;
+  const identityKey = identityKeyValue;
+  if (
+    !isValidKeysetTimestamp(lastSeenAt) ||
+    !McpIdentityKeySchema.safeParse(identityKey).success ||
+    encodeConnectionsCursor(lastSeenAt, identityKey) !== cursor
+  ) {
+    badRequest('Invalid connections cursor.');
+  }
+  return { kind: 'keyset', lastSeenAt, identityKey };
 }
 
 export const organizationMcpGuardrailsRouter = createTRPCRouter({
@@ -810,8 +893,8 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
 
   add: organizationAdminMutationProcedure.input(AddInputSchema).mutation(async ({ input, ctx }) => {
     await requireGuardrailsOrganization(input.organizationId);
-    const resolved = await resolveAddInput(input);
     const versionRequest = requestedVersionSpec(input);
+    const resolved = await resolveAddInput(input, versionRequest);
     return await createGuardrail({
       ctx,
       organizationId: input.organizationId,
@@ -820,7 +903,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       name: resolved.name,
       description: resolved.description,
       source: resolved.source,
-      versionSpec: versionSpecForTarget(resolved.target, versionRequest),
+      versionSpec: resolved.versionSpec,
       auditVerb: 'Added',
     });
   }),
@@ -1043,10 +1126,151 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     }),
 
   listConnections: organizationAdminProcedure
-    .input(z.object({ ...ConnectionFilterShape, cursor: z.number().int().min(0).default(0) }))
+    .input(
+      z.object({
+        ...ConnectionFilterShape,
+        cursor: z
+          .union([
+            z.number().int().min(0).max(LEGACY_CONNECTIONS_CURSOR_MAX),
+            z.string().max(CONNECTIONS_CURSOR_MAX_LENGTH),
+          ])
+          .nullish(),
+      })
+    )
     .query(async ({ input }) => {
       await requireGuardrailsOrganization(input.organizationId);
       const events = organization_mcp_connect_events;
+      const cursor = parseConnectionsCursor(input.cursor);
+      const filtered = input.decision !== undefined || input.client !== undefined;
+      const eventDecisionFilter =
+        input.decision !== undefined ? sql`AND ${events.decision} = ${input.decision}` : sql``;
+      const eventClientFilter =
+        input.client !== undefined ? sql`AND ${events.client} = ${input.client}` : sql``;
+      // Keyset pagination avoids the legacy OFFSET skip and bounds the rows
+      // returned, but finding each identity's latest timestamp still enumerates
+      // every distinct identity (or matching decision/client combo) in the
+      // organization. Page work is therefore O(distinct identities), independent
+      // of cursor depth, until a per-identity latest-timestamp index exists.
+      const identityCtes = filtered
+        ? sql`
+            connection_combos AS (
+              (
+                SELECT
+                  ${events.identity_key} AS identity_key,
+                  ${events.decision} AS decision,
+                  ${events.client} AS client
+                FROM ${events}
+                WHERE ${events.organization_id} = ${input.organizationId}
+                  ${eventDecisionFilter}
+                  ${eventClientFilter}
+                ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
+                LIMIT 1
+              )
+              UNION ALL
+              SELECT
+                next_row.next_tuple[1] AS identity_key,
+                next_row.next_tuple[2] AS decision,
+                next_row.next_tuple[3] AS client
+              FROM connection_combos s
+              CROSS JOIN LATERAL (
+                SELECT (
+                  SELECT ARRAY[${events.identity_key}, ${events.decision}, ${events.client}]
+                  FROM ${events}
+                  WHERE ${events.organization_id} = ${input.organizationId}
+                    AND (${events.identity_key}, ${events.decision}, ${events.client})
+                      > (s.identity_key, s.decision, s.client)
+                    ${eventDecisionFilter}
+                    ${eventClientFilter}
+                  ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
+                  LIMIT 1
+                ) AS next_tuple
+              ) next_row
+              WHERE s.identity_key IS NOT NULL
+                AND next_row.next_tuple IS NOT NULL
+            ),
+            identity_last_seen AS (
+              SELECT DISTINCT ON (c.identity_key)
+                c.identity_key,
+                latest.created_at AS last_seen_at,
+                c.decision,
+                c.client
+              FROM connection_combos c
+              CROSS JOIN LATERAL (
+                SELECT ${events.created_at} AS created_at
+                FROM ${events}
+                WHERE ${events.organization_id} = ${input.organizationId}
+                  AND ${events.identity_key} = c.identity_key
+                  AND ${events.decision} = c.decision
+                  AND ${events.client} = c.client
+                ORDER BY ${events.created_at} DESC
+                LIMIT 1
+              ) latest
+              WHERE c.identity_key IS NOT NULL
+              ORDER BY
+                c.identity_key ASC,
+                latest.created_at DESC,
+                c.decision ASC,
+                c.client ASC
+            )
+          `
+        : sql`
+            connection_identities AS (
+              (
+                SELECT ${events.identity_key} AS identity_key
+                FROM ${events}
+                WHERE ${events.organization_id} = ${input.organizationId}
+                ORDER BY ${events.identity_key} ASC
+                LIMIT 1
+              )
+              UNION ALL
+              SELECT next_row.next_identity AS identity_key
+              FROM connection_identities s
+              CROSS JOIN LATERAL (
+                SELECT (
+                  SELECT ${events.identity_key}
+                  FROM ${events}
+                  WHERE ${events.organization_id} = ${input.organizationId}
+                    AND ${events.identity_key} > s.identity_key
+                  ORDER BY ${events.identity_key} ASC
+                  LIMIT 1
+                ) AS next_identity
+              ) next_row
+              WHERE s.identity_key IS NOT NULL
+                AND next_row.next_identity IS NOT NULL
+            ),
+            identity_last_seen AS (
+              SELECT
+                d.identity_key,
+                latest.created_at AS last_seen_at
+              FROM connection_identities d
+              CROSS JOIN LATERAL (
+                SELECT ${events.created_at} AS created_at
+                FROM ${events}
+                WHERE ${events.organization_id} = ${input.organizationId}
+                  AND ${events.identity_key} = d.identity_key
+                ORDER BY ${events.created_at} DESC
+                LIMIT 1
+              ) latest
+              WHERE d.identity_key IS NOT NULL
+            )
+          `;
+      const pagedColumns = filtered
+        ? sql`identity_key, last_seen_at, decision, client`
+        : sql`identity_key, last_seen_at`;
+      const keysetWhere =
+        cursor.kind === 'keyset'
+          ? sql`
+              WHERE (
+                last_seen_at < ${cursor.lastSeenAt}::timestamptz
+                OR (
+                  last_seen_at = ${cursor.lastSeenAt}::timestamptz
+                  AND identity_key > ${cursor.identityKey}
+                )
+              )
+            `
+          : sql``;
+      const offsetClause =
+        cursor.kind === 'offset' && cursor.offset > 0 ? sql`OFFSET ${cursor.offset}` : sql``;
       const { rows } = await db.execute<{
         identityKey: string;
         target: OrganizationMcpConnectTarget;
@@ -1055,150 +1279,84 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
         allowedUsers: string | number;
         deniedUsers: string | number;
         lastSeenAt: string | Date;
+        cursorLastSeenAt: string;
+        isOnAllowedList: boolean;
       }>(sql`
         WITH RECURSIVE
-        connection_combos AS (
-          (
-            SELECT
-              ${events.identity_key} AS identity_key,
-              ${events.decision} AS decision,
-              ${events.client} AS client
-            FROM ${events}
-            WHERE ${events.organization_id} = ${input.organizationId}
-            ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
-            LIMIT 1
-          )
-          UNION ALL
-          SELECT
-            (
-              SELECT ${events.identity_key}
-              FROM ${events}
-              WHERE ${events.organization_id} = ${input.organizationId}
-                AND (${events.identity_key}, ${events.decision}, ${events.client})
-                  > (s.identity_key, s.decision, s.client)
-              ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
-              LIMIT 1
-            ) AS identity_key,
-            (
-              SELECT ${events.decision}
-              FROM ${events}
-              WHERE ${events.organization_id} = ${input.organizationId}
-                AND (${events.identity_key}, ${events.decision}, ${events.client})
-                  > (s.identity_key, s.decision, s.client)
-              ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
-              LIMIT 1
-            ) AS decision,
-            (
-              SELECT ${events.client}
-              FROM ${events}
-              WHERE ${events.organization_id} = ${input.organizationId}
-                AND (${events.identity_key}, ${events.decision}, ${events.client})
-                  > (s.identity_key, s.decision, s.client)
-              ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
-              LIMIT 1
-            ) AS client
-          FROM connection_combos s
-          WHERE s.identity_key IS NOT NULL
+        ${identityCtes},
+        paged_connections AS (
+          SELECT ${pagedColumns}
+          FROM identity_last_seen
+          ${keysetWhere}
+          ORDER BY last_seen_at DESC, identity_key ASC
+          LIMIT ${CONNECTIONS_PAGE_SIZE + 1}
+          ${offsetClause}
         ),
-        filtered_combos AS (
-          SELECT c.identity_key, c.decision, c.client
-          FROM connection_combos c
-          WHERE c.identity_key IS NOT NULL
-            ${input.decision ? sql`AND c.decision = ${input.decision}` : sql``}
-            ${input.client ? sql`AND c.client = ${input.client}` : sql``}
-        ),
-        connection_last_seen AS (
+        page_latest AS (
           SELECT
-            c.identity_key,
-            c.decision,
-            c.client,
-            latest.created_at AS last_seen_at,
+            p.identity_key,
+            p.last_seen_at,
             latest.target,
             latest.server_name
-          FROM filtered_combos c
-          INNER JOIN LATERAL (
+          FROM paged_connections p
+          CROSS JOIN LATERAL (
             SELECT
-              ${events.created_at} AS created_at,
               ${events.target} AS target,
               ${events.server_name} AS server_name
             FROM ${events}
             WHERE ${events.organization_id} = ${input.organizationId}
-              AND ${events.identity_key} = c.identity_key
-              AND ${events.decision} = c.decision
-              AND ${events.client} = c.client
-            ORDER BY ${events.created_at} DESC
+              AND ${events.identity_key} = p.identity_key
+              ${
+                filtered
+                  ? sql`AND ${events.decision} = p.decision AND ${events.client} = p.client`
+                  : sql``
+              }
+            ORDER BY ${events.created_at} DESC, ${events.decision} ASC, ${events.client} ASC
             LIMIT 1
-          ) latest ON TRUE
-        ),
-        identity_last_seen AS (
-          SELECT DISTINCT ON (identity_key)
-            identity_key,
-            last_seen_at,
-            target,
-            server_name
-          FROM connection_last_seen
-          ORDER BY identity_key ASC, last_seen_at DESC, decision ASC, client ASC
-        ),
-        paged_connections AS (
-          SELECT identity_key, last_seen_at, target, server_name
-          FROM identity_last_seen
-          ORDER BY last_seen_at DESC, identity_key ASC
-          LIMIT ${CONNECTIONS_PAGE_SIZE + 1}
-          OFFSET ${input.cursor}
+          ) latest
         ),
         page_connection_tuples AS (
           SELECT
             p.identity_key,
-            first_tuple.decision,
-            first_tuple.client,
-            first_tuple.kilo_user_id
+            first_row.first_tuple[1] AS decision,
+            first_row.first_tuple[2] AS client,
+            first_row.first_tuple[3] AS kilo_user_id
           FROM paged_connections p
           CROSS JOIN LATERAL (
-            SELECT
-              ${events.decision} AS decision,
-              ${events.client} AS client,
-              ${events.kilo_user_id} AS kilo_user_id
-            FROM ${events}
-            WHERE ${events.organization_id} = ${input.organizationId}
-              AND ${events.identity_key} = p.identity_key
-            ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
-            LIMIT 1
-          ) first_tuple
+            SELECT (
+              SELECT ARRAY[${events.decision}, ${events.client}, ${events.kilo_user_id}]
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND ${events.identity_key} = p.identity_key
+                ${eventDecisionFilter}
+                ${eventClientFilter}
+              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
+              LIMIT 1
+            ) AS first_tuple
+          ) first_row
           UNION ALL
           SELECT
             s.identity_key,
-            (
-              SELECT ${events.decision}
-              FROM ${events}
-              WHERE ${events.organization_id} = ${input.organizationId}
-                AND ${events.identity_key} = s.identity_key
-                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
-                  > (s.decision, s.client, s.kilo_user_id)
-              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
-              LIMIT 1
-            ) AS decision,
-            (
-              SELECT ${events.client}
-              FROM ${events}
-              WHERE ${events.organization_id} = ${input.organizationId}
-                AND ${events.identity_key} = s.identity_key
-                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
-                  > (s.decision, s.client, s.kilo_user_id)
-              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
-              LIMIT 1
-            ) AS client,
-            (
-              SELECT ${events.kilo_user_id}
-              FROM ${events}
-              WHERE ${events.organization_id} = ${input.organizationId}
-                AND ${events.identity_key} = s.identity_key
-                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
-                  > (s.decision, s.client, s.kilo_user_id)
-              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
-              LIMIT 1
-            ) AS kilo_user_id
+            next_row.next_tuple[1] AS decision,
+            next_row.next_tuple[2] AS client,
+            next_row.next_tuple[3] AS kilo_user_id
           FROM page_connection_tuples s
+          CROSS JOIN LATERAL (
+            SELECT (
+              SELECT ARRAY[${events.decision}, ${events.client}, ${events.kilo_user_id}]
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND ${events.identity_key} = s.identity_key
+                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
+                  > (s.decision, s.client, s.kilo_user_id)
+                ${eventDecisionFilter}
+                ${eventClientFilter}
+              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
+              LIMIT 1
+            ) AS next_tuple
+          ) next_row
           WHERE s.decision IS NOT NULL
+            AND next_row.next_tuple IS NOT NULL
         ),
         grouped_connections AS (
           SELECT
@@ -1208,22 +1366,33 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
             count(DISTINCT s.kilo_user_id) FILTER (WHERE s.decision = 'denied') AS denied_users
           FROM page_connection_tuples s
           WHERE s.decision IS NOT NULL
-            ${input.decision ? sql`AND s.decision = ${input.decision}` : sql``}
-            ${input.client ? sql`AND s.client = ${input.client}` : sql``}
+            ${input.decision !== undefined ? sql`AND s.decision = ${input.decision}` : sql``}
+            ${input.client !== undefined ? sql`AND s.client = ${input.client}` : sql``}
           GROUP BY s.identity_key
         )
         SELECT
-          paged_connections.identity_key AS "identityKey",
-          paged_connections.target AS target,
-          paged_connections.server_name AS "serverName",
+          page_latest.identity_key AS "identityKey",
+          page_latest.target AS target,
+          page_latest.server_name AS "serverName",
           grouped_connections.clients AS clients,
           grouped_connections.allowed_users AS "allowedUsers",
           grouped_connections.denied_users AS "deniedUsers",
-          paged_connections.last_seen_at AS "lastSeenAt"
-        FROM paged_connections
+          page_latest.last_seen_at AS "lastSeenAt",
+          to_char(
+            page_latest.last_seen_at AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+          ) AS "cursorLastSeenAt",
+          EXISTS (
+            SELECT 1
+            FROM ${organization_guardrails}
+            WHERE ${organization_guardrails.organization_id} = ${input.organizationId}
+              AND ${organization_guardrails.type} = 'mcp'
+              AND ${organization_guardrails.identity_key} = page_latest.identity_key
+          ) AS "isOnAllowedList"
+        FROM page_latest
         INNER JOIN grouped_connections
-          ON grouped_connections.identity_key = paged_connections.identity_key
-        ORDER BY paged_connections.last_seen_at DESC, paged_connections.identity_key ASC
+          ON grouped_connections.identity_key = page_latest.identity_key
+        ORDER BY page_latest.last_seen_at DESC, page_latest.identity_key ASC
       `);
       const mapped = rows.map(row => ({
         identityKey: row.identityKey,
@@ -1233,33 +1402,31 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
         allowedUsers: Number(row.allowedUsers),
         deniedUsers: Number(row.deniedUsers),
         lastSeenAt: toIsoString(row.lastSeenAt),
+        cursorLastSeenAt: row.cursorLastSeenAt,
+        isOnAllowedList: Boolean(row.isOnAllowedList),
       }));
 
       const page = mapped.slice(0, CONNECTIONS_PAGE_SIZE);
-      const allowed =
-        page.length === 0
-          ? []
-          : await db
-              .select({ identityKey: organization_guardrails.identity_key })
-              .from(organization_guardrails)
-              .where(
-                and(
-                  eq(organization_guardrails.organization_id, input.organizationId),
-                  eq(organization_guardrails.type, 'mcp'),
-                  inArray(
-                    organization_guardrails.identity_key,
-                    page.map(row => row.identityKey)
-                  )
-                )
-              );
-      const allowedKeys = new Set(allowed.map(row => row.identityKey));
+      const lastPageRow = page[page.length - 1];
       return {
         connections: page.map(row => ({
-          ...row,
-          isOnAllowedList: allowedKeys.has(row.identityKey),
+          identityKey: row.identityKey,
+          target: row.target,
+          serverName: row.serverName,
+          clients: row.clients,
+          allowedUsers: row.allowedUsers,
+          deniedUsers: row.deniedUsers,
+          lastSeenAt: row.lastSeenAt,
+          isOnAllowedList: row.isOnAllowedList,
         })),
         nextCursor:
-          mapped.length > CONNECTIONS_PAGE_SIZE ? input.cursor + CONNECTIONS_PAGE_SIZE : null,
+          mapped.length > CONNECTIONS_PAGE_SIZE && lastPageRow && cursor.kind === 'offset'
+            ? cursor.offset + CONNECTIONS_PAGE_SIZE
+            : null,
+        nextPageCursor:
+          mapped.length > CONNECTIONS_PAGE_SIZE && lastPageRow
+            ? encodeConnectionsCursor(lastPageRow.cursorLastSeenAt, lastPageRow.identityKey)
+            : null,
       };
     }),
 
@@ -1351,11 +1518,19 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     .input(GuardrailIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       await requireGuardrailsOrganization(input.organizationId);
-      const guardrail = await findGuardrail(input.organizationId, input.guardrailId);
-      await db.transaction(async tx => {
-        await tx
+      return await db.transaction(async tx => {
+        const [guardrail] = await tx
           .delete(organization_guardrails)
-          .where(eq(organization_guardrails.id, guardrail.id));
+          .where(
+            and(
+              eq(organization_guardrails.organization_id, input.organizationId),
+              eq(organization_guardrails.id, input.guardrailId)
+            )
+          )
+          .returning();
+        if (!guardrail) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Guardrail not found' });
+        }
         await createAuditLog({
           action: 'organization.guardrail.remove',
           ...auditEntry(ctx, input.organizationId),
@@ -1363,7 +1538,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           message: `Removed ${describeGuardrail(guardrail)}`,
           tx,
         });
+        return { id: guardrail.id };
       });
-      return { id: guardrail.id };
     }),
 });

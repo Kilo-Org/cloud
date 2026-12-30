@@ -1,13 +1,7 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc/utils';
-import {
-  computePolicyLabel,
-  formatComputeRatePresentation,
-  resolveComputeRatePresentation,
-} from '@/lib/cloud-agent/compute-price';
-import { useComputePolicy } from '@/hooks/useComputePolicy';
+import { formatComputeRatePresentation } from '@/lib/cloud-agent/compute-price';
+import { useComputeRatePresentation } from '@/hooks/useComputeRatePresentation';
 import { sandboxComputeInstance } from './sandbox-status';
 import { computeInstanceLabel } from './compute-runs';
 import { useHideSessionDollarValues } from './session-dollar-visibility';
@@ -19,23 +13,14 @@ export function SandboxComputeRate({
   snapshot: unknown;
   organizationId?: string;
 }) {
-  const trpc = useTRPC();
   const hideDollarValues = useHideSessionDollarValues();
   const instance = sandboxComputeInstance(snapshot);
-  const rates = useQuery(
-    trpc.computeBilling.rates.queryOptions(undefined, {
-      enabled: !hideDollarValues && instance !== null,
-    })
-  );
-  const status = useComputePolicy(hideDollarValues ? null : instance, organizationId);
+  const presentationOf = useComputeRatePresentation(organizationId, {
+    instance: hideDollarValues ? null : instance,
+    enabled: !hideDollarValues && instance !== null,
+  });
   if (instance === null || hideDollarValues) return null;
-  const presentation =
-    status && (rates.data !== undefined || computePolicyLabel(status))
-      ? resolveComputeRatePresentation(
-          status,
-          rates.data?.find(rate => rate.instance === instance)
-        )
-      : undefined;
+  const presentation = presentationOf(undefined);
   return (
     <section className="space-y-2 border-t pt-3 text-xs">
       <h3 className="font-medium">Compute at next start</h3>

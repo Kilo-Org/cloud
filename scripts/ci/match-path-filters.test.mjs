@@ -537,19 +537,38 @@ function jestConfigArrayBody(text, marker) {
 // explicit exception to the outside-apps/web coverage checks below.
 const DEV_LOCAL_ROOT_SPREAD = "...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),";
 const DEV_LOCAL_TEST_MATCH_SPREAD = '...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),';
+const DB_BACKED_SUITES_MANIFEST = new URL(
+  '../../packages/db/database-backed-suites.json',
+  import.meta.url
+);
+const DB_BACKED_SUITES_SPREAD =
+  '...databaseBackedSuitePaths.map(suite => `<rootDir>/../../packages/db/${suite}`),';
 
 function webJestTestMatchEntries() {
   const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
   const body = jestConfigArrayBody(text, 'testMatch: [');
   const entries = [];
+  let sawDatabaseBackedSuitesSpread = false;
   for (const rawLine of body.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith('//')) continue;
     if (line === DEV_LOCAL_TEST_MATCH_SPREAD) continue;
+    if (line === DB_BACKED_SUITES_SPREAD) {
+      sawDatabaseBackedSuitesSpread = true;
+      const suitePaths = JSON.parse(readFileSync(DB_BACKED_SUITES_MANIFEST, 'utf8'));
+      for (const suite of suitePaths) {
+        entries.push(`<rootDir>/../../packages/db/${suite}`);
+      }
+      continue;
+    }
     const match = /^'([^']+)',?$/.exec(line);
     assert.ok(match, `apps/web/jest.config.ts testMatch has an unexpected line: ${line}`);
     entries.push(match[1]);
   }
+  assert.ok(
+    sawDatabaseBackedSuitesSpread,
+    'apps/web/jest.config.ts testMatch must spread packages/db/database-backed-suites.json'
+  );
   assert.ok(entries.length > 0, 'the web Jest testMatch list must not be empty');
   return entries;
 }

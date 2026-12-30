@@ -18,6 +18,9 @@ public final class TerminalSession extends TerminalOutput {
     /** Buffer to write translate code points into utf8 before writing to the transport */
     private final byte[] mUtf8InputBuffer = new byte[5];
 
+    /** Reusable buffer for batching multiple code points into one transport write. */
+    private byte[] mUtf8InputBatchBuffer = new byte[0];
+
     /** Callback which gets notified when a session finishes or changes title. */
     TerminalSessionClient mClient;
 
@@ -83,29 +86,68 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Write the Unicode code point to the terminal encoded in UTF-8. */
     public void writeCodePoint(boolean prependEscape, int codePoint) {
+        validateCodePoint(codePoint);
+        int bufferPosition = encodeCodePoint(mUtf8InputBuffer, 0, prependEscape, codePoint);
+        write(mUtf8InputBuffer, 0, bufferPosition);
+    }
+
+    /**
+     * Write the Unicode code points to the terminal encoded in UTF-8.
+     * <p>
+     * Small batches use a single transport write. Large batches are chunked so the reusable
+     * buffer stays bounded regardless of the IME commit size.
+     */
+    public void writeCodePoints(boolean prependEscape, int[] codePoints, int count) {
+        if (count <= 0) return;
+
+        for (int i = 0; i < count; i++) {
+            validateCodePoint(codePoints[i]);
+        }
+
+        final int maxBatchBytes = 5120;
+        int requiredCapacity = count > maxBatchBytes / 5 ? maxBatchBytes : count * 5;
+        if (mUtf8InputBatchBuffer.length < requiredCapacity) {
+            mUtf8InputBatchBuffer = new byte[requiredCapacity];
+        }
+
+        int maxChunkCount = mUtf8InputBatchBuffer.length / 5;
+        int offset = 0;
+        while (offset < count) {
+            int chunkCount = Math.min(count - offset, maxChunkCount);
+            int bufferPosition = 0;
+            for (int i = 0; i < chunkCount; i++) {
+                bufferPosition = encodeCodePoint(mUtf8InputBatchBuffer, bufferPosition, prependEscape, codePoints[offset + i]);
+            }
+            write(mUtf8InputBatchBuffer, 0, bufferPosition);
+            offset += chunkCount;
+        }
+    }
+
+    private static void validateCodePoint(int codePoint) {
         if (codePoint > 1114111 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
             throw new IllegalArgumentException("Invalid code point: " + codePoint);
         }
+    }
 
-        int bufferPosition = 0;
-        if (prependEscape) mUtf8InputBuffer[bufferPosition++] = 27;
+    private static int encodeCodePoint(byte[] buffer, int bufferPosition, boolean prependEscape, int codePoint) {
+        if (prependEscape) buffer[bufferPosition++] = 27;
 
         if (codePoint <= /* 7 bits */0b1111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) codePoint;
+            buffer[bufferPosition++] = (byte) codePoint;
         } else if (codePoint <= /* 11 bits */0b11111111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
+            buffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         } else if (codePoint <= /* 16 bits */0b1111111111111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
+            buffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         } else {
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
+            buffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
+            buffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         }
-        write(mUtf8InputBuffer, 0, bufferPosition);
+        return bufferPosition;
     }
 
     public TerminalEmulator getEmulator() {

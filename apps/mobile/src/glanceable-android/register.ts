@@ -275,16 +275,7 @@ export async function handleHomeWidgetRefresh(rawPayload: unknown): Promise<void
     return;
   }
   for (const widget of widgets) {
-    if (
-      currentAuthEpoch() !== authEpoch ||
-      getTerminalBlankEpoch() !== blankEpoch ||
-      // eslint-disable-next-line no-await-in-loop -- each widget re-checks the native generation before its own redraw
-      !(await HomeWidgetRefresh.isCurrent(
-        context.scopeKey,
-        context.accountEpoch,
-        context.generation
-      ))
-    ) {
+    if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
       return;
     }
     let superseded = false;

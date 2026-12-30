@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as RowFrameModule from '@/components/ui/row-frame';
 import { ProfileInstructionsScreen } from '@/components/profiles/profile-instructions-screen';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
@@ -34,6 +35,7 @@ const h = vi.hoisted(() => ({
     deleteInstruction: { mutateAsync: vi.fn(), isPending: false },
     setInstructionEnabled: { mutate: vi.fn(), isPending: false },
   },
+  rowFrameLabels: [] as string[],
 }));
 
 /** The manage permission the mocked profile hook reports; read-only drops every control. */
@@ -90,6 +92,17 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
+vi.mock('@/components/ui/row-frame', async importOriginal => {
+  const actual = await importOriginal<typeof RowFrameModule>();
+  const renderRowFrame = actual.RowFrame;
+  return {
+    ...actual,
+    RowFrame: (props: Parameters<typeof actual.RowFrame>[0]) => {
+      h.rowFrameLabels.push(props.contentAccessibilityLabel ?? props.accessibilityLabel ?? '');
+      return renderRowFrame(props);
+    },
+  };
+});
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/empty-state', async () => {
@@ -321,6 +334,7 @@ beforeEach(() => {
   resetFormDraftsForTests();
   permission.value = 'allowed';
   h.connectivity = 'online';
+  h.rowFrameLabels.length = 0;
   h.query.data = [testInstruction()];
   h.query.error = undefined;
   h.query.isError = false;
@@ -882,6 +896,109 @@ type RenderedQueryError = {
   placement?: string;
   onRetry?: () => void;
 };
+
+describe('ProfileInstructionsScreen memoized updates', () => {
+  it('re-renders only the row an optimistic update changes', async () => {
+    const first = testInstruction({ id: 'inst-1', name: 'first-rules' });
+    const second = testInstruction({ id: 'inst-2', name: 'second-rules' });
+    const third = testInstruction({ id: 'inst-3', name: 'third-rules' });
+    h.query.data = [first, second, third];
+    const { renderer, queryClient, unmount } = await mountScreen();
+    h.rowFrameLabels.length = 0;
+
+    h.query.data = [first, { ...second, enabled: false }, third];
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+
+    expect(h.rowFrameLabels).toHaveLength(1);
+    expect(h.rowFrameLabels[0]).toContain('second-rules');
+    const switches = findAll(renderer.root, 'Switch');
+    expect(switches).toHaveLength(3);
+    expect(switches[1]?.props.value).toBe(false);
+
+    unmount();
+  });
+
+  it('keeps sheet callbacks stable and saves the latest edited row', async () => {
+    const first = testInstruction({ id: 'inst-1', name: 'first-rules' });
+    const second = testInstruction({ id: 'inst-2', name: 'second-rules' });
+    h.query.data = [first, second];
+    h.mutations.updateInstruction.mutateAsync.mockReset();
+    h.mutations.updateInstruction.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, queryClient, unmount } = await mountScreen();
+    const editLabel = [
+      i18n.t('profiles.instructionEdit', { name: first.name }),
+      `.kilocode/rules/${first.name}.md`,
+    ].join(', ');
+    pressRowControl(renderer.root, editLabel);
+
+    const formBefore = findAll(renderer.root, 'InstructionFormSheet')[0];
+    const onCloseBefore = formBefore?.props.onClose;
+    const onSaveBefore = formBefore?.props.onSave;
+    const viewCloseBefore = findAll(renderer.root, 'InstructionViewSheet')[0]?.props.onClose;
+    expect(typeof onCloseBefore).toBe('function');
+    expect(typeof onSaveBefore).toBe('function');
+    expect(typeof viewCloseBefore).toBe('function');
+
+    h.query.data = [first, { ...second, enabled: false }];
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+
+    const formAfter = findAll(renderer.root, 'InstructionFormSheet')[0];
+    expect(formAfter?.props.onClose).toBe(onCloseBefore);
+    expect(formAfter?.props.onSave).toBe(onSaveBefore);
+    expect(findAll(renderer.root, 'InstructionViewSheet')[0]?.props.onClose).toBe(viewCloseBefore);
+
+    const onSave = onSaveBefore as (submission: { name: string; content: string }) => Promise<void>;
+    await act(async () => {
+      await onSave({ name: 'first-rules', content: '# Updated' });
+      await Promise.resolve();
+    });
+    expect(h.mutations.updateInstruction.mutateAsync).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      instructionId: 'inst-1',
+      name: 'first-rules',
+      content: '# Updated',
+    });
+
+    unmount();
+  });
+
+  it('rejects a row press immediately after the form closes', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    try {
+      const { renderer, unmount } = await mountScreen();
+      const editLabel = [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ');
+      pressRowControl(renderer.root, editLabel);
+      const form = findAll(renderer.root, 'InstructionFormSheet')[0];
+      const onClose = form?.props.onClose as (() => void) | undefined;
+      expect(typeof onClose).toBe('function');
+      act(() => {
+        onClose?.();
+      });
+      expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+
+      pressRowControl(renderer.root, editLabel);
+      expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+
+      vi.setSystemTime(10_501);
+      pressRowControl(renderer.root, editLabel);
+      expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(1);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('ProfileInstructionsScreen load errors', () => {
   beforeEach(() => {

@@ -485,22 +485,41 @@ export function renameChat(db: ChatDatabase, sessionId: string, title: string): 
 }
 
 /**
- * Forgets the conversation the SDK holds under one session.
+ * Deletes a session's conversation rows.
  *
  * Children first: the store runs with foreign keys on, so a session deleted out
- * from under its own turns is refused. Half a delete would leave turns nothing
- * can reach and nothing can remove.
+ * from under its own turns is refused. The caller owns the transaction, so a
+ * half delete can neither commit nor leave turns nothing can reach.
  */
-export function forgetSession(db: ChatDatabase, sessionId: string): void {
+function deleteSessionRows(db: ChatDatabase, sessionId: string): void {
   db.runSync('delete from parts where session_id = ?', [sessionId]);
   db.runSync('delete from turns where session_id = ?', [sessionId]);
   db.runSync('delete from sessions where id = ?', [sessionId]);
 }
 
-/** Forgets a chat: the row that lists it, and the conversation under it. */
+/**
+ * Forgets the conversation the SDK holds under one session.
+ *
+ * All three deletes run in one transaction, so a refused statement rolls the
+ * whole conversation back instead of leaving orphans behind.
+ */
+export function forgetSession(db: ChatDatabase, sessionId: string): void {
+  db.withTransactionSync(() => {
+    deleteSessionRows(db, sessionId);
+  });
+}
+
+/**
+ * Forgets a chat: the row that lists it, and the conversation under it.
+ *
+ * The list row and all three conversation tables are deleted in one
+ * transaction, so the row never points at a conversation that is already gone.
+ */
 export function deleteChat(db: ChatDatabase, sessionId: string): void {
-  forgetSession(db, sessionId);
-  db.runSync('delete from chats where session_id = ?', [sessionId]);
+  db.withTransactionSync(() => {
+    deleteSessionRows(db, sessionId);
+    db.runSync('delete from chats where session_id = ?', [sessionId]);
+  });
 }
 
 /**

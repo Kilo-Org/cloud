@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
@@ -18,6 +18,8 @@ import {
   getBitbucketIntegrationQueryKeys,
   invalidateBitbucketIntegrationQueries,
 } from './bitbucket-integration-queries';
+
+const REPOSITORY_PAGE_SIZE = 25;
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
@@ -107,10 +109,38 @@ export function BitbucketRepositoryCacheSection({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [refreshFeedback, setRefreshFeedback] = useState<RepositoryActionState>(null);
+  const [pageOffset, setPageOffset] = useState(0);
   const previousValidation = useRef(status.lastValidatedAt);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
   const repositoryQueryKey = queryKeys.repositories;
   const cache = status.repositoryCache;
+  const integrationId = status.integrationId;
+  const hasCachedRepositories = cache.status === 'available' && cache.repositoryCount > 0;
+
+  useEffect(() => {
+    setPageOffset(0);
+  }, [integrationId, cache.syncedAt]);
+
+  const listRepositoriesQuery = useQuery(
+    trpc.organizations.bitbucket.listRepositories.queryOptions(
+      {
+        organizationId,
+        integrationId: integrationId ?? '',
+        limit: REPOSITORY_PAGE_SIZE,
+        offset: pageOffset,
+      },
+      { enabled: integrationId !== null && hasCachedRepositories }
+    )
+  );
+  const pageRepositories =
+    listRepositoriesQuery.data?.status === 'available'
+      ? listRepositoriesQuery.data.repositories
+      : [];
+  const totalCount = cache.status === 'available' ? cache.repositoryCount : 0;
+  const hasMore =
+    listRepositoriesQuery.data?.status === 'available'
+      ? listRepositoriesQuery.data.hasMore
+      : pageOffset + REPOSITORY_PAGE_SIZE < totalCount;
 
   useEffect(() => {
     if (previousValidation.current === status.lastValidatedAt) return;
@@ -131,6 +161,14 @@ export function BitbucketRepositoryCacheSection({
           setRefreshFeedback(result.status);
         }
         void invalidateBitbucketIntegrationQueries(queryClient, queryKeys, ['status', 'readiness']);
+        if (integrationId) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.bitbucket.listRepositories.queryKey({
+              organizationId,
+              integrationId,
+            }),
+          });
+        }
       },
       onError: error => {
         toast.error("Couldn't refresh Bitbucket repositories", { description: error.message });
@@ -154,7 +192,7 @@ export function BitbucketRepositoryCacheSection({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
             <h2 id="bitbucket-repository-cache-heading" className="type-heading">
-              Repository cache{cache.status === 'available' && ` (${cache.repositories.length})`}
+              Repository cache{cache.status === 'available' && ` (${cache.repositoryCount})`}
             </h2>
             <p className="text-muted-foreground text-xs">
               Last successful sync:{' '}
@@ -186,24 +224,64 @@ export function BitbucketRepositoryCacheSection({
               ? ' Refresh repositories to try again.'
               : ' An organization owner or billing manager can initialize it.'}
           </p>
-        ) : cache.repositories.length === 0 ? (
+        ) : cache.repositoryCount === 0 ? (
           <p className="text-muted-foreground text-sm">
             The repository cache is initialized and contains no repositories.
           </p>
         ) : (
-          <ul className="border-border max-h-72 divide-y overflow-y-auto border-y">
-            {cache.repositories.map(repository => (
-              <li
-                key={repository.id}
-                className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <span className="font-mono text-sm break-all">{repository.fullName}</span>
-                <Badge variant="secondary" className="shrink-0">
-                  {repository.private ? 'Private' : 'Public'}
-                </Badge>
-              </li>
-            ))}
-          </ul>
+          <>
+            {listRepositoriesQuery.isPending ? (
+              <p className="text-muted-foreground text-sm">Loading repositories...</p>
+            ) : listRepositoriesQuery.isError ? (
+              <p className="text-muted-foreground text-sm">
+                The cached repositories could not be loaded.
+              </p>
+            ) : (
+              <ul className="border-border max-h-72 divide-y overflow-y-auto border-y">
+                {pageRepositories.map(repository => (
+                  <li
+                    key={repository.id}
+                    className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <span className="font-mono text-sm break-all">{repository.fullName}</span>
+                    <Badge variant="secondary" className="shrink-0">
+                      {repository.private ? 'Private' : 'Public'}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-muted-foreground text-xs">
+                Showing {pageRepositories.length === 0 ? 0 : pageOffset + 1}–
+                {pageOffset + pageRepositories.length} of {totalCount}
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-control-touch sm:h-8 sm:min-h-0"
+                  disabled={pageOffset === 0 || listRepositoriesQuery.isFetching}
+                  onClick={() =>
+                    setPageOffset(offset => Math.max(0, offset - REPOSITORY_PAGE_SIZE))
+                  }
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-control-touch sm:h-8 sm:min-h-0"
+                  disabled={!hasMore || listRepositoriesQuery.isFetching}
+                  onClick={() => setPageOffset(offset => offset + REPOSITORY_PAGE_SIZE)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          </>
         )}
       </section>
     </>

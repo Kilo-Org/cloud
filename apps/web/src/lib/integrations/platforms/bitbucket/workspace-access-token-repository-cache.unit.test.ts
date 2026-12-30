@@ -307,21 +307,27 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
     expect(getCachedBitbucketRepositories(secondKey)).not.toBeNull();
   });
 
-  it('parses an integration repository list once across repeated status loads', async () => {
+  it('returns repository metadata without parsing the full repository list', async () => {
     await insertIntegration(organization.id, user.id);
 
     await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
       status: 'connected',
       repositoryCache: {
         status: 'available',
-        repositories: [expect.objectContaining({ id: REPOSITORY_UUID })],
+        repositoryCount: 1,
+        syncedAt: CACHED_AT,
       },
     });
     await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
       status: 'connected',
+      repositoryCache: {
+        status: 'available',
+        repositoryCount: 1,
+        syncedAt: CACHED_AT,
+      },
     });
 
-    expect(parseCachedMock).toHaveBeenCalledTimes(1);
+    expect(parseCachedMock).not.toHaveBeenCalled();
   });
 
   it('skips full repository-list parsing for an explicit forced refresh', async () => {
@@ -561,7 +567,7 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
       invalidatedAt: '2026-06-24T09:00:00.000Z',
       repositoryCache: {
         status: 'available',
-        repositories: [expect.objectContaining({ id: REPOSITORY_UUID })],
+        repositoryCount: 1,
         syncedAt: CACHED_AT,
       },
     });

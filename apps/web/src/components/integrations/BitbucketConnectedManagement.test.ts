@@ -57,7 +57,7 @@ function workspaceSelectionStatus(overrides: Record<string, unknown> = {}): Mana
     invalidationReason: null,
     expiresAt: null,
     lastValidatedAt: null,
-    repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null },
+    repositoryCache: { status: 'uninitialized', repositoryCount: 0, syncedAt: null },
     authorizingNickname: null,
     availableWorkspaces: [],
     canSelectWorkspace: false,

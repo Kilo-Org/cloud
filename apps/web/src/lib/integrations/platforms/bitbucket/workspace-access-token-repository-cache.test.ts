@@ -293,7 +293,7 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
 
     await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
       status: 'connected',
-      repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null },
+      repositoryCache: { status: 'uninitialized', repositoryCount: 0, syncedAt: null },
     });
     await expect(
       readCachedBitbucketWorkspaceAccessTokenRepositories({ organizationId: organization.id })
@@ -933,7 +933,7 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
       status: 'connected',
       repositoryCache: {
         status: 'available',
-        repositories: [expect.objectContaining({ id: REPOSITORY_UUID })],
+        repositoryCount: 1,
         syncedAt: CACHED_AT,
       },
     });

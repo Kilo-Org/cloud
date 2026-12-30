@@ -591,7 +591,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
       status: 'connected',
       repositoryCache: {
         status: 'available',
-        repositories: [],
+        repositoryCount: 0,
         syncedAt: expect.any(String),
       },
     });

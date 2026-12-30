@@ -62,7 +62,7 @@ export function buildConnectedWorkspaceAccessTokenStatus(
     unexpectedScopes: result.unexpectedScopes,
     repositoryCache: {
       status: 'uninitialized',
-      repositories: [],
+      repositoryCount: 0,
       syncedAt: null,
     },
     canManage,

@@ -397,16 +397,7 @@ describe('organization Bitbucket router', () => {
       unexpectedScopes: [],
       repositoryCache: {
         status: 'available',
-        repositories: [
-          {
-            id: REPOSITORY_UUID,
-            workspaceUuid: WORKSPACE_UUID,
-            name: 'API',
-            fullName: 'acme/api',
-            private: true,
-            defaultBranch: 'main',
-          },
-        ],
+        repositoryCount: 1,
         syncedAt: VALIDATED_AT,
       },
       canManage: false,
@@ -438,7 +429,7 @@ describe('organization Bitbucket router', () => {
       invalidationReason: 'provider_rejected',
       repositoryCache: {
         status: 'available',
-        repositories: [expect.objectContaining({ id: REPOSITORY_UUID })],
+        repositoryCount: 1,
         syncedAt: VALIDATED_AT,
       },
       canManage: false,
@@ -554,7 +545,7 @@ describe('organization Bitbucket router', () => {
       method: 'oauth',
       repositoryCache: {
         status: 'available',
-        repositories: [expect.objectContaining({ fullName: 'acme/api' })],
+        repositoryCount: 1,
         syncedAt: VALIDATED_AT,
       },
       canManage: true,
@@ -565,6 +556,154 @@ describe('organization Bitbucket router', () => {
         integrationId: integration.id,
       })
     ).resolves.toEqual({ integrationId: integration.id });
+  });
+
+  it('returns one page of cached repositories for an organization member', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    const repositories = Array.from({ length: 5 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      name: `repo-${index}`,
+      full_name: `acme/repo-${index}`,
+      private: index % 2 === 0,
+      default_branch: 'main',
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories })
+      .where(eq(platform_integrations.id, integration.id));
+    const caller = await createCallerForUser(member.id);
+
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+        limit: 2,
+        offset: 2,
+      })
+    ).resolves.toEqual({
+      status: 'available',
+      repositories: [
+        {
+          id: repositories[2]!.id,
+          workspaceUuid: WORKSPACE_UUID,
+          name: 'repo-2',
+          fullName: 'acme/repo-2',
+          private: true,
+          defaultBranch: 'main',
+        },
+        {
+          id: repositories[3]!.id,
+          workspaceUuid: WORKSPACE_UUID,
+          name: 'repo-3',
+          fullName: 'acme/repo-3',
+          private: false,
+          defaultBranch: 'main',
+        },
+      ],
+      totalCount: 5,
+      limit: 2,
+      offset: 2,
+      hasMore: true,
+      syncedAt: VALIDATED_AT,
+    });
+
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+        limit: 2,
+        offset: 4,
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [expect.objectContaining({ fullName: 'acme/repo-4' })],
+      totalCount: 5,
+      hasMore: false,
+    });
+  });
+
+  it('clamps repository page limits and offsets', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    const caller = await createCallerForUser(member.id);
+
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+        limit: 1_000,
+        offset: -10,
+      })
+    ).resolves.toMatchObject({ status: 'available', limit: 100, offset: 0 });
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).resolves.toMatchObject({ status: 'available', limit: 25, offset: 0 });
+  });
+
+  it('requires organization membership and scopes repository pages to the organization', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    const otherOwner = await insertTestUser();
+    const otherOrganization = await createTestOrganization(
+      'Other Bitbucket Router Organization',
+      otherOwner.id,
+      0
+    );
+    const otherIntegration = await insertStaticIntegration(otherOrganization.id, otherOwner.id);
+    const outsider = await createCallerForUser(otherOwner.id);
+    const memberCaller = await createCallerForUser(member.id);
+
+    await expect(
+      outsider.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      memberCaller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: otherIntegration.id,
+      })
+    ).resolves.toEqual({
+      status: 'uninitialized',
+      repositories: [],
+      totalCount: 0,
+      limit: 25,
+      offset: 0,
+      hasMore: false,
+      syncedAt: null,
+    });
+  });
+
+  it('treats an oversized cached repository list as uninitialized for pages', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    const repositories = Array.from({ length: 5001 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      name: `repo-${index}`,
+      full_name: `acme/repo-${index}`,
+      private: false,
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories })
+      .where(eq(platform_integrations.id, integration.id));
+    const caller = await createCallerForUser(member.id);
+
+    await expect(
+      caller.organizations.bitbucket.listRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).resolves.toEqual({
+      status: 'uninitialized',
+      repositories: [],
+      totalCount: 0,
+      limit: 25,
+      offset: 0,
+      hasMore: false,
+      syncedAt: null,
+    });
   });
 
   it('requires disconnect and reconnect when the credential is missing', async () => {

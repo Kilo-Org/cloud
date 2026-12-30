@@ -112,7 +112,7 @@ describe('Bitbucket integration UI state', () => {
       unexpectedScopes: [],
       repositoryCache: {
         status: 'uninitialized',
-        repositories: [],
+        repositoryCount: 0,
         syncedAt: null,
       },
       canManage: true,

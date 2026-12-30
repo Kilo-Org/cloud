@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, eq, exists, isNull } from 'drizzle-orm';
+import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -14,8 +14,8 @@ import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './m
 import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import {
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
   BitbucketCachedRepositoryListResultSchema,
-  parseCachedBitbucketRepositories,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
 function ownerCondition(owner: Owner) {
@@ -39,20 +39,49 @@ function oauthIntegrationCondition(owner: Owner, integrationId?: string) {
   return and(...conditions);
 }
 
-function emptyRepositoryCache() {
+type BitbucketRepositoryCacheSummary =
+  | {
+      status: 'available';
+      repositoryCount: number;
+      syncedAt: string;
+    }
+  | {
+      status: 'uninitialized';
+      repositoryCount: 0;
+      syncedAt: null;
+    };
+
+function emptyRepositoryCache(): Extract<
+  BitbucketRepositoryCacheSummary,
+  { status: 'uninitialized' }
+> {
   return {
-    status: 'uninitialized' as const,
-    repositories: [],
+    status: 'uninitialized',
+    repositoryCount: 0,
     syncedAt: null,
   };
 }
 
-function readCachedRepositories(
-  value: unknown,
-  syncedAt: string | null,
-  workspace: BitbucketWorkspace
-) {
-  return parseCachedBitbucketRepositories(value, syncedAt, workspace) ?? emptyRepositoryCache();
+function readCachedRepositorySummary(
+  repositoryCount: number | null,
+  repositoriesSyncedAt: string | null
+): BitbucketRepositoryCacheSummary {
+  if (
+    repositoryCount === null ||
+    !Number.isInteger(repositoryCount) ||
+    repositoryCount < 0 ||
+    repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS ||
+    repositoriesSyncedAt === null
+  ) {
+    return emptyRepositoryCache();
+  }
+  const syncedAt = new Date(repositoriesSyncedAt);
+  if (!Number.isFinite(syncedAt.getTime())) return emptyRepositoryCache();
+  return {
+    status: 'available',
+    repositoryCount,
+    syncedAt: syncedAt.toISOString(),
+  };
 }
 
 function projectWorkspace(workspace: BitbucketWorkspace) {
@@ -69,7 +98,11 @@ async function findBitbucketOAuthIntegration(owner: Owner) {
       integrationId: platform_integrations.id,
       integrationStatus: platform_integrations.integration_status,
       metadata: platform_integrations.metadata,
-      repositories: platform_integrations.repositories,
+      repositoryCount: sql<number | null>`case
+        when jsonb_typeof(${platform_integrations.repositories}) = 'array'
+        then jsonb_array_length(${platform_integrations.repositories})
+        else null
+      end`,
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       nickname: platform_oauth_credentials.provider_subject_login,
       authorizedByUserId: platform_oauth_credentials.authorized_by_user_id,
@@ -142,11 +175,7 @@ export async function getBitbucketOAuthIntegrationStatus(
       recoveryAction: null,
       workspace: projectWorkspace(metadata.data.workspace),
       authorizingNickname,
-      repositoryCache: readCachedRepositories(
-        row.repositories,
-        row.repositoriesSyncedAt,
-        metadata.data.workspace
-      ),
+      repositoryCache: readCachedRepositorySummary(row.repositoryCount, row.repositoriesSyncedAt),
     };
   }
 

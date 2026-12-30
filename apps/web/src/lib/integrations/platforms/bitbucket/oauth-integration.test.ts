@@ -8,6 +8,8 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { eq } from 'drizzle-orm';
 import type * as OAuthIntegrationModule from './oauth-integration';
 
 const WORKSPACE = {
@@ -97,63 +99,49 @@ describe('getBitbucketOAuthIntegrationStatus repository cache', () => {
       authorizingNickname: 'bucket-user',
       repositoryCache: {
         status: 'available',
-        repositories: [
-          {
-            id: CACHED_REPOSITORY.id,
-            workspaceUuid: WORKSPACE.uuid,
-            name: CACHED_REPOSITORY.name,
-            fullName: CACHED_REPOSITORY.full_name,
-            private: true,
-            defaultBranch: 'main',
-          },
-        ],
+        repositoryCount: 1,
         syncedAt: CACHED_AT,
       },
     });
   });
 
-  it.each([
-    ['a cross-workspace repository', [{ ...CACHED_REPOSITORY, full_name: 'other/widgets' }]],
-    [
-      'a duplicate repository id',
-      [
-        { ...CACHED_REPOSITORY },
-        { ...CACHED_REPOSITORY, name: 'gadgets', full_name: 'acme/gadgets' },
-      ],
-    ],
-    [
-      'a duplicate repository full name',
-      [
-        { ...CACHED_REPOSITORY },
-        {
-          ...CACHED_REPOSITORY,
-          id: '00000000-0000-4000-8000-000000000004',
-          name: 'gadgets',
-        },
-      ],
-    ],
-  ] as const)(
-    'falls back to an uninitialized cache when cached repositories contain %s',
-    async (_label, repositories) => {
-      await insertActiveIntegration(user.id, [...repositories]);
+  it('reports an uninitialized cache when repositories were never synced', async () => {
+    const integration = await insertActiveIntegration(user.id);
+    await db
+      .update(platform_integrations)
+      .set({ repositories_synced_at: null })
+      .where(eq(platform_integrations.id, integration.id));
 
-      await expect(
-        getBitbucketOAuthIntegrationStatus({ type: 'user', id: user.id }, true, user.id)
-      ).resolves.toMatchObject({
-        status: 'connected',
-        integrationStatus: 'active',
-        workspace: {
-          uuid: WORKSPACE.uuid,
-          slug: WORKSPACE.slug,
-          displayName: WORKSPACE.name,
-        },
-        authorizingNickname: 'bucket-user',
-        repositoryCache: {
-          status: 'uninitialized',
-          repositories: [],
-          syncedAt: null,
-        },
-      });
-    }
-  );
+    await expect(
+      getBitbucketOAuthIntegrationStatus({ type: 'user', id: user.id }, true, user.id)
+    ).resolves.toMatchObject({
+      status: 'connected',
+      repositoryCache: {
+        status: 'uninitialized',
+        repositoryCount: 0,
+        syncedAt: null,
+      },
+    });
+  });
+
+  it('treats caches above the repository ceiling as uninitialized', async () => {
+    const tooLong = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_, index) => ({
+      ...CACHED_REPOSITORY,
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      name: `repository-${index}`,
+      full_name: `acme/repository-${index}`,
+    }));
+    await insertActiveIntegration(user.id, tooLong);
+
+    await expect(
+      getBitbucketOAuthIntegrationStatus({ type: 'user', id: user.id }, true, user.id)
+    ).resolves.toMatchObject({
+      status: 'connected',
+      repositoryCache: {
+        status: 'uninitialized',
+        repositoryCount: 0,
+        syncedAt: null,
+      },
+    });
+  });
 });

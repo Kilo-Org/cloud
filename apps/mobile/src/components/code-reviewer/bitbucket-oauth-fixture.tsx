@@ -66,7 +66,7 @@ function selectionStatus(
     lastValidatedAt: null,
     repositoryCache: {
       status: 'uninitialized',
-      repositories: [],
+      repositoryCount: 0,
       syncedAt: null,
     },
   };
@@ -88,7 +88,7 @@ function reconnectStatus(canManage: boolean): BitbucketOAuthAttentionStatus {
     lastValidatedAt: null,
     repositoryCache: {
       status: 'uninitialized',
-      repositories: [],
+      repositoryCount: 0,
       syncedAt: null,
     },
   };

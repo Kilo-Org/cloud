@@ -23,6 +23,7 @@ import {
 import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
+  listBitbucketOrganizationRepositories,
   refreshBitbucketWorkspaceAccessTokenRepositories,
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import {
@@ -86,6 +87,11 @@ const ReplaceTokenInputSchema = OrganizationIdInputSchema.extend({
 
 const ExistingIntegrationInputSchema = OrganizationIdInputSchema.extend({
   integrationId: IntegrationIdSchema,
+}).strict();
+
+const ListRepositoriesInputSchema = ExistingIntegrationInputSchema.extend({
+  limit: z.number().int().optional(),
+  offset: z.number().int().optional(),
 }).strict();
 
 const SelectWorkspaceInputSchema = OrganizationIdInputSchema.extend({
@@ -234,6 +240,19 @@ export const organizationBitbucketRouter = createTRPCRouter({
         ctx.user.id
       );
       return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
+    }),
+
+  listRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(ListRepositoriesInputSchema)
+    .query(async ({ ctx, input }) => {
+      await ensureOrganizationAccess(ctx, input.organizationId);
+      return listBitbucketOrganizationRepositories({
+        organizationId: input.organizationId,
+        integrationId: input.integrationId,
+        limit: input.limit,
+        offset: input.offset,
+      });
     }),
 
   connect: organizationBillingMemberProcedure

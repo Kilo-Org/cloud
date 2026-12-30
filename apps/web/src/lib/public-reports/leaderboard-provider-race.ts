@@ -24,7 +24,11 @@ type WeekMetadataRow = {
 type CachedWeek = {
   rows: WeeklyModelUsageRow[];
   builtAt: string;
-  expiresAt: number;
+};
+
+type CachedAggregate = {
+  fingerprint: string;
+  result: ProviderRace;
 };
 
 type WeekWatermark = {
@@ -38,13 +42,17 @@ const DAYS_PER_WEEK = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const MAX_CACHED_WEEKS = 260;
+// Retained for callers that referenced the old expiry constant; completed weeks
+// are now keyed solely by their build watermark.
 export const WEEK_CACHE_TTL_MS = DAY_MS;
 
 const weekCache = new Map<string, CachedWeek>();
+let cachedAggregate: CachedAggregate | null = null;
 
 /** Drops all memoized weekly aggregates, forcing the next refresh to rescan them. */
 export function invalidateLeaderboardProviderRaceCache(): void {
   weekCache.clear();
+  cachedAggregate = null;
 }
 
 /**
@@ -118,12 +126,10 @@ function coalesceWeekRanges(weekStarts: string[]): WeekRange[] {
 }
 
 function cacheWeek(week: WeekWatermark, rows: WeeklyModelUsageRow[]): void {
-  const expiresAt = Date.now() + WEEK_CACHE_TTL_MS;
   weekCache.delete(week.weekStart);
   weekCache.set(week.weekStart, {
     rows,
     builtAt: week.builtAt,
-    expiresAt,
   });
   while (weekCache.size > MAX_CACHED_WEEKS) {
     const oldest = weekCache.keys().next().value;
@@ -132,12 +138,12 @@ function cacheWeek(week: WeekWatermark, rows: WeeklyModelUsageRow[]): void {
   }
 }
 
-function isCacheHit(
-  entry: CachedWeek | undefined,
-  week: WeekWatermark,
-  now: number
-): entry is CachedWeek {
-  return entry !== undefined && entry.expiresAt > now && entry.builtAt === week.builtAt;
+function isCacheHit(entry: CachedWeek | undefined, week: WeekWatermark): entry is CachedWeek {
+  return entry !== undefined && entry.builtAt === week.builtAt;
+}
+
+function metadataFingerprint(metadata: WeekWatermark[]): string {
+  return metadata.map(week => `${week.weekStart}\0${week.builtAt}`).join('\n');
 }
 
 /** Sums weekly model usage by lab, oldest week first, then by tokens, descending. */
@@ -186,13 +192,18 @@ export async function loadProviderRace(): Promise<ProviderRace> {
     if (!completeWeeks.has(weekStart)) weekCache.delete(weekStart);
   }
 
-  const now = Date.now();
+  const fingerprint = metadataFingerprint(metadata);
+  const allWeeksCached = metadata.every(week => isCacheHit(weekCache.get(week.weekStart), week));
+  if (allWeeksCached && cachedAggregate?.fingerprint === fingerprint) {
+    return cachedAggregate.result;
+  }
+
   const missingWeeks: WeekWatermark[] = [];
   const rows: WeeklyModelUsageRow[] = [];
 
   for (const week of metadata) {
     const entry = weekCache.get(week.weekStart);
-    if (isCacheHit(entry, week, now)) {
+    if (isCacheHit(entry, week)) {
       rows.push(...entry.rows);
     } else {
       missingWeeks.push(week);
@@ -218,7 +229,13 @@ export async function loadProviderRace(): Promise<ProviderRace> {
     }
   }
 
-  return aggregateProviderRace(rows);
+  const result = aggregateProviderRace(rows);
+  if (metadata.every(week => isCacheHit(weekCache.get(week.weekStart), week))) {
+    cachedAggregate = { fingerprint, result };
+  } else {
+    cachedAggregate = null;
+  }
+  return result;
 }
 
 export const leaderboardProviderRaceReport: PublicReport<ProviderRace> = {

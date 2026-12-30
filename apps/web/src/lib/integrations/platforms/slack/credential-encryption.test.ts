@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
 import {
+  GcpKmsAuthError,
+  GcpKmsConfigurationError,
+  GcpKmsFormatError,
+  GcpKmsIntegrityError,
+  GcpKmsRejectedError,
+} from '@kilocode/encryption';
+import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   buildSlackOAuthCredentialAad,
 } from '@kilocode/worker-utils/slack-credential';
@@ -25,6 +32,7 @@ const testKeyset = JSON.stringify({
 
 import {
   SlackCredentialDecryptionError,
+  SlackCredentialDecryptionUnavailableError,
   decryptSlackCredentialSecret,
   encryptSlackCredentialSecret,
   resolveSlackCredentialWriter,
@@ -234,7 +242,65 @@ describe('Slack credential runtime policy', () => {
     kms.failWith(503);
     await expect(read()).rejects.toThrow(SlackCredentialKeysetReadError);
     kms.failWith(403);
-    await expect(read()).rejects.toThrow(SlackCredentialDecryptionError);
+    await expect(read()).rejects.toBeInstanceOf(SlackCredentialDecryptionUnavailableError);
+  });
+
+  it.each([
+    ['auth', new GcpKmsAuthError('refused', 403)],
+    ['configuration', new GcpKmsConfigurationError('misconfigured')],
+    ['format', new GcpKmsFormatError('unusable response')],
+    ['kms_crc32c integrity', new GcpKmsIntegrityError('CRC32C mismatch', 'kms_crc32c')],
+  ])('marks a Cloud KMS %s failure as unavailable, not unreadable', async (_label, error) => {
+    const ciphertext = await sealKms(fakeGcpKms(), 'access');
+    const kmsDecrypter = {
+      decrypt: jest.fn(async () => {
+        throw error;
+      }),
+    };
+
+    await expect(
+      decryptSlackCredentialSecret(ciphertext, identity, 'access', undefined, kmsDecrypter)
+    ).rejects.toBeInstanceOf(SlackCredentialDecryptionUnavailableError);
+  });
+
+  it('still treats a Cloud KMS envelope authentication failure as a permanent decryption failure', async () => {
+    const ciphertext = await sealKms(fakeGcpKms(), 'access');
+    const kmsDecrypter = {
+      decrypt: jest.fn(async () => {
+        throw new GcpKmsIntegrityError('Envelope authentication failed', 'envelope_auth');
+      }),
+    };
+
+    const failure = await decryptSlackCredentialSecret(
+      ciphertext,
+      identity,
+      'access',
+      undefined,
+      kmsDecrypter
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SlackCredentialDecryptionError);
+    expect(failure).not.toBeInstanceOf(SlackCredentialDecryptionUnavailableError);
+  });
+
+  it('still treats a Cloud KMS rejected request as a permanent decryption failure', async () => {
+    const ciphertext = await sealKms(fakeGcpKms(), 'access');
+    const kmsDecrypter = {
+      decrypt: jest.fn(async () => {
+        throw new GcpKmsRejectedError('rejected', 400);
+      }),
+    };
+
+    const failure = await decryptSlackCredentialSecret(
+      ciphertext,
+      identity,
+      'access',
+      undefined,
+      kmsDecrypter
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SlackCredentialDecryptionError);
+    expect(failure).not.toBeInstanceOf(SlackCredentialDecryptionUnavailableError);
   });
 
   it('refuses a KMS envelope outside Vercel production without any token exchange', async () => {

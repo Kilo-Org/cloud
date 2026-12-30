@@ -593,9 +593,16 @@ describe('KFactory task routes', () => {
     const { GET: getJournal } = await journalRoute();
     const url = 'https://example.com/api/kfactory/tasks';
 
-    mockListKFactoryTasksForOwner.mockRejectedValue(new Error('postgres://secret-host/db'));
+    mockListKFactoryTasksForOwner.mockRejectedValue(
+      Object.assign(new Error('postgres://secret-host/db'), { code: '57P01' })
+    );
     await expectErrorResponse(await GET(jsonRequest(url)), 503, 'unavailable');
-    expect(warn).toHaveBeenCalledWith('KFactory tasks read unavailable');
+    expect(warn).toHaveBeenCalledWith('KFactory tasks read unavailable', {
+      route: '/api/kfactory/tasks',
+      operation: 'read',
+      errorName: 'Error',
+      code: '57P01',
+    });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 
     mockGetKFactoryTaskForOwner.mockResolvedValue(null);
@@ -629,7 +636,9 @@ describe('KFactory task routes', () => {
         await expectErrorResponse(response, 400, 'invalid_request');
       else await expectErrorResponse(response, 409, 'idempotency_conflict');
     }
-    mockCreateKFactoryTaskForOwner.mockRejectedValue(new Error('secret blob URL'));
+    mockCreateKFactoryTaskForOwner.mockRejectedValue(
+      Object.assign(new Error('secret blob URL'), { code: '08006' })
+    );
     await expectErrorResponse(
       await POST(
         jsonRequest(url, {
@@ -641,7 +650,13 @@ describe('KFactory task routes', () => {
       503,
       'unavailable'
     );
-    expect(warn).toHaveBeenCalledWith('KFactory task write unavailable');
+    expect(warn).toHaveBeenCalledWith('KFactory task write unavailable', {
+      route: '/api/kfactory/tasks',
+      operation: 'write',
+      errorName: 'Error',
+      code: '08006',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 
     for (const [result, status, error] of [
       [{ status: 'invalid_request' }, 400, 'invalid_request'],

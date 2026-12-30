@@ -23,7 +23,10 @@ import {
   OrganizationSSODomainSchema,
 } from '@kilocode/web-shared/lib/organizations/company-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -147,8 +150,8 @@ async function releaseSsoDomains(
     .where(eq(organization_sso_domains.organization_id, organizationId));
   await advanceOrganizationAuthorityVersion(tx, organizationId);
 
-  for (const domain of domains) {
-    await createAuditLog({
+  await createAuditLogs(
+    domains.map(domain => ({
       action: 'organization.sso.remove_domain',
       actor_email: actor.google_user_email,
       actor_id: actor.id,
@@ -156,9 +159,9 @@ async function releaseSsoDomains(
       details: { id: 'sso.domainRemoved', domain },
       message: `Removed SSO domain ${domain}`,
       organization_id: organizationId,
-      tx,
-    });
-  }
+    })),
+    tx
+  );
 
   return domains;
 }

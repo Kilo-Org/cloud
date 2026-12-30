@@ -3,13 +3,15 @@ import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import test from 'node:test';
+import { describe, test as nodeTest } from 'node:test';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const pending = [];
+const test = (name, fn) => pending.push([name, fn]);
 
 // Ported from Kilo-Org/bouncer scripts/sts-deploy-token.test.mjs; the cloud script also takes
 // STS_ENVIRONMENT, which picks the STS (audience and host).
@@ -843,10 +845,9 @@ for (const {
 }
 
 test('mint fails when STS is unreachable', async () => {
-  const closed = await stub({});
-  closed.server.close();
+  // Port 1 is outside the ephemeral range so concurrent listen(0) stubs cannot claim it.
   const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
-    env: { STS_URL: closed.url },
+    env: { STS_URL: 'http://127.0.0.1:1' },
   });
   assert.equal(result.code, 1);
   assert.equal(errorLine(result.stdout), '::error::STS is unreachable (curl exit 7)');
@@ -1143,3 +1144,7 @@ for (const args of [[], ['mint', 'extra'], ['revoke'], ['revoke', TOKEN_ID, 'ext
     assert.deepEqual(result.requests, []);
   });
 }
+
+describe('sts deploy token', { concurrency: Math.min(availableParallelism(), 6) }, () => {
+  for (const [name, fn] of pending) nodeTest(name, fn);
+});

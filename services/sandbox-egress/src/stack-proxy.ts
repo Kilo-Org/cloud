@@ -31,10 +31,13 @@ import { createTransparentHttpServer } from './transparent-http.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 import { createVmEndpointServer } from './vm-endpoints.js';
 
-/** systemd gives the service this root-only volatile directory. */
-const RUNTIME = '/run/kilo-proxy';
-const DEFAULT_READY_FILE = `${RUNTIME}/ready`;
-const DEFAULT_EXPECTED_EGRESS_IP_FILE = `${RUNTIME}/expected-egress-ip`;
+import {
+  DEFAULT_EXPECTED_EGRESS_IP_FILE,
+  DEFAULT_READY_FILE,
+  PROXY_RUNTIME_DIR,
+} from './proxy-paths.js';
+
+export { DEFAULT_EXPECTED_EGRESS_IP_FILE, DEFAULT_READY_FILE, PROXY_RUNTIME_DIR };
 const OWNERSHIP_POLL_MS = 2_000;
 const MAX_IMDS_POLL_ERRORS = 3;
 
@@ -144,7 +147,7 @@ async function stackAuthority(
 ): Promise<HostTlsMaterial> {
   const stored = await aws.readParameter(name);
   if (stored !== undefined) return authoritySchema.parse(JSON.parse(stored));
-  const created = await createProxyAuthority(RUNTIME);
+  const created = await createProxyAuthority(PROXY_RUNTIME_DIR);
   if (await aws.createParameter(name, JSON.stringify(created), keyId)) return created;
   const winner = await aws.readParameter(name);
   if (winner === undefined) throw new Error('Proxy CA unavailable');
@@ -194,7 +197,7 @@ async function startStackProxy() {
 
   stage = 'authority';
   const certificates = await createHostCertificates(
-    RUNTIME,
+    PROXY_RUNTIME_DIR,
     await stackAuthority(
       aws,
       `/kilo/${config.KILO_INSTALLATION_ID}/proxy-ca`,

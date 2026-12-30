@@ -1,7 +1,18 @@
 import * as z from 'zod';
 
-export const CLOUD_BILLING_SKU_ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,79}$/;
+export const CLOUD_BILLING_SKU_ID_MAX_LENGTH = 80;
+export const CLOUD_BILLING_SKU_NAME_MAX_LENGTH = 120;
+export const CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH = 1000;
+export const CLOUD_BILLING_SKU_UNIT = 'second' as const;
+export const CLOUD_BILLING_SKU_MAX_EXAMPLE_MINUTES = 525_600;
+
+export const CLOUD_BILLING_SKU_ID_PATTERN = new RegExp(
+  `^[a-z0-9][a-z0-9-]{2,${CLOUD_BILLING_SKU_ID_MAX_LENGTH - 1}}$`
+);
 export const CLOUD_BILLING_SKU_RATE_PATTERN = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,12})?$/;
+
+export const MAX_USAGE_SEARCH_ID_LENGTH = 512;
+export const MAX_USAGE_SUBJECT_ID_LENGTH = 256;
 
 export const MAX_USAGE_WINDOW_DAYS = 31;
 export const MAX_USAGE_WINDOW_MS = MAX_USAGE_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
@@ -42,10 +53,18 @@ export const cloudBillingSkuRateSchema = z
 export const createCloudBillingSkuInputSchema = z.object({
   id: z
     .string()
-    .regex(CLOUD_BILLING_SKU_ID_PATTERN, 'ID must be 3-80 lowercase letters, numbers, or hyphens'),
-  name: z.string().trim().min(1, 'Name is required').max(120),
-  description: z.string().trim().min(1, 'Description cannot be empty').max(1000).nullable(),
-  unit: z.literal('second'),
+    .regex(
+      CLOUD_BILLING_SKU_ID_PATTERN,
+      `ID must be 3-${CLOUD_BILLING_SKU_ID_MAX_LENGTH} lowercase letters, numbers, or hyphens`
+    ),
+  name: z.string().trim().min(1, 'Name is required').max(CLOUD_BILLING_SKU_NAME_MAX_LENGTH),
+  description: z
+    .string()
+    .trim()
+    .min(1, 'Description cannot be empty')
+    .max(CLOUD_BILLING_SKU_DESCRIPTION_MAX_LENGTH)
+    .nullable(),
+  unit: z.literal(CLOUD_BILLING_SKU_UNIT),
   rate_cents_per_unit: cloudBillingSkuRateSchema,
 });
 

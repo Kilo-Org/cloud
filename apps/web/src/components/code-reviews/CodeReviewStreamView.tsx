@@ -23,10 +23,14 @@ import {
 import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
 import {
+  CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS,
   getCodeReviewDisplayBehavior,
   getCodeReviewTranscriptPollInterval,
   isInFlightReviewStatus,
   isTerminalReviewStatus,
+  mergeSessionMessages as mergeSessionMessagesShared,
+  type SessionMessagesEntriesAdapter,
+  type SessionMessagesResult,
 } from '@kilocode/app-shared/code-review';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
@@ -70,48 +74,18 @@ type StreamInfoData = {
   agentVersion: string;
 };
 
-type SessionMessagesData =
-  | {
-      success: true;
-      entries: DisplayEvent[];
-      nextCursor?: string;
-      incremental?: boolean;
-      fromIndex?: number;
-      streamInfo?: StreamInfoData;
-    }
-  | { success: false; error: string; streamInfo?: StreamInfoData };
+type SessionMessagesData = SessionMessagesResult<DisplayEvent, StreamInfoData>;
+
+const transcriptEntriesAdapter: SessionMessagesEntriesAdapter<DisplayEvent> = {
+  create: createPersistentTranscriptEntries,
+  applyIncremental: applyIncrementalTranscriptEntries,
+};
 
 export function mergeSessionMessages(
   previous: SessionMessagesData | undefined,
   incoming: SessionMessagesData
 ): SessionMessagesData {
-  const streamInfo = incoming.streamInfo ?? previous?.streamInfo;
-  const preserveStreamInfo = <T extends SessionMessagesData>(result: T): T =>
-    streamInfo && result.streamInfo !== streamInfo ? ({ ...result, streamInfo } as T) : result;
-  if (!incoming.success) return preserveStreamInfo(incoming);
-  if (incoming.incremental === true) {
-    const base = previous?.success ? previous.entries : [];
-    const fromIndex = Math.max(0, Math.min(incoming.fromIndex ?? base.length, base.length));
-    if (
-      incoming.entries.length === 0 &&
-      previous?.success &&
-      previous.entries.length === fromIndex &&
-      previous.nextCursor === incoming.nextCursor
-    ) {
-      return preserveStreamInfo(previous);
-    }
-    return preserveStreamInfo({
-      ...incoming,
-      entries: applyIncrementalTranscriptEntries(base, fromIndex, incoming.entries),
-    });
-  }
-  if (incoming.entries.length === 0 && previous?.success && previous.entries.length > 0) {
-    return preserveStreamInfo(previous);
-  }
-  return preserveStreamInfo({
-    ...incoming,
-    entries: createPersistentTranscriptEntries(incoming.entries),
-  });
+  return mergeSessionMessagesShared(previous, incoming, transcriptEntriesAdapter);
 }
 
 const TranscriptRow = memo(function TranscriptRow({ event }: { event: DisplayEvent }) {
@@ -563,6 +537,9 @@ export function CodeReviewStreamView({
     nextCursor?: string;
     status?: string;
   } | null>(null);
+  const streamInfoFailureCountRef = useRef(0);
+  const latestStreamInfoFailureCountRef = useRef(0);
+  const awaitingTerminalStatusRef = useRef(false);
   const retainedTranscriptRef = useRef<{
     reviewId: string;
     attemptId?: string;
@@ -639,6 +616,9 @@ export function CodeReviewStreamView({
     idleTranscriptPollsRef.current = 0;
     previousTranscriptPollRef.current = null;
     retainedTranscriptRef.current = null;
+    streamInfoFailureCountRef.current = 0;
+    latestStreamInfoFailureCountRef.current = 0;
+    awaitingTerminalStatusRef.current = false;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
     return () => {
@@ -653,21 +633,55 @@ export function CodeReviewStreamView({
     };
   }, [reviewId, effectiveAttemptId]);
 
+  const streamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
+    reviewId,
+    attemptId: effectiveAttemptId,
+  });
   const {
     data: streamInfo,
     error: streamInfoError,
     refetch: refetchStreamInfo,
   } = useQuery({
-    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
-      reviewId,
-      attemptId: effectiveAttemptId,
-    }),
+    ...streamInfoOptions,
+    queryFn: async context => {
+      if (!streamInfoOptions.queryFn) {
+        throw new Error('Stream info query is unavailable');
+      }
+      try {
+        const result = await streamInfoOptions.queryFn({
+          ...context,
+          queryKey: streamInfoOptions.queryKey,
+        } as never);
+        if (result?.success) {
+          streamInfoFailureCountRef.current = 0;
+        } else {
+          streamInfoFailureCountRef.current = Math.min(streamInfoFailureCountRef.current + 1, 3);
+        }
+        return result;
+      } catch (error) {
+        if (!isAccessDeniedError(error)) {
+          streamInfoFailureCountRef.current = Math.min(streamInfoFailureCountRef.current + 1, 3);
+        }
+        throw error;
+      }
+    },
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
       const data = query.state.data;
-      if (!data?.success) return 2000;
-
-      return getCodeReviewDisplayBehavior(data).shouldPollStatus ? 2000 : false;
+      if (query.state.error || (data && !data.success)) {
+        return getCodeReviewTranscriptPollInterval(streamInfoFailureCountRef.current);
+      }
+      if (!data?.success) return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
+      if (!getCodeReviewDisplayBehavior(data).shouldPollStatus) return false;
+      if (
+        isSelectedLatestAttempt &&
+        connectionState.status === 'connected' &&
+        !wsError &&
+        !awaitingTerminalStatusRef.current
+      ) {
+        return false;
+      }
+      return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
     enabled: !!reviewId && !accessDenied,
@@ -675,23 +689,67 @@ export function CodeReviewStreamView({
 
   const shouldTrackLatestAttemptStatus =
     !isSelectedLatestAttempt && !!latestAttempt && isInFlightReviewStatus(latestAttempt.status);
+  const latestStreamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
+    reviewId,
+    attemptId: latestAttempt?.id,
+  });
   const { data: latestStreamInfo } = useQuery({
-    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
-      reviewId,
-      attemptId: latestAttempt?.id,
-    }),
+    ...latestStreamInfoOptions,
+    queryFn: async context => {
+      if (!latestStreamInfoOptions.queryFn) {
+        throw new Error('Latest stream info query is unavailable');
+      }
+      try {
+        const result = await latestStreamInfoOptions.queryFn({
+          ...context,
+          queryKey: latestStreamInfoOptions.queryKey,
+        } as never);
+        if (result?.success) {
+          latestStreamInfoFailureCountRef.current = 0;
+        } else {
+          latestStreamInfoFailureCountRef.current = Math.min(
+            latestStreamInfoFailureCountRef.current + 1,
+            3
+          );
+        }
+        return result;
+      } catch (error) {
+        if (!isAccessDeniedError(error)) {
+          latestStreamInfoFailureCountRef.current = Math.min(
+            latestStreamInfoFailureCountRef.current + 1,
+            3
+          );
+        }
+        throw error;
+      }
+    },
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
       const data = query.state.data;
-      if (!data?.success) return 2000;
+      if (query.state.error || (data && !data.success)) {
+        return getCodeReviewTranscriptPollInterval(latestStreamInfoFailureCountRef.current);
+      }
+      if (!data?.success) return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
 
       // The selected attempt may be historical while the latest attempt is
       // still running; keep tracking the latest attempt status independently.
-      return isInFlightReviewStatus(data.status) ? 2000 : false;
+      return isInFlightReviewStatus(data.status)
+        ? CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
+        : false;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
     enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
   });
+
+  useEffect(() => {
+    latestStreamInfoFailureCountRef.current = 0;
+  }, [reviewId, latestAttempt?.id]);
+
+  useEffect(() => {
+    if (streamInfo?.success && isTerminalReviewStatus(streamInfo.status)) {
+      awaitingTerminalStatusRef.current = false;
+    }
+  }, [streamInfo]);
 
   const initialStreamInfo = streamInfo?.success ? streamInfo : undefined;
   const initialDisplayBehavior = initialStreamInfo
@@ -833,7 +891,7 @@ export function CodeReviewStreamView({
         return getCodeReviewTranscriptPollInterval(idleTranscriptPollsRef.current);
       }
       return (queryBehavior?.isTerminal ?? false) && Date.now() < reconcileUntilRef.current
-        ? 2000
+        ? CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
         : false;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
@@ -911,6 +969,7 @@ export function CodeReviewStreamView({
         }
       }
       if (event.streamEventType === 'complete' || event.streamEventType === 'interrupted') {
+        awaitingTerminalStatusRef.current = true;
         void refetchStreamInfo();
       }
     },

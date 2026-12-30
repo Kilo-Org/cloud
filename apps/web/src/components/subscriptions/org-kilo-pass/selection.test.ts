@@ -7,22 +7,12 @@ import {
   reconcileOrgKiloPassSelection,
   type OrgKiloPassSelection,
 } from './selection';
-import type { OrgKiloPassTier } from './types';
+import type { OrgKiloPassTerms, OrgKiloPassTier } from './types';
 import { OrgKiloPassSetup } from './OrgKiloPassSetup';
 
 type MutationOptions = {
   onSuccess?: (result: { kind: string; clientSecret?: string }) => Promise<void> | void;
   onError?: (error: Error) => void;
-};
-
-type SetupTerms = {
-  tier: OrgKiloPassTier;
-  tierName: string;
-  pricePerPassUsd: number;
-  baseCreditsPerPassUsd: number;
-  bonusCreditsPerPassUsd: number;
-  unlockSpendPerPassUsd: number;
-  bonusMode: 'after_base' | 'upfront';
 };
 
 type SetupData = {
@@ -31,7 +21,7 @@ type SetupData = {
   renewalAt: string;
   planVersion: number;
   children: { id: string; name: string }[];
-  terms: SetupTerms[];
+  terms: OrgKiloPassTerms[];
 };
 
 let mockMutationOptions: MutationOptions | undefined;
@@ -123,7 +113,7 @@ jest.mock('./OrgKiloPassSetupView', () => ({
 
 Object.assign(globalThis, { React });
 
-const pivotTerms: SetupTerms = {
+const pivotTerms: OrgKiloPassTerms = {
   tier: 'tier_19',
   tierName: 'Starter',
   pricePerPassUsd: 19,
@@ -132,7 +122,7 @@ const pivotTerms: SetupTerms = {
   unlockSpendPerPassUsd: 19,
   bonusMode: 'after_base',
 };
-const growthTerms: SetupTerms = {
+const growthTerms: OrgKiloPassTerms = {
   ...pivotTerms,
   tier: 'tier_49',
   tierName: 'Growth',

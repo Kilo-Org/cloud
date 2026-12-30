@@ -66,6 +66,17 @@ jobs:
           path: engine
           fetch-depth: 1
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /patches/
+            /packages/env-config/
+            /services/sts/policy/
+            /**/package.json
 
       - name: Checkout target repository as data
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -76,6 +87,16 @@ jobs:
           path: target-repo
           fetch-depth: 1
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /${{ inputs.manifest_path }}
+            /${{ inputs.manifest_path }}/
+            ${{ inputs.docs_path != '' && format('/{0}', inputs.docs_path) || '' }}
+            /**/wrangler*.jsonc
+            /wrangler*.jsonc
+            /**/wrangler*.toml
+            /wrangler*.toml
 
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0

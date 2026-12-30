@@ -6,6 +6,7 @@ import {
   buildAppReturnOutcomeView,
   INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
 } from './github-app-outcome';
+import { PENDING_APPROVAL_STATUS } from '@/lib/integrations/core/constants';
 import {
   buildGitHubManagementInput,
   getGitHubUserConnectionErrorMessage,
@@ -371,7 +372,10 @@ const activeInstallation = {
 
 const pendingApprovalInstallation = {
   installed: false,
-  installation: { ...activeInstallation.installation, status: 'awaiting_installation' },
+  installation: {
+    ...activeInstallation.installation,
+    status: PENDING_APPROVAL_STATUS.AWAITING_INSTALLATION,
+  },
 };
 
 const notInstalled = { installed: false, installation: null };
@@ -563,6 +567,31 @@ describe('GitHubIntegrationDetails query gating', () => {
     renderGated({});
     expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
     mockInstallationIsLoading = false;
+  });
+
+  test('keys model catalog, pending check, and alert off the shared pending approval status', () => {
+    const sentinel = 'synthetic_pending_status';
+    const status = PENDING_APPROVAL_STATUS as { AWAITING_INSTALLATION: string };
+    const original = status.AWAITING_INSTALLATION;
+    status.AWAITING_INSTALLATION = sentinel;
+    try {
+      mockInstallationData = {
+        installed: true,
+        installation: { ...activeInstallation.installation, status: sentinel },
+      };
+      renderGated({});
+      expect(latestModelSelectorEnabled()).toBe(false);
+
+      mockInstallationData = {
+        installed: false,
+        installation: { ...activeInstallation.installation, status: sentinel },
+      };
+      const html = renderGated({});
+      expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+      expect(html).toContain('Installation Pending Admin Approval');
+    } finally {
+      status.AWAITING_INSTALLATION = original;
+    }
   });
 
   test('skips the pending-installation check on mismatch and fromApp outcome landings', () => {

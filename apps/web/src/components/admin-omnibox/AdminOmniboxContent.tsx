@@ -20,17 +20,10 @@ import { createActionRegistry, filterRegistry } from './action-registry';
 import type { OmniboxContext, OmniboxActionGroup } from './types';
 import { Shield, User, MapPin, Info, Zap } from 'lucide-react';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { extractOrganizationIdFromPathname } from '@/lib/organizations/organization-pathname';
 
 // Build version - using a constant for now, could be injected at build time
 const BUILD_VERSION = 'dev';
-
-/**
- * Extract organization ID from pathname
- */
-function extractOrganizationId(pathname: string): string | null {
-  const match = pathname.match(/\/organizations\/([^/]+)/);
-  return match ? match[1] : null;
-}
 
 /**
  * AdminOmniboxContent Component
@@ -50,7 +43,7 @@ export function AdminOmniboxContent() {
   const { data: user } = useUser();
   const { setAssumedRole, assumedRole, originalRole } = useRoleTesting();
 
-  const organizationId = extractOrganizationId(pathname);
+  const organizationId = extractOrganizationIdFromPathname(pathname);
 
   // Handle role change
   const handleRoleChange = useCallback(

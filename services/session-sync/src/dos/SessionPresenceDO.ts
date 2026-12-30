@@ -24,6 +24,7 @@ import {
   socketProtocol,
 } from '../live/protocol';
 import {
+  LiveTicketError,
   sameTicket,
   ticketSchema,
   verifyLiveTicket,
@@ -336,9 +337,18 @@ export class SessionPresenceDO extends DurableObject<Env> {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
     const token = socketTicket(request);
-    const ticket = token
-      ? await verifyTicket(token, this.env, 'session-presence', this.ctx, 'upgrade')
-      : undefined;
+    let ticket: LiveTicket | undefined;
+    try {
+      ticket = token
+        ? await verifyTicket(token, this.env, 'session-presence', this.ctx, 'upgrade')
+        : undefined;
+    } catch (error) {
+      if (!(error instanceof LiveTicketError)) throw error;
+      return Response.json(
+        { error: { code: error.code, message: error.message } },
+        { status: error.status, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     if (
       !ticket ||
       ticket.sessionID !== undefined ||
@@ -720,13 +730,16 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await verifyTicket(
-      input.ticket,
-      this.env,
-      'session-presence',
-      this.ctx,
-      'command'
-    );
+    let ticket: LiveTicket | undefined;
+    try {
+      ticket = await verifyTicket(input.ticket, this.env, 'session-presence', this.ctx, 'command');
+    } catch (error) {
+      if (!(error instanceof LiveTicketError)) throw error;
+      return Response.json(
+        { error: { code: error.code, message: error.message } },
+        { status: error.status, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     if (
       !ticket ||
       ticket.role !== 'controller' ||

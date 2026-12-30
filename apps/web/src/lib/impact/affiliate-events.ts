@@ -1008,14 +1008,35 @@ export async function recordAffiliateAttributionAndQueueParentEvent(
 
   const [row] = result.rows;
   if (!row) {
+    // When the attribution insert waited on a concurrent transaction, this
+    // statement's snapshot predates that transaction's commit, so the CTE can
+    // miss the parent event that was committed alongside the attribution.
+    // Re-read in a new statement to observe it.
+    const [existingEvent] = await database
+      .select()
+      .from(user_affiliate_events)
+      .where(eq(user_affiliate_events.dedupe_key, dedupeKey))
+      .limit(1);
+
+    if (!existingEvent) {
+      logImpactReferralDebug(
+        'Skipped affiliate parent event because attribution already existed without a parent event',
+        {
+          userId: params.userId,
+          affiliateProvider: params.provider,
+        }
+      );
+      return null;
+    }
+
+    logInfo('Affiliate parent event already exists', {
+      ...buildAffiliateEventLogFields(existingEvent),
+    });
     logImpactReferralDebug(
-      'Skipped affiliate parent event because attribution already existed without a parent event',
-      {
-        userId: params.userId,
-        affiliateProvider: params.provider,
-      }
+      'Affiliate parent event already exists',
+      buildAffiliateEventLogFields(existingEvent)
     );
-    return null;
+    return existingEvent;
   }
 
   const { inserted, ...event } = row;

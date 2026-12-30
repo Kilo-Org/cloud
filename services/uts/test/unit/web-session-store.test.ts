@@ -15,7 +15,14 @@ import {
   webSessionAccess,
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
-import { observePersonalDomainSso, personalGrantRefOf } from '../../src/grants/personal-sso';
+import {
+  OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
+  OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS,
+  observePersonalDomainSso,
+  personalGrantRefOf,
+  resetObservePersonalDomainSsoCache,
+  resolvePersonalGrantSso,
+} from '../../src/grants/personal-sso';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import type * as BrowserStoreModule from '../../src/token/browser-store';
 
@@ -449,6 +456,10 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
   const sessionId = 'sess-observe-1';
   const personalMint = { ...mintInput, orgId: null };
 
+  beforeEach(() => {
+    resetObservePersonalDomainSsoCache();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     browserToken.impl.mockImplementation((...args: never[]) => browserToken.actual?.(...args));
@@ -790,5 +801,133 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('caches resolved observe-mode answers by normalized domain and still logs mismatches on hits', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const required = { ...ssoAuthority(), enforcement: 'required' as const };
+    const sso = vi.fn(async (_request: { kind: string }) => required);
+    const input = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 10,
+    };
+
+    await observePersonalDomainSso({ sso }, input);
+    await observePersonalDomainSso({ sso }, { ...input, primaryEmail: 'ALICE@TARGET.EXAMPLE' });
+
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(sso.mock.calls[0]?.[0]).toEqual({ kind: 'domain', domain: 'target.example' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    for (const call of warn.mock.calls) {
+      expect(JSON.parse(String(call[0]))).toEqual({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'browser_token',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        orgId: ORG,
+      });
+    }
+
+    now += OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS;
+    await observePersonalDomainSso({ sso }, input);
+
+    expect(sso).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+
+  it('coalesces concurrent observe-mode probes for the same domain into one live lookup', async () => {
+    const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(async () => gate.promise);
+    const input = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 50,
+    };
+
+    const first = observePersonalDomainSso({ sso }, input);
+    const second = observePersonalDomainSso({ sso }, input);
+    await second;
+    expect(sso).toHaveBeenCalledTimes(1);
+
+    gate.resolve(ssoAuthority());
+    await first;
+
+    expect(sso).toHaveBeenCalledTimes(1);
+  });
+
+  it('backs off after observe-mode failures and recovers after the backoff window', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let now = 2_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const timeout = new Error('authority timed out');
+    timeout.name = 'TimeoutError';
+    let response: UtsSsoResolveResponse | Error = timeout;
+    const sso = vi.fn(async () => {
+      if (response instanceof Error) throw response;
+      return response;
+    });
+    const input = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 10,
+    };
+
+    await observePersonalDomainSso({ sso }, input);
+    await observePersonalDomainSso({ sso }, input);
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    now += OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS;
+    response = { outcome: 'retry' };
+    await observePersonalDomainSso({ sso }, input);
+    await observePersonalDomainSso({ sso }, input);
+    expect(sso).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(warn.mock.calls[1]?.[0]))).toMatchObject({
+      event: 'uts.grant.personal_domain_sso_unavailable',
+    });
+
+    now += OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS;
+    response = ssoAuthority();
+    await observePersonalDomainSso({ sso }, input);
+    expect(sso).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps enforce-mode personal domain reads live instead of using the observe cache', async () => {
+    const captured = ssoAuthority();
+    const sso = vi.fn(async (_request: { kind: string }) => captured);
+    await observePersonalDomainSso(
+      { sso },
+      {
+        primaryEmail: 'alice@target.example',
+        sessionSso: null,
+        proof: { connection: null, organization: null },
+        meta: { flow: 'browser_token', clientKind: 'first_party' },
+        timeoutMs: 10,
+      }
+    );
+    expect(sso).toHaveBeenCalledTimes(1);
+    sso.mockClear();
+
+    const resolved = await resolvePersonalGrantSso(
+      { sso },
+      { accountId: 'acct-1', orgId: null, primaryEmail: 'alice@target.example' },
+      'enforce'
+    );
+
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(sso.mock.calls[0]?.[0]).toEqual({ kind: 'domain', domain: 'target.example' });
+    expect(resolved.domainSso).toMatchObject({ kind: 'ok', appOrganizationId: ORG });
   });
 });

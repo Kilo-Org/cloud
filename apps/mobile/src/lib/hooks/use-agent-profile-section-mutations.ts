@@ -9,6 +9,7 @@ import {
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  invalidateEffectiveDefaultAgents,
   rollbackOptimisticMutation,
   withOrganization,
   withRowEnabled,
@@ -74,6 +75,9 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
       organizationId,
     });
   };
+  const invalidateDefaultAgents = () => {
+    invalidateEffectiveDefaultAgents(queryClient, trpc.agentProfiles, organizationId);
+  };
   const invalidateToggle = (section: AgentProfileSection, profileId: string) => {
     invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
       section,
@@ -101,12 +105,18 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
       invalidateSection(section, profileId);
       invalidateSummary(profileId);
       invalidateLists();
+      if (section === 'agents') {
+        invalidateDefaultAgents();
+      }
     },
   });
   const updateCallbacks = (section: AgentProfileSection) => ({
     ...callbacks,
     onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
       invalidateToggle(section, profileId);
+      if (section === 'agents') {
+        invalidateDefaultAgents();
+      }
     },
   });
 

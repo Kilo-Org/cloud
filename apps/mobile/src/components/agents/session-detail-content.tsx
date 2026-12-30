@@ -902,7 +902,7 @@ export function SessionDetailContent({
   );
   const { profileAgents: effectiveProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
-    activeSessionProfileId,
+    recordedSessionProfileId,
     { enabled: sessionDataLoaded }
   );
   const roleView = useMemo(

@@ -193,6 +193,8 @@ const profileRowsState = vi.hoisted(() => {
       effectiveDefaultId: null as string | null,
     },
     agentsById,
+    agentReads: [] as { profileId?: string; enabled?: boolean }[],
+    effectiveDefaultReads: [] as { organizationId?: string; enabled?: boolean }[],
   };
 });
 const routerSetParams = vi.hoisted(() => vi.fn());
@@ -651,6 +653,7 @@ const scopeReads = vi.hoisted(() => ({
   preferences: [] as { organizationId: string | undefined; enabled: boolean | undefined }[],
   profiles: [] as { organizationId: string | undefined; enabled: boolean | undefined }[],
   modes: [] as { organizationId: string | undefined; enabled: boolean | undefined }[],
+  modeProfileIds: [] as (string | null | undefined)[],
 }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: (
@@ -701,6 +704,7 @@ vi.mock('@/components/agents/use-effective-profile-custom-modes', async importOr
       options?: { enabled?: boolean }
     ) => {
       scopeReads.modes.push({ organizationId, enabled: options?.enabled });
+      scopeReads.modeProfileIds.push(profileId);
       return actual.useEffectiveProfileCustomModes(organizationId, profileId, options);
     },
   };
@@ -859,10 +863,40 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
       agents: {
-        queryOptions: (input: { profileId?: string } = {}) => {
+        queryOptions: (input: { profileId?: string } = {}, options?: { enabled?: boolean }) => {
+          profileRowsState.agentReads.push({
+            profileId: input.profileId,
+            enabled: options?.enabled,
+          });
           const agents = profileRowsState.agentsById[input.profileId ?? ''] ?? [];
           return {
             queryKey: ['agentProfiles', 'agents', input.profileId ?? ''],
+            queryFn: () => agents,
+            initialData: agents,
+          };
+        },
+      },
+      effectiveDefaultAgents: {
+        queryOptions: (
+          input: { organizationId?: string } = {},
+          options?: { enabled?: boolean }
+        ) => {
+          profileRowsState.effectiveDefaultReads.push({
+            organizationId: input.organizationId,
+            enabled: options?.enabled,
+          });
+          const defaultId =
+            input.organizationId === undefined
+              ? profileRowsState.personal.find(
+                  row => (row as { isDefault?: boolean }).isDefault === true
+                )
+              : undefined;
+          const agents =
+            defaultId === undefined
+              ? []
+              : (profileRowsState.agentsById[(defaultId as { id: string }).id] ?? []);
+          return {
+            queryKey: ['agentProfiles', 'effectiveDefaultAgents', input],
             queryFn: () => agents,
             initialData: agents,
           };
@@ -1090,6 +1124,8 @@ beforeEach(() => {
   profileRowsState.personal = [];
   profileRowsState.combined = { orgProfiles: [], personalProfiles: [], effectiveDefaultId: null };
   profileRowsState.agentsById = {};
+  profileRowsState.agentReads.length = 0;
+  profileRowsState.effectiveDefaultReads.length = 0;
   openRenameModal.mockClear();
   renameModalState.isOpen = false;
   renameModalState.initialValue = '';
@@ -1116,6 +1152,7 @@ beforeEach(() => {
   scopeReads.preferences.length = 0;
   scopeReads.profiles.length = 0;
   scopeReads.modes.length = 0;
+  scopeReads.modeProfileIds.length = 0;
   scopeReads.catalogModels = [];
   _resetNeedsInputReplyDraftForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
@@ -2004,6 +2041,9 @@ describe('session detail role picker profile source', () => {
     const values = composerCustomValues(view.renderer);
     expect(values).toContain('session-role');
     expect(values).not.toContain('default-role');
+    expect(scopeReads.modeProfileIds.at(-1)).toBe('p-recorded');
+    expect(profileRowsState.agentReads.some(read => read.enabled === true)).toBe(true);
+    expect(profileRowsState.effectiveDefaultReads.some(read => read.enabled === true)).toBe(false);
   });
 
   it("falls back to the effective default profile's agents when the session recorded none", async () => {
@@ -2016,6 +2056,11 @@ describe('session detail role picker profile source', () => {
     const view = await mountDetails([], { sessionProfileId: null });
 
     await waitFor(() => composerCustomValues(view.renderer).includes('default-role'));
+    // No recorded profile stays null so the effective-default read answers
+    // instead of flipping to a redundant agents(effectiveDefaultId) fetch.
+    expect(scopeReads.modeProfileIds.at(-1)).toBeNull();
+    expect(profileRowsState.effectiveDefaultReads.some(read => read.enabled === true)).toBe(true);
+    expect(profileRowsState.agentReads.some(read => read.enabled === true)).toBe(false);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   MAX_PROFILE_AGENTS,
   createAgent,
   getAgentsForSession,
+  getEffectiveDefaultProfileAgents,
   getProfileAgents,
   listAgentsForProfile,
   type AgentCreateInput,
@@ -301,5 +302,112 @@ describe('getProfileAgents', () => {
     expect(personalWhere.sql.toLowerCase()).not.toContain('"owned_by_organization_id"');
     expect(personalWhere.params).toEqual(expect.arrayContaining([TEST_PROFILE_ID, OWNER.id]));
     expect(personalWhere.params).not.toContain('user_other');
+  });
+});
+
+describe('getEffectiveDefaultProfileAgents', () => {
+  const DIALECT = new PgDialect();
+
+  type EffectiveDefaultAgentRow = {
+    id: string;
+    slug: string;
+    name: string;
+    config: Record<string, unknown>;
+    created_at: string;
+    updated_at: string;
+  };
+
+  function agentRow(slug: string, config: Record<string, unknown> = {}): EffectiveDefaultAgentRow {
+    return {
+      id: `agent_${slug}`,
+      slug,
+      name: slug,
+      config,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  function createExecuteDb(rows: EffectiveDefaultAgentRow[]) {
+    const queries: SQL[] = [];
+    const db = {
+      execute(query: SQL) {
+        queries.push(query);
+        return Promise.resolve({ rows });
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  test('resolves the default profile and its agents in one CTE join query', async () => {
+    const { db, queries } = createExecuteDb([
+      agentRow('reviewer'),
+      agentRow('explore', { prompt: 'x' }),
+    ]);
+
+    const agents = await getEffectiveDefaultProfileAgents(db, OWNER);
+
+    expect(agents).toEqual([
+      {
+        id: 'agent_reviewer',
+        slug: 'reviewer',
+        name: 'reviewer',
+        config: {},
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'agent_explore',
+        slug: 'explore',
+        name: 'explore',
+        config: { prompt: 'x' },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    expect(queries).toHaveLength(1);
+    const rendered = DIALECT.sqlToQuery(queries[0]);
+    const querySql = rendered.sql.toLowerCase();
+    expect(querySql).toMatch(/with\s+effective_default\s+as/);
+    expect(querySql).toContain('join "agent_environment_profile_agents"');
+    expect(querySql).toContain('"is_default" =');
+    expect(querySql).toContain('"owned_by_user_id" =');
+    expect(querySql).not.toContain('"owned_by_organization_id"');
+    expect(rendered.params).toEqual(expect.arrayContaining([OWNER.id]));
+  });
+
+  test('returns an empty list when no default profile exists', async () => {
+    const { db, queries } = createExecuteDb([]);
+
+    await expect(getEffectiveDefaultProfileAgents(db, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('prefers the personal default over the organization default in org context', async () => {
+    const { db, queries } = createExecuteDb([agentRow('reviewer')]);
+
+    await getEffectiveDefaultProfileAgents(db, ORG_OWNER, { personalUserId: 'user_personal' });
+
+    expect(queries).toHaveLength(1);
+    const rendered = DIALECT.sqlToQuery(queries[0]);
+    const querySql = rendered.sql.toLowerCase();
+    expect(querySql).toContain('"owned_by_organization_id" =');
+    expect(querySql).toContain('"owned_by_user_id" =');
+    expect(querySql).toContain('case when');
+    expect(rendered.params).toEqual(expect.arrayContaining([ORG_OWNER.id, 'user_personal']));
+  });
+
+  test('uses only the organization default for a delegated organization credential', async () => {
+    const { db, queries } = createExecuteDb([agentRow('reviewer')]);
+
+    await getEffectiveDefaultProfileAgents(db, ORG_OWNER);
+
+    expect(queries).toHaveLength(1);
+    const rendered = DIALECT.sqlToQuery(queries[0]);
+    const querySql = rendered.sql.toLowerCase();
+    expect(querySql).toContain('"owned_by_organization_id" =');
+    expect(querySql).not.toContain('"owned_by_user_id"');
+    expect(querySql).not.toContain('case when');
+    expect(rendered.params).toContain(ORG_OWNER.id);
   });
 });

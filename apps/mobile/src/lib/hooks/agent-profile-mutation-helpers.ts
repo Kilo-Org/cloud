@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one module owns the shared profile mutation cache invalidation and optimistic helpers */
 import { type MutationOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
 import {
@@ -76,6 +77,28 @@ export function invalidateAgentProfileLists(
   }
   void queryClient.invalidateQueries({ queryKey: trpc.list.queryKey({ organizationId }) });
   void queryClient.invalidateQueries(trpc.listCombined.pathFilter());
+}
+
+/**
+ * Invalidate the effective default profile agents read for one owner scope.
+ *
+ * An organization mutation refetches only that organization's cache. A
+ * personal mutation refetches every effective-default read, because a personal
+ * default takes precedence over an organization default in organization
+ * contexts too.
+ */
+export function invalidateEffectiveDefaultAgents(
+  queryClient: QueryClient,
+  trpc: AgentProfilesTrpc,
+  organizationId: string | undefined
+): void {
+  if (organizationId !== undefined) {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.effectiveDefaultAgents.queryKey({ organizationId }),
+    });
+    return;
+  }
+  void queryClient.invalidateQueries(trpc.effectiveDefaultAgents.pathFilter());
 }
 
 /** Lists plus repo bindings for the owner scope, as a profile deletion needs. */

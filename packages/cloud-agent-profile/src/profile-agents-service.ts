@@ -48,7 +48,12 @@ const profileAgentsJoinCondition = eq(
   agent_environment_profiles.id
 );
 
-function toResponse(row: AgentEnvironmentProfileAgent): ProfileAgentResponse {
+type StoredAgentRow = Pick<
+  AgentEnvironmentProfileAgent,
+  'id' | 'slug' | 'name' | 'config' | 'created_at' | 'updated_at'
+>;
+
+function toResponse(row: StoredAgentRow): ProfileAgentResponse {
   // Parse rather than cast so a malformed stored row surfaces as a clear
   // validation error instead of crashing downstream consumers.
   const config = StoredAgentConfigSchema.parse(row.config ?? {});
@@ -159,6 +164,59 @@ export async function getProfileAgents(
     }
   }
   return agents;
+}
+
+/**
+ * List the effective default profile's agents for a context, ownership checked.
+ *
+ * A personal context resolves the caller's default profile. An organization
+ * context prefers the caller's personal default over the organization default
+ * when `personalUserId` is supplied (personal credentials), and uses only the
+ * organization default otherwise (organization-delegated credentials).
+ *
+ * The default profile lookup and its agent rows are one CTE query joined to
+ * `agent_environment_profile_agents`, served by the partial unique default
+ * indexes and the profile-id foreign-key index. An owner with no default
+ * profile returns an empty list rather than throwing `NOT_FOUND`.
+ */
+export async function getEffectiveDefaultProfileAgents(
+  db: WorkerDb,
+  owner: ProfileOwner,
+  options: { personalUserId?: string } = {}
+): Promise<ProfileAgentResponse[]> {
+  const personalUserId = options.personalUserId;
+  const ownershipCondition =
+    owner.type === 'user'
+      ? sql`${agent_environment_profiles.owned_by_user_id} = ${owner.id}`
+      : personalUserId !== undefined
+        ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${personalUserId})`
+        : sql`${agent_environment_profiles.owned_by_organization_id} = ${owner.id}`;
+  const precedenceOrder =
+    owner.type === 'organization' && personalUserId !== undefined
+      ? sql`ORDER BY CASE WHEN ${agent_environment_profiles.owned_by_user_id} = ${personalUserId} THEN 0 ELSE 1 END`
+      : sql``;
+
+  const result = await db.execute<StoredAgentRow>(sql`
+    WITH effective_default AS (
+      SELECT ${agent_environment_profiles.id} AS id
+      FROM ${agent_environment_profiles}
+      WHERE ${agent_environment_profiles.is_default} = true
+        AND ${ownershipCondition}
+      ${precedenceOrder}
+      LIMIT 1
+    )
+    SELECT
+      a.id,
+      a.slug,
+      a.name,
+      a.config,
+      a.created_at,
+      a.updated_at
+    FROM effective_default d
+    INNER JOIN ${agent_environment_profile_agents} a ON a.profile_id = d.id
+    ORDER BY a.slug
+  `);
+  return result.rows.map(toResponse);
 }
 
 export async function createAgent(

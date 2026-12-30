@@ -265,6 +265,27 @@ export function useAgentProfileInstruction(
 }
 
 /**
+ * The effective default profile's agents for the active scope.
+ *
+ * Personal context resolves the caller's personal default; organization
+ * context prefers the caller's personal default over the organization default
+ * unless the credential is organization-delegated. The server resolves the
+ * effective default profile and its agents in one query, so callers that do
+ * not know a profile id yet never read a profile list first.
+ */
+export function useEffectiveDefaultProfileAgents(
+  organizationId?: string,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
+  const trpc = useTRPC();
+  const input = organizationId === undefined ? {} : { organizationId };
+  return useQuery({
+    ...trpc.agentProfiles.effectiveDefaultAgents.queryOptions(input, { enabled }),
+    ...PROFILE_READ_OPTIONS,
+  });
+}
+
+/**
  * A single profile's agents. Both the profile-editor Agents screen and the role
  * picker's custom modes read this one hook. In an organization context the
  * picker can pass `includePersonal: true` so the server also resolves a

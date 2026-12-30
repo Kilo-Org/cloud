@@ -16,6 +16,7 @@ describe('agentProfilesMobileRouter', () => {
     'get',
     'overview',
     'agents',
+    'effectiveDefaultAgents',
     'vars',
     'commands',
     'mcpServers',

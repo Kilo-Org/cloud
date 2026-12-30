@@ -446,7 +446,18 @@ export function NewSessionScreenBody() {
     customOptions,
     profileAgents,
     settled: profileSettled,
-  } = useEffectiveProfileCustomModes(organizationId, isCloudTarget ? profileId : undefined);
+  } = useEffectiveProfileCustomModes(
+    organizationId,
+    isCloudTarget ? resolvedOverrideProfileId : undefined,
+    {
+      enabled: !(
+        isCloudTarget &&
+        overrideProfileId !== null &&
+        resolvedOverrideProfileId === null &&
+        isProfileLoading
+      ),
+    }
+  );
   // A computer also offers the agents its CLI loads for the selected launch
   // folder, including project agents from `.kilo/agents`.
   const { agents: cliAgents, settled: cliAgentsSettled } = useCliAgents(

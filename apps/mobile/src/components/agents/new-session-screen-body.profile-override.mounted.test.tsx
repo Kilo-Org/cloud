@@ -96,6 +96,8 @@ const fixture = vi.hoisted(() => {
     models: [] as FixtureModelOption[],
     defaultModelView,
     modelView: { ...defaultModelView },
+    effectiveDefaultReads: [] as { organizationId?: string; enabled: boolean }[],
+    agentReads: [] as { profileId: string; enabled: boolean; includePersonal: boolean }[],
   };
 });
 
@@ -180,11 +182,36 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
     isRefetching: false,
     refetch: vi.fn(),
   }),
-  useAgentProfileAgents: (profileId: string) => ({
-    data: fixture.agentsByProfile[profileId] ?? [],
-    isLoading: false,
-    isSuccess: true,
-  }),
+  useAgentProfileAgents: (
+    profileId: string,
+    _organizationId: string | undefined,
+    options: { enabled?: boolean; includePersonal?: boolean } = {}
+  ) => {
+    fixture.agentReads.push({
+      profileId,
+      enabled: options.enabled ?? true,
+      includePersonal: options.includePersonal ?? false,
+    });
+    return {
+      data: fixture.agentsByProfile[profileId] ?? [],
+      isLoading: false,
+      isSuccess: true,
+    };
+  },
+  useEffectiveDefaultProfileAgents: (
+    organizationId: string | undefined,
+    options: { enabled?: boolean } = {}
+  ) => {
+    fixture.effectiveDefaultReads.push({
+      organizationId,
+      enabled: options.enabled ?? true,
+    });
+    return {
+      data: fixture.agentsByProfile['profile-default'] ?? [],
+      isLoading: false,
+      isSuccess: true,
+    };
+  },
 }));
 
 vi.mock('@/components/agents/new-session-configure-form', () => ({
@@ -590,6 +617,8 @@ afterEach(() => {
   fixture.balance = 1;
   fixture.models = [];
   fixture.modelView = { ...fixture.defaultModelView };
+  fixture.effectiveDefaultReads.length = 0;
+  fixture.agentReads.length = 0;
   routerPush.mockReset();
 });
 
@@ -602,6 +631,8 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.selectedProfileId).toBeNull();
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
     expect(formProps.current?.modelLocked).toBe(false);
+    expect(fixture.effectiveDefaultReads.at(-1)?.enabled).toBe(true);
+    expect(fixture.agentReads.some(read => read.enabled)).toBe(false);
 
     act(() => {
       formProps.current?.onSelectProfile('profile-override');
@@ -611,6 +642,12 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual([
       'override-agent',
     ]);
+    expect(fixture.effectiveDefaultReads.at(-1)?.enabled).toBe(false);
+    expect(fixture.agentReads.at(-1)).toEqual({
+      profileId: 'profile-override',
+      enabled: true,
+      includePersonal: false,
+    });
 
     act(() => {
       formProps.current?.onModeChange('override-agent');
@@ -649,6 +686,8 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.selectedProfileId).toBeNull();
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
     expect(formProps.current?.mode).toBe('code');
+    expect(fixture.effectiveDefaultReads.at(-1)?.enabled).toBe(true);
+    expect(fixture.agentReads.at(-1)?.enabled).toBe(false);
   });
 
   it('keeps an inherited custom slug when the override profile changes', () => {

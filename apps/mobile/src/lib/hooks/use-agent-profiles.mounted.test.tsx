@@ -13,6 +13,7 @@ import {
   useAgentProfileMetadataList,
   useAgentProfileMutations,
   useAgentProfileVars,
+  useEffectiveDefaultProfileAgents,
 } from '@/lib/hooks/use-agent-profiles';
 import { useAgentProfileInstructionMutations } from '@/lib/hooks/use-agent-profile-instruction-mutations';
 import { useAgentProfileSectionMutations } from '@/lib/hooks/use-agent-profile-section-mutations';
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
     get: vi.fn(),
     overview: vi.fn(),
     agents: vi.fn(),
+    effectiveDefaultAgents: vi.fn(),
     vars: vi.fn(),
     commands: vi.fn(),
     mcpServers: vi.fn(),
@@ -44,6 +46,7 @@ const mocks = vi.hoisted(() => ({
     get: undefined as unknown,
     overview: undefined as unknown,
     agents: undefined as unknown,
+    effectiveDefaultAgents: undefined as unknown,
     vars: undefined as unknown,
     commands: undefined as unknown,
     mcpServers: undefined as unknown,
@@ -121,6 +124,7 @@ vi.mock('@/lib/trpc', () => {
       get: queryProcedure('get', 'get'),
       overview: queryProcedure('overview', 'overview'),
       agents: queryProcedure('agents', 'agents'),
+      effectiveDefaultAgents: queryProcedure('effectiveDefaultAgents', 'effectiveDefaultAgents'),
       vars: queryProcedure('vars', 'vars'),
       commands: queryProcedure('commands', 'commands'),
       mcpServers: queryProcedure('mcpServers', 'mcpServers'),
@@ -640,6 +644,39 @@ describe('useAgentProfileVars', () => {
   });
 });
 
+describe('useEffectiveDefaultProfileAgents', () => {
+  it('reads the effective default agents procedure for the active scope', async () => {
+    mocks.queries.effectiveDefaultAgents.mockResolvedValue([
+      { id: 'agent-1', slug: 'reviewer', name: 'Reviewer', config: {} },
+    ]);
+
+    const holder: { current: ReturnType<typeof useEffectiveDefaultProfileAgents> | null } = {
+      current: null,
+    };
+    const { unmount } = await renderWithProviders(
+      createElement(EffectiveDefaultAgentsProbe, { holder, organizationId: 'org-1' })
+    );
+
+    await waitFor(() => current(holder).data !== undefined);
+    expect(mocks.queryInputs.effectiveDefaultAgents).toEqual({ organizationId: 'org-1' });
+    expect(current(holder).data).toEqual([
+      { id: 'agent-1', slug: 'reviewer', name: 'Reviewer', config: {} },
+    ]);
+    unmount();
+  });
+});
+
+function EffectiveDefaultAgentsProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: ReturnType<typeof useEffectiveDefaultProfileAgents> | null };
+  organizationId?: string;
+}) {
+  holder.current = useEffectiveDefaultProfileAgents(organizationId);
+  return null;
+}
+
 describe('useAgentProfileMutations', () => {
   beforeEach(() => {
     for (const mutation of Object.values(mocks.mutations)) {
@@ -707,13 +744,14 @@ describe('useAgentProfileMutations', () => {
       await current(holder).deleteProfile.mutateAsync({ profileId: 'profile-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => invalidateArg.parse(arg).queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
       ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
       ['agentProfiles', 'listMetadata', { organizationId: undefined }],
+      ['agentProfiles', 'effectiveDefaultAgents'],
     ]);
     for (const key of keys) {
       expect([
@@ -805,7 +843,7 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
@@ -813,6 +851,7 @@ describe('useAgentProfileMutations', () => {
       ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
+      ['agentProfiles', 'effectiveDefaultAgents', { organizationId: 'org-1' }],
     ]);
     unmount();
   });
@@ -863,13 +902,14 @@ describe('useAgentProfileMutations', () => {
       await mutate(current(holder));
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
+      ['agentProfiles', 'effectiveDefaultAgents', { organizationId: 'org-1' }],
     ]);
     for (const key of keys) {
       expect(key).not.toEqual(['agentProfiles']);
@@ -1433,6 +1473,9 @@ describe('useAgentProfileSectionMutations', () => {
     expect(keys).toEqual([
       ['agentProfiles', scenario.procedure, scenario.sectionInput],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ...(scenario.procedure === 'agents'
+        ? [['agentProfiles', 'effectiveDefaultAgents', { organizationId: 'org-1' }]]
+        : []),
     ]);
     expect(keys).not.toContainEqual([
       'agentProfiles',
@@ -1458,10 +1501,15 @@ describe('useAgentProfileSectionMutations', () => {
       });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys.filter(key => key?.[1] === 'agents')).toEqual([
       ['agentProfiles', 'agents', { profileId: 'profile-1' }],
+    ]);
+    expect(keys).toContainEqual([
+      'agentProfiles',
+      'effectiveDefaultAgents',
+      { organizationId: 'org-1' },
     ]);
     unmount();
   });

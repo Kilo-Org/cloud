@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useQuery } from '@tanstack/react-query';
 
 import {
   type EffectiveProfileCustomModes,
@@ -10,7 +9,7 @@ import {
 
 // Hoisted so the `vi.mock` factories below can record into them without hitting
 // the temporal dead zone while the mocked modules are imported.
-const calls = vi.hoisted(() => [] as { tag: 'list' | 'listCombined'; enabled?: boolean }[]);
+const listCalls = vi.hoisted(() => [] as { tag: 'list' | 'listCombined'; enabled?: boolean }[]);
 
 type AgentRead = {
   profileId: string;
@@ -19,15 +18,24 @@ type AgentRead = {
   includePersonal: boolean;
 };
 
+type DefaultRead = {
+  organizationId: string | undefined;
+  enabled: boolean;
+};
+
 /**
  * Every `useAgentProfileAgents` call, so a test can prove the profile's agents
- * read fires immediately for an explicit profile and carries the right scope
- * and personal fallback. The module is mocked as a whole: the hook under test
+ * read fires only for an explicit profile and carries the right scope and
+ * personal fallback. The module is mocked as a whole: the hook under test
  * decides which profile and scope to read, and the real read adds nothing those
  * assertions need.
  */
 const agentReads = vi.hoisted(() => [] as AgentRead[]);
+const defaultReads = vi.hoisted(() => [] as DefaultRead[]);
 const agentResult = vi.hoisted(() => ({
+  current: { data: undefined as unknown, isLoading: false, isSuccess: true },
+}));
+const defaultResult = vi.hoisted(() => ({
   current: { data: undefined as unknown, isLoading: false, isSuccess: true },
 }));
 
@@ -36,13 +44,13 @@ vi.mock('@/lib/trpc', () => ({
     agentProfiles: {
       list: {
         queryOptions: (_input: Record<string, unknown>, options?: { enabled?: boolean }) => {
-          calls.push({ tag: 'list', enabled: options?.enabled });
+          listCalls.push({ tag: 'list', enabled: options?.enabled });
           return { tag: 'list' };
         },
       },
       listCombined: {
         queryOptions: (_input: Record<string, unknown>, options?: { enabled?: boolean }) => {
-          calls.push({ tag: 'listCombined', enabled: options?.enabled });
+          listCalls.push({ tag: 'listCombined', enabled: options?.enabled });
           return { tag: 'listCombined' };
         },
       },
@@ -65,38 +73,20 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
     });
     return agentResult.current;
   },
+  useEffectiveDefaultProfileAgents: (
+    organizationId: string | undefined,
+    options: { enabled?: boolean } = {}
+  ) => {
+    defaultReads.push({
+      organizationId,
+      enabled: options.enabled ?? true,
+    });
+    return defaultResult.current;
+  },
 }));
 
-vi.mock('@tanstack/react-query', () => ({ useQuery: vi.fn() }));
-
-function profileRow(id: string, isDefault = false) {
-  return {
-    id,
-    name: id,
-    description: null,
-    isDefault,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    varCount: 0,
-    commandCount: 0,
-    mcpServerCount: 0,
-    skillCount: 0,
-    agentCount: 0,
-    kiloCommandCount: 0,
-  };
-}
-
-type QueryResult = { data: unknown; isLoading: boolean; isSuccess?: boolean };
-
-function mockQueries(results: { list: QueryResult; listCombined: QueryResult }): void {
-  const normalized = {
-    list: { isSuccess: results.list.data !== undefined, ...results.list },
-    listCombined: { isSuccess: results.listCombined.data !== undefined, ...results.listCombined },
-  };
-  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- partial query results; the hook reads only data/isLoading/isSuccess
-  vi.mocked(useQuery).mockImplementation(
-    ((options: { tag: keyof typeof results }) => normalized[options.tag]) as never
-  );
+function agent(slug: string) {
+  return { slug, name: slug, config: {} };
 }
 
 function Harness({
@@ -119,7 +109,11 @@ function mount(
   organizationId?: string,
   profileId?: string | null,
   options?: { enabled?: boolean }
-): { result: EffectiveProfileCustomModes; agentsRead: (typeof agentReads)[number] | undefined } {
+): {
+  result: EffectiveProfileCustomModes;
+  agentsRead: (typeof agentReads)[number] | undefined;
+  defaultRead: (typeof defaultReads)[number] | undefined;
+} {
   const resultRef: { current: EffectiveProfileCustomModes | null } = { current: null };
   act(() => {
     TestRenderer.create(
@@ -130,75 +124,68 @@ function mount(
   if (result === null) {
     throw new Error('useEffectiveProfileCustomModes did not run');
   }
-  return { result, agentsRead: agentReads.at(-1) };
+  return {
+    result,
+    agentsRead: agentReads.at(-1),
+    defaultRead: defaultReads.at(-1),
+  };
 }
 
 beforeEach(() => {
-  calls.splice(0);
+  listCalls.splice(0);
   agentReads.splice(0);
+  defaultReads.splice(0);
   agentResult.current = { data: undefined, isLoading: false, isSuccess: true };
-  vi.mocked(useQuery).mockReset();
+  defaultResult.current = { data: undefined, isLoading: false, isSuccess: true };
 });
 
 describe('useEffectiveProfileCustomModes', () => {
-  it('reads an explicit org-context profile immediately without list reads', () => {
-    // The combined list is still in flight and disabled for an explicit
-    // profile; the agents read must not wait for it and must allow the caller's
-    // personal profile to resolve under the organization context.
-    mockQueries({
-      list: { data: undefined, isLoading: false },
-      listCombined: { data: undefined, isLoading: true },
-    });
+  it('reads an explicit org-context profile immediately without default-context reads', () => {
+    // The explicit profile wins: neither list reads nor the effective-default
+    // agents read run; the agents read fires immediately and allows the
+    // caller's personal profile to resolve under the organization context.
+    agentResult.current = { data: [agent('recorded-role')], isLoading: false, isSuccess: true };
 
-    const { result, agentsRead } = mount('org-1', 'p-recorded');
+    const { result, agentsRead, defaultRead } = mount('org-1', 'p-recorded');
 
-    expect(calls.find(call => call.tag === 'list')?.enabled).toBe(false);
-    expect(calls.find(call => call.tag === 'listCombined')?.enabled).toBe(false);
+    expect(listCalls).toEqual([]);
+    expect(defaultRead).toEqual({ organizationId: 'org-1', enabled: false });
     expect(agentsRead).toEqual({
       profileId: 'p-recorded',
       organizationId: 'org-1',
       enabled: true,
       includePersonal: true,
     });
+    expect(result.customOptions.map(option => option.value)).toEqual(['recorded-role']);
     expect(result.settled).toBe(true);
   });
 
-  it("reads an org context's effective default profile with personal fallback", () => {
-    mockQueries({
-      list: { data: undefined, isLoading: false },
-      listCombined: {
-        data: {
-          orgProfiles: [],
-          personalProfiles: [profileRow('p-personal-default')],
-          effectiveDefaultId: 'p-personal-default',
-        },
-        isLoading: false,
-      },
-    });
+  it("reads an org context's effective default profile agents in one query", () => {
+    defaultResult.current = {
+      data: [agent('personal-default-role')],
+      isLoading: false,
+      isSuccess: true,
+    };
 
-    const { result, agentsRead } = mount('org-1', null);
+    const { result, agentsRead, defaultRead } = mount('org-1', null);
 
-    expect(calls.find(call => call.tag === 'list')?.enabled).toBe(false);
-    expect(calls.find(call => call.tag === 'listCombined')?.enabled).toBe(true);
+    expect(listCalls).toEqual([]);
+    expect(defaultRead).toEqual({ organizationId: 'org-1', enabled: true });
     expect(agentsRead).toEqual({
-      profileId: 'p-personal-default',
+      profileId: '',
       organizationId: 'org-1',
-      enabled: true,
+      enabled: false,
       includePersonal: true,
     });
+    expect(result.customOptions.map(option => option.value)).toEqual(['personal-default-role']);
     expect(result.settled).toBe(true);
   });
 
-  it('reads an explicit personal-context profile without list reads', () => {
-    mockQueries({
-      list: { data: undefined, isLoading: true },
-      listCombined: { data: undefined, isLoading: false },
-    });
+  it('reads an explicit personal-context profile without default-context reads', () => {
+    const { result, agentsRead, defaultRead } = mount(undefined, 'p-personal');
 
-    const { result, agentsRead } = mount(undefined, 'p-personal');
-
-    expect(calls.find(call => call.tag === 'list')?.enabled).toBe(false);
-    expect(calls.find(call => call.tag === 'listCombined')?.enabled).toBe(false);
+    expect(listCalls).toEqual([]);
+    expect(defaultRead).toEqual({ organizationId: undefined, enabled: false });
     expect(agentsRead).toEqual({
       profileId: 'p-personal',
       organizationId: undefined,
@@ -208,43 +195,40 @@ describe('useEffectiveProfileCustomModes', () => {
     expect(result.settled).toBe(true);
   });
 
-  it("falls back to the effective default profile's agents when none is recorded", () => {
-    mockQueries({
-      list: { data: [profileRow('p-default', true)], isLoading: false },
-      listCombined: { data: undefined, isLoading: false },
-    });
+  it("reads the effective default profile's agents when no profile is recorded", () => {
+    defaultResult.current = { data: [agent('p-default-role')], isLoading: false, isSuccess: true };
 
-    const { result, agentsRead } = mount(undefined, null);
+    const { result, agentsRead, defaultRead } = mount(undefined, null);
 
-    expect(calls.find(call => call.tag === 'list')?.enabled).toBe(true);
-    expect(calls.find(call => call.tag === 'listCombined')?.enabled).toBe(false);
+    expect(listCalls).toEqual([]);
+    expect(defaultRead).toEqual({ organizationId: undefined, enabled: true });
     expect(agentsRead).toEqual({
-      profileId: 'p-default',
+      profileId: '',
       organizationId: undefined,
-      enabled: true,
+      enabled: false,
       includePersonal: false,
     });
+    expect(result.customOptions.map(option => option.value)).toEqual(['p-default-role']);
     expect(result.settled).toBe(true);
   });
 
+  it('is not settled until the effective default agents read succeeds', () => {
+    defaultResult.current = { data: undefined, isLoading: true, isSuccess: false };
+
+    const { result, defaultRead } = mount(undefined, undefined);
+
+    expect(defaultRead?.enabled).toBe(true);
+    expect(result.settled).toBe(false);
+  });
+
   it('disables every read when the caller holds the hook', () => {
-    mockQueries({
-      list: { data: [profileRow('p-default', true)], isLoading: false },
-      listCombined: {
-        data: {
-          orgProfiles: [profileRow('p-org')],
-          personalProfiles: [],
-          effectiveDefaultId: 'p-org',
-        },
-        isLoading: false,
-      },
-    });
+    defaultResult.current = { data: [agent('p-default-role')], isLoading: false, isSuccess: true };
 
-    const { result, agentsRead } = mount('org-1', 'p-recorded', { enabled: false });
+    const { result, agentsRead, defaultRead } = mount('org-1', null, { enabled: false });
 
-    expect(calls.every(call => call.enabled === false)).toBe(true);
+    expect(defaultRead).toEqual({ organizationId: 'org-1', enabled: false });
     expect(agentsRead).toEqual({
-      profileId: 'p-recorded',
+      profileId: '',
       organizationId: 'org-1',
       enabled: false,
       includePersonal: true,

@@ -309,6 +309,29 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   /**
+   * List the effective default profile's agents for the caller's context.
+   *
+   * Resolves the default profile and its agents in one query instead of
+   * reading a profile list first just to discover the effective default id.
+   * Personal context reads the caller's personal default; organization
+   * context prefers the caller's personal default unless the credential is
+   * organization-delegated, which reads only the organization default.
+   */
+  effectiveDefaultAgents: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead, mcpExcluded: true })
+    .input(z.object({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileAgentResponseSchema))
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
+      return profileAgentsService.getEffectiveDefaultProfileAgents(db, owner, {
+        personalUserId:
+          owner.type === 'organization' && !organizationDelegated ? ctx.user.id : undefined,
+      });
+    }),
+
+  /**
    * List a single profile's environment variables, secret values masked.
    *
    * Every profile-editor section screen renders one collection. It reads its

@@ -19,6 +19,7 @@ export const agentProfilesMobileRouter = createTRPCRouter({
   get: agentProfilesRouter.get,
   overview: agentProfilesRouter.overview,
   agents: agentProfilesRouter.agents,
+  effectiveDefaultAgents: agentProfilesRouter.effectiveDefaultAgents,
   vars: agentProfilesRouter.vars,
   commands: agentProfilesRouter.commands,
   mcpServers: agentProfilesRouter.mcpServers,

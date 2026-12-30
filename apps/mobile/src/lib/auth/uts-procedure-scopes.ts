@@ -55,6 +55,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:agent-profiles.read
   'agentProfiles.agents': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.commands': KILO_API_UTS_SCOPES.agentProfilesRead,
+  'agentProfiles.effectiveDefaultAgents': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.get': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.instruction': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.instructions': KILO_API_UTS_SCOPES.agentProfilesRead,

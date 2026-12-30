@@ -13,6 +13,7 @@ import {
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  invalidateEffectiveDefaultAgents,
   rollbackOptimisticMutation,
   snapshotOptimisticQueries,
   withOrganization,
@@ -93,6 +94,9 @@ export function useAgentProfileMutations(
 
   const invalidateLists = (scope: string | undefined = organizationId) => {
     invalidateAgentProfileLists(queryClient, trpc.agentProfiles, scope);
+  };
+  const invalidateDefaultAgents = (scope: string | undefined = organizationId) => {
+    invalidateEffectiveDefaultAgents(queryClient, trpc.agentProfiles, scope);
   };
   const invalidateListsAndBindings = (scope: string | undefined = organizationId) => {
     invalidateAgentProfileListsAndBindings(queryClient, trpc.agentProfiles, scope);
@@ -210,6 +214,7 @@ export function useAgentProfileMutations(
           if (variables.setAsDefault === true) {
             // The server clears `isDefault` on the previous default sibling.
             invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, scope);
+            invalidateDefaultAgents(scope);
           }
         },
       }),
@@ -243,6 +248,7 @@ export function useAgentProfileMutations(
           const scope = variables.organizationId ?? organizationId;
           invalidateListsAndBindings(scope);
           invalidateMetadata(scope);
+          invalidateDefaultAgents(scope);
         },
       }),
       organizationId
@@ -345,6 +351,7 @@ export function useAgentProfileMutations(
         onSettled: () => {
           invalidateLists();
           invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, organizationId);
+          invalidateDefaultAgents();
         },
       }),
       organizationId
@@ -367,6 +374,7 @@ export function useAgentProfileMutations(
         onSettled: () => {
           invalidateLists();
           invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, organizationId);
+          invalidateDefaultAgents();
         },
       }),
       organizationId

@@ -20,6 +20,7 @@ const cases: ProcedureCase[] = [
   { name: 'get', input: () => ({ profileId }) },
   { name: 'overview', input: () => ({ profileId }) },
   { name: 'agents', input: () => ({ profileId }) },
+  { name: 'effectiveDefaultAgents', input: () => ({}) },
   { name: 'vars', input: () => ({ profileId }) },
   { name: 'commands', input: () => ({ profileId }) },
   { name: 'mcpServers', input: () => ({ profileId }) },
@@ -176,6 +177,46 @@ describe('agentProfilesRouter signed organization scope', () => {
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
+  });
+
+  test('effectiveDefaultAgents prefers the personal default except for delegated credentials', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Effective default org', user.id, 0);
+    const personalCaller = callerFor(user, {});
+    const personalProfile = (await personalCaller.create({
+      name: 'Personal default',
+      setAsDefault: true,
+    })) as { id: string };
+    await personalCaller.createAgent({
+      profileId: personalProfile.id,
+      slug: 'personal-role',
+      name: 'Personal role',
+      config: {},
+    });
+
+    const signedCaller = callerFor(user, { signedOrganizationId: organization.id });
+    const organizationProfile = (await signedCaller.create({
+      name: 'Organization default',
+      organizationId: organization.id,
+      setAsDefault: true,
+    })) as { id: string };
+    await signedCaller.createAgent({
+      profileId: organizationProfile.id,
+      organizationId: organization.id,
+      slug: 'organization-role',
+      name: 'Organization role',
+      config: {},
+    });
+
+    const unscopedCaller = callerFor(user, {});
+    await expect(
+      unscopedCaller.effectiveDefaultAgents({ organizationId: organization.id })
+    ).resolves.toEqual([expect.objectContaining({ slug: 'personal-role', name: 'Personal role' })]);
+    await expect(
+      signedCaller.effectiveDefaultAgents({ organizationId: organization.id })
+    ).resolves.toEqual([
+      expect.objectContaining({ slug: 'organization-role', name: 'Organization role' }),
+    ]);
   });
 
   test('allows unscoped personal access and matching signed organization access', async () => {

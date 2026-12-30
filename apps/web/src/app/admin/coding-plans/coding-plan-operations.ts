@@ -1,3 +1,4 @@
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import {
   CODING_PLAN_EXTENSION_DAYS_MAX,
   CODING_PLAN_EXTENSION_DAYS_MIN,
@@ -364,7 +365,9 @@ export function getPlanPerformanceRows({
   return catalog.map(plan => {
     const insight = planInsights.find(item => item.planId === plan.planId);
     const availableCredentials = inventoryCounts
-      .filter(item => item.planId === plan.planId && item.status === 'available')
+      .filter(
+        item => item.planId === plan.planId && item.status === CodingPlanCredentialStatus.Available
+      )
       .reduce((total, item) => total + item.count, 0);
 
     return {
@@ -380,6 +383,30 @@ export function getPlanPerformanceRows({
       currentWaitersJoinedInRange: insight?.currentWaitersJoinedInRange ?? 0,
     };
   });
+}
+
+export const CODING_PLAN_INVENTORY_STATUS_ORDER: readonly CodingPlanCredentialStatus[] = [
+  CodingPlanCredentialStatus.Assigned,
+  CodingPlanCredentialStatus.Available,
+  CodingPlanCredentialStatus.RevocationPending,
+  CodingPlanCredentialStatus.RevocationFailed,
+  CodingPlanCredentialStatus.Revoked,
+];
+
+const CODING_PLAN_INVENTORY_STATUS_SET: ReadonlySet<string> = new Set(
+  CODING_PLAN_INVENTORY_STATUS_ORDER
+);
+
+export function getInventoryStatusColumns(statuses: Iterable<string>): string[] {
+  const presentStatuses = new Set(statuses);
+  const knownStatuses = CODING_PLAN_INVENTORY_STATUS_ORDER.filter(status =>
+    presentStatuses.has(status)
+  );
+  const unknownStatuses = Array.from(presentStatuses)
+    .filter(status => !CODING_PLAN_INVENTORY_STATUS_SET.has(status))
+    .sort();
+
+  return [...knownStatuses, ...unknownStatuses];
 }
 
 function calculateRate(numerator: number, denominator: number): number | null {

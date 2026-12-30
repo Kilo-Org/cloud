@@ -115,6 +115,25 @@ describe('highlightLine', () => {
     expect(texts(tokens).join('')).toBe('"name": "kilo"');
   });
 
+  it('highlights without caching when cache is disabled', () => {
+    const first = highlightLine('const x = 1;', 'typescript', { cache: false });
+    expect(classes(first)).toContain('keyword');
+    expect(texts(first).join('')).toBe('const x = 1;');
+    expect(highlightCacheStatsForTests()).toEqual({ entries: 0, characters: 0 });
+
+    const second = highlightLine('const x = 1;', 'typescript', { cache: false });
+    expect(second).toEqual(first);
+    expect(highlightCacheStatsForTests()).toEqual({ entries: 0, characters: 0 });
+
+    expect(highlightLine('plain', null, { cache: false })).toEqual([
+      { text: 'plain', className: null },
+    ]);
+    expect(highlightLine('plain', 'not-a-real-language', { cache: false })).toEqual([
+      { text: 'plain', className: null },
+    ]);
+    expect(highlightCacheStatsForTests()).toEqual({ entries: 0, characters: 0 });
+  });
+
   it('still caches a normal line, and a repeated call is a hit', () => {
     highlightLine('const x = 1;', 'typescript');
     const afterFirstCall = highlightCacheStatsForTests();

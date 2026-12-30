@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type * as HighlightModule from '@/lib/pr-review/diff/highlight';
+import * as HighlightModule from '@/lib/pr-review/diff/highlight';
 
 import {
   chunkCodeLines,
@@ -18,15 +18,23 @@ import {
 
 // Wrap the real per-line highlighter so the tests can count how many source
 // lines a fence's mount batches actually tokenize.
-const highlightCalls = vi.hoisted(() => ({ lines: [] as string[] }));
+const highlightCalls = vi.hoisted(() => ({
+  lines: [] as string[],
+  cache: [] as (boolean | undefined)[],
+}));
 
 vi.mock('@/lib/pr-review/diff/highlight', async importOriginal => {
   const actual = await importOriginal<typeof HighlightModule>();
   return {
     ...actual,
-    highlightLine: (text: string, language: string | null) => {
+    highlightLine: (
+      text: string,
+      language: string | null,
+      options?: HighlightModule.HighlightLineOptions
+    ) => {
       highlightCalls.lines.push(text);
-      return actual.highlightLine(text, language);
+      highlightCalls.cache.push(options?.cache);
+      return actual.highlightLine(text, language, options);
     },
   };
 });
@@ -39,6 +47,7 @@ const SOURCE = Array.from(
 
 beforeEach(() => {
   highlightCalls.lines = [];
+  highlightCalls.cache = [];
   clearFenceWalkCacheForTests();
 });
 
@@ -264,45 +273,133 @@ describe('chunkCodeLines streamed fence extension', () => {
 
   it('keeps the resumed walk identical when the tail line grows mid-line', () => {
     // A streamed fence's last line grows a token at a time. The resumed walk
-    // rewinds exactly that line, so the tokens it re-highlights still produce
-    // the chunks a fresh walk of the final source produces.
+    // rewinds exactly that line and re-highlights only its mutable suffix, so
+    // the tokens still produce the chunks a fresh walk of the final source
+    // produces without ever sending the whole growing line back through the
+    // highlighter.
     const head = 'const a = 1;\nconst b = 2;';
     const growth = ['const x = ', 'const x = 1', 'const x = 1 + ', 'const x = 1 + 2 + 3;'];
 
-    const counts = new Map<string, number>();
+    let highlightCacheTouches = 0;
     const publish = (text: string) => {
       highlightCalls.lines = [];
+      highlightCalls.cache = [];
       const page = chunkCodeLines(text, 'typescript', CODE_FIRST_PAINT_CHUNKS);
       const calls = [...highlightCalls.lines];
-      for (const line of calls) {
-        counts.set(line, (counts.get(line) ?? 0) + 1);
+      const cacheFlags = [...highlightCalls.cache];
+      for (const flag of cacheFlags) {
+        if (flag !== false) {
+          highlightCacheTouches += 1;
+        }
       }
-      return { page, calls };
+      return { page, calls, cacheFlags };
     };
 
     const pages = growth.map(tail => publish(`${head}\n${tail}`));
 
     expect(pages[0]?.calls).toEqual(['const a = 1;', 'const b = 2;', growth[0]]);
-    // Appending to the tail line re-highlights that line only; no earlier line
-    // is highlighted again.
-    expect(pages.slice(1).map(published => published.calls)).toEqual(
-      growth.slice(1).map(tail => [tail])
-    );
+    for (let index = 1; index < growth.length; index += 1) {
+      const tail = growth[index] ?? '';
+      const published = pages[index];
+      expect(published?.calls).toHaveLength(1);
+      const highlighted = published?.calls[0] ?? '';
+      // The tail line's stable prefix is reused; only a suffix is highlighted.
+      expect(tail.endsWith(highlighted)).toBe(true);
+      expect(highlighted.length).toBeLessThan(tail.length);
+      expect(published?.cacheFlags).toEqual([false]);
+    }
     for (const [index, published] of pages.entries()) {
       expect(published.page.chunks).toEqual(
         chunkTokenLines(tokenizeCodeLines(`${head}\n${growth[index]}`, 'typescript'))
       );
     }
 
-    const finalTail = growth.at(-1) ?? '';
-    const finalText = `${head}\n${finalTail}`;
-    const finalLines = finalText.split('\n');
-    // Every line but the growing tail was highlighted exactly once.
-    for (const line of finalLines.slice(0, -1)) {
-      expect(counts.get(line)).toBe(1);
+    const allCalls = pages.flatMap(published => published.calls);
+    expect(allCalls.filter(call => call === 'const a = 1;')).toHaveLength(1);
+    expect(allCalls.filter(call => call === 'const b = 2;')).toHaveLength(1);
+    // The terminating head lines are the only cached highlights; provisional
+    // tail fragments never touch the shared cache.
+    expect(highlightCacheTouches).toBe(2);
+  });
+
+  it('matches a fresh walk while streaming characters into many token shapes', () => {
+    const dense = `const dense = ${Array.from(
+      { length: 140 },
+      (_, index) => `value${index} + ${index}`
+    ).join(' + ')};`;
+    const cases: { language: string | null; source: string }[] = [
+      { language: 'typescript', source: 'const alphaBetaGamma = valueAlphaBetaGamma;' },
+      { language: 'typescript', source: 'const n = 123456789 + 0xabcdef;' },
+      { language: 'typescript', source: 'const s = "hello \\"streamed\\" world";' },
+      { language: 'typescript', source: 'const t = `template $'.concat('{value} grows`;') },
+      { language: 'typescript', source: '// a streamed comment keeps growing' },
+      { language: 'typescript', source: dense },
+      { language: 'typescript', source: 'const last = 1;\n' },
+      { language: null, source: 'plain text grows across several words' },
+      { language: 'not-a-real-language', source: 'unknown language fallback grows' },
+    ];
+
+    for (const { language, source } of cases) {
+      const cuts: number[] = [];
+      const step = source.length <= 72 ? 1 : 7;
+      for (let length = 1; length < source.length; length += step) {
+        cuts.push(length);
+      }
+      cuts.push(source.length);
+
+      for (const cut of cuts) {
+        const text = source.slice(0, cut);
+        const page = chunkCodeLines(text, language, Number.POSITIVE_INFINITY);
+        expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, language)));
+        expect(page.hasMore).toBe(false);
+      }
     }
-    const totalCalls = [...counts.values()].reduce((total, count) => total + count, 0);
-    expect(totalCalls).toBeLessThan(finalLines.length + growth.length);
+  });
+
+  it('reuses the stable prefix and avoids cache churn as an unterminated tail grows', () => {
+    HighlightModule.clearHighlightCacheForTests();
+    const head = 'const a = 1;\nconst b = 2;\n';
+    const appends = Array.from({ length: 240 }, (_, index) => ` + ${index}`);
+    let totalHighlightedCharacters = 0;
+    let longestHighlightedFragment = 0;
+    const published: { text: string; chunks: HighlightModule.HighlightToken[][][] }[] = [];
+    const publish = (text: string) => {
+      highlightCalls.lines = [];
+      highlightCalls.cache = [];
+      const page = chunkCodeLines(text, 'typescript', CODE_FIRST_PAINT_CHUNKS);
+      for (const line of highlightCalls.lines) {
+        totalHighlightedCharacters += line.length;
+        longestHighlightedFragment = Math.max(longestHighlightedFragment, line.length);
+      }
+      published.push({ text, chunks: page.chunks });
+      return page;
+    };
+
+    let text = `${head}const total = 0`;
+    publish(text);
+    const cacheAfterFirst = HighlightModule.highlightCacheStatsForTests();
+
+    for (const append of appends) {
+      text += append;
+      publish(text);
+    }
+
+    // Growing the unterminated tail never inserts a new prefix into the shared
+    // highlight cache: only the terminated head lines are cached.
+    const cacheAfterGrowth = HighlightModule.highlightCacheStatsForTests();
+    expect(cacheAfterGrowth).toEqual(cacheAfterFirst);
+    expect(cacheAfterGrowth.entries).toBe(2);
+
+    const finalTail = text.slice(head.length);
+    expect(longestHighlightedFragment).toBeLessThan(64);
+    expect(longestHighlightedFragment).toBeLessThan(finalTail.length);
+    // The sum of highlighted characters tracks the appended suffixes, not the
+    // quadratic sum of every growing tail prefix.
+    expect(totalHighlightedCharacters).toBeLessThan(finalTail.length * 4);
+
+    for (const entry of published) {
+      expect(entry.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(entry.text, 'typescript')));
+    }
   });
 
   it('matches a fresh walk across trailing newlines, dense lines, and shared-prefix edits', () => {

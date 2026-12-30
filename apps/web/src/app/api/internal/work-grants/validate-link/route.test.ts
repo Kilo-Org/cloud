@@ -637,8 +637,9 @@ it('forwards the request abort signal to live GitLab checks', async () => {
   try {
     const pending = request(gitlabQueued, { signal: controller.signal });
     await startedPromise;
-    controller.abort(new Error('request cancelled'));
-    await expect(pending).rejects.toBeDefined();
+    const reason = new Error('request cancelled');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
     expect(received).toBeInstanceOf(AbortSignal);
     expect(received?.aborted).toBe(true);
   } finally {

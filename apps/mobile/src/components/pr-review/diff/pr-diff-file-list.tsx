@@ -132,35 +132,6 @@ export function PrReviewFileList({
 
   const effectiveViewMode = isTablet ? viewMode : 'unified';
 
-  const fileItems = useMemo(
-    () =>
-      buildFileItems({
-        files,
-        expanded,
-        changedFiles,
-        viewMode: effectiveViewMode,
-        source: {
-          kind: 'pr',
-          owner,
-          repo,
-          number,
-          headSha,
-          expandedContext,
-        },
-      }),
-    [
-      files,
-      expanded,
-      expandedContext,
-      headSha,
-      owner,
-      repo,
-      number,
-      changedFiles,
-      effectiveViewMode,
-    ]
-  );
-
   const paginationItem = useMemo(
     () =>
       buildPaginationItem({
@@ -197,7 +168,38 @@ export function PrReviewFileList({
     ]
   );
 
-  const items = useMemo(() => [...fileItems, paginationItem], [fileItems, paginationItem]);
+  const items = useMemo(
+    () =>
+      buildFileItems(
+        {
+          files,
+          expanded,
+          changedFiles,
+          viewMode: effectiveViewMode,
+          source: {
+            kind: 'pr',
+            owner,
+            repo,
+            number,
+            headSha,
+            expandedContext,
+          },
+        },
+        [paginationItem]
+      ),
+    [
+      files,
+      expanded,
+      expandedContext,
+      headSha,
+      owner,
+      repo,
+      number,
+      changedFiles,
+      effectiveViewMode,
+      paginationItem,
+    ]
+  );
 
   // FlashList reports the end as reached as soon as its content fits the
   // viewport, so a first page shorter than the screen used to be replaced by

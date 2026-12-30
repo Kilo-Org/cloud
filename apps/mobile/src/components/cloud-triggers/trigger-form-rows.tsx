@@ -20,6 +20,8 @@ type TriggerSelectRowProps = Readonly<{
   accessibilityLabel?: string;
   /** A message the row could not apply the choice, shown under it. */
   error?: string;
+  /** A hint line under the box, e.g. what Automatic uses. */
+  caption?: string;
 }>;
 
 export function TriggerSelectRow({
@@ -29,6 +31,7 @@ export function TriggerSelectRow({
   disabled = false,
   accessibilityLabel,
   error,
+  caption,
 }: TriggerSelectRowProps) {
   // The picker keeps the form's one field shape: the label above a 48pt select
   // box, on the field-label column the text fields use. Drawn as an inline
@@ -42,6 +45,7 @@ export function TriggerSelectRow({
       disabled={disabled}
       accessibilityLabel={accessibilityLabel}
       error={error}
+      caption={caption}
     />
   );
 }

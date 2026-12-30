@@ -7,7 +7,7 @@ type ListQueryState = {
   isError: boolean;
   data?: {
     enforcement: {
-      mcp: 'off' | 'shadow' | 'enforced';
+      mcp: 'off' | 'shadow' | 'enforce';
       skill: { enabled: boolean; scanBeforeUse: boolean };
     };
     guardrails: [];
@@ -154,17 +154,93 @@ afterEach(() => {
 });
 
 describe('McpSkillGuardrailsSection audit-log prefetch', () => {
-  test('starts the connections query while the guardrails list is still pending', async () => {
+  test('does not prefetch while the guardrails list is pending', async () => {
     const { cleanup } = await renderSection('org-1');
     try {
       expect(mockListQuery.current.isPending).toBe(true);
-      expect(mockPrefetchInfiniteQuery).toHaveBeenCalledTimes(1);
-      const [options] = mockPrefetchCalls;
-      expect(options).toMatchObject({
-        kind: 'infinite',
-        input: { organizationId: 'org-1' },
-      });
+      expect(mockPrefetchInfiniteQuery).not.toHaveBeenCalled();
       expect(mockInfiniteQueryCalls).toHaveLength(0);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('does not prefetch while pending with stale shadow data', async () => {
+    mockListQuery.current = {
+      isPending: true,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'shadow', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    const { cleanup } = await renderSection('org-1');
+    try {
+      expect(mockPrefetchInfiniteQuery).not.toHaveBeenCalled();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('does not prefetch when the guardrails list errors', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: true,
+      error: new Error('boom'),
+      refetch: jest.fn(async () => undefined),
+    };
+    const { cleanup } = await renderSection('org-1');
+    try {
+      expect(mockPrefetchInfiniteQuery).not.toHaveBeenCalled();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('does not prefetch when the guardrails list errors with stale shadow data', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: true,
+      error: new Error('boom'),
+      refetch: jest.fn(async () => undefined),
+      data: {
+        enforcement: { mcp: 'shadow', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    const { cleanup } = await renderSection('org-1');
+    try {
+      expect(mockPrefetchInfiniteQuery).not.toHaveBeenCalled();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('prefetches with shared options when enforcement is enforce', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'enforce', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    const { cleanup } = await renderSection('org-2');
+    try {
+      expect(mockPrefetchInfiniteQuery).toHaveBeenCalledTimes(1);
+      expect(mockPrefetchCalls[0]).toMatchObject({
+        kind: 'infinite',
+        input: { organizationId: 'org-2' },
+      });
+      expect(mockInfiniteQueryCalls[0]).toMatchObject({
+        queryKey: [
+          'organizations',
+          'mcpGuardrails',
+          'listConnections',
+          { organizationId: 'org-2' },
+        ],
+        input: { organizationId: 'org-2' },
+      });
     } finally {
       await cleanup();
     }

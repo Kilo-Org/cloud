@@ -75,6 +75,24 @@ describe('createTRPCContext resolvedAuth', () => {
       expect.objectContaining({ uts: { scope: 'kilo-api:profile.read' } })
     );
   });
+
+  test('omits browserSso for legacy API bearer tokens while legacy SSO rollout is deferred', async () => {
+    const user = defineTestUser({ id: 'user-legacy-bearer' });
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/usageAnalytics.getTable', {
+        headers: { authorization: 'Bearer legacy-token' },
+      }),
+      resolvedAuth: {
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+      },
+    });
+
+    expect(context.authViaToken).toBe(true);
+    expect(context.userBearerFamily).toBeUndefined();
+    expect(context.browserSso).toBeUndefined();
+  });
 });
 
 const testRouter = createTRPCRouter({

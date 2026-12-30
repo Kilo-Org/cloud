@@ -1151,9 +1151,11 @@ describe('axiom delete gate', () => {
     );
   });
 
-  it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {
-    const own = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production', null, 'fly-app');
-    expect(own).toContain(`data.attributes.workload', '')) == 'fly-app'`);
+  it('scopes an own-folder delete gate to its readers, never for /shared', () => {
+    const own = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production', null, [
+      'fly-app',
+    ]);
+    expect(own).toContain(`data.attributes.workload', '')) in ('fly-app')`);
     // Secrets and sources are matched index-aligned in the form Axiom APL supports: only a
     // direct shared fallback (src == 'shared') is excluded, so an own-folder local alias
     // row (ref:/shared/...) still counts as a read of that row, and a short or missing
@@ -1169,7 +1171,7 @@ describe('axiom delete gate', () => {
     expect(own).toContain('ago(744h)');
     const unscoped = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production');
     expect(unscoped).not.toContain('data.attributes.workload');
-    const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, 'fly-app');
+    const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, ['fly-app']);
     expect(shared).not.toContain('data.attributes.workload');
     expect(shared).not.toContain('with_itemindex');
   });
@@ -3093,6 +3095,60 @@ describe('secret-crud serve flow', () => {
     // fly-app no longer declares the key, yet its own tail is still proven — over the
     // fixed 24 h local window, not Axiom's aggregate watermark.
     expect(tails).toEqual([{ workload: 'fly-app', sinceMs: NOW - 24 * 60 * 60 * 1000 }]);
+  });
+
+  it('blocks deletion after the private drift policy retires if its bundle recently read a bouncer key', async () => {
+    const folder = '/ci/ci-infra-bouncer-drift';
+    const reader = 'ci-infra-private-drift';
+    const key = 'BOUNCER_INFRA_STRIPE_KEY';
+    const d = deps([entry(folder, key, 'stale-value')]);
+    d.axiomToken = 't';
+    if (!d.client) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    await resetBundleObject(getBundleStub(env, config, reader));
+    const stub = getBundleStub(env, config, reader);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        JSON.stringify({
+          type: BUNDLE_DELIVERED_EVENT_TYPE,
+          data: { attributes: { workload: reader, secrets: [`${key}:1`], sources: ['own'] } },
+        }),
+        NOW
+      );
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    d.deliveryTail = async (workload, name, sinceMs, ownFolderOnly) =>
+      await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+        name,
+        sinceMs,
+        ownFolderOnly
+      );
+    stubAxiomOk();
+    const queries = vi.spyOn(globalThis, 'fetch');
+    try {
+      const requestId = await approvedDelete(d, folder, key);
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'recent_reads_in_axiom' });
+      expect(deleted).not.toHaveBeenCalled();
+      expect(queries).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          body: expect.stringContaining(`in ('ci-infra-bouncer-drift', '${reader}')`),
+        })
+      );
+    } finally {
+      queries.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a /shared delete also proves tails of workloads whose policies were removed', async () => {

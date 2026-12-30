@@ -1727,6 +1727,44 @@
       "count_few": "{{displayCount}} větve",
       "count_many": "{{displayCount}} větví",
       "count_other": "{{displayCount}} větví"
+    },
+    "bitbucketOAuth": {
+      "title": "Připojení k Bitbucketu",
+      "attentionTitle": "Přístup k Bitbucketu vyžaduje pozornost",
+      "attentionOverviewDescription": "Toto připojení k Bitbucketu vyžaduje pozornost, než budou repozitáře dostupné.",
+      "reconnectDescription": "Připojení Bitbucketu přes OAuth nemůže použít aktuální přihlašovací údaje. Odpojte Bitbucket od Kilo a poté ho znovu připojte přes OAuth.",
+      "readOnlyTitle": "Integrace organizace jen pro čtení",
+      "readOnlyWorkspaceSelection": "Připojení k Bitbucketu můžete zobrazit. Vlastník organizace nebo správce fakturace musí vybrat pracovní prostor, než bude přístup k repozitářům dostupný.",
+      "readOnlyReconnect": "Připojení k Bitbucketu můžete zobrazit. Vlastník organizace nebo správce fakturace musí odpojit Bitbucket a znovu ho připojit přes OAuth.",
+      "waitingOtherUserTitle": "Výběr pracovního prostoru čeká na jiného uživatele",
+      "waitingOtherUserDescription": "Pracovní prostor může vybrat jen uživatel, který připojil Bitbucket. Požádejte ho, aby ho vybral, než bude přístup k repozitářům dostupný.",
+      "noWorkspacesTitle": "Nejsou dostupné žádné pracovní prostory Bitbucketu",
+      "noWorkspacesDescription": "Odpojte Bitbucket a poté znovu připojte OAuth s účtem, který má přístup k pracovnímu prostoru.",
+      "chooseWorkspaceTitle": "Vyberte pracovní prostor",
+      "chooseWorkspaceDescription": "Vyberte pracovní prostor Bitbucketu, který má tato organizace Kilo používat.",
+      "workspaceGroupLabel": "Pracovní prostor Bitbucketu",
+      "selectWorkspace": "Vybrat pracovní prostor",
+      "selectFailed": "Pracovní prostor Bitbucketu se nepodařilo vybrat. Zkuste to znovu.",
+      "manageConnection": "Spravovat připojení",
+      "disconnectTitle": "Odpojit Bitbucket?",
+      "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
+      "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Spravovaný webhook se nepodařilo automaticky odebrat; odstraňte ho v GitLabu nebo znovu synchronizujte webhooky.",
+      "followUp": "Opravte přístup nebo nastavení projektu v GitLabu, poté je znovu vyberte a uložte.",
+      "toast_few": "Recenzent kódu je zapnutý; {{count}} repozitáře byly vypnuty. Zkontrolujte podrobnosti níže.",
+      "toast_many": "Recenzent kódu je zapnutý; {{count}} repozitářů bylo vypnuto. Zkontrolujte podrobnosti níže.",
+      "toast_other": "Recenzent kódu je zapnutý; {{count}} repozitáře bylo vypnuto. Zkontrolujte podrobnosti níže.",
+      "title_few": "Při zapínání Code Reviewer byly vypnuty {{count}} repozitáře",
+      "title_many": "Při zapínání Code Reviewer bylo vypnuto {{count}} repozitáře",
+      "title_other": "Při zapínání Code Reviewer bylo vypnuto {{count}} repozitářů",
+      "description_one": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedený repozitář se nepodařilo nastavit a byl odebrán z vašeho výběru:",
+      "description_few": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_many": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_other": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "toast_one": "Kontrola kódu je zapnutá; {{count}} repozitář byl vypnut. Zkontrolujte podrobnosti níže.",
+      "title_one": "Při zapnutí kontroly kódu byl vypnut {{count}} repozitář"
     }
   },
   "securityAgent": {
@@ -2777,7 +2815,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika souboru",
-      "diagnosticError": "Chyba"
+      "diagnosticError": "Chyba",
+      "loadingFullOutput": "Zobrazuje se náhled. Načítá se celý výstup…",
+      "fullOutputUnavailable": "Celý výstup už není dostupný. Zobrazuje se náhled.",
+      "fullOutputTooLarge": "Celý výstup je příliš velký na zobrazení zde. Zobrazuje se náhled.",
+      "fullOutputFailed": "Celý výstup se nepodařilo načíst. Zobrazuje se náhled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah se nepodařilo zobrazit."
@@ -3260,6 +3302,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "runtimeContinuation": {
+      "title": "Pokračováno automaticky",
+      "interrupted": "Předchozí odpověď byla přerušena.",
+      "restarted": "Server se restartoval, zatímco agent pracoval.",
+      "output-limit": "Odpověď dosáhla limitu výstupních tokenů."
     }
   },
   "bootstrap": {
@@ -3480,7 +3528,51 @@
     "productsUnavailablePlay": "Produkty Google Play nejsou k dispozici",
     "purchaseDifferentAccountPlay": "Tento nákup na Google Play není propojen s vaším účtem Kilo. Přihlaste se k účtu Google použitému k nákupu a zkuste to znovu.",
     "purchaseMissingPurchaseToken": "Nákup na Google Play neobsahoval token nákupu.",
-    "shareReferral": "Sdílet doporučení"
+    "shareReferral": "Sdílet doporučení",
+    "referrals": {
+      "appliedBonusValue": "Hodnota uplatněného bonusu",
+      "appliedRewards": "Uplatněné odměny",
+      "eligibilityActiveDescription": "Můžete sdílet už teď. Získané odměny zůstávají v čekání, dokud nedojde k dalšímu způsobilému osobnímu měsíčnímu vystavení základu Kilo Pass; poté se automaticky uplatní nejstarší čekající odměna.",
+      "eligibilityActiveTitle": "Připraveno na vaše další způsobilé měsíční vystavení.",
+      "eligibilityInactiveDescription": "Můžete dál sdílet. Získané odměny zůstávají v čekání, dokud nevznikne způsobilé osobní měsíční vystavení základu Kilo Pass; poté se automaticky uplatní nejstarší čekající odměna.",
+      "eligibilityInactiveTitle": "Odměny zůstávají v čekání, dokud se váš měsíční pass neaktivuje.",
+      "eligibilityLabel": "Způsobilost",
+      "eligibilityNoPassDescription": "Každá odměna se automaticky uplatní na váš další způsobilý měsíční bonus kreditů, když máte aktivní měsíční Kilo Pass.",
+      "eligibilityNoPassTitle": "Kdokoli z uživatelů Kilo může někoho doporučit — odměna vyžaduje aktivní Kilo Pass.",
+      "eligibilityPausedDescription": "Zrušené nebo pozastavené plány ponechávají získané odměny v čekání, dokud nedojde k opětovnému spuštění měsíčního passu nebo k jeho obnovení se způsobilým vystavením základu; poté se automaticky uplatní nejstarší čekající odměna.",
+      "eligibilityPausedTitle": "Odměny čekají na vaše další způsobilé měsíční vystavení.",
+      "eligibilityYearlyDescription": "Můžete dál sdílet a získávat odměny. Čekající odměny se automaticky uplatní pouze na budoucí způsobilé měsíční vystavení Kilo Pass.",
+      "eligibilityYearlyTitle": "Roční plány zatím nemohou uplatnit odměny za doporučení.",
+      "errorTitle": "Nepodařilo se načíst odměny za doporučení",
+      "historyLabel": "Historie odměn",
+      "loadingLabel": "Načítají se odměny za doporučení Kilo Pass",
+      "noRewardsDescription": "Sdílejte svůj odkaz na doporučení Kilo Pass a získejte budoucí měsíční bonus, který zůstane v čekání, dokud se automaticky neuplatní.",
+      "noRewardsTitle": "Zatím žádné odměny za doporučení",
+      "pendingBonusValue": "Hodnota čekajícího bonusu",
+      "pendingRewards": "Čekající odměny",
+      "referrerCapReachedDescription": "Uděleno {{granted}} z {{limit}} odměn pro doporučujícího. Můžete dál sdílet — způsobilí doporučení mohou stále získat svou odměnu, ale vy už další odměnu pro doporučujícího nezískáte.",
+      "referrerCapReachedTitle": "Dosažen limit odměn za doporučení",
+      "referrerRewardsGranted": "Udělené odměny pro doporučujícího",
+      "referrerRewardsGrantedValue": "{{granted}} z {{limit}}",
+      "rewardApplied": "Uplatněno {{date}}",
+      "rewardEarned": "Získáno {{date}}",
+      "rewardExpires": "Vyprší {{date}}",
+      "rewardReviewRequired": "Před změnou této odměny je nutné přezkoumání podpory.",
+      "roleReferee": "Doporučení, které jste využili",
+      "roleReferrer": "Doporučení, které jste sdíleli",
+      "rowTitle": "Odměny za doporučení",
+      "statusApplied": "Uplatněno",
+      "statusCanceled": "Odměna zrušena",
+      "statusExpired": "Vypršená odměna",
+      "statusPending": "Čeká na vystavení",
+      "statusReviewRequired": "Vyžaduje přezkoumání",
+      "statusReversed": "Vráceno",
+      "summaryLabel": "Přehled odměn",
+      "tierUnknown": "Plán Kilo Pass",
+      "title": "Doporučení Kilo Pass",
+      "totalBonusValue": "Celková hodnota bonusu",
+      "totalRewards": "Celkové odměny"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5290,7 +5382,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} boti",
     "activeBotsCount_many": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botů"
+    "activeBotsCount_other": "+ {{displayCount}} botů",
+    "featureAdoption": {
+      "title": "Adopce funkcí",
+      "description": "Zobrazte, které funkce organizace jsou nakonfigurovány nebo byly použity.",
+      "featuresAdopted": "adoptované funkce",
+      "progressA11y": "{{percent}} % adoptovaných funkcí",
+      "emptyTitle": "Zatím žádná data o adopci funkcí",
+      "emptyDescription": "Podrobnosti o adopci se zobrazí, jakmile organizace nakonfiguruje nebo použije funkci Enterprise.",
+      "notEnabled": "Není povoleno",
+      "notUsed": "Nepoužito",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Připojte GitHub nebo GitLab a přeneste repozitáře a vývojové pracovní postupy do Kilo.",
+      "codeReviewerDescription": "Spouštějte revize s podporou AI u pull requestů nebo merge requestů.",
+      "securityAgentDescription": "Monitorujte repozitáře na Security Findings a možnosti nápravy.",
+      "teamWorkflowTitle": "Týmový pracovní postup",
+      "teamWorkflowDescription": "Připojte Slack, Discord nebo Linear a přeneste Kilo do svého týmového pracovního postupu.",
+      "cloudAgentDescription": "Spusťte relaci Cloud Agent pro vývojovou práci organizace."
+    }
   },
   "integrations": {
     "title": "Integrace",
@@ -5423,7 +5532,18 @@
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+      },
+      "skipIfRunning": "Přeskočit, pokud předchozí spuštění stále probíhá",
+      "skipIfRunningDescriptionWebhook": "Požadavky webhooku jsou během probíhajícího spuštění potvrzeny a přeskočeny.",
+      "skipIfRunningDescriptionScheduled": "Plánovaná spuštění jsou přeskočena, dokud aktuální spuštění neskončí.",
+      "sandboxHelp": "Automaticky použije výchozí nastavení repozitáře Cloud Agent a organizace. Výběr sandboxu může ovlivnit poplatky za Compute.",
+      "sandboxLoading": "Načítání možností sandboxu...",
+      "sandboxLoadFailed": "Možnosti sandboxu se nepodařilo načíst. Zkuste to znovu, chcete-li změnit sandbox, nebo zvolte Automaticky.",
+      "sandboxUnavailableSaved": "Uložený sandbox se již nenabízí. Zůstane zachován, dokud nezvolíte jiný sandbox nebo Automaticky.",
+      "sandboxUnavailableSelected": "Vybraný sandbox není dostupný. Zvolte jiný sandbox nebo Automaticky.",
+      "sandboxRetry": "Znovu načíst možnosti sandboxu",
+      "sandboxDedicatedLegacy": "Vyhrazený Standard (starší)",
+      "sandboxUnavailableSuffix": "(nedostupné)"
     }
   },
   "sessionShare": {
@@ -5552,7 +5672,11 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "enableNewModels": "Zapnout nové modely ve výchozím nastavení",
+    "enableNewModelsNote": "Členové mohou nové modely používat, jakmile je nabídne povolený poskytovatel.",
+    "disableNewModelsNote": "Nové modely zůstanou vypnuté, dokud je správce nezapne na kartě Modely. Každý nový model se zapíše do auditního logu.",
+    "newModelsAutoTierRefusal": "Než nové modely ve výchozím nastavení vypnete, nahraďte všechny úrovně Organization Auto použité jako trasu nebo záložní trasu."
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

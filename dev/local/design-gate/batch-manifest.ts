@@ -471,6 +471,14 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
     '(auth)/code-reviewer-excluded-branches-fixture',
   ],
   [/^dev\/byok-priority-fixture\//, '(auth)/byok-priority-fixture'],
+  [/^dev\/bitbucket-oauth-fixture\//, '(auth)/bitbucket-oauth-fixture'],
+  [/^dev\/feature-adoption-fixture\//, '(auth)/feature-adoption-fixture'],
+  [/^dev\/trigger-skip-if-running-fixture\//, '(auth)/trigger-skip-if-running-fixture'],
+  [/^dev\/runtime-continuation-fixture\//, '(auth)/runtime-continuation-fixture'],
+  [/^dev\/kilo-pass-referrals-fixture\//, '(auth)/kilo-pass-referrals-fixture'],
+  [/^dev\/providers-gateways-fixture\//, '(auth)/providers-gateways-fixture'],
+  [/^dev\/trigger-sandbox-fixture\//, '(auth)/trigger-sandbox-fixture'],
+  [/^dev\/code-reviewer-gitlab-skipped-fixture\//, '(auth)/code-reviewer-gitlab-skipped-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

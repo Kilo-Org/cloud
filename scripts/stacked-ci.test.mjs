@@ -46,6 +46,7 @@ const mobilePathFragments = [
   /\.pnpmfile\\?\.cjs/,
   /pnpm-workspace\\?\.yaml/,
   /\.npmrc/,
+  /\.github\/actions\/ci-tools\//,
   /\.github\/actions\/trpc-declarations\//,
 ];
 
@@ -184,7 +185,7 @@ test('mobile change detection pins the root workflow path family', () => {
 const lintOnlyCondition =
   "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'";
 const mobileTestCondition = `${lintOnlyCondition} && needs.mobile-changes.outputs.trpc_only != 'true'`;
-const mobileTypecheckCondition = `${lintOnlyCondition} && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')`;
+const mobileTypecheckCondition = lintOnlyCondition;
 
 // Reads the `key=value` lines GitHub collects from a step's `$GITHUB_OUTPUT`.
 function readDetectOutput(output) {
@@ -660,6 +661,7 @@ test('gate implementation paths force the full mobile suite', () => {
     'scripts/build-key-inputs.mjs',
     'scripts/affected-workspaces.mjs',
     'scripts/ci-wiring-suites.mjs',
+    '.github/actions/ci-tools/action.yml',
     '.github/actions/trpc-declarations/action.yml',
     'scripts/check-pnpm.mjs',
     'scripts/prepare.sh',
@@ -857,13 +859,11 @@ test('only the shards and the typecheck skip a lint-only change', () => {
   assert.equal(mobile.jobs['mobile-changes'].outputs.base, '${{ steps.detect.outputs.base }}');
   assert.equal(mobile.jobs['mobile-test'].if, mobileTestCondition);
   assert.equal(mobile.jobs['mobile-typecheck'].if, mobileTypecheckCondition);
-  for (const name of ['prepare-harness-sdk', 'prepare-trpc', 'check-unused']) {
-    assert.equal(
-      mobile.jobs[name].if,
-      "needs.mobile-changes.outputs.mobile == 'true'",
-      `${name} must keep running for a lint-only change`
-    );
-  }
+  assert.equal(
+    mobile.jobs['check-unused'].if,
+    "needs.mobile-changes.outputs.mobile == 'true'",
+    'check-unused must keep running for a lint-only change'
+  );
   assert.equal(
     mobile.jobs['i18n-leftover'].if,
     "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'",
@@ -871,7 +871,7 @@ test('only the shards and the typecheck skip a lint-only change', () => {
   );
   assert.equal(
     mobile.jobs['mobile-lint'].if,
-    "needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')",
+    "needs.mobile-changes.outputs.mobile == 'true'",
     'mobile-lint must keep running for a lint-only change'
   );
   assert.equal(
@@ -1014,8 +1014,6 @@ function evaluateCondition(expression, context) {
 test('mobile job conditions match the design selection table', () => {
   const mobile = readWorkflows()[1];
   const jobs = [
-    'prepare-harness-sdk',
-    'prepare-trpc',
     'mobile-typecheck',
     'mobile-lint',
     'mobile-test',
@@ -1035,8 +1033,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': false,
-        'prepare-trpc': false,
         'mobile-typecheck': false,
         'mobile-lint': false,
         'mobile-test': false,
@@ -1056,8 +1052,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
         'mobile-typecheck': true,
         'mobile-lint': true,
         'mobile-test': true,
@@ -1077,8 +1071,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
         'mobile-typecheck': false,
         'mobile-lint': true,
         'mobile-test': false,
@@ -1098,8 +1090,6 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
         'mobile-typecheck': true,
         'mobile-lint': true,
         'mobile-test': false,
@@ -1119,10 +1109,8 @@ test('mobile job conditions match the design selection table', () => {
         catalogs: 'false',
       },
       expected: {
-        'prepare-harness-sdk': true,
-        'prepare-trpc': true,
-        'mobile-typecheck': false,
-        'mobile-lint': false,
+        'mobile-typecheck': true,
+        'mobile-lint': true,
         'mobile-test': false,
         'i18n-leftover': false,
         'check-unused': true,
@@ -1175,7 +1163,6 @@ test('mobile job conditions match the design selection table', () => {
             catalogs: item.values.catalogs,
           },
         },
-        'prepare-trpc': { outputs: { types_changed: item.values.types } },
       },
     };
     for (const name of jobs) {

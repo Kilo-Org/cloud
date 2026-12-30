@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { getAutoFreeCandidates } from './resolution';
 import {

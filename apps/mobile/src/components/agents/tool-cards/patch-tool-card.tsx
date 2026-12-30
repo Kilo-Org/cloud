@@ -1,8 +1,13 @@
 import { useMemo } from 'react';
 import { View } from 'react-native';
 import { FileDiff } from '@/components/ui/icons';
+import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import { useTranslation } from 'react-i18next';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
+import { Text } from '@/components/ui/text';
+import { markerPatchFilePaths } from '../tool-patch-marker-paths';
 import { buildToolPatchModel } from '../tool-patch-model';
 import { ToolPatchPreview } from '../tool-patch-preview';
 import { GenericToolCardBody } from './generic-tool-card';
@@ -17,15 +22,24 @@ const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
 /**
  * Sheet body for a patch tool part: the diff preview when the model exists,
  * else the bounded generic fallback. The model is null when the tool is not
- * a patch name, `patchText` is absent, or the envelope does not parse — the
- * generic body prints the input JSON so the sheet is never empty. No status
- * gate: parseable input previews during pending/running like edit/write.
+ * a patch name, `patchText` is absent, or the envelope does not parse. A
+ * previewed part shortened before its closing envelope line still carries the
+ * patched paths in the detail marker summary, so that fallback lists the
+ * known files and marks the shortened input instead of printing only the
+ * truncated input fragment. Otherwise the generic body prints the input JSON
+ * so the sheet is never empty. No status gate: parseable input previews during
+ * pending/running like edit/write.
  *
- * Error state renders exactly one red line: the preview path renders it
- * here, the fallback path leaves it to `GenericToolCardBody`.
+ * Error state renders exactly one red line: the preview and marker-summary
+ * paths render it here, the generic fallback leaves it to
+ * `GenericToolCardBody`.
  */
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   const diffModel = useMemo(() => buildToolPatchModel(part), [part]);
+  const marker = useMemo(() => readToolDetailMarker(part), [part]);
+  const markerPaths = markerPatchFilePaths(part) ?? [];
+  const inputTruncated =
+    marker?.omitted.some(path => path === 'input' || path.startsWith('input.')) ?? false;
 
   if (diffModel) {
     const error = part.state.status === 'error' ? part.state.error : undefined;
@@ -37,7 +51,44 @@ export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
     );
   }
 
+  if (markerPaths.length > 0) {
+    const error = part.state.status === 'error' ? part.state.error : undefined;
+    return <PatchMarkerSummary paths={markerPaths} inputTruncated={inputTruncated} error={error} />;
+  }
+
   return <GenericToolCardBody part={part} inputMaxLength={PATCH_FALLBACK_CHARACTER_CAP} />;
+}
+
+function PatchMarkerSummary({
+  paths,
+  inputTruncated,
+  error,
+}: Readonly<{
+  paths: readonly string[];
+  inputTruncated: boolean;
+  error: string | undefined;
+}>) {
+  const { t } = useTranslation();
+  return (
+    <View className="gap-2">
+      {paths.map((path, index) => (
+        <View key={`${index}:${path}`} className="flex-row items-center gap-2 px-1 py-1">
+          <Text className="font-mono text-xs font-medium text-foreground">
+            {cloudAgentFileLabel(path)}
+          </Text>
+        </View>
+      ))}
+      {inputTruncated ? (
+        <Text
+          accessibilityLabel={t('common.contentTruncated')}
+          className="mt-1 text-xs text-muted-foreground"
+        >
+          {t('common.truncated')}
+        </Text>
+      ) : null}
+      <ToolErrorText error={error} />
+    </View>
+  );
 }
 
 export function PatchToolCard({ part }: Readonly<{ part: ToolPart }>) {

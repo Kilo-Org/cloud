@@ -7,6 +7,11 @@ import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { rootRouter } from '@/routers/root-router';
 import {
+  bindSidebarPrefetchAccessScope,
+  createSidebarPrefetchAccessScope,
+  type SidebarPrefetchAccessScope,
+} from '@/routers/sidebar-prefetch-access';
+import {
   createdOnPlatformForFilter,
   sidebarListInput,
   sidebarUserQueryKey,
@@ -50,20 +55,27 @@ export async function PrefetchedCloudSidebar({
   });
   const controller = new AbortController();
   const deadlineAt = Date.now() + SIDEBAR_PREFETCH_TIMEOUT_MS;
-  const prefetch = prefetchSidebar(queryClient, scope, deadlineAt, controller.signal).catch(
-    (error: unknown) => {
-      if (controller.signal.aborted || isCancelledError(error) || isAbortError(error)) return;
-      // The client fetches whatever is missing; still report real server failures.
-      Sentry.captureException(error);
-    }
-  );
+  const accessScope = createSidebarPrefetchAccessScope(deadlineAt);
+  const prefetch = prefetchSidebar(
+    queryClient,
+    scope,
+    deadlineAt,
+    controller.signal,
+    accessScope
+  ).catch((error: unknown) => {
+    if (controller.signal.aborted || isCancelledError(error) || isAbortError(error)) return;
+    // The client fetches whatever is missing; still report real server failures.
+    Sentry.captureException(error);
+  });
   const cutoff = Promise.withResolvers<'cutoff'>();
   const timeout = setTimeout(() => {
     controller.abort();
+    accessScope.invalidate();
     cutoff.resolve('cutoff');
   }, SIDEBAR_PREFETCH_TIMEOUT_MS);
   const outcome = await Promise.race([prefetch, cutoff.promise]);
   clearTimeout(timeout);
+  accessScope.invalidate();
   if (outcome === 'cutoff') {
     controller.abort();
     await queryClient.cancelQueries();
@@ -79,11 +91,16 @@ async function prefetchSidebar(
   queryClient: QueryClient,
   { userId, organizationId, updatedSince, preferences, resolvedAuth }: SidebarScope,
   deadlineAt: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  accessScope: SidebarPrefetchAccessScope
 ): Promise<void> {
   const { platformFilter, projectFilter } = preferences ?? DEFAULT_SIDEBAR_PREFERENCES;
   const ctx = await createTRPCContext(resolvedAuth === undefined ? undefined : { resolvedAuth });
-  if (signal.aborted || Date.now() >= deadlineAt) return;
+  if (signal.aborted || Date.now() >= deadlineAt) {
+    accessScope.invalidate();
+    return;
+  }
+  bindSidebarPrefetchAccessScope(ctx, accessScope);
   const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
   const filters = {
     organizationId,
@@ -128,5 +145,7 @@ async function prefetchSidebar(
     // context after the component dehydrates and returns.
     await queryClient.cancelQueries();
     throw error;
+  } finally {
+    accessScope.invalidate();
   }
 }

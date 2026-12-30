@@ -1,7 +1,7 @@
 import { isSensitiveFieldKey } from './upstream';
 
 /** One token of a query expression: a column or function name, or anything else. */
-export type ExpressionToken = { kind: 'name' | 'other'; text: string };
+export type ExpressionToken = { kind: 'name' | 'other'; text: string; dynamic?: boolean };
 
 /**
  * A column a query derives: every name its value can appear under, and the expression it reads.
@@ -44,13 +44,11 @@ const CALL_KINDS: Record<string, 'counting' | 'numeric'> = {
 };
 /** LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials. */
 const USAGE_MEASURE_RE =
-  /(?:input|output|prompt|completion|total|cached?|reasoning|usage)[a-z_.]*tokens$/i;
+  /^(?:usage[_.]?)?(?:(?:total_?)?(?:(?:input|output|prompt|completion|total|cached?|reasoning|(?:cache_?(?:read|write|hit|creation)|(?:un)?cached)(?:_?(?:input|output))?)|usage)_?tokens)$/i;
 const TOKENS_SUFFIX_RE = /tokens$/i;
 
 type CallKind = 'counting' | 'numeric' | null;
 
-/** `pack_all()` reads every column of the row, derived ones included. */
-const ANY_COLUMN = '*';
 /** Matching is quadratic in a name's segments, so a longer name counts as sensitive. */
 const MAX_NAME_LENGTH = 256;
 /** Boundary pairs are enumerated below, so names with more segments are treated as sensitive. */
@@ -104,6 +102,18 @@ function readableNames(name: string): string[] | null {
   return names;
 }
 
+/**
+ * Whether the bracket at `open` is a runtime field lookup. A producer can set `dynamic: false`
+ * on tokens whose brackets are only indexing (such as SQL subscripts), opting out of the
+ * multi-token fallback.
+ */
+function isDynamicSubscript(expression: readonly ExpressionToken[], open: number): boolean {
+  const first = expression[open + 1];
+  return (
+    first?.dynamic === true || (first?.dynamic !== false && expression[open + 2]?.text !== ']')
+  );
+}
+
 /** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
 function readPath(
   expression: readonly ExpressionToken[],
@@ -115,8 +125,9 @@ function readPath(
     const at = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
     const next = expression[at + 1];
     const isMember = expression[at]?.text === '.' && next?.kind === 'name';
+    const isDynamic = expression[at]?.text === '[' && isDynamicSubscript(expression, at);
     const isIndex = expression[at]?.text === '[' && expression[at + 2]?.text === ']';
-    if (!isMember && !isIndex) return { parts, last };
+    if (isDynamic || (!isMember && !isIndex)) return { parts, last };
     if (next?.kind === 'name') parts.push(next.text);
     last = at + 1;
   }
@@ -142,6 +153,13 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       } else if (text === ')') {
         closedCall = call;
         call = calls.pop() ?? null;
+      } else if (
+        text === '[' &&
+        call !== 'counting' &&
+        (previous?.kind === 'name' || previous?.text === ']' || previous?.text === ')') &&
+        isDynamicSubscript(expression, i)
+      ) {
+        return null;
       }
       continue;
     }
@@ -152,7 +170,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
     i = last;
     if (next?.kind === 'other' && next.text === '(') {
       const called = parts.pop();
-      if (called?.toLowerCase() === 'pack_all') reads.add(ANY_COLUMN);
+      if (called?.toLowerCase() === 'pack_all') return null;
       if (parts.length === 0) continue;
     }
     // APL lexes `a-b` as one word, so test each side of the hyphen too.
@@ -192,7 +210,7 @@ export function sensitiveDerivedNames(columns: readonly DerivedColumn[]): Readon
   }
   for (const name of derived) {
     // Reading `a` also reads a derived `a.b`. No key in `readers` is longer than the bound.
-    const read = [ANY_COLUMN, name];
+    const read = [name];
     let dot = name.indexOf('.');
     while (dot !== -1 && dot <= MAX_NAME_LENGTH) {
       read.push(name.slice(0, dot));

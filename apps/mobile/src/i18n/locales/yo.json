@@ -1640,6 +1640,35 @@
       "invalid": "Lo orúkọ ẹ̀ka tó ní àwọn àmì 1-255 láìsí àlàfo tàbí àwọn àmì ìṣàkóso.",
       "limit": "O lè fò tó {{max}} ẹ̀ka ní gbogbo àwọn ibi ìpamọ́.",
       "count_other": "{{displayCount}} ẹ̀ka"
+    },
+    "bitbucketOAuth": {
+      "title": "Ìsopọ̀ Bitbucket",
+      "attentionTitle": "Àṣẹ ìwọlé Bitbucket nílò àfiyèsí",
+      "attentionOverviewDescription": "Ìsopọ̀ Bitbucket yìí nílò àfiyèsí kí àwọn ibi ìpamọ́ tó wà.",
+      "reconnectDescription": "Ìsopọ̀ OAuth Bitbucket kò lè lo ẹ̀rí ìwọlé tó wà lọ́wọ́ rẹ̀. Ya Bitbucket kúrò ní Kilo, lẹ́yìn náà tún un so pẹ̀lú OAuth.",
+      "readOnlyTitle": "Ìsopọ̀ ẹgbẹ́ kíkà nìkan",
+      "readOnlyWorkspaceSelection": "O lè wo ìsopọ̀ Bitbucket. Olùní ẹgbẹ́ tàbí olùṣàkóso ìsanwó gbọ́dọ̀ yan ààyè iṣẹ́ kí àṣẹ ìwọlé sí ibi ìpamọ́ tó wà.",
+      "readOnlyReconnect": "O lè wo ìsopọ̀ Bitbucket. Olùní ẹgbẹ́ tàbí olùṣàkóso ìsanwó gbọ́dọ̀ ya Bitbucket kúrò, lẹ́yìn náà tún un so pẹ̀lú OAuth.",
+      "waitingOtherUserTitle": "Ìyàn ààyè iṣẹ́ ń dúró fún olùmúlò mìíràn",
+      "waitingOtherUserDescription": "Olùmúlò tó so Bitbucket nìkan ló lè yan ààyè iṣẹ́. Bẹ̀ wọ́n láti yan ààyè iṣẹ́ náà kí àṣẹ ìwọlé sí ibi ìpamọ́ tó wà.",
+      "noWorkspacesTitle": "Kò sí ààyè iṣẹ́ Bitbucket kankan tó wà",
+      "noWorkspacesDescription": "Ya Bitbucket kúrò, lẹ́yìn náà tún so pẹ̀lú OAuth nípasẹ̀ àkọọ́lẹ̀ tó lè wọlé sí ààyè iṣẹ́.",
+      "chooseWorkspaceTitle": "Yan ààyè iṣẹ́",
+      "chooseWorkspaceDescription": "Yan ààyè iṣẹ́ Bitbucket tí ẹgbẹ́ Kilo yìí gbọ́dọ̀ lò.",
+      "workspaceGroupLabel": "Ààyè iṣẹ́ Bitbucket",
+      "selectWorkspace": "Yan ààyè iṣẹ́",
+      "selectFailed": "A kò lè yan ààyè iṣẹ́ Bitbucket. Tún gbìyànjú.",
+      "manageConnection": "Ṣàkóso ìsopọ̀",
+      "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
+      "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
+      "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "A kò lè yọ webhook tí a ń ṣàkóso kúrò lọ́nà aládàáṣiṣẹ́; paarẹ́ rẹ̀ ní GitLab tàbí tún àwọn webhook ṣe ìsopọ̀.",
+      "followUp": "Ṣàtúnṣe àṣẹ ìwọlé tàbí àwọn ètò iṣẹ́ ní GitLab, lẹ́yìn náà yan wọ́n lẹ́ẹ̀kan sí i kí o sì fi pamọ́.",
+      "toast_other": "A ti mú Olùṣàyẹ̀wò Kóòdù ṣiṣẹ́; a ti pa àwọn ibi ìpamọ́ {{count}}. Wo àwọn àlàyé ní ìsàlẹ̀.",
+      "title_other": "A ti pa {{count}} ibi ìpamọ́ dé nígbà tí a ń mú Olùṣàyẹ̀wò kóòdù ṣiṣẹ́",
+      "description_other": "Olùṣàyẹ̀wò kóòdù ti wà ní ṣíṣẹ́ fún àwọn ibi ìpamọ́ rẹ mìíràn tí o yàn. A kò lè ṣètò àwọn ibi ìpamọ́ tó wà nísàlẹ̀, a sì yọ wọ́n kúrò nínú àyàn rẹ:"
     }
   },
   "securityAgent": {
@@ -2625,7 +2654,11 @@
         "options": "Àwọn àṣàyàn"
       },
       "fileDiagnostics": "Ìwádìí fáìlì",
-      "diagnosticError": "Àṣìṣe"
+      "diagnosticError": "Àṣìṣe",
+      "loadingFullOutput": "Ń fi àwòtẹ́lẹ̀ hàn. Ń gbé ìjáde kíkún wọlé…",
+      "fullOutputUnavailable": "Ìjáde kíkún kò sí mọ́. Ń fi àwòtẹ́lẹ̀ hàn.",
+      "fullOutputTooLarge": "Ìjáde kíkún tóbí jù lọ láti fi hàn níbí. Ń fi àwòtẹ́lẹ̀ hàn.",
+      "fullOutputFailed": "A kò lè gbé ìjáde kíkún wọlé. Ń fi àwòtẹ́lẹ̀ hàn."
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."
@@ -3086,6 +3119,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "runtimeContinuation": {
+      "title": "A tẹ̀síwájú fúnra rẹ̀",
+      "interrupted": "A dá ìdáhùn tó ṣáájú náà dúró ní àárín.",
+      "restarted": "Sébà náà tún bẹ̀rẹ̀ nígbà tí agent náà ń ṣiṣẹ́.",
+      "output-limit": "Ìdáhùn náà dé ààlà tọ́kèn ìjáde."
     }
   },
   "bootstrap": {
@@ -3300,7 +3339,51 @@
     "productsUnavailablePlay": "Awọn ọja Google Play ko si",
     "purchaseDifferentAccountPlay": "Rírà Google Play yìí kò ní ìsopọ̀ sí àkọọ́lẹ̀ Kilo rẹ. Wọlé sí Google àkọọ́lẹ̀ tí a lò fún rírà náà, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
     "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token.",
-    "shareReferral": "Pín ìtọ́ka"
+    "shareReferral": "Pín ìtọ́ka",
+    "referrals": {
+      "appliedBonusValue": "Iye ẹ̀bùn tí a ti lo",
+      "appliedRewards": "Àwọn ẹ̀bùn tí a ti lo",
+      "eligibilityActiveDescription": "O lè pín ní báyìí. Àwọn ẹ̀bùn tí a gba yóò dúró títí di ìfúnni ìpìlẹ̀ Kilo Pass oṣooṣù tí ó yẹ fún ẹni tí ó ń bọ̀, lẹ́yìn náà ẹ̀bùn tí ó dàgbà jùlọ tí ń dúró yóò di lílò fúnra rẹ̀.",
+      "eligibilityActiveTitle": "O ti ṣetán fún ìfúnni oṣooṣù tó yẹ tí ó ń bọ̀.",
+      "eligibilityInactiveDescription": "O lè máa pín lọ́wọ́. Àwọn ẹ̀bùn tí a gba yóò dúró títí di ìgbà tí a bá ṣẹ̀dá ìfúnni ìpìlẹ̀ Kilo Pass oṣooṣù ti ẹni tí ó yẹ, lẹ́yìn náà ẹ̀bùn tí ó dàgbà jùlọ tí ń dúró yóò di lílò fúnra rẹ̀.",
+      "eligibilityInactiveTitle": "Àwọn ẹ̀bùn yóò dúró títí di ìgbà tí Kilo Pass oṣooṣù rẹ yóò fi bẹ̀rẹ̀ iṣẹ́.",
+      "eligibilityLabel": "Ìyẹ̀tọ́",
+      "eligibilityNoPassDescription": "Ẹ̀bùn kọ̀ọ̀kan yóò di lílò fúnra rẹ̀ sí ẹ̀bùn kírẹ́dítì oṣooṣù tí ó yẹ tí ó ń bọ̀ nígbà tí o bá ní Kilo Pass oṣooṣù tí ń ṣiṣẹ́.",
+      "eligibilityNoPassTitle": "Ẹnikẹ́ni tó ń lo Kilo lè ṣe ìtọ́kasí — ẹ̀bùn nílò Kilo Pass tí ń ṣiṣẹ́.",
+      "eligibilityPausedDescription": "Àwọn ètò tí a fagilé tàbí tí a dá dúró máa ń jẹ́ kí àwọn ẹ̀bùn tí a gba dúró títí di ìgbà tí Kilo Pass oṣooṣù yóò fi tún bẹ̀rẹ̀ tàbí sọ ara rẹ̀ dọ̀tun pẹ̀lú ìfúnni ìpìlẹ̀ tí ó yẹ, lẹ́yìn náà ẹ̀bùn tí ó dàgbà jùlọ tí ń dúró yóò di lílò fúnra rẹ̀.",
+      "eligibilityPausedTitle": "Àwọn ẹ̀bùn ń dúró fún ìfúnni oṣooṣù tí ó yẹ tí ó ń bọ̀.",
+      "eligibilityYearlyDescription": "O lè máa pín kí o sì máa gba ẹ̀bùn. Àwọn ẹ̀bùn tí ń dúró yóò di lílò fúnra rẹ̀ kìkì sí ìfúnni Kilo Pass oṣooṣù tí ó yẹ ní ọjọ́ iwájú.",
+      "eligibilityYearlyTitle": "Àwọn ètò ọdọọdún kò tíì lè lo àwọn ẹ̀bùn ìtọ́kasí.",
+      "errorTitle": "Kò lè gbé àwọn ẹ̀bùn ìtọ́kasí wọlé",
+      "historyLabel": "Ìtàn ẹ̀bùn",
+      "loadingLabel": "Ń gbé àwọn ẹ̀bùn ìtọ́kasí Kilo Pass wọlé",
+      "noRewardsDescription": "Pín ọ̀nà ìtọ́kasí Kilo Pass rẹ láti gba ẹ̀bùn oṣooṣù ọjọ́ iwájú tí yóò dúró títí di ìgbà tí yóò fi di lílò fúnra rẹ̀.",
+      "noRewardsTitle": "Kò sí àwọn ẹ̀bùn ìtọ́kasí síbẹ̀",
+      "pendingBonusValue": "Iye ẹ̀bùn tí ń dúró",
+      "pendingRewards": "Àwọn ẹ̀bùn tí ń dúró",
+      "referrerCapReachedDescription": "A ti fún {{granted}} nínú {{limit}} ẹ̀bùn olùtọ́kasí. O lè máa pín lọ́wọ́ — àwọn ẹni tí a tọ́kasí tí ó yẹ lè ṣì gba ẹ̀bùn wọn, ṣùgbọ́n o kò ní gba ẹ̀bùn olùtọ́kasí mìíràn.",
+      "referrerCapReachedTitle": "A ti dé òpin ẹ̀bùn ìtọ́kasí",
+      "referrerRewardsGranted": "Àwọn ẹ̀bùn olùtọ́kasí tí a ti fúnni",
+      "referrerRewardsGrantedValue": "{{granted}} nínú {{limit}}",
+      "rewardApplied": "A lo ní {{date}}",
+      "rewardEarned": "A gba ní {{date}}",
+      "rewardExpires": "Yóò parí ní {{date}}",
+      "rewardReviewRequired": "A nílò àyẹ̀wò ìtìlẹ́yìn kí ẹ̀bùn yìí tó yípadà.",
+      "roleReferee": "Ìtọ́kasí tí o lò",
+      "roleReferrer": "Ìtọ́kasí tí o pín",
+      "rowTitle": "Àwọn ẹ̀bùn ìtọ́kasí",
+      "statusApplied": "A ti lo",
+      "statusCanceled": "A ti fagilé ẹ̀bùn",
+      "statusExpired": "Ẹ̀bùn tí ó ti parí",
+      "statusPending": "Ń dúró fún ìfúnni",
+      "statusReviewRequired": "Àyẹ̀wò ni a nílò",
+      "statusReversed": "A ti yí padà",
+      "summaryLabel": "Àkópọ̀ ẹ̀bùn",
+      "tierUnknown": "Ètò Kilo Pass",
+      "title": "Àwọn ìtọ́kasí Kilo Pass",
+      "totalBonusValue": "Iye ẹ̀bùn lápapọ̀",
+      "totalRewards": "Àpapọ̀ ẹ̀bùn"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5016,7 +5099,24 @@
     "unattributed": "A kò fi mọ́",
     "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
     "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
-    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì",
+    "featureAdoption": {
+      "title": "Ìgbàwọlé ẹ̀yà",
+      "description": "Wo àwọn ẹ̀yà àjọ tí a ti ṣètò tàbí tí a ti lò.",
+      "featuresAdopted": "àwọn ẹ̀yà tí a gbàwọlé",
+      "progressA11y": "{{percent}}% lára àwọn ẹ̀yà tí a gbàwọlé",
+      "emptyTitle": "Kò tíì sí dátà ìgbàwọlé ẹ̀yà",
+      "emptyDescription": "Àwọn àlàyé ìgbàwọlé yóò hàn bí àjọ bá ti ṣètò tàbí lo ẹ̀yà Enterprise kan.",
+      "notEnabled": "Kò tíì ṣí",
+      "notUsed": "Kò tíì lò",
+      "sourceControlTitle": "Ìṣàkóso orísun",
+      "sourceControlDescription": "So GitHub tàbí GitLab pọ̀ láti mú àwọn ibi ìkópamọ́ àti àwọn ìṣàn iṣẹ́ ìdàgbàsókè wọ Kilo.",
+      "codeReviewerDescription": "Ṣe àyẹ̀wò tí AI ṣèrànwọ́ lórí àwọn ìbéèrè fífà tàbí ìbéèrè àkópọ̀.",
+      "securityAgentDescription": "Máa ṣọ́ àwọn ibi ìkópamọ́ fún àwọn Ìṣàwárí Ààbò àti àwọn àǹfààní àtúnṣe.",
+      "teamWorkflowTitle": "Ìṣàn iṣẹ́ ẹgbẹ́",
+      "teamWorkflowDescription": "So Slack, Discord, tàbí Linear pọ̀ láti mú Kilo wọ ìṣàn iṣẹ́ ẹgbẹ́ rẹ.",
+      "cloudAgentDescription": "Bẹ̀rẹ̀ ìpàdé Cloud Agent fún iṣẹ́ ìdàgbàsókè àjọ."
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",
@@ -5149,7 +5249,18 @@
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+      },
+      "skipIfRunning": "Fò ó kọjá bí ìṣiṣẹ́ ìṣáájú kan bá ṣì ń lọ",
+      "skipIfRunningDescriptionWebhook": "A ń gbà àwọn ìbéèrè wẹ́ẹ̀bùhóòkù tán, a sì ń fò wọ́n kọjá nígbà tí ìṣiṣẹ́ kan bá ń lọ.",
+      "skipIfRunningDescriptionScheduled": "A ń fò àwọn ìṣiṣẹ́ ìtòlẹ́sẹẹsẹ kọjá títí di ìgbà tí ìṣiṣẹ́ lọ́wọ́lọ́wọ́ bá parí.",
+      "sandboxHelp": "Àdáṣe ń lo àkóhùn Cloud Agent rẹ àti àwọn ìpìlẹ̀ àjọ rẹ. Yíyan sandbox lè nípa lórí àwọn ìsanwó Compute.",
+      "sandboxLoading": "Ń gbé àwọn àṣàyàn sandbox wọlé...",
+      "sandboxLoadFailed": "A kò lè gbé àwọn àṣàyàn sandbox wọlé. Tún gbìyànjú láti yí sandbox padà, tàbí yan Àdáṣe.",
+      "sandboxUnavailableSaved": "A kò tún pèsè sandbox tí a ti fipamọ́ náà mọ́. A ó máa tọ́jú rẹ̀ àyàfi tí o bá yan sandbox mìíràn tàbí Àdáṣe.",
+      "sandboxUnavailableSelected": "Sandbox tí o yan kò wà. Yan sandbox mìíràn tàbí Àdáṣe.",
+      "sandboxRetry": "Tún gbìyànjú àwọn àṣàyàn sandbox",
+      "sandboxDedicatedLegacy": "Standard Ìyàsọ́tọ̀ (àtijó)",
+      "sandboxUnavailableSuffix": "(kò wà)"
     }
   },
   "sessionShare": {
@@ -5278,7 +5389,11 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "enableNewModels": "Gbà àwọn àwòṣe tuntun láàyè ní ipò àkọ́kọ́",
+    "enableNewModelsNote": "Àwọn ọmọ ẹgbẹ́ lè lo àwọn àwòṣe tuntun ní kété tí olùpèsè tí a gbà láàyè bá ti pèsè wọn.",
+    "disableNewModelsNote": "Àwọn àwòṣe tuntun yóò wà ní ipò pípa dà títí alákòóso yóò fi gbà wọ́n láàyè ní títàn Àwọn àwòṣe. A kọ àwòṣe tuntun kọ̀ọ̀kan sínú àkọsílẹ̀ ìṣàyẹ̀wò.",
+    "newModelsAutoTierRefusal": "Rọ́pò ìpele Ìtọ́sọ́nà aládàáṣe Àjọ èyíkéyìí tí a ń lò gẹ́gẹ́ bí ọ̀nà tàbí àbẹ̀wò kí o tó pa àwọn àwòṣe tuntun dà ní ipò àkọ́kọ́."
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

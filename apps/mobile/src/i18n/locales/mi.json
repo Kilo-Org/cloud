@@ -1665,6 +1665,38 @@
       "limit": "Ka taea e koe te whakakore kia {{max}} peka puta noa i ngā pūranga katoa.",
       "count_one": "{{displayCount}} peka",
       "count_other": "{{displayCount}} peka"
+    },
+    "bitbucketOAuth": {
+      "title": "Hononga Bitbucket",
+      "attentionTitle": "Me aro ki te uru Bitbucket",
+      "attentionOverviewDescription": "Me aro ki tēnei hononga Bitbucket kia wātea ai ngā pūranga.",
+      "reconnectDescription": "Kāore e taea e te hononga OAuth Bitbucket te whakamahi i tana tohu whakamana o nāianei. Momotu a Bitbucket mai i Kilo, kātahi ka hono anō mā te OAuth.",
+      "readOnlyTitle": "Whakaurunga rōpū pānui anake",
+      "readOnlyWorkspaceSelection": "Ka taea e koe te tiro i te hononga Bitbucket. Me kōwhiri te rangatira rōpū, te kaiwhakahaere nama rānei i tētahi mokowāmahi kia wātea ai te uru ki ngā pūranga.",
+      "readOnlyReconnect": "Ka taea e koe te tiro i te hononga Bitbucket. Me momotu te rangatira rōpū, te kaiwhakahaere nama rānei i a Bitbucket, ā, ka hono anō mā te OAuth.",
+      "waitingOtherUserTitle": "Kei te tatari te kōwhiringa mokowāmahi ki tētahi atu kaiwhakamahi",
+      "waitingOtherUserDescription": "Ko te kaiwhakamahi nāna i hono a Bitbucket anake ka taea te kōwhiri i te mokowāmahi. Me tono ki a ia kia kōwhiria kia wātea ai te uru ki ngā pūranga.",
+      "noWorkspacesTitle": "Kāore he mokowāmahi Bitbucket e wātea ana",
+      "noWorkspacesDescription": "Momotu a Bitbucket, kātahi ka hono anō i te OAuth me tētahi pūkete ka taea te uru ki te mokowāmahi.",
+      "chooseWorkspaceTitle": "Kōwhiria te mokowāmahi",
+      "chooseWorkspaceDescription": "Kōwhiria te mokowāmahi Bitbucket hei whakamahi mā tēnei rōpū Kilo.",
+      "workspaceGroupLabel": "Mokowāmahi Bitbucket",
+      "selectWorkspace": "Kōwhiria te mokowāmahi",
+      "selectFailed": "Kāore i taea te kōwhiri i te mokowāmahi Bitbucket. Whakamātau anō.",
+      "manageConnection": "Whakahaeretia te hononga",
+      "disconnectTitle": "Momotu a Bitbucket?",
+      "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
+      "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Kāore i taea te tango aunoa i te webhook kua whakahaeretia; mukua i GitLab, ka whakatukutahi anō rānei i ngā webhook.",
+      "followUp": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i aua mea, ka penapena.",
+      "toast_other": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
+      "title_other": "I whakawetohia ngā pūranga {{count}} i te wā e whakahohetia ana te Kaiarotake waehere",
+      "description_one": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite te pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "description_other": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite ngā pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "toast_one": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
+      "title_one": "I whakawetohia {{count}} pūranga i te wā e whakahohea ana te Kaiarotake waehere"
     }
   },
   "securityAgent": {
@@ -2669,7 +2701,11 @@
         "options": "Kōwhiringa"
       },
       "fileDiagnostics": "Ngā tātaritanga kōnae",
-      "diagnosticError": "Hapa"
+      "diagnosticError": "Hapa",
+      "loadingFullOutput": "E whakaatu ana i tētahi arokite. Kei te uta i te putanga katoa…",
+      "fullOutputUnavailable": "Kua kore e wātea te putanga katoa. E whakaatu ana i tētahi arokite.",
+      "fullOutputTooLarge": "He rahi rawa te putanga katoa hei whakaatu i konei. E whakaatu ana i tētahi arokite.",
+      "fullOutputFailed": "Kāore i taea te uta i te putanga katoa. E whakaatu ana i tētahi arokite."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"
@@ -3136,6 +3172,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "runtimeContinuation": {
+      "title": "I haere tonu aunoa",
+      "interrupted": "I haukotia te whakautu o mua.",
+      "restarted": "I whakaara anō te tūmau i te wā e mahi ana te māngai.",
+      "output-limit": "Kua eke te whakautu ki te tepe o ngā tohu whakaputa."
     }
   },
   "bootstrap": {
@@ -3352,7 +3394,51 @@
     "productsUnavailablePlay": "Kāore e wātea ana ngā hua Google Play",
     "purchaseDifferentAccountPlay": "Kāore tēnei hokonga Google Play i hono ki tō pūkete Kilo. Takiuru ki te pūkete Google i whakamahia mō te hokonga, kātahi ka whakamātau anō.",
     "purchaseMissingPurchaseToken": "Kāore i whakauruhia he tohu hokonga ki te hokonga Google Play.",
-    "shareReferral": "Tohaina te tohutoro"
+    "shareReferral": "Tohaina te tohutoro",
+    "referrals": {
+      "appliedBonusValue": "Uara bonus kua whakamahia",
+      "appliedRewards": "Ngā whiwhinga kua whakamahia",
+      "eligibilityActiveDescription": "Ka taea e koe te tuari ināianei. Ka noho tārewa ngā whiwhinga kua riro kia tae rā ki te tukunga turanga Kilo Pass ā-marama whaiaro e tika ana ā muri ake, kātahi ka whakamahia aunoatia te whiwhinga tārewa tawhito rawa.",
+      "eligibilityActiveTitle": "Kua reri mō tō tukunga ā-marama e tika ana ā muri ake.",
+      "eligibilityInactiveDescription": "Ka taea tonu e koe te tuari. Ka noho tārewa ngā whiwhinga kua riro kia hangaia rā he tukunga turanga Kilo Pass ā-marama whaiaro e tika ana, kātahi ka whakamahia aunoatia te whiwhinga tārewa tawhito rawa.",
+      "eligibilityInactiveTitle": "Ka noho tārewa ngā whiwhinga kia hohe rā tō pass ā-marama.",
+      "eligibilityLabel": "Te whai wāhi",
+      "eligibilityNoPassDescription": "Ka whakamahia aunoatia ia whiwhinga ki tō bonus whiwhinga ā-marama e tika ana ā muri ake ina he Kilo Pass ā-marama hohe tāu.",
+      "eligibilityNoPassTitle": "Ka taea e te kaiwhakamahi Kilo katoa te tohutoro — me whai Kilo Pass hohe mō tētahi whiwhinga.",
+      "eligibilityPausedDescription": "Ka noho tārewa ngā whiwhinga kua riro mō ngā mahere kua whakakorea, kua whakamutua rānei kia tīmata anō, kia whakahou rānei te pass ā-marama me tētahi tukunga turanga e tika ana, kātahi ka whakamahia aunoatia te whiwhinga tārewa tawhito rawa.",
+      "eligibilityPausedTitle": "Ka tatari ngā whiwhinga ki tō tukunga ā-marama e tika ana ā muri ake.",
+      "eligibilityYearlyDescription": "Ka taea tonu e koe te tuari me te whiwhi. Ka whakamahia aunoatia ngā whiwhinga tārewa ki tētahi tukunga Kilo Pass ā-marama e tika ana ā muri ake anake.",
+      "eligibilityYearlyTitle": "Kāore anō e taea e ngā mahere ā-tau te whakamahi whiwhinga tohutoro.",
+      "errorTitle": "Kāore i taea te uta i ngā whiwhinga tohutoro",
+      "historyLabel": "Hītori whiwhinga",
+      "loadingLabel": "Kei te uta i ngā whiwhinga tohutoro Kilo Pass",
+      "noRewardsDescription": "Tuaritia tō hononga tohutoro Kilo Pass kia riro ai he bonus ā-marama ā muri ake e noho tārewa ana kia whakamahia aunoatia rā.",
+      "noRewardsTitle": "Kāore anō he whiwhinga tohutoro",
+      "pendingBonusValue": "Uara bonus tārewa",
+      "pendingRewards": "Ngā whiwhinga tārewa",
+      "referrerCapReachedDescription": "{{granted}} o {{limit}} ngā whiwhinga kai-tohutoro kua whakawhiwhia. Ka taea tonu e koe te tuari — ka taea tonu e ngā tangata kua tohutoro e tika ana te whiwhi i tā rātou whiwhinga, engari kāore koe e whiwhi i tētahi atu whiwhinga kai-tohutoro.",
+      "referrerCapReachedTitle": "Kua tae ki te tepe o ngā whiwhinga tohutoro",
+      "referrerRewardsGranted": "Ngā whiwhinga kai-tohutoro kua whakawhiwhia",
+      "referrerRewardsGrantedValue": "{{granted}} o {{limit}}",
+      "rewardApplied": "Kua whakamahia i te {{date}}",
+      "rewardEarned": "I riro i te {{date}}",
+      "rewardExpires": "Ka pau i te {{date}}",
+      "rewardReviewRequired": "Me arotake e te tautoko i mua i te panoni o tēnei whiwhinga.",
+      "roleReferee": "Te tohutoro i whakamahia e koe",
+      "roleReferrer": "Te tohutoro i tuaritia e koe",
+      "rowTitle": "Ngā whiwhinga tohutoro",
+      "statusApplied": "Kua whakamahia",
+      "statusCanceled": "Kua whakakorea te whiwhinga",
+      "statusExpired": "Whiwhinga kua pau",
+      "statusPending": "Kei te tatari ki te tukunga",
+      "statusReviewRequired": "Me arotake",
+      "statusReversed": "Kua whakahokia",
+      "summaryLabel": "Whakarāpopototanga whiwhinga",
+      "tierUnknown": "Mahere Kilo Pass",
+      "title": "Ngā tohutoro Kilo Pass",
+      "totalBonusValue": "Uara bonus katoa",
+      "totalRewards": "Whiwhinga katoa"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5098,7 +5184,24 @@
     "activeUsers": "Ngā kaiwhakamahi hohe",
     "activeBots": "Ngā karetao hohe",
     "activeBotsCount_one": "+ {{displayCount}} karetao",
-    "activeBotsCount_other": "+ {{displayCount}} karetao"
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
+    "featureAdoption": {
+      "title": "Whakaurunga āhuatanga",
+      "description": "Tirohia ngā āhuatanga o te whakahaere kua whirihoratia, kua whakamahia rānei.",
+      "featuresAdopted": "ngā āhuatanga kua whakaurua",
+      "progressA11y": "{{percent}}% o ngā āhuatanga kua whakaurua",
+      "emptyTitle": "Kāore anō he raraunga mō te whakaurunga āhuatanga",
+      "emptyDescription": "Ka puta ngā taipitopito whakaurunga ina whirihora, ina whakamahi rānei te whakahaere i tētahi āhuatanga Enterprise.",
+      "notEnabled": "Kāore i whakahohea",
+      "notUsed": "Kāore i whakamahia",
+      "sourceControlTitle": "Whakahaere waehere puna",
+      "sourceControlDescription": "Honoa a GitHub, a GitLab rānei kia mauria mai ai ngā pātaka me ngā rerenga mahi whanaketanga ki roto i a Kilo.",
+      "codeReviewerDescription": "Whakahaerehia ngā arotake āwhina AI i ngā tono kumea, i ngā tono hanumi rānei.",
+      "securityAgentDescription": "Aroturukitia ngā pātaka mō ngā Kitenga Haumarutanga me ngā whai wāhi whakatikatika.",
+      "teamWorkflowTitle": "Rerenga mahi rōpū",
+      "teamWorkflowDescription": "Honoa a Slack, Discord, Linear rānei kia mauria ai a Kilo ki tō rerenga mahi rōpū.",
+      "cloudAgentDescription": "Tīmatahia he wātū Cloud Agent mō ngā mahi whanaketanga a te whakahaere."
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",
@@ -5231,7 +5334,18 @@
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+      },
+      "skipIfRunning": "Tīpoka mena kei te haere tonu tētahi rerenga o mua",
+      "skipIfRunningDescriptionWebhook": "Ka whakaaetia, ka tīpokahia ngā tono hononga tukutuku i te wā e haere tonu ana tētahi rerenga.",
+      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei.",
+      "sandboxHelp": "Ka whakamahia e Aunoa tō pātaka Cloud Agent me ngā taunoa o te whakahaere. Ka pāngia pea ngā utu tātaitanga e te kōwhiringa sandbox.",
+      "sandboxLoading": "E uta ana i ngā kōwhiringa sandbox...",
+      "sandboxLoadFailed": "Kāore i taea te uta i ngā kōwhiringa sandbox. Whakamātauria anō kia huri i te sandbox, kōwhiria rānei a Aunoa.",
+      "sandboxUnavailableSaved": "Kua kore e tukuna te sandbox kua tiakina. Ka pupuritia mena kāore koe e kōwhiri i tētahi atu sandbox, i a Aunoa rānei.",
+      "sandboxUnavailableSelected": "Kāore te sandbox kua kōwhiria i te wātea. Kōwhiria tētahi atu sandbox, a Aunoa rānei.",
+      "sandboxRetry": "Whakamātauria anō ngā kōwhiringa sandbox",
+      "sandboxDedicatedLegacy": "Paerewa Motuhake (tawhito)",
+      "sandboxUnavailableSuffix": "(kāore i te wātea)"
     }
   },
   "sessionShare": {
@@ -5360,7 +5474,11 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "enableNewModels": "Whakahohe i ngā tauira hou hei taunakitanga",
+    "enableNewModelsNote": "Ka taea e ngā mema te whakamahi i ngā tauira hou i te wā tonu ka tukuna mai e tētahi kaiwhakarato kua whakahohea.",
+    "disableNewModelsNote": "Ka noho whakaweto ngā tauira hou kia whakahohea rā e tētahi kaiwhakahaere i te ripa Ngā tauira. Ka whakarārangihia ia tauira hou ki te pukapuka arotake.",
+    "newModelsAutoTierRefusal": "Whakakapihia tētahi taumata Whakahaere Aunoa e whakamahia ana hei huarahi, hei tūnga whakamuri rānei, i mua i te whakaweto i ngā tauira hou hei taunakitanga."
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

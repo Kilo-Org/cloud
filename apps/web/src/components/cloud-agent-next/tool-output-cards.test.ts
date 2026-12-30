@@ -73,14 +73,29 @@ function expanded(card: React.ReactElement): string {
   }
 }
 
+function findToolCodeBlock(
+  node: React.ReactNode,
+  label: string
+): React.ReactElement<React.ComponentProps<typeof ToolCodeBlock>> | undefined {
+  for (const child of React.Children.toArray(node)) {
+    if (!React.isValidElement(child)) continue;
+    const element = child as React.ReactElement<{ label?: string; children?: React.ReactNode }>;
+    if (element.type === ToolCodeBlock && element.props.label === label) {
+      return element as React.ReactElement<React.ComponentProps<typeof ToolCodeBlock>>;
+    }
+    const nested = findToolCodeBlock(element.props.children, label);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
 function genericJsonOutput(output: string) {
   const card = GenericToolCard({ toolPart: completedTool('lookup', {}, output) });
-  const outputBlock = React.Children.toArray(card.props.children).find(
-    (child): child is React.ReactElement<React.ComponentProps<typeof ToolCodeBlock>> =>
-      React.isValidElement<React.ComponentProps<typeof ToolCodeBlock>>(child) &&
-      child.type === ToolCodeBlock &&
-      child.props.label === 'Output'
-  );
+  const contentElement = card.props.children as React.ReactElement<{ toolPart: ToolPart }>;
+  const content = (
+    contentElement.type as unknown as (props: { toolPart: ToolPart }) => React.ReactNode
+  )(contentElement.props);
+  const outputBlock = findToolCodeBlock(content, 'Output');
   if (!outputBlock) throw new Error('Expected a copyable JSON output block');
   return { html: expanded(card), content: outputBlock.props.content };
 }
@@ -400,6 +415,7 @@ describe('ScheduledTaskToolCard', () => {
     ['schedule_wakeup', {}, 'Schedule wakeup'],
     ['cancel_wakeup', { action: 'list' }, 'List wakeups'],
     ['cancel_wakeup', { action: 'cancel', id: 'wku-1' }, 'Cancel wakeup'],
+    ['cancel_wakeup', { id: 'wku-1' }, 'Cancel wakeup'],
     ['cron_create', {}, 'Create cron task'],
     ['cron_list', {}, 'List cron tasks'],
     ['cron_delete', { id: 'wku-1' }, 'Delete cron task'],
@@ -412,6 +428,21 @@ describe('ScheduledTaskToolCard', () => {
 
     expect(html).toContain(expected);
     expect(html).toContain('aria-expanded="false"');
+  });
+
+  it('parses a Cloud cancellation without an action field as a cancellation', () => {
+    const part = completedTool(
+      'cancel_wakeup',
+      { id: 'wku_123' },
+      'Cancelled wakeup wku_123 (due 2026-09-30T22:05:43.781Z).'
+    );
+    const html = expanded(ScheduledTaskToolCard({ toolPart: part }));
+
+    expect(html).toContain('Cancel wakeup');
+    expect(html).not.toContain('List wakeups');
+    expect(html).toContain('wku_123');
+    expect(html).toContain('due 2026-09-30T22:05:43.781Z');
+    expect(html).not.toContain('None scheduled');
   });
 
   it('parses a wakeup confirmation without leaking the raw sentence as output', () => {
@@ -697,6 +728,32 @@ describe('GenericToolCard', () => {
     expect(html).not.toContain('tool_name');
   });
 
+  it('defers JSON formatting and argument serialization while collapsed', () => {
+    const output = `{"value":"${'a'.repeat(MAX_FORMAT_JSON_CACHE_CHARS)}"}`;
+    const part = completedTool(
+      'lookup',
+      { description: 'Inspect large payload', nested: { level: 1 } },
+      output
+    );
+    clearFormatJsonCache();
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const matchAllSpy = jest.spyOn(String.prototype, 'matchAll');
+    try {
+      const html = renderToStaticMarkup(React.createElement(GenericToolCard, { toolPart: part }));
+
+      expect(html).toContain('Inspect large payload');
+      expect(html).toContain('aria-expanded="false"');
+      expect(html).not.toContain('Arguments');
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(matchAllSpy).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      clearFormatJsonCache();
+    }
+  });
+
   it('summarizes a meaningful label and only one other scalar argument', () => {
     const part = completedTool(
       'lookup',
@@ -880,7 +937,11 @@ describe('GenericToolCard JSON format cache', () => {
   });
 
   function renderOutput(output: string) {
-    return GenericToolCard({ toolPart: completedTool('lookup', {}, output) });
+    return expanded(
+      React.createElement(GenericToolCard, {
+        toolPart: completedTool('lookup', {}, output),
+      })
+    );
   }
 
   it('reuses cached formatting across recreated tool parts without re-parsing', () => {
@@ -888,7 +949,7 @@ describe('GenericToolCard JSON format cache', () => {
     renderOutput(output);
     const parseSpy = jest.spyOn(JSON, 'parse');
 
-    const html = expanded(renderOutput(output));
+    const html = renderOutput(output);
 
     expect(parseSpy).not.toHaveBeenCalled();
     expect(html).toContain('&quot;status&quot;: &quot;ok&quot;');

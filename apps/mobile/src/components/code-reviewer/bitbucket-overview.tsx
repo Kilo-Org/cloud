@@ -1,4 +1,6 @@
+/* eslint-disable max-lines -- the overview keeps the config body, the connect state and the OAuth connection cards together */
 import { type Href } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
@@ -6,6 +8,10 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { BitbucketSetupRecovery } from '@/components/code-reviewer/bitbucket-setup-recovery';
+import {
+  BitbucketOAuthSheet,
+  isBitbucketOAuthAttentionStatus,
+} from '@/components/code-reviewer/bitbucket-oauth-management';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -56,6 +62,7 @@ export function BitbucketOverview({
 }>) {
   const pushOnce = useSinglePushRoute();
   const { t } = useTranslation();
+  const [oauthSheetOpen, setOauthSheetOpen] = useState(false);
   const readiness = useBitbucketReadiness(scope);
   // The readiness read describes workspace access tokens only, so the
   // integration status beside it is what tells a Bitbucket OAuth connection
@@ -77,6 +84,12 @@ export function BitbucketOverview({
   // scroll area.
   const configBody = useQueryBodyState(config);
   const connection = classifyBitbucketConnection({ readiness, status: integrationStatus });
+
+  useEffect(() => {
+    if (connection.kind !== 'oauth-attention') {
+      setOauthSheetOpen(false);
+    }
+  }, [connection.kind]);
 
   if (connection.kind === 'error') {
     return (
@@ -106,22 +119,15 @@ export function BitbucketOverview({
   // that says where the connection is managed. The footnote alone left a reader
   // unable to tell whether Bitbucket was connected at all. It waits for the
   // membership read that decides whether the header can paint at all.
-  if (connection.kind === 'oauth-connected' || connection.kind === 'oauth-attention') {
-    const workspaceName = connection.kind === 'oauth-connected' ? connection.workspace : null;
+  if (connection.kind === 'oauth-connected') {
+    const workspaceName = connection.workspace;
     // The authorization's own verdict, at row-title size: the workspace it
-    // granted, "Connected" while it has not named one, or the attention state
-    // the platform list paints for the same authorization. A name that is
+    // granted or "Connected" while it has not named one. A name that is
     // empty or only spaces names no workspace: the status read passes the
     // server's `displayName` through, and a blank title reads as a broken card.
-    const workspaceLabel = workspaceName?.displayName?.trim();
+    const workspaceLabel = workspaceName.displayName?.trim();
     const statusLabel =
-      workspaceLabel && workspaceLabel.length > 0
-        ? workspaceLabel
-        : t(
-            connection.kind === 'oauth-connected'
-              ? 'common.connected'
-              : 'codeReviewer.platformList.needsAttention'
-          );
+      workspaceLabel && workspaceLabel.length > 0 ? workspaceLabel : t('common.connected');
     return (
       <View className="flex-1 bg-background">
         <ReviewerHeader title={capabilities.label} subtitle={scopeTitle} />
@@ -135,6 +141,51 @@ export function BitbucketOverview({
             </Card>
           )}
         </TabScreenScrollView>
+      </View>
+    );
+  }
+
+  if (connection.kind === 'oauth-attention') {
+    const attentionStatus = integrationStatus.data;
+    const canOpenSheet = isBitbucketOAuthAttentionStatus(attentionStatus);
+    return (
+      <View className="flex-1 bg-background">
+        <ReviewerHeader title={capabilities.label} subtitle={scopeTitle} />
+        <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
+          {orgBoundary.isResolving ? (
+            <PlatformOverviewSkeleton />
+          ) : (
+            <Card>
+              <Text className="text-sm font-medium">
+                {t('codeReviewer.platformList.needsAttention')}
+              </Text>
+              <Text variant="muted">
+                {t('codeReviewer.bitbucketOAuth.attentionOverviewDescription')}
+              </Text>
+              {canOpenSheet ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onPress={() => {
+                    setOauthSheetOpen(true);
+                  }}
+                >
+                  <Text>{t('codeReviewer.bitbucketOAuth.manageConnection')}</Text>
+                </Button>
+              ) : null}
+            </Card>
+          )}
+        </TabScreenScrollView>
+        {canOpenSheet ? (
+          <BitbucketOAuthSheet
+            visible={oauthSheetOpen}
+            onClose={() => {
+              setOauthSheetOpen(false);
+            }}
+            scope={scope}
+            status={attentionStatus}
+          />
+        ) : null}
       </View>
     );
   }

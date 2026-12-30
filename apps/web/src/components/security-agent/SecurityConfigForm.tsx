@@ -1,6 +1,6 @@
 'use client';
 
-import { type SetStateAction, useEffect, useRef, useState } from 'react';
+import { type SetStateAction, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Bell,
@@ -12,7 +12,7 @@ import {
   Save,
   SlidersHorizontal,
 } from 'lucide-react';
-import { useOrganizationModels } from '@/components/cloud-agent/hooks/useOrganizationModels';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,6 +28,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { cn } from '@/lib/utils';
 import type { SecurityAgentUiInteraction } from '@/lib/security-agent/core/schemas';
 import {
@@ -191,7 +192,14 @@ export function SecurityConfigForm({
       draft: typeof update === 'function' ? update(current.draft) : update,
     }));
   };
-  const { modelOptions, isLoadingModels } = useOrganizationModels(organizationId);
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    enabled
+  );
+  const modelOptions = useMemo(
+    () => (enabled ? (openRouterModels?.data.map(catalogModelToOption) ?? []) : []),
+    [enabled, openRouterModels]
+  );
   const hasChanges = !configsMatch(state, initialConfig);
   const saveDisabled = !hasChanges || isSaving;
   const repositoryCount =
@@ -367,6 +375,7 @@ export function SecurityConfigForm({
           <AgentStatusSection
             enabled={enabled}
             isToggling={isToggling}
+            isLoading={isLoadingRepositories}
             availableRepositoryCount={repositories.length}
             repositoryCount={repositoryCount}
             slaEnabled={state.slaEnabled}

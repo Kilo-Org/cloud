@@ -1,15 +1,15 @@
-# Kilo-Org/bouncer OpenTofu read-only plan & state-import token (infra-apply.yml on main).
+# Kilo-Org/infra read-only token for manual private plans and state imports.
 # Each root reads its own key from /ci/ci-infra-bouncer-apply, never from /shared.
 workload: ci-infra-bouncer-apply
 environments: [production]
 identity:
   kind: github-oidc
-  repository: Kilo-Org/bouncer
-  repositoryId: '1395255492'
+  repository: Kilo-Org/infra
+  repositoryId: '1516558906'
   repositoryOwnerId: '201822503'
   environment: production-infra-apply
   refs: [refs/heads/main]
-  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/infra/.github/workflows/infra-apply.yml@refs/heads/main]
   requireRefProtected: true
   directWorkflow: true
   events: [workflow_dispatch]

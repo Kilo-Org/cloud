@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
-import type { ErrorEvent } from '@sentry/nextjs';
+import type { Breadcrumb, ErrorEvent } from '@sentry/nextjs';
 import {
   captureBrowserException,
   isBenignBrowserNoise,
@@ -231,6 +231,62 @@ describe('scrubBrowserSentryBreadcrumb', () => {
     expect(result?.data?.url).toBe('https://app.kilo.ai/x');
     expect(JSON.stringify(result)).not.toContain('secret123');
     expect(JSON.stringify(result)).not.toContain('confirm_code');
+  });
+
+  it('drops console breadcrumbs before collection', () => {
+    expect(scrubBrowserSentryBreadcrumb({ category: 'console', message: 'log line' })).toBeNull();
+  });
+
+  it('returns the same breadcrumb and data when no URL field changes', () => {
+    const nested = { owner: 'user@example.com' };
+    const data = { url: 'https://app.kilo.ai/chat', nested };
+    const breadcrumb: Breadcrumb = { category: 'navigation', data };
+
+    const result = scrubBrowserSentryBreadcrumb(breadcrumb);
+    if (!result) throw new Error('expected breadcrumb to be kept');
+
+    expect(result).toBe(breadcrumb);
+    expect(result.data).toBe(data);
+    expect(result.data?.nested).toBe(nested);
+    expect(result.data?.nested.owner).toBe('user@example.com');
+  });
+
+  it('only shallow-copies changed fields without deep-cloning or regex scrubbing', () => {
+    let enumerations = 0;
+    const nested = { owner: 'user@example.com' };
+    const data = new Proxy<Record<string, unknown>>(
+      {
+        from: '/a?query=1#frag',
+        to: '/b?query=2',
+        url: '/c?query=3',
+        nested,
+        note: 'contact user@example.com',
+      },
+      {
+        ownKeys(target) {
+          enumerations += 1;
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+    const breadcrumb: Breadcrumb = {
+      category: 'navigation',
+      message: 'visit user@example.com',
+      data,
+    };
+
+    const result = scrubBrowserSentryBreadcrumb(breadcrumb);
+    if (!result) throw new Error('expected breadcrumb to be kept');
+
+    expect(result).not.toBe(breadcrumb);
+    expect(result.data).not.toBe(data);
+    expect(result.data?.from).toBe('/a');
+    expect(result.data?.to).toBe('/b');
+    expect(result.data?.url).toBe('/c');
+    expect(result.data?.nested).toBe(nested);
+    expect(result.data?.note).toBe('contact user@example.com');
+    expect(result.message).toBe('visit user@example.com');
+    expect(enumerations).toBe(1);
   });
 });
 

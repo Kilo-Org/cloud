@@ -331,7 +331,7 @@ function makeFixtureProject(t, { runner, files, configName, configBody }) {
     GITHUB_REPOSITORY: 'Kilo-Org/cloud',
     GITHUB_SHA: SHA,
     GITHUB_WORKFLOW: 'CI',
-    GITHUB_JOB: runner === 'jest' ? 'web-test (1/36)' : 'mobile-test (1/6)',
+    GITHUB_JOB: runner === 'jest' ? 'web-test (1/36)' : 'mobile-test (1/10)',
     GITHUB_EVENT_NAME: 'pull_request',
     GITHUB_RUN_ID: '12345',
     GITHUB_RUN_ATTEMPT: '1',
@@ -1755,11 +1755,11 @@ test('compact command batches fit the largest real shard with margin', () => {
   const scenarios = [
     {
       label: 'mobile shard',
-      paths: longest(mobileFiles, Math.ceil(mobileFiles.length / 6)),
+      paths: longest(mobileFiles, Math.ceil(mobileFiles.length / 10)),
       options: {
         runner: 'vitest',
         project: 'apps/mobile',
-        job: 'mobile-test (1/6)',
+        job: 'mobile-test (1/10)',
         shard: '1',
         variant: 'auto',
       },

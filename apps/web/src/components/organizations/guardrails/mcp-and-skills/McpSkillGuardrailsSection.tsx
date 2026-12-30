@@ -26,11 +26,17 @@ export function McpSkillGuardrailsSection({ organizationId }: { organizationId: 
   const enforcementMcp = listQuery.data?.enforcement.mcp;
 
   useEffect(() => {
-    if (enforcementMcp === 'off') return;
+    if (
+      listQuery.isPending ||
+      listQuery.isError ||
+      (enforcementMcp !== 'shadow' && enforcementMcp !== 'enforce')
+    ) {
+      return;
+    }
     void queryClient.prefetchInfiniteQuery(
       mcpConnectionsInfiniteQueryOptions(trpc, organizationId)
     );
-  }, [queryClient, trpc, organizationId, enforcementMcp]);
+  }, [queryClient, trpc, organizationId, enforcementMcp, listQuery.isPending, listQuery.isError]);
 
   if (listQuery.isPending) {
     return (

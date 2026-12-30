@@ -7,6 +7,7 @@ import { loadPolicies } from '../../src/policy/load';
 import {
   createProvider,
   providerFetch,
+  sharedProvider,
   signToken,
   type CountingFetch,
   type TestProvider,
@@ -44,8 +45,8 @@ async function fixture(
   environment: StsEnvironment,
   audience: string = STS_ISSUER
 ): Promise<Fixture> {
-  const slug = await createProvider(SLUG_ISSUER, STS_ISSUER);
-  const teamId = await createProvider(TEAM_ID_ISSUER, STS_ISSUER);
+  const slug = await sharedProvider(SLUG_ISSUER, STS_ISSUER);
+  const teamId = await sharedProvider(TEAM_ID_ISSUER, STS_ISSUER);
   const local = providerFetch([slug, teamId]);
   const verifier = new IdentityVerifier({
     policies: policies.all(),

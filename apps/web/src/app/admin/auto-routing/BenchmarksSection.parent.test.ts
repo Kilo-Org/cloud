@@ -13,6 +13,9 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 
+// linkedom does not implement window.matchMedia, which the requests list's viewport hook reads.
+jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
+
 // Each query key resolves to the fixture of the same name so the real section
 // renders without a client.
 const mockQueryFixtures: Record<string, unknown> = {

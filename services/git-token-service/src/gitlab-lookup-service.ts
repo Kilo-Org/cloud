@@ -6,7 +6,7 @@ import {
   organizations,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { eq, and, isNotNull, isNull, sql } from 'drizzle-orm';
+import { eq, and, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
@@ -103,31 +103,46 @@ export function buildAuthorizedGitLabIntegrationQuery(
       kilocode_users,
       and(eq(kilocode_users.id, params.userId), availableAccountCondition())
     )
-    .where(
-      and(
-        eq(platform_integrations.platform, 'gitlab'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        ...(integrationId !== undefined ? [eq(platform_integrations.id, integrationId)] : []),
-        params.orgId
-          ? and(
-              eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
-              isNull(platform_integrations.owned_by_user_id),
-              isNotNull(organizations.id),
-              isNull(organizations.deleted_at),
-              isNotNull(organization_memberships.id)
-            )
-          : and(
-              isNotNull(platform_integrations.owned_by_user_id),
-              isNull(platform_integrations.owned_by_organization_id),
-              eq(platform_integrations.owned_by_user_id, params.userId)
-            )
-      )
-    );
+    .where(and(...authorizedGitLabIntegrationConditions(params, integrationId)));
 }
 
-function parseAuthorizedGitLabIntegration(row: {
+export function isValidGitLabOrgId(orgId: string): boolean {
+  return z.string().uuid().safeParse(orgId).success;
+}
+
+export function authorizedGitLabIntegrationConditions(
+  params: GitLabLookupParams,
+  integrationId?: string
+): SQL[] {
+  const conditions: SQL[] = [
+    eq(platform_integrations.platform, 'gitlab'),
+    eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.suspended_at),
+    isNull(platform_integrations.auth_invalid_at),
+  ];
+  if (integrationId !== undefined) {
+    conditions.push(eq(platform_integrations.id, integrationId));
+  }
+  const ownerCondition = params.orgId
+    ? and(
+        eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
+        isNull(platform_integrations.owned_by_user_id),
+        isNotNull(organizations.id),
+        isNull(organizations.deleted_at),
+        isNotNull(organization_memberships.id)
+      )
+    : and(
+        isNotNull(platform_integrations.owned_by_user_id),
+        isNull(platform_integrations.owned_by_organization_id),
+        eq(platform_integrations.owned_by_user_id, params.userId)
+      );
+  if (ownerCondition) {
+    conditions.push(ownerCondition);
+  }
+  return conditions;
+}
+
+export function parseAuthorizedGitLabIntegration(row: {
   id: string;
   integration_type: string;
   platform_account_id: string | null;
@@ -162,7 +177,7 @@ export class GitLabLookupService {
       return { success: false, reason: 'database_not_configured' };
     }
 
-    if (params.orgId !== undefined && !z.string().uuid().safeParse(params.orgId).success) {
+    if (params.orgId !== undefined && !isValidGitLabOrgId(params.orgId)) {
       return { success: false, reason: 'invalid_org_id' };
     }
   }

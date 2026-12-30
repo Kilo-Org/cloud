@@ -1133,4 +1133,49 @@ describe('AccountCredentialsCard create panel', () => {
       mounted.cleanup();
     }
   });
+
+  it('omits personal from the org picker and defaults to the first org when personalAccountDisabled is true', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_org' }) });
+    const mounted = mountCard({
+      personalAccountDisabled: true,
+      sandboxAccess: {
+        personal: true,
+        organizations: orgs,
+      },
+    });
+    try {
+      act(() => button(mounted.container, 'New token').click());
+      const form = mounted.container.querySelector('form');
+      expect(form?.textContent).not.toContain('Personal account');
+      expect(form?.textContent).toContain('First organization');
+
+      await submit(mounted.container);
+
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body).org).toBe(orgs[0].id);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('disables token creation when personalAccountDisabled is true and no organizations are available', () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const mounted = mountCard({
+      personalAccountDisabled: true,
+      sandboxAccess: {
+        personal: false,
+        organizations: [],
+      },
+    });
+    try {
+      act(() => button(mounted.container, 'New token').click());
+      const form = mounted.container.querySelector('form');
+      expect(form?.textContent).not.toContain('Personal account');
+      expect(form?.textContent).toContain('No organization is available for creating a token.');
+      expect(button(mounted.container, 'Create token').disabled).toBe(true);
+    } finally {
+      mounted.cleanup();
+    }
+  });
 });

@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types --include-runtime=false",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/container-usage-meter/src",
     "test": "vitest run",
     "test:postgres": "vitest run --config vitest.postgres.config.ts"
@@ -22,7 +22,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "jsonc-parser": "3.3.1",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",

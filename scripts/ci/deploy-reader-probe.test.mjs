@@ -10,7 +10,9 @@ import {
   closure,
   compare,
   discoverMain,
+  integrated,
   projectRequests,
+  readerFailureReason,
   walkExtent,
 } from './deploy-reader-probe.mjs';
 
@@ -147,6 +149,7 @@ test('single-query timeouts do not hide other failures or invalidate complete pa
     access: { checks: { complete: true }, suites: { complete: true } },
     closures: [{ form: 'single', size: 301, complete: false, calls: [timeout] }, paged],
     cancellations: { complete: false, error: 'cancelled-job-count-mismatch' },
+    exact: [{ back: 140, result: 'held' }],
     latest: [{ back: 140, result: 'error', reason: 'probe-deadline' }],
   };
   const result = assess(report);
@@ -167,6 +170,274 @@ test('single-query timeouts do not hide other failures or invalidate complete pa
   assert.match(failed.error, /suites: graphql-FORBIDDEN/);
   assert.match(failed.error, /paged 301: http-502/);
   assert.deepEqual(failed.diagnostics, result.diagnostics);
+});
+
+test('assess fails the job when every integrated read failed', () => {
+  const report = {
+    rates: { core: {}, graphql: {} },
+    access: { checks: { complete: true }, suites: { complete: true } },
+    closures: [],
+    cancellations: { complete: true },
+    exact: [{ back: 20, result: 'error', reason: 'main-tip-changed' }],
+    latest: [{ back: 20, result: 'error', reason: 'decision-deadline-exceeded' }],
+  };
+  const result = assess(report);
+  assert.match(result.error, /all-integrated-reads-failed/);
+  assert.deepEqual(result.diagnostics, [
+    'exact 20: main-tip-changed',
+    'reader 20: decision-deadline-exceeded',
+  ]);
+});
+
+test('integrated failure reasons pass through token messages', () => {
+  assert.equal(readerFailureReason(new Error('main-tip-changed')), 'main-tip-changed');
+  assert.equal(
+    readerFailureReason(new Error('run-outside-main-history')),
+    'run-outside-main-history'
+  );
+  assert.equal(readerFailureReason(new Error('graphql-FORBIDDEN')), 'graphql-FORBIDDEN');
+  assert.equal(readerFailureReason(new Error('graphql-RATE_LIMITED')), 'graphql-RATE_LIMITED');
+  assert.equal(readerFailureReason(new Error('boom {detail}')), 'reader-failed');
+  assert.equal(readerFailureReason(new Error('main-tip-changed'), 'http-502'), 'http-502');
+});
+
+test('paged closure follows suite pagination past 100 suites on one commit', async () => {
+  const noise = i => ({
+    id: `N${i}`,
+    branch: { name: 'main' },
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    workflowRun: { id: `NR${i}`, event: 'workflow_run', runAttempt: 1, workflow: { id: 'other' } },
+  });
+  const http = client('fixture', {}, false, async (_, options) => {
+    const { query, variables } = JSON.parse(options.body);
+    if (query.includes('checkSuites')) {
+      assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+      assert.ok(query.includes('totalCount'));
+      assert.match(query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
+    }
+    const repository = { ref: { target: { oid: tip } } };
+    if (query.includes('$cursor')) {
+      assert.equal(variables.cursor, 'cursor:100');
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: [noise(100)],
+          totalCount: 101,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+    } else if (query.includes('checkSuites')) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: Array.from({ length: 100 }, (_, i) => noise(i)),
+          totalCount: 101,
+          pageInfo: { hasNextPage: true, endCursor: 'cursor:100' },
+        },
+      };
+    }
+    return response('graphql', { data: { repository, rateLimit: { cost: 1 } } });
+  });
+  const result = await closure(http, [tip], { workflow, runs: [] }, true);
+  assert.equal(result.complete, true);
+  assert.equal(result.matches, 0);
+  assert.equal(result.gaps, 1);
+  assert.equal(result.cost, 3);
+  assert.equal(result.requests, 3);
+});
+
+test('paged closure completes past 100 suites when the tip moved during follow-up', async () => {
+  const noise = i => ({
+    id: `N${i}`,
+    branch: { name: 'main' },
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    workflowRun: { id: `NR${i}`, event: 'workflow_run', runAttempt: 1, workflow: { id: 'other' } },
+  });
+  const http = client('fixture', {}, false, async (_, options) => {
+    const { query } = JSON.parse(options.body);
+    if (query.includes('checkSuites')) {
+      assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+      assert.ok(query.includes('totalCount'));
+      assert.match(query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
+    }
+    const moved = query.includes('$cursor');
+    const repository = { ref: { target: { oid: moved ? gap : tip } } };
+    if (moved) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: [noise(100)],
+          totalCount: 101,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+    } else if (query.includes('checkSuites')) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: Array.from({ length: 100 }, (_, i) => noise(i)),
+          totalCount: 101,
+          pageInfo: { hasNextPage: true, endCursor: 'cursor:100' },
+        },
+      };
+    }
+    return response('graphql', { data: { repository, rateLimit: { cost: 1 } } });
+  });
+  const result = await closure(http, [tip], { workflow, runs: [] }, true);
+  assert.equal(result.complete, true);
+  assert.equal(result.tipMoved, true);
+  assert.equal(result.requests, 3);
+});
+
+test('client forwards the caller signal to GraphQL requests', async () => {
+  const controller = new AbortController();
+  let seenSignal;
+  const http = client('fixture', {}, false, async (_url, options) => {
+    seenSignal = options.signal;
+    return response('graphql', { data: { rateLimit: { cost: 1 } } });
+  });
+  await http.graph('query', {}, {}, controller.signal);
+  assert.ok(seenSignal instanceof AbortSignal);
+  assert.equal(seenSignal.aborted, false);
+  controller.abort();
+  assert.equal(seenSignal.aborted, true);
+});
+
+test('failed suite follow-ups are counted in closure requests and cost', async () => {
+  const noise = i => ({
+    id: `N${i}`,
+    branch: { name: 'main' },
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    workflowRun: { id: `NR${i}`, event: 'workflow_run', runAttempt: 1, workflow: { id: 'other' } },
+  });
+  const http = client('fixture', {}, false, async (_, options) => {
+    const { query } = JSON.parse(options.body);
+    if (query.includes('checkSuites')) {
+      assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+      assert.ok(query.includes('totalCount'));
+      assert.match(query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
+    }
+    const repository = { ref: { target: { oid: tip } } };
+    let body;
+    if (query.includes('$cursor')) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: [noise(100)],
+          totalCount: 101,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+      body = { data: { repository, rateLimit: { cost: 1 } }, errors: [{ type: 'INTERNAL' }] };
+    } else if (query.includes('checkSuites')) {
+      repository.c0 = {
+        oid: tip,
+        checkSuites: {
+          nodes: Array.from({ length: 100 }, (_, i) => noise(i)),
+          totalCount: 101,
+          pageInfo: { hasNextPage: true, endCursor: 'cursor:100' },
+        },
+      };
+      body = { data: { repository, rateLimit: { cost: 1 } } };
+    } else {
+      body = { data: { repository, rateLimit: { cost: 1 } } };
+    }
+    return response('graphql', body);
+  });
+  const result = await closure(http, [tip], { workflow, runs: [] }, true);
+  assert.equal(result.complete, false);
+  assert.equal(result.calls[0].error, 'graphql-INTERNAL');
+  assert.equal(result.requests, 3);
+  assert.equal(result.cost, 3);
+});
+
+test('an exact pending read is reported as measured at its candidate', async () => {
+  process.env.GITHUB_TOKEN = 'fixture';
+  const chain = Array.from({ length: 10 }, (_, i) => i.toString(16).padStart(40, '0'));
+  const mkRun = (sha, i) => ({
+    id: 100 + i,
+    workflow_id: 4242,
+    path: '.github/workflows/ci.yml',
+    event: 'push',
+    head_branch: 'main',
+    head_sha: sha,
+    status: 'queued',
+    conclusion: null,
+    run_attempt: 1,
+    repository: { full_name: 'Kilo-Org/cloud' },
+    head_repository: { full_name: 'Kilo-Org/cloud' },
+    node_id: `R${100 + i}`,
+    check_suite_node_id: `S${100 + i}`,
+  });
+  const rows = chain.slice(0, 6).map(mkRun);
+  const http = {
+    rest: async path => {
+      if (path.endsWith('/actions/workflows/ci.yml'))
+        return { id: 4242, node_id: 'W4242', path: '.github/workflows/ci.yml' };
+      if (path.includes('/runs?')) return { total_count: rows.length, workflow_runs: rows };
+      throw new Error('unexpected rest ' + path);
+    },
+    graph: async (query, variables, record, signal) => {
+      assert.ok(signal instanceof AbortSignal);
+      const repository = { ref: { target: { oid: chain[0] } } };
+      if (query.includes('on WorkflowRun')) {
+        return {
+          repository,
+          rateLimit: { cost: 1 },
+          nodes: variables.ids.map(id => {
+            const found = rows.find(row => row.node_id === id);
+            return found
+              ? {
+                  id: found.node_id,
+                  runAttempt: found.run_attempt,
+                  event: 'push',
+                  workflow: { id: 'W4242' },
+                  checkSuite: {
+                    id: found.check_suite_node_id,
+                    status: 'QUEUED',
+                    conclusion: null,
+                    commit: { oid: found.head_sha },
+                  },
+                }
+              : null;
+          }),
+        };
+      }
+      const oids = [...query.matchAll(/object\(oid:"([0-9a-f]{40})"\)/g)].map(m => m[1]);
+      for (const [index, oid] of oids.entries()) {
+        const matching = rows.filter(row => row.head_sha === oid);
+        repository['c' + index] = {
+          oid,
+          checkSuites: {
+            totalCount: matching.length,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: matching.map(row => ({
+              id: row.check_suite_node_id,
+              branch: { name: 'main' },
+              status: 'QUEUED',
+              conclusion: null,
+              workflowRun: {
+                id: row.node_id,
+                event: 'push',
+                runAttempt: 1,
+                workflow: { id: 'W4242' },
+              },
+            })),
+          },
+        };
+      }
+      return { repository, rateLimit: { cost: 1 } };
+    },
+  };
+  const rowsOut = [];
+  await integrated(http, rowsOut, 5, chain, new Set(), true, chain);
+  assert.equal(rowsOut[0].result, 'held');
+  assert.equal(rowsOut[0].reason, 'main-run-pending');
+  assert.equal(rowsOut[0].measurement, 'MEASURED at 5 (requested 5)');
+  assert.equal(rowsOut[0].reachedBaseline, true);
 });
 
 test('a throwing second page stays incomplete even when the final tip read succeeds', async () => {

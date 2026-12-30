@@ -5,7 +5,7 @@
   "description": "Server code shared by the web and ai-gateway Next.js apps",
   "type": "module",
   "scripts": {
-    "typecheck": "bash -c 'GOMEMLIMIT=${GOMEMLIMIT:-2GiB} tsgo --noEmit -p tsconfig.lib.json & p1=$!; GOMEMLIMIT=${GOMEMLIMIT:-2GiB} tsgo --noEmit -p tsconfig.json & p2=$!; wait $p1 && wait $p2'"
+    "typecheck": "bash -c 'tsrs --noEmit -p tsconfig.lib.json & p1=$!; tsrs --noEmit -p tsconfig.json & p2=$!; wait $p1 && wait $p2'"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.15",
@@ -74,7 +74,7 @@
     "@types/node": "catalog:",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "ai": "7.0.29",
     "babel-plugin-react-compiler": "1.0.0",
     "react": "19.2.6",

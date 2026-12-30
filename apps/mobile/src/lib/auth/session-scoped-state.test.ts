@@ -191,8 +191,8 @@ import {
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
-  clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
+  clearSystemSearchIndexOnSignedOutLaunch,
 } from './session-scoped-state';
 import {
   markNeedsInputPosted,

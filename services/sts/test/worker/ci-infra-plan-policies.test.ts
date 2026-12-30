@@ -11,9 +11,12 @@ import {
   type Policy,
 } from '../../src/policy/schema';
 import ciInfraBouncerApply from '../../policy/ci-infra-bouncer-apply.yaml';
-import ciInfraBouncerDrift from '../../policy/ci-infra-bouncer-drift.yaml';
+
 import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import ciInfraCloudDrift from '../../policy/ci-infra-cloud-drift.yaml';
+
+import ciInfraPrivateDrift from '../../policy/ci-infra-private-drift.yaml';
+import { providerFetch, sharedProvider, signToken, type TestProvider } from './support';
 
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -22,11 +25,13 @@ const PRODUCTION = 'production';
 
 const SOURCES: Record<string, string> = {
   'ci-infra-cloud-apply': ciInfraCloudApply,
+  'ci-infra-cloud-drift': ciInfraCloudDrift,
+
+  'ci-infra-private-drift': ciInfraPrivateDrift,
   'ci-infra-bouncer-apply': ciInfraBouncerApply,
-  'ci-infra-bouncer-drift': ciInfraBouncerDrift,
 };
 
-/** The manual and the daily bouncer plan read the same roots, so both grants are equal. */
+const PRIVATE_PLANS = ['ci-infra-bouncer-apply', 'ci-infra-private-drift'];
 const BOUNCER_READ_GRANT = {
   groups: [
     'Access: Apps and Policies Read',
@@ -48,31 +53,36 @@ const BOUNCER_READ_GRANT = {
   ],
 };
 
+const CLOUD_READ_GRANT = {
+  groups: [
+    'Access: Apps and Policies Read',
+    'D1 Read',
+    'Hyperdrive Read',
+    'Queues Read',
+    'Workers KV Storage Read',
+    'Workers R2 Storage Read',
+    'Zone Read',
+  ],
+  zones: [
+    '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
+    '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai
+    '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
+    '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
+    'c37507f74abf24160449831e998a03cc', // kilousercontent.com
+  ],
+};
+
 /** The exact Cloudflare read grant of each plan: an added group or zone must change this table. */
 const READ_GRANTS: Record<
   (typeof INFRA_PLAN_POLICIES)[number]['workload'],
   { groups: string[]; zones: string[] }
 > = {
-  'ci-infra-cloud-apply': {
-    groups: [
-      'Access: Apps and Policies Read',
-      'D1 Read',
-      'Hyperdrive Read',
-      'Queues Read',
-      'Workers KV Storage Read',
-      'Workers R2 Storage Read',
-      'Zone Read',
-    ],
-    zones: [
-      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
-      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai
-      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
-      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
-      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
-    ],
-  },
+  'ci-infra-cloud-apply': CLOUD_READ_GRANT,
+  'ci-infra-cloud-drift': CLOUD_READ_GRANT,
+
   'ci-infra-bouncer-apply': BOUNCER_READ_GRANT,
-  'ci-infra-bouncer-drift': BOUNCER_READ_GRANT,
+
+  'ci-infra-private-drift': BOUNCER_READ_GRANT,
 };
 
 function claims(
@@ -139,7 +149,7 @@ function grantOf(document: DynamicGrantDocument, kind: string): Record<string, u
 async function fixture(): Promise<{
   verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: PRODUCTION,
@@ -176,7 +186,7 @@ describe('shipped infra plan policies', () => {
     }
   );
 
-  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+  it.each(PRIVATE_PLANS)(
     '%s grants only the read-only GitHub inventory and rejects changes to its scope',
     workload => {
       const policy = policyIndex.get(PRODUCTION, workload);
@@ -250,7 +260,7 @@ describe('shipped infra plan policies', () => {
     }
   );
 
-  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+  it.each(PRIVATE_PLANS)(
     '%s rejects a pinned github-app-token grant whose maxPerRun is omitted',
     workload => {
       const changed = clonedResolvedDocument(workload);
@@ -314,7 +324,7 @@ describe('shipped infra plan policies', () => {
   );
 
   it('refuses a Cloudflare grant for an infra workload without a pin', () => {
-    const source = SOURCES['ci-infra-bouncer-drift'];
+    const source = SOURCES['ci-infra-private-drift'];
     if (source === undefined) throw new Error('missing bouncer source');
     const unlisted = source.replace(/^workload: .*$/m, 'workload: ci-infra-unlisted');
     expect(() => loadPolicies({ 'ci-infra-unlisted.yaml': unlisted })).toThrow(
@@ -334,19 +344,16 @@ describe('shipped infra plan policies', () => {
     expect(policy?.localOnlySecrets).toEqual(keys);
   });
 
-  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
-    '%s refuses a bouncer key that could fall back to /shared',
-    workload => {
-      const source = SOURCES[workload];
-      if (source === undefined) throw new Error('missing bouncer source');
-      const names = policyIndex.get(PRODUCTION, workload)?.secrets ?? [];
-      const shared = `${withoutList(withoutList(source, 'secrets'), 'localOnlySecrets')}secrets: [${names.join(', ')}]\n`;
-      expect(names).toContain('BOUNCER_INFRA_AXIOM_TOKEN');
-      expect(() => loadPolicies({ [`${workload}.yaml`]: shared })).toThrow(
-        /infra plan policy must match/
-      );
-    }
-  );
+  it.each(PRIVATE_PLANS)('%s refuses a bouncer key that could fall back to /shared', workload => {
+    const source = SOURCES[workload];
+    if (source === undefined) throw new Error('missing bouncer source');
+    const names = policyIndex.get(PRODUCTION, workload)?.secrets ?? [];
+    const shared = `${withoutList(withoutList(source, 'secrets'), 'localOnlySecrets')}secrets: [${names.join(', ')}]\n`;
+    expect(names).toContain('BOUNCER_INFRA_AXIOM_TOKEN');
+    expect(() => loadPolicies({ [`${workload}.yaml`]: shared })).toThrow(
+      /infra plan policy must match/
+    );
+  });
 
   it.each(INFRA_PLAN_POLICIES)('$workload grants exactly its read groups and zones', plan => {
     const policy = policyIndex.get(PRODUCTION, plan.workload);
@@ -478,6 +485,40 @@ describe('shipped infra plan policies', () => {
     });
   });
 
+  it.each([
+    ['production', 'ci-infra-cloud-drift'],
+    ['infra-drift', 'ci-infra-private-drift'],
+  ])('routes only the scheduled infra job in %s to %s', async (environment, workload) => {
+    const { verify } = await fixture();
+    const pin = INFRA_PLAN_POLICIES.find(plan => plan.workload === workload);
+    if (!pin) throw new Error(`missing ${workload}`);
+    const workflow = 'Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main';
+    const body = {
+      ...claims(pin, { event: 'schedule', environment }),
+      sub: `repo:Kilo-Org@201822503/infra@1516558906:environment:${environment}`,
+      repository_id: '1516558906',
+      repository_owner_id: '201822503',
+      repository: 'Kilo-Org/infra',
+      job_workflow_ref: workflow,
+      workflow_ref: workflow,
+    };
+    expect(await verify(body)).toMatchObject({ status: 'verified', workload });
+    const denied: Record<string, Record<string, string>> = {
+      'same name, different repository': {
+        repository_id: '999999999',
+        sub: body.sub.replace('1516558906', '999999999'),
+      },
+      'legacy subject': { sub: `repo:Kilo-Org/infra:environment:${environment}` },
+      'pull request': { event_name: 'pull_request' },
+      'manual dispatch': { event_name: 'workflow_dispatch' },
+      'different job': { job_workflow_ref: workflow.replace('infra-drift', 'infra-apply') },
+      'reusable caller': { workflow_ref: workflow.replace('infra-drift', 'caller') },
+    };
+    for (const [label, change] of Object.entries(denied)) {
+      expect(await verify({ ...body, ...change }), label).toMatchObject({ status: 'denied' });
+    }
+  });
+
   it.each(INFRA_PLAN_POLICIES)('$workload accepts its pinned events on main', async workload => {
     const { verify } = await fixture();
     for (const event of workload.events) {
@@ -554,8 +595,13 @@ describe('shipped infra plan policies', () => {
     '$workload refuses another environment or unprotected ref',
     async workload => {
       const { verify } = await fixture();
-      const other = workload.environment === PRODUCTION ? 'infra-drift' : PRODUCTION;
-      for (const environment of ['staging', other]) {
+      const others = ['staging', 'production-infra-apply', 'infra-drift', PRODUCTION].filter(
+        environment =>
+          !INFRA_PLAN_POLICIES.some(
+            pin => pin.workflowRef === workload.workflowRef && pin.environment === environment
+          )
+      );
+      for (const environment of others) {
         expect(await verify(claims(workload, { environment })), environment).toMatchObject({
           status: 'denied',
         });

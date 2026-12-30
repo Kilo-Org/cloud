@@ -2,7 +2,7 @@ import { SignJWT, type JWTHeaderParameters, type JWTPayload } from 'jose';
 import { vi } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../../src/identity/verify';
 import { loadPolicies } from '../../../src/policy/load';
-import { createProvider, providerFetch, type CountingFetch, type TestProvider } from '../support';
+import { providerFetch, sharedProvider, type CountingFetch, type TestProvider } from '../support';
 
 const STS_ISSUER = 'https://sts.test';
 const FOREIGN_AUDIENCE = 'https://sts-other.test';
@@ -110,8 +110,8 @@ async function fixture(
   audience: string = STS_ISSUER
 ): Promise<Fixture> {
   const providers = [
-    await createProvider(FLY_ISSUER, STS_ISSUER),
-    await createProvider(GITHUB_ISSUER, STS_ISSUER),
+    await sharedProvider(FLY_ISSUER, STS_ISSUER),
+    await sharedProvider(GITHUB_ISSUER, STS_ISSUER),
   ];
   const local = providerFetch(providers);
   const verifier = new IdentityVerifier({
@@ -191,7 +191,7 @@ async function googleFixture(
   source = GOOGLE_POLICY,
   audience: string = STS_ISSUER
 ) {
-  const provider = await createProvider(GOOGLE_ISSUER, STS_ISSUER);
+  const provider = await sharedProvider(GOOGLE_ISSUER, STS_ISSUER);
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
     Response.json(provider.jwks)
   );

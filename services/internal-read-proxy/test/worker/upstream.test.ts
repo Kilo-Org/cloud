@@ -464,6 +464,8 @@ describe('redactSensitive', () => {
     expect(redactSensitive('token: [secret], next')).toBe('token: [secret], next');
     expect(redactSensitive('token: [secret]; next')).toBe('token: [secret]; next');
     expect(redactSensitive('{token:[secret]}')).toBe('{token:[secret]}');
+    expect(redactSensitive('password=[secret]')).toBe('password=[secret]');
+    expect(redactSensitive('password=[secret], next=ok')).toBe('password=[secret], next=ok');
     expect(redactSensitive('tokens: ["a", "b"]')).toBe('tokens:[secret]');
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
@@ -539,6 +541,23 @@ describe('redactSensitive', () => {
     );
     expect(redactSensitive('token_count: 42, prompt_tokens: 100, path: /api/v1')).toBe(
       'token_count: 42, prompt_tokens: 100, path: /api/v1'
+    );
+  });
+
+  it('redacts key=value credentials preceded by comma, colon, and closing delimiters', () => {
+    expect(redactSensitive('status=401,password=hunter2')).toBe('status=401,password=[secret]');
+    expect(redactSensitive('err:token=hunter2')).toBe('err:token=[secret]');
+    expect(redactSensitive('{a=1}api_key=hunter2')).toBe('{a=1}api_key=[secret]');
+    expect(redactSensitive('[info]password=hunter2')).toBe('[info]password=[secret]');
+    expect(redactSensitive('(warn)secret=hunter2')).toBe('(warn)secret=[secret]');
+    expect(redactSensitive('status=401,password=hunter2;token=abc')).toBe(
+      'status=401,password=[secret];token=[secret]'
+    );
+    expect(redactSensitive('{"error":"msg,password=hunter2"}')).toBe(
+      '{"error":"msg,password=[secret]"}'
+    );
+    expect(redactSensitive('https://example.com/?a=1,password=hunter2&b=2')).toBe(
+      'https://example.com/?a=1,password=[secret]&b=2'
     );
   });
 
@@ -1113,6 +1132,39 @@ describe('mapUpstreamStatus', () => {
   });
 });
 
+/**
+ * Runs a secret-bundle read that is expected to fail, advancing virtual time through the STS
+ * client's retry backoff and first-load window instead of waiting out ~15s of real timers.
+ */
+async function settleSecretBundleFailure<T>(start: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    let settled = false;
+    let failed = false;
+    let value: T | undefined;
+    let failure: unknown;
+    start().then(
+      result => {
+        value = result;
+        settled = true;
+      },
+      error => {
+        failure = error;
+        failed = true;
+        settled = true;
+      }
+    );
+    for (let elapsed = 0; !settled && elapsed < 120_000; elapsed += 1_000) {
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    if (!settled) throw new Error('secret bundle read did not settle under fake timers');
+    if (failed) throw failure;
+    return value as T;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 function bundleWith(secret: string | null): BundleResult {
   return {
     status: 'ok',
@@ -1151,11 +1203,13 @@ describe('readRequiredProxySecret', () => {
       )
     ).toEqual({ ok: false, refusal: { status: 'not_configured' } });
     expect(
-      await readRequiredProxySecret(
-        withBundle(async () => {
-          throw new Error('bundle transport down');
-        }),
-        'IRP_AXIOM_QUERY_TOKEN'
+      await settleSecretBundleFailure(() =>
+        readRequiredProxySecret(
+          withBundle(async () => {
+            throw new Error('bundle transport down');
+          }),
+          'IRP_AXIOM_QUERY_TOKEN'
+        )
       )
     ).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
   });
@@ -1178,11 +1232,13 @@ describe('secret-bundle read failure logs', () => {
   it('logs one structured record when readRequiredProxySecret fails, without the raw error message', async () => {
     const errorSpy = captureErrors();
     try {
-      const result = await readRequiredProxySecret(
-        withBundle(async () => {
-          throw new Error('bundle transport down for axiom-secret-value');
-        }),
-        'IRP_AXIOM_QUERY_TOKEN'
+      const result = await settleSecretBundleFailure(() =>
+        readRequiredProxySecret(
+          withBundle(async () => {
+            throw new Error('bundle transport down for axiom-secret-value');
+          }),
+          'IRP_AXIOM_QUERY_TOKEN'
+        )
       );
       expect(result).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
       expect(errorSpy).toHaveBeenCalledTimes(1);
@@ -1205,13 +1261,15 @@ describe('secret-bundle read failure logs', () => {
   it('logs bounded SecretUnavailableError attribution for readRequiredProxySecrets', async () => {
     const errorSpy = captureErrors();
     try {
-      const result = await readRequiredProxySecrets(
-        withBundle(async () => {
-          throw new StsTransportError('timeout', 'bundle transport timed out', {
-            retryAfterSeconds: 7,
-          });
-        }),
-        ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN']
+      const result = await settleSecretBundleFailure(() =>
+        readRequiredProxySecrets(
+          withBundle(async () => {
+            throw new StsTransportError('timeout', 'bundle transport timed out', {
+              retryAfterSeconds: 7,
+            });
+          }),
+          ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN']
+        )
       );
       expect(result).toEqual([
         { ok: false, refusal: UPSTREAM_UNAVAILABLE },

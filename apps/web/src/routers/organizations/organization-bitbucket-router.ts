@@ -270,6 +270,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   selectWorkspace: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(SelectWorkspaceInputSchema)
     .mutation(({ ctx, input }) => {
       // Only a browser request through a UTS session carries the mint context.

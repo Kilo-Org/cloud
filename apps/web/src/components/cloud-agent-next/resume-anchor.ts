@@ -1,4 +1,3 @@
-import { anchorPosition } from '@kilocode/app-shared/universal-links';
 import type { PreparationAttempt, SessionCommit } from '@kilocode/cloud-agent-sdk';
 import type { StoredMessage } from './types';
 import { groupConversationMessages } from './message-presentation';
@@ -35,31 +34,44 @@ export function resumeAnchor(
   groups: readonly (readonly string[])[],
   anchorMessageId: string | null | undefined
 ): ResumeAnchor | null {
-  const position = anchorPosition(groups.flat(), anchorMessageId ?? '');
-  if (position === null) {
+  if (typeof anchorMessageId !== 'string' || anchorMessageId.length === 0) {
     return null;
   }
 
-  let offset = 0;
-  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
-    const group = groups[groupIndex];
-    if (group.length === 0) {
-      continue;
+  let groupIndex = -1;
+  for (let index = 0; index < groups.length; index += 1) {
+    if (groups[index].includes(anchorMessageId)) {
+      groupIndex = index;
+      break;
     }
-    if (position < offset + group.length) {
-      return {
-        groupIndex,
-        selectorIds: groups
-          .slice(groupIndex)
-          .map(candidate => candidate[0])
-          .filter((id): id is string => Boolean(id)),
-      };
-    }
-    offset += group.length;
+  }
+  if (groupIndex === -1) {
+    return null;
   }
 
-  return null;
+  const selectorIds: string[] = [];
+  for (let index = groupIndex; index < groups.length; index += 1) {
+    const firstId = groups[index][0];
+    if (firstId) {
+      selectorIds.push(firstId);
+    }
+  }
+  return { groupIndex, selectorIds };
 }
+
+type TranscriptGroupingCache = {
+  preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>;
+  commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>;
+  groups: readonly (readonly string[])[];
+  cachedAnchor: {
+    messageId: string;
+    anchor: ResumeAnchor | null;
+  } | null;
+};
+
+// Keyed by transcript array identity so distinct transcripts never share
+// grouping, and dropped with the transcript once it is no longer referenced.
+const transcriptGroupingCache = new WeakMap<readonly StoredMessage[], TranscriptGroupingCache>();
 
 /**
  * Resolve the anchor against the transcript's own grouping. This has to be the
@@ -75,15 +87,36 @@ export function resumeAnchorForTranscript(
   commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>,
   anchorMessageId: string | null | undefined
 ): ResumeAnchor | null {
-  const groups = groupConversationMessages(
-    [...messages],
-    preparationByMessageId,
-    commitsAfterMessage
-  );
-  return resumeAnchor(
-    groups.map(group => group.map(message => message.info.id)),
-    anchorMessageId
-  );
+  if (typeof anchorMessageId !== 'string' || anchorMessageId.length === 0) {
+    return null;
+  }
+
+  let cached = transcriptGroupingCache.get(messages);
+  if (
+    !cached ||
+    cached.preparationByMessageId !== preparationByMessageId ||
+    cached.commitsAfterMessage !== commitsAfterMessage
+  ) {
+    const groups = groupConversationMessages(
+      [...messages],
+      preparationByMessageId,
+      commitsAfterMessage
+    ).map(group => group.map(message => message.info.id));
+    cached = {
+      preparationByMessageId,
+      commitsAfterMessage,
+      groups,
+      cachedAnchor: null,
+    };
+    transcriptGroupingCache.set(messages, cached);
+  }
+
+  if (cached.cachedAnchor?.messageId === anchorMessageId) {
+    return cached.cachedAnchor.anchor;
+  }
+  const anchor = resumeAnchor(cached.groups, anchorMessageId);
+  cached.cachedAnchor = { messageId: anchorMessageId, anchor };
+  return anchor;
 }
 
 /** What a resume attempt does next. */

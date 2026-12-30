@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the mobile formatters share their locale cache rules and clock-padding contract in one module */
 import {
   dateTimeFormat,
   deviceDecimalSeparator,
@@ -110,6 +111,55 @@ export function formatDate(
 
 const CLOCK_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
 
+/** How long a locale's zero digit stays reusable for 12-hour padding. */
+const ZERO_DIGIT_CACHE_TTL_MS = 5 * 60 * 1000;
+/** Maximum cached locale zero digits before the oldest entry is evicted. */
+const ZERO_DIGIT_CACHE_MAX_ENTRIES = 32;
+
+type ZeroDigitEntry = Readonly<{ value: string; createdAt: number }>;
+
+const zeroDigitCache = new Map<string, ZeroDigitEntry>();
+let activeZeroDigitLocale: string | undefined = undefined;
+
+/** The locale's own zero digit, read once per active locale and reused. */
+function localeZeroDigit(locale: string): string {
+  const now = Date.now();
+  if (activeZeroDigitLocale !== locale) {
+    zeroDigitCache.clear();
+    activeZeroDigitLocale = locale;
+  }
+  const entry = zeroDigitCache.get(locale);
+  if (
+    entry !== undefined &&
+    now >= entry.createdAt &&
+    now - entry.createdAt < ZERO_DIGIT_CACHE_TTL_MS
+  ) {
+    return entry.value;
+  }
+  const value = numberFormat(locale, { useGrouping: false }).format(0);
+  if (zeroDigitCache.has(locale)) {
+    zeroDigitCache.delete(locale);
+  } else if (zeroDigitCache.size >= ZERO_DIGIT_CACHE_MAX_ENTRIES) {
+    const oldest = zeroDigitCache.keys().next().value;
+    if (oldest !== undefined) {
+      zeroDigitCache.delete(oldest);
+    }
+  }
+  zeroDigitCache.set(locale, { value, createdAt: now });
+  return value;
+}
+
+/**
+ * Join parts as `formatter.format` prints them: runtimes that normalize the
+ * narrow no-break space around a day period in `format` keep it in the parts.
+ */
+function joinClockParts(parts: Intl.DateTimeFormatPart[]): string {
+  return parts
+    .map(part => part.value)
+    .join('')
+    .replaceAll('\u202F', ' ');
+}
+
 /**
  * Format `date` with the device's 12/24-hour preference applied to `options`.
  *
@@ -136,17 +186,21 @@ export function formatDeviceClock(
     uses24hourClock === null ? options : { ...options, hourCycle: uses24hourClock ? 'h23' : 'h12' };
   const formatter = dateTimeFormat(locale, clockOptions);
   const parts = formatter.formatToParts(date);
-  if (!parts.some(part => part.type === 'dayPeriod')) {
-    return formatter.format(date);
+  let hourPart: Intl.DateTimeFormatPart | undefined = undefined;
+  let hasDayPeriod = false;
+  for (const part of parts) {
+    if (part.type === 'hour') {
+      hourPart = part;
+    } else if (part.type === 'dayPeriod') {
+      hasDayPeriod = true;
+    }
   }
-  const hourPart = parts.find(part => part.type === 'hour');
-  const zero = numberFormat(locale, { useGrouping: false }).format(0);
-  if (
-    hourPart === undefined ||
-    hourPart.value.length !== zero.length + 1 ||
-    !hourPart.value.startsWith(zero)
-  ) {
-    return formatter.format(date);
+  if (!hasDayPeriod || hourPart === undefined) {
+    return joinClockParts(parts);
+  }
+  const zero = localeZeroDigit(locale);
+  if (hourPart.value.length !== zero.length + 1 || !hourPart.value.startsWith(zero)) {
+    return joinClockParts(parts);
   }
   return parts
     .map(part => (part === hourPart ? part.value.slice(zero.length) : part.value))

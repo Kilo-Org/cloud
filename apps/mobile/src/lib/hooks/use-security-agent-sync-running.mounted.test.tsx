@@ -240,10 +240,27 @@ describe('useSecurityAgentSyncRunning (server view of a running sync)', () => {
     expect(returned.readFailedAt).toBe(0);
   });
 
-  it('does not let a stale active-list response resurrect a sync after an idle observer snapshot', () => {
+  it('does not let an older active-list response resurrect a sync after an idle observer snapshot', () => {
+    activityByScope.set('personal', { syncRunning: false, updatedAt: 100, readFailedAt: 0 });
+    commandFixture = [makeCommand()];
+    updatedAtFixture = 50;
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(false);
+    expect(returned.updatedAt).toBe(100);
+  });
+
+  it('lets a newer active-list read report a sync the observer snapshot has not caught up with', () => {
     activityByScope.set('personal', { syncRunning: false, updatedAt: 100, readFailedAt: 0 });
     commandFixture = [makeCommand()];
     updatedAtFixture = 250;
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(true);
+    expect(returned.updatedAt).toBe(250);
+
+    activityByScope.set('personal', { syncRunning: true, updatedAt: 100, readFailedAt: 0 });
+    commandFixture = [];
+    updatedAtFixture = 250;
+    useQueryOptions.length = 0;
     mount('personal', true);
     expect(returned.syncRunning).toBe(false);
     expect(returned.updatedAt).toBe(250);

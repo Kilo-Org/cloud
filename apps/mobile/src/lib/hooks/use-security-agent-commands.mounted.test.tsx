@@ -382,13 +382,13 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     ).toBe(3000);
   });
 
-  it('polls the batch only while a returned command is active', () => {
+  it('polls the batch until the first status arrives and while a returned command is active', () => {
     trackedIdsFixture = makeIds(1);
     mount('personal');
 
     const refetchInterval = batchQueryOptions('personal')?.refetchInterval;
     expect(refetchInterval?.({ state: { data: [] } })).toBe(false);
-    expect(refetchInterval?.({ state: { data: undefined } })).toBe(false);
+    expect(refetchInterval?.({ state: { data: undefined } })).toBe(3000);
     expect(refetchInterval?.({ state: { data: [{ status: 'accepted' }] } })).toBe(3000);
   });
 
@@ -415,13 +415,13 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     expect(perCommandQueries()).toHaveLength(0);
   });
 
-  it('polls overflow batches only while a returned command is active', () => {
+  it('polls overflow batches until the first status arrives and while a returned command is active', () => {
     trackedIdsFixture = makeIds(150);
     mount('personal');
 
     const refetchInterval = overflowBatchQueries()[0]?.refetchInterval;
     expect(refetchInterval?.({ state: { data: [] } })).toBe(false);
-    expect(refetchInterval?.({ state: { data: undefined } })).toBe(false);
+    expect(refetchInterval?.({ state: { data: undefined } })).toBe(3000);
     expect(refetchInterval?.({ state: { data: [{ status: 'succeeded' }] } })).toBe(false);
     expect(refetchInterval?.({ state: { data: [{ status: 'accepted' }] } })).toBe(3000);
   });
@@ -448,6 +448,11 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     expect(batchQueryOptions('personal')?.enabled).toBe(false);
     expect(overflowBatchQueries()).toHaveLength(0);
     expect(perCommandQueries()).toHaveLength(3);
+    const perCommandRefetchInterval = perCommandQueries()[0]?.refetchInterval;
+    expect(perCommandRefetchInterval?.({ state: { data: undefined } })).toBe(3000);
+    expect(
+      perCommandRefetchInterval?.({ state: { data: makeCommand({ status: 'succeeded' }) } })
+    ).toBe(false);
   });
 
   it('engages the fallback when an overflow batch reports the procedure-missing signature', () => {
@@ -537,6 +542,25 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
       syncRunning: true,
       updatedAt: 150,
     });
+  });
+
+  it('keeps polling a failed initial status fetch while the recovered active list reports a sync', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 150;
+    batchStatusFixture = undefined;
+    batchErrorFixture = new Error('status fetch failed');
+    batchErrorUpdatedAtFixture = 200;
+    mount('personal');
+
+    expect(latestActivity('personal')).toMatchObject({
+      syncRunning: true,
+      updatedAt: 150,
+      readFailedAt: 200,
+    });
+    expect(batchQueryOptions('personal')?.refetchInterval?.({ state: { data: undefined } })).toBe(
+      3000
+    );
   });
 
   it('derives sync activity from overflow batch and per-command fallback polls', () => {

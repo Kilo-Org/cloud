@@ -68,13 +68,16 @@ export function useSecurityAgentSyncRunning(scope: string, watching: boolean) {
   });
   const query = isPersonal ? personal : organization;
   const hasObserverSnapshot = syncObserved.updatedAt > 0 || syncObserved.readFailedAt > 0;
-  // Once the observer has published a snapshot, its derived state wins over
-  // `listActiveCommands`: a stale active-list response arriving after a poll
-  // reported the sync terminal must not resurrect it. Before any snapshot,
-  // fall back to the active-list read so the first render does not flash idle.
-  const syncRunning = hasObserverSnapshot
-    ? syncObserved.syncRunning
-    : hasActiveSyncCommand(query.data);
+  // Prefer whichever source produced the newer successful read. An observer
+  // snapshot wins over an older active-list response so a stale list cannot
+  // resurrect a sync the status poll reported terminal; a newer successful
+  // active-list read wins over an older snapshot so a snapshot that has not
+  // caught up cannot clear a run the list still reports.
+  const activeListIsNewer = query.dataUpdatedAt > syncObserved.updatedAt;
+  const syncRunning =
+    !hasObserverSnapshot || activeListIsNewer
+      ? hasActiveSyncCommand(query.data)
+      : syncObserved.syncRunning;
   return {
     syncRunning,
     updatedAt: Math.max(syncObserved.updatedAt, query.dataUpdatedAt),

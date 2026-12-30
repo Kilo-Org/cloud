@@ -66,6 +66,15 @@ export function activeCommandPollInterval(
   return anyActive ? COMMAND_POLL_INTERVAL_MS : false;
 }
 
+// Status queries keep polling until their first successful response: a failed
+// initial poll leaves `data` undefined, and stopping there would strand the
+// active commands still reported by the recovered active list.
+function observerCommandPollInterval(
+  commands: readonly SecurityCommand[] | undefined
+): number | false {
+  return commands === undefined ? COMMAND_POLL_INTERVAL_MS : activeCommandPollInterval(commands);
+}
+
 // Registers a freshly created command for background tracking (polling, invalidation, toast).
 export function trackSecurityAgentCommand(
   queryClient: QueryClient,
@@ -276,7 +285,7 @@ export function useSecurityAgentCommands(scope: string): void {
   const personalBatchStatus = useQuery({
     ...trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds: batchIds }),
     enabled: isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+    refetchInterval: query => observerCommandPollInterval(query.state.data),
   });
   const orgBatchStatus = useQuery({
     ...trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
@@ -284,7 +293,7 @@ export function useSecurityAgentCommands(scope: string): void {
       commandIds: batchIds,
     }),
     enabled: !isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+    refetchInterval: query => observerCommandPollInterval(query.state.data),
   });
   const batchStatusQuery = isPersonal ? personalBatchStatus : orgBatchStatus;
 
@@ -299,7 +308,7 @@ export function useSecurityAgentCommands(scope: string): void {
           })),
       enabled: useBatchPath,
       refetchInterval: (query: { state: { data?: SecurityCommandBatch } }) =>
-        activeCommandPollInterval(query.state.data),
+        observerCommandPollInterval(query.state.data),
     })),
   });
 
@@ -313,7 +322,7 @@ export function useSecurityAgentCommands(scope: string): void {
             commandId,
           })),
       refetchInterval: (query: { state: { data?: SecurityCommand } }) =>
-        query.state.data && isActiveSecurityCommand(query.state.data)
+        query.state.data === undefined || isActiveSecurityCommand(query.state.data)
           ? COMMAND_POLL_INTERVAL_MS
           : false,
     })),

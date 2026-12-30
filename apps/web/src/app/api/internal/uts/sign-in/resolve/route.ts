@@ -1225,13 +1225,13 @@ async function resolve(
     id = key?.kilo_user_id;
   } else {
     if (input.provider === 'workos') {
-      const [method, proof] = await Promise.all([
-        db.query.user_auth_provider.findFirst({
-          where: exactProviderKey(input.provider, input.subject),
-          columns: { kilo_user_id: true },
-        }),
-        workosProof(input, environment),
-      ]);
+      const method = await db.query.user_auth_provider.findFirst({
+        where: exactProviderKey(input.provider, input.subject),
+        columns: { kilo_user_id: true },
+      });
+      // The live WorkOS authority and connection lookup runs last so no active-connection
+      // observation predates settlement.
+      const proof = await workosProof(input, environment);
       if (!proof) return refuse('workos_identity');
       const settled = await reconcileWorkosSignIn(input, proof, method?.kilo_user_id);
       if (settled.outcome === 'refused') return refuse(settled.reason);

@@ -174,6 +174,8 @@ export function SignedInDevicesCard({
       }
       if (response.status === 204) {
         if (signal?.aborted) return;
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (signal?.aborted) return;
         queryClient.setQueryData<DevicesLoad>(queryKey, current =>
           removeSignedInDevice(current, sid)
         );

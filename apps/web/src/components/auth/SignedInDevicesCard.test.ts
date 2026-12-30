@@ -7,7 +7,11 @@ import type * as CardModule from './SignedInDevicesCard';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockQueryClient = { removeQueries: jest.fn(), setQueryData: jest.fn() };
+const mockQueryClient = {
+  cancelQueries: jest.fn<(options?: unknown) => Promise<void>>(async () => {}),
+  removeQueries: jest.fn(),
+  setQueryData: jest.fn(),
+};
 const mockRefetch = jest.fn<() => Promise<unknown>>(async () => ({}));
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryResult: {
@@ -98,6 +102,8 @@ beforeEach(() => {
   mockQueryResult.data = { status: 'empty' };
   mockQueryResult.isError = false;
   mockQueryResult.error = null;
+  mockQueryClient.cancelQueries.mockReset();
+  mockQueryClient.cancelQueries.mockResolvedValue(undefined);
   mockQueryClient.setQueryData.mockReset();
   mockFetch.mockReset();
   mockRefetch.mockReset();
@@ -239,6 +245,10 @@ describe('SignedInDevicesCard', () => {
         })
       );
       expect(mockRefetch).not.toHaveBeenCalled();
+      expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+        queryKey: ['uts-signed-in-devices', 'session-reference'],
+        exact: true,
+      });
       expect(mockQueryClient.setQueryData).toHaveBeenCalledTimes(1);
       const [cacheKey, updater] = mockQueryClient.setQueryData.mock.calls[0] as [
         readonly unknown[],
@@ -252,6 +262,44 @@ describe('SignedInDevicesCard', () => {
       const otherDevice = { ...DEVICE, sid: '33333333-3333-4333-8333-333333333333' };
       const untouched = { status: 'ready', devices: [otherDevice] } as const;
       expect(updater(untouched)).toBe(untouched);
+    });
+  });
+
+  it('waits for an in-flight device list fetch to cancel before applying the local removal', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    let resolveCancel: (() => void) | undefined;
+    mockQueryClient.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveCancel = resolve;
+        })
+    );
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(btn =>
+        btn.textContent?.includes('Disconnect')
+      );
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const dialog = container.querySelector('[role="dialog"]');
+      const confirmBtn = [...(dialog?.querySelectorAll('button') ?? [])].find(
+        btn => btn.textContent === 'Disconnect'
+      );
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      expect(mockQueryClient.cancelQueries).toHaveBeenCalledTimes(1);
+      expect(mockQueryClient.setQueryData).not.toHaveBeenCalled();
+      await act(async () => {
+        resolveCancel?.();
+        await Promise.resolve();
+      });
+      expect(mockQueryClient.setQueryData).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -350,6 +398,10 @@ describe('SignedInDevicesCard', () => {
       });
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(mockRefetch).not.toHaveBeenCalled();
+      expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+        queryKey: ['uts-signed-in-devices', 'session-reference'],
+        exact: true,
+      });
       expect(mockQueryClient.setQueryData).toHaveBeenCalledTimes(1);
       const [, updater] = mockQueryClient.setQueryData.mock.calls[0] as [
         readonly unknown[],

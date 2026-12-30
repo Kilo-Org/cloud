@@ -62,17 +62,25 @@ import {
   BotKeyRecordSchema,
   PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
+  SECRET_CRUD_DECISIONS as RootSecretCrudDecisions,
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS as RootSecretCrudConfirmReturnParams,
   SHARED_SECRET_FOLDER_PATH as RootSharedSecretFolderPath,
   WorkloadNameSchema as RootWorkloadNameSchema,
   type BotKeyRecord,
   type PatRecord,
 } from './index';
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
-import { APPROVER_STEP_UP_MAX_AGE_SECONDS, WorkloadNameSchema } from './service-names';
+import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_DECISIONS as ServiceNamesSecretCrudDecisions,
+  WorkloadNameSchema,
+} from './service-names';
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS as SecretCrudApproverStepUpMaxAgeSeconds,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS,
+  SECRET_CRUD_DECISIONS,
   SECRET_CRUD_ROUTE_DEADLINE_MS,
   SECRET_CRUD_ROUTE_TIMEOUT_MS,
   SHARED_SECRET_FOLDER_PATH,
@@ -637,6 +645,18 @@ describe('secret CRUD lifecycle contract', () => {
   it('re-exports the approver step-up window from service-names by identity', () => {
     expect(SecretCrudApproverStepUpMaxAgeSeconds).toBe(APPROVER_STEP_UP_MAX_AGE_SECONDS);
     expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(600);
+  });
+
+  it('re-exports the secret CRUD decisions and return params from the root entrypoint', () => {
+    expect(SECRET_CRUD_DECISIONS).toBe(ServiceNamesSecretCrudDecisions);
+    expect(RootSecretCrudDecisions).toBe(SECRET_CRUD_DECISIONS);
+    expect([...SECRET_CRUD_DECISIONS]).toEqual(['approve', 'reject']);
+    expect(RootSecretCrudConfirmReturnParams).toBe(SECRET_CRUD_CONFIRM_RETURN_PARAMS);
+    expect(SECRET_CRUD_CONFIRM_RETURN_PARAMS).toEqual({
+      confirmCode: 'confirm_code',
+      requestId: 'request_id',
+      decision: 'decision',
+    });
   });
 
   it('aliases SecretKeySchema to the canonical SecretNameSchema by identity', () => {

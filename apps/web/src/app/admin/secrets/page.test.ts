@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
+import { SECRET_CRUD_CONFIRM_RETURN_PARAMS } from '@kilocode/sts-contracts';
 import type { Root } from 'react-dom/client';
 import type AdminSecretsPageComponent from './page';
 
@@ -1956,6 +1957,50 @@ describe('AdminSecretsPage production creation guidance', () => {
       variables: { requestId: 'req-1', approvalNonce: 'nonce-value', confirmationCode: 'code123' },
     });
     expect(removeItem).not.toHaveBeenCalled();
+  });
+
+  it('reads confirmation return parameters from the shared fragment key constant', () => {
+    const params = SECRET_CRUD_CONFIRM_RETURN_PARAMS as unknown as Record<string, string>;
+    const original = { ...params };
+    params.confirmCode = 'sentinel_confirm_code';
+    params.requestId = 'sentinel_request_id';
+    params.decision = 'sentinel_decision';
+    try {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          hash: '#sentinel_confirm_code=code123&sentinel_request_id=req-1&sentinel_decision=approve',
+          search: '',
+          pathname: '/admin/secrets',
+        },
+      });
+      Object.defineProperty(window, 'history', {
+        configurable: true,
+        value: { replaceState: jest.fn() },
+      });
+      Object.defineProperty(window, 'sessionStorage', {
+        configurable: true,
+        value: {
+          getItem: (name: string) =>
+            name === 'secret-crud-nonce:req-1'
+              ? JSON.stringify({ nonce: 'nonce-value', decision: 'approve' })
+              : null,
+          removeItem: () => undefined,
+        },
+      });
+      renderPage();
+
+      expect(mockMutateCalls).toContainEqual({
+        kind: 'approve',
+        variables: {
+          requestId: 'req-1',
+          approvalNonce: 'nonce-value',
+          confirmationCode: 'code123',
+        },
+      });
+    } finally {
+      Object.assign(params, original);
+    }
   });
 
   it('offers direct UTS passkey verification on step-up error and hides it on reauth_required return', () => {

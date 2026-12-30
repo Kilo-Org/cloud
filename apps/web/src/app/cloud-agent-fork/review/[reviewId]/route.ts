@@ -14,6 +14,13 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { buildFixReviewPrompt } from '@/lib/code-reviews/prompts/fix-review-prompt';
 import {
+  REVIEW_FIX_SESSION_ERROR_CODES as FIX_SESSION_ERROR,
+  getReviewFixConfirmationErrorPath,
+  getReviewFixConfirmationPath,
+  getReviewFixErrorRedirectPath,
+  type ReviewFixSessionErrorCode,
+} from '@/lib/code-reviews/fix-session-links';
+import {
   DEFAULT_CODE_REVIEW_MODE,
   REVIEW_FIX_SESSION_RATE_LIMIT,
   REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
@@ -53,33 +60,32 @@ function relativeRedirect(pathWithQuery: string, status: 302 | 303 = 302) {
   });
 }
 
-function confirmationPath(reviewId: string): string {
-  return `/cloud-agent-fork/review/${reviewId}/confirm`;
-}
-
-function redirectToError(error: string) {
-  return relativeRedirect(`/code-reviews?error=${error}`);
+function redirectToError(error: ReviewFixSessionErrorCode) {
+  return relativeRedirect(getReviewFixErrorRedirectPath(error));
 }
 
 export async function GET(_request: NextRequest, context: RouteContext) {
   const { reviewId } = await context.params;
 
   if (!z.uuid().safeParse(reviewId).success) {
-    return redirectToError('invalid_review_id');
+    return redirectToError(FIX_SESSION_ERROR.invalidReviewId);
   }
 
-  return relativeRedirect(confirmationPath(reviewId));
+  return relativeRedirect(getReviewFixConfirmationPath(reviewId));
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
   const { reviewId } = await context.params;
 
   if (!z.uuid().safeParse(reviewId).success) {
-    return redirectToError('invalid_review_id');
+    return redirectToError(FIX_SESSION_ERROR.invalidReviewId);
   }
 
   if (!isSameOriginSubmission(request)) {
-    return relativeRedirect(`${confirmationPath(reviewId)}?error=invalid_origin`, 303);
+    return relativeRedirect(
+      getReviewFixConfirmationErrorPath(reviewId, FIX_SESSION_ERROR.invalidOrigin),
+      303
+    );
   }
 
   let ctx: Awaited<ReturnType<typeof createTRPCContext>>;
@@ -90,12 +96,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED') {
         const params = new URLSearchParams({
-          callbackPath: confirmationPath(reviewId),
+          callbackPath: getReviewFixConfirmationPath(reviewId),
         });
         return relativeRedirect(`/users/sign_in?${params.toString()}`);
       }
     }
-    return redirectToError('fix_session_failed');
+    return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
   }
 
   let review: Awaited<ReturnType<typeof getCodeReviewForFixSession>>;
@@ -105,17 +111,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error) {
     if (error instanceof TRPCError) {
       if (error.code === 'NOT_FOUND') {
-        return redirectToError('review_not_found');
+        return redirectToError(FIX_SESSION_ERROR.reviewNotFound);
       }
       if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {
-        return redirectToError('access_denied');
+        return redirectToError(FIX_SESSION_ERROR.accessDenied);
       }
     }
-    return redirectToError('fix_session_failed');
+    return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
   }
 
   if (!review) {
-    return redirectToError('review_not_found');
+    return redirectToError(FIX_SESSION_ERROR.reviewNotFound);
   }
 
   try {
@@ -138,19 +144,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error) {
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {
-        return redirectToError('access_denied');
+        return redirectToError(FIX_SESSION_ERROR.accessDenied);
       }
       if (error.code === 'NOT_FOUND') {
-        return redirectToError('review_not_found');
+        return redirectToError(FIX_SESSION_ERROR.reviewNotFound);
       }
     }
-    return redirectToError('fix_session_failed');
+    return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
   }
 
   const caller = createCaller(ctx);
 
   if (review.platform !== 'github') {
-    return redirectToError('unsupported_platform');
+    return redirectToError(FIX_SESSION_ERROR.unsupportedPlatform);
   }
 
   try {
@@ -165,7 +171,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         integration.owned_by_user_id !== review.owned_by_user_id ||
         integration.owned_by_organization_id !== review.owned_by_organization_id)
     ) {
-      return redirectToError('fix_session_failed');
+      return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
     }
 
     // Abuse cap — AFTER the review read above proved access, so an arbitrary org
@@ -179,7 +185,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       windowSeconds: REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS,
     });
     if (rateLimited) {
-      return relativeRedirect(`${confirmationPath(reviewId)}?error=rate_limited`, 303);
+      return relativeRedirect(
+        getReviewFixConfirmationErrorPath(reviewId, FIX_SESSION_ERROR.rateLimited),
+        303
+      );
     }
 
     const selection = await selectFixReviewCommentsForReview({
@@ -219,6 +228,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     return relativeRedirect(`${chatPath}?${params.toString()}`, 303);
   } catch {
-    return redirectToError('fix_session_failed');
+    return redirectToError(FIX_SESSION_ERROR.fixSessionFailed);
   }
 }

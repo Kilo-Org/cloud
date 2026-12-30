@@ -355,7 +355,15 @@ export function GroupDetailsPanel({
   const allVisibleSelected =
     visibleMembers.length > 0 && selectedVisibleCount === visibleMembers.length;
   const isFilteringMembers = memberSearch.trim().length > 0;
-  const selectAllLabel = isFilteringMembers || membersHasMore ? 'Select all matches' : 'Select all';
+  const isMembersLoading = membersQuery.isLoading || membersQuery.isPlaceholderData === true;
+  const isMemberSearchDebouncing = memberSearch.trim() !== debouncedMemberSearch;
+  const selectionDisabled =
+    isSaving || isMembersLoading || membersQuery.isFetching === true || isMemberSearchDebouncing;
+  const selectAllLabel = membersHasMore
+    ? 'Select visible matches'
+    : isFilteringMembers
+      ? 'Select all matches'
+      : 'Select all';
 
   // Selecting all applies to the current search results and leaves selections
   // outside the search window untouched.
@@ -548,13 +556,13 @@ export function GroupDetailsPanel({
               maxLength={MEMBER_SEARCH_MAX_LENGTH}
             />
             <div className="overflow-hidden rounded-lg border">
-              {visibleMembers.length > 0 && (
+              {!isMembersLoading && !membersQuery.isError && visibleMembers.length > 0 && (
                 <label className="flex min-h-11 cursor-pointer items-center gap-3 border-b bg-muted/50 px-3 py-2">
                   <Checkbox
                     checked={
                       allVisibleSelected ? true : selectedVisibleCount > 0 ? 'indeterminate' : false
                     }
-                    disabled={isSaving}
+                    disabled={selectionDisabled}
                     aria-label={selectAllLabel}
                     onCheckedChange={toggleAllVisibleMembers}
                   />
@@ -564,7 +572,7 @@ export function GroupDetailsPanel({
                   </span>
                 </label>
               )}
-              {membersQuery.isLoading ? (
+              {isMembersLoading ? (
                 <p className="type-body text-muted-foreground px-3 py-4 text-center">
                   Loading members...
                 </p>
@@ -584,7 +592,7 @@ export function GroupDetailsPanel({
                   >
                     <Checkbox
                       checked={memberIds.includes(member.id)}
-                      disabled={isSaving}
+                      disabled={selectionDisabled}
                       onCheckedChange={checked =>
                         setMemberIds(current =>
                           checked
@@ -605,7 +613,7 @@ export function GroupDetailsPanel({
                 ))
               )}
             </div>
-            {membersHasMore && !membersQuery.isLoading && !membersQuery.isError && (
+            {membersHasMore && !isMembersLoading && !membersQuery.isError && (
               <p className="type-label text-muted-foreground">
                 Showing first 50 matches. Refine your search to see more.
               </p>

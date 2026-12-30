@@ -385,6 +385,12 @@ export function useUpdateOrganizationDataCollection() {
         await queryClient.invalidateQueries({
           queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
         });
+        await queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+        });
+        await queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+        });
       },
     })
   );
@@ -555,14 +561,31 @@ export function useUpdateOrganizationBrowserControl() {
   return useMutation(
     trpc.organizations.settings.updateBrowserControl.mutationOptions({
       onSuccess: ({ browserControl, browserAllowedOrigins }, { organizationId }) => {
-        const key = trpc.organizations.withMembers.queryKey({ organizationId });
-        queryClient.setQueryData(key, org =>
+        queryClient.setQueryData(trpc.organizations.withMembers.queryKey({ organizationId }), org =>
           org
             ? {
                 ...org,
                 settings: { ...org.settings, browserControl, browserAllowedOrigins },
               }
             : org
+        );
+        queryClient.setQueryData(trpc.organizations.getSummary.queryKey({ organizationId }), org =>
+          org
+            ? {
+                ...org,
+                settings: { ...org.settings, browserControl, browserAllowedOrigins },
+              }
+            : org
+        );
+        queryClient.setQueryData(
+          trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+          org =>
+            org
+              ? {
+                  ...org,
+                  settings: { ...org.settings, browserControl, browserAllowedOrigins },
+                }
+              : org
         );
       },
     })
@@ -576,11 +599,25 @@ export function useUpdateOrganizationLocalSessionSync() {
   return useMutation(
     trpc.organizations.settings.updateLocalSessionSync.mutationOptions({
       onSuccess: ({ localSessionSync }, { organizationId }) => {
-        const key = trpc.organizations.withMembers.queryKey({ organizationId });
-        queryClient.setQueryData(key, org =>
+        const membersKey = trpc.organizations.withMembers.queryKey({ organizationId });
+        const summaryKey = trpc.organizations.getSummary.queryKey({ organizationId });
+        const paymentSummaryKey = trpc.organizations.getPaymentSummary.queryKey({
+          organizationId,
+        });
+        queryClient.setQueryData(membersKey, org =>
           org ? { ...org, settings: { ...org.settings, localSessionSync } } : org
         );
-        return queryClient.invalidateQueries({ queryKey: key });
+        queryClient.setQueryData(summaryKey, org =>
+          org ? { ...org, settings: { ...org.settings, localSessionSync } } : org
+        );
+        queryClient.setQueryData(paymentSummaryKey, org =>
+          org ? { ...org, settings: { ...org.settings, localSessionSync } } : org
+        );
+        return Promise.all([
+          queryClient.invalidateQueries({ queryKey: membersKey }),
+          queryClient.invalidateQueries({ queryKey: summaryKey }),
+          queryClient.invalidateQueries({ queryKey: paymentSummaryKey }),
+        ]);
       },
     })
   );

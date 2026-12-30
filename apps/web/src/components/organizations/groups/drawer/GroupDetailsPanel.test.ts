@@ -12,6 +12,7 @@ type QueryOptions = {
 
 const mockQueries: QueryOptions[] = [];
 const mockInputs: Array<Record<string, unknown>> = [];
+const mockCheckboxes: Array<Record<string, unknown>> = [];
 const mockUseOrganizationWithMembers = jest.fn();
 const mockKeepPreviousData = jest.fn((previous: unknown) => previous);
 const mockSearchMembersQueryOptions = jest.fn((input: unknown) => ({
@@ -22,6 +23,8 @@ let mockSearchMembersResult: {
   data?: { members: Array<{ id: string; name: string; email: string }>; hasMore: boolean };
   isLoading?: boolean;
   isError?: boolean;
+  isPlaceholderData?: boolean;
+  isFetching?: boolean;
 };
 let GroupDetailsPanel: typeof GroupDetailsPanelComponent;
 let toggleVisibleMemberSelection: (
@@ -130,11 +133,14 @@ jest.mock('@/components/ui/button', () => ({
 jest.mock('@/components/ui/checkbox', () => {
   const ReactActual = jest.requireActual<typeof React>('react');
   return {
-    Checkbox: (props: Record<string, unknown>) =>
-      ReactActual.createElement('input', {
+    Checkbox: (props: Record<string, unknown>) => {
+      mockCheckboxes.push(props);
+      return ReactActual.createElement('input', {
         type: 'checkbox',
         'aria-label': props['aria-label'] as string | undefined,
-      }),
+        disabled: props.disabled as boolean | undefined,
+      });
+    },
   };
 });
 
@@ -207,6 +213,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockQueries.length = 0;
   mockInputs.length = 0;
+  mockCheckboxes.length = 0;
   mockSearchMembersResult = {
     isLoading: false,
     isError: false,
@@ -262,7 +269,7 @@ describe('GroupDetailsPanel member picker', () => {
     expect(searchInput).toMatchObject({ maxLength: 100, value: '' });
   });
 
-  it('shows truncation feedback and labels bulk selection as matches when hasMore is true', () => {
+  it('labels bulk selection as visible matches when more matches exist', () => {
     mockSearchMembersResult = {
       isLoading: false,
       isError: false,
@@ -277,7 +284,63 @@ describe('GroupDetailsPanel member picker', () => {
     expect(html).toContain('Ada Lovelace');
     expect(html).toContain('ada@example.com');
     expect(html).toContain('Showing first 50 matches. Refine your search to see more.');
-    expect(html).toContain('Select all matches');
+    expect(html).toContain('Select visible matches');
+    expect(html).not.toContain('Select all matches');
+  });
+
+  it('shows loading instead of retained placeholder rows while a new search is fetching', () => {
+    mockSearchMembersResult = {
+      isLoading: false,
+      isPlaceholderData: true,
+      isFetching: true,
+      isError: false,
+      data: {
+        members: [{ id: 'member-1', name: 'Ada Lovelace', email: 'ada@example.com' }],
+        hasMore: false,
+      },
+    };
+
+    const html = renderPanel();
+
+    expect(html).toContain('Loading members...');
+    expect(html).not.toContain('Ada Lovelace');
+    expect(html).not.toContain('Select all');
+  });
+
+  it('disables member selection while a refetch is in flight', () => {
+    mockSearchMembersResult = {
+      isLoading: false,
+      isFetching: true,
+      isError: false,
+      data: {
+        members: [{ id: 'member-1', name: 'Ada Lovelace', email: 'ada@example.com' }],
+        hasMore: false,
+      },
+    };
+
+    renderPanel();
+
+    expect(mockCheckboxes.length).toBeGreaterThan(0);
+    for (const checkbox of mockCheckboxes) {
+      expect(checkbox.disabled).toBe(true);
+    }
+  });
+
+  it('hides the select-all header when a refetch error retains previous results', () => {
+    mockSearchMembersResult = {
+      isLoading: false,
+      isError: true,
+      data: {
+        members: [{ id: 'member-1', name: 'Ada Lovelace', email: 'ada@example.com' }],
+        hasMore: false,
+      },
+    };
+
+    const html = renderPanel();
+
+    expect(html).toContain('Unable to load members.');
+    expect(html).not.toContain('Ada Lovelace');
+    expect(html).not.toContain('Select all');
   });
 
   it.each([

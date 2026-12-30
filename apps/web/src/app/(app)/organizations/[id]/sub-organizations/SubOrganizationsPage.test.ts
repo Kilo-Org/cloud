@@ -18,7 +18,7 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => emptyQuery,
+  useOrganizationSummary: () => emptyQuery,
   useSubOrganizationOverview: (...args: unknown[]) => mockOverview(...args),
   useSubOrganizationUsage: (...args: unknown[]) => mockUsage(...args),
   useSubOrganizationPeople: (...args: unknown[]) => mockPeople(...args),

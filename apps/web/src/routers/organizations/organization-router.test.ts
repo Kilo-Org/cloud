@@ -18,6 +18,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { User, Organization } from '@kilocode/db/schema';
 import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
+import * as creditExpiration from '@kilocode/web-shared/lib/creditExpiration';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
   renameAnthropicUserProfile: jest.fn().mockResolvedValue(undefined),
@@ -26,6 +27,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () 
 const mockIsClaudeOperatorConfigured = jest.fn(() => true);
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
   isClaudeOperatorConfigured: () => mockIsClaudeOperatorConfigured(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/creditExpiration', () => ({
+  __esModule: true,
+  ...jest.requireActual('@kilocode/web-shared/lib/creditExpiration'),
 }));
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
@@ -1799,6 +1805,56 @@ describe('organizations trpc router', () => {
           caller.organizations.getPaymentSummary({ organizationId: org.id })
         ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('rejects with NOT_FOUND when the organization is soft-deleted during expiration reconciliation', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(
+        `Deleted During Expiry ${crypto.randomUUID()}`,
+        owner.id
+      );
+      const reconcile = creditExpiration.processOrganizationExpirations;
+      const interception = jest
+        .spyOn(creditExpiration, 'processOrganizationExpirations')
+        .mockImplementationOnce(async (organizationId, now, options) => {
+          const result = await reconcile(organizationId, now, options);
+          await db
+            .update(organizations)
+            .set({ deleted_at: new Date().toISOString() })
+            .where(eq(organizations.id, organizationId));
+          return result;
+        });
+
+      try {
+        await db
+          .update(organizations)
+          .set({
+            microdollars_used: 3_000_000,
+            total_microdollars_acquired: 10_000_000,
+            microdollars_balance: 7_000_000,
+            next_credit_expiration_at: '2024-01-10T00:00:00Z',
+          })
+          .where(eq(organizations.id, org.id));
+        await db.insert(credit_transactions).values({
+          kilo_user_id: owner.id,
+          organization_id: org.id,
+          amount_microdollars: 10_000_000,
+          is_free: true,
+          expiry_date: '2024-01-10T00:00:00Z',
+          expiration_baseline_microdollars_used: 0,
+          original_baseline_microdollars_used: 0,
+        });
+
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        expect(interception).toHaveBeenCalledTimes(1);
+      } finally {
+        interception.mockRestore();
+        await db.delete(credit_transactions).where(eq(credit_transactions.organization_id, org.id));
         await db.delete(organizations).where(eq(organizations.id, org.id));
       }
     });

@@ -412,6 +412,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   getSummary: organizationMemberProcedure
+    .meta({ mcpExcluded: true })
     .input(OrganizationIdInputSchema)
     .output(OrganizationSummarySchema)
     .query(async ({ input }) => {
@@ -442,6 +443,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   getPaymentSummary: organizationBillingProcedure
+    .meta({ mcpExcluded: true })
     .input(OrganizationIdInputSchema)
     .output(OrganizationPaymentSummarySchema)
     .query(async ({ input }) => {
@@ -472,6 +474,15 @@ export const organizationsRouter = createTRPCRouter({
         now >= new Date(organization.next_credit_expiration_at)
       ) {
         const expiryResult = await processOrganizationExpirations(input.organizationId, now);
+        // Expiration reconciliation loads the organization by id alone, so re-read a live row
+        // before returning it in case the organization was soft-deleted during reconciliation.
+        const liveOrganization = await getOrganizationById(input.organizationId);
+        if (!liveOrganization) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Organization not found',
+          });
+        }
         organization = { ...organization, ...expiryResult };
       }
 

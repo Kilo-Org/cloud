@@ -180,7 +180,11 @@ function CouncilScreen({
   return (
     <View className="flex-1 bg-background">
       <ReviewerHeader title={t('codeReviewer.council.title')} subtitle={scopeTitle} />
-      <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
+      <TabScreenScrollView
+        nestedScrollEnabled
+        className="flex-1"
+        contentContainerClassName={SCREEN_BODY_CLASS}
+      >
         <Section>
           <RowGroup leadingTile>
             <PreferenceRow

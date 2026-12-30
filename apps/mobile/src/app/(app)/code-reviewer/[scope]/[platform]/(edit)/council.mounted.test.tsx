@@ -15,7 +15,7 @@ import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { COUNCIL_REPOSITORY_ROW_HEIGHT } from '@/lib/code-reviewer-council-view';
+import { councilRepositoryRowHeight } from '@/lib/code-reviewer-council-view';
 import {
   clearCouncilSaveSenders,
   COUNCIL_SAVE_DEBOUNCE_MS,
@@ -40,7 +40,8 @@ type ToggleProps = {
 };
 
 type ChoiceProps = {
-  label: string;
+  label?: string;
+  accessibleName?: string;
   selected: boolean;
   disabled?: boolean;
   multi?: boolean;
@@ -71,6 +72,7 @@ const state = vi.hoisted(() => ({
   configFailure: null as unknown,
   config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
   bodyStatus: 'ready' as 'ready' | 'loading',
+  fontScale: 1,
   repositories: [{ id: 1, fullName: 'kilo/app' }],
   choiceRenders: new Map<string, number>(),
   toastErrors: [] as string[],
@@ -120,8 +122,10 @@ const reviewConfigKey = vi.hoisted(() => (scope: string, platform: string): stri
 
 vi.mock('@shopify/flash-list', async () => {
   const { createElement: create } = await import('react');
-  const { COUNCIL_REPOSITORY_ROW_HEIGHT: ROW_HEIGHT } =
-    await import('@/lib/code-reviewer-council-view');
+  // Spell out the laid-out cell geometry instead of importing the production
+  // estimate, so an undercounted viewport height makes the stub hide the
+  // clipped row the way a real FlashList would.
+  const rowHeightForScale = (scale: number) => Math.max(48, 21 + 17.5 * scale) + 0.5;
   type FlashItem = { id: number | string; fullName: string };
   return {
     FlashList: (props: {
@@ -135,7 +139,10 @@ vi.mock('@shopify/flash-list', async () => {
           : Number.POSITIVE_INFINITY;
       const data = props.data ?? [];
       const visible = Number.isFinite(height)
-        ? Math.min(data.length, Math.ceil(height / ROW_HEIGHT))
+        ? Math.min(
+            data.length,
+            Math.max(0, Math.floor(height / rowHeightForScale(state.fontScale) + 1e-9))
+          )
         : data.length;
       return create(
         'FlashList',
@@ -160,6 +167,7 @@ vi.mock('react-native', () => ({
     },
   },
   useColorScheme: () => 'light',
+  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: state.fontScale }),
 }));
 // The reviewer permission hook now observes the shared memberships read, whose
 // owner gates it on the auth token; this suite exercises the council screen.
@@ -351,8 +359,9 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@/components/ui/choice-row', () => ({
   ChoiceRow: (props: ChoiceProps) => {
     state.choiceProps.push(props);
-    if (props.label) {
-      state.choiceRenders.set(props.label, (state.choiceRenders.get(props.label) ?? 0) + 1);
+    const name = props.accessibleName ?? props.label;
+    if (name) {
+      state.choiceRenders.set(name, (state.choiceRenders.get(name) ?? 0) + 1);
     }
     return createElement('ChoiceRow', props);
   },
@@ -376,8 +385,8 @@ vi.mock('@/components/ui/text', async () => {
   return { Text: 'Text', TextClassContext: createContext<string | undefined>(undefined) };
 });
 vi.mock('@/components/tab-screen', () => ({
-  TabScreenScrollView: (props: { children?: ReactNode }) =>
-    createElement('ScrollView', null, props.children),
+  TabScreenScrollView: (props: { children?: ReactNode; nestedScrollEnabled?: boolean }) =>
+    createElement('TabScreenScrollView', props, props.children),
 }));
 
 type MountedRenderer = RenderWithProvidersResult['renderer'];
@@ -392,7 +401,7 @@ const specialistToggle = (title: string) =>
   state.toggleProps.findLast(props => props.title === title);
 
 const repositoryChoice = (label: string) =>
-  state.choiceProps.findLast(props => props.label === label);
+  state.choiceProps.findLast(props => props.accessibleName === label || props.label === label);
 
 type LabelFieldProps = {
   value: string;
@@ -438,6 +447,7 @@ beforeEach(() => {
   state.gate.allowed = true;
   state.gate.pending = false;
   state.bodyStatus = 'ready';
+  state.fontScale = 1;
   state.configEnabled.length = 0;
   state.githubEnabled.length = 0;
   state.gitlabEnabled.length = 0;
@@ -915,7 +925,7 @@ describe('council unit of write', () => {
     // A repository opt-in is a multi-select choice row, and one only runs
     // against a stored council, so the row stays closed until the switch
     // stores one.
-    expect(state.choiceProps.findLast(props => props.label === 'kilo/app')?.disabled).toBe(true);
+    expect(repositoryChoice('kilo/app')?.disabled).toBe(true);
 
     mounted.unmount();
   });
@@ -1092,7 +1102,10 @@ function setSelectedRepositories(
 function renderedRepositoryLabels(renderer: MountedRenderer): string[] {
   return renderer.root
     .findAll(node => String(node.type) === 'ChoiceRow')
-    .map(node => (node.props as { label?: string }).label)
+    .map(node => {
+      const props = node.props as { accessibleName?: string; label?: string };
+      return props.accessibleName ?? props.label;
+    })
     .filter(
       (label): label is string => typeof label === 'string' && label.startsWith('kilo/repo-')
     );
@@ -1118,13 +1131,91 @@ describe('council repository opt-ins', () => {
     expect(lists).toHaveLength(1);
     const style = lists[0]?.props.style as { flex?: number; height?: number };
     expect(style.flex).toBe(0);
-    expect(style.height).toBe(6 * COUNCIL_REPOSITORY_ROW_HEIGHT);
+    // Six 48pt rows plus the 0.5pt hairline under each non-last grouped cell.
+    expect(style.height).toBe(291);
     expect(lists[0]?.props.data).toHaveLength(10);
+    expect(lists[0]?.props.nestedScrollEnabled).toBe(true);
+    const outer = ten.renderer.root.find(node => String(node.type) === 'TabScreenScrollView');
+    expect((outer.props as { nestedScrollEnabled?: boolean }).nestedScrollEnabled).toBe(true);
     expect(renderedRepositoryLabels(ten.renderer)).toEqual(
       makeRepositories(6).map(repository => repository.fullName)
     );
 
     ten.unmount();
+  });
+
+  it('sizes the bounded viewport from Dynamic Type cell heights', async () => {
+    state.fontScale = 1.8;
+    state.repositories = makeRepositories(10);
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const list = mounted.renderer.root.find(node => String(node.type) === 'FlashList');
+    const style = list.props.style as { height?: number };
+    expect(style.height).toBe(6 * councilRepositoryRowHeight(1.8));
+    expect(renderedRepositoryLabels(mounted.renderer)).toHaveLength(6);
+
+    mounted.unmount();
+  });
+
+  it('truncates long repository names to one line with the full accessible name', async () => {
+    const longName = `kilo/${'very-long-repository-'.repeat(6)}name`;
+    state.repositories = [{ id: 1, fullName: longName }];
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const row = mounted.renderer.root
+      .findAll(node => String(node.type) === 'ChoiceRow')
+      .find(node => (node.props as { accessibleName?: string }).accessibleName === longName);
+    expect(row).toBeDefined();
+    expect((row?.props as { label?: string } | undefined)?.label).toBeUndefined();
+    const label = mounted.renderer.root
+      .findAll(node => String(node.type) === 'Text')
+      .find(node => (node.props as { children?: unknown }).children === longName);
+    const labelProps = label?.props as
+      | { numberOfLines?: number; ellipsizeMode?: string }
+      | undefined;
+    expect(labelProps?.numberOfLines).toBe(1);
+    expect(labelProps?.ellipsizeMode).toBe('middle');
+
+    mounted.unmount();
+  });
+
+  it('sizes the bounded viewport from measured cell heights', async () => {
+    state.repositories = makeRepositories(10);
+    setSelectedRepositories(state.repositories);
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const list = mounted.renderer.root.find(node => String(node.type) === 'FlashList');
+    const cell = list
+      .findAll(node => String(node.type) === 'View')
+      .find(node => typeof (node.props as { onLayout?: unknown }).onLayout === 'function');
+    expect(cell).toBeDefined();
+    if (!cell) {
+      throw new Error('expected a measured repository cell');
+    }
+    const onLayout = (
+      cell.props as {
+        onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+      }
+    ).onLayout;
+
+    await act(() => {
+      onLayout?.({ nativeEvent: { layout: { height: 60 } } });
+    });
+
+    const updated = mounted.renderer.root.find(node => String(node.type) === 'FlashList');
+    const style = updated.props.style as { height?: number };
+    expect(style.height).toBe(60 + 5 * councilRepositoryRowHeight(1));
+    expect(renderedRepositoryLabels(mounted.renderer)).toHaveLength(6);
+
+    mounted.unmount();
   });
 
   it('repaints only the toggled repository row inside the bounded list', async () => {

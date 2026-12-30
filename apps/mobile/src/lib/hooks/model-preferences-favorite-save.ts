@@ -12,7 +12,7 @@ import {
 } from '@/lib/hooks/mutation-generations';
 
 type FavoritesData = { favorites: string[] };
-export type FavoritesScopeSnapshot = { queryKey: QueryKey; favorites: string[] };
+type FavoritesScopeSnapshot = { queryKey: QueryKey; favorites: string[] };
 export type FavoritesContext = {
   generation: number;
   epoch: number;
@@ -39,11 +39,14 @@ export function useFavoritesController({
   queryClient,
   queryKeyPrefix,
   currentKey,
+  unfilteredKey,
   setFavoritesError,
 }: {
   queryClient: QueryClient;
   queryKeyPrefix: QueryKey;
   currentKey: QueryKey;
+  /** The personal scope, whose favorites are not filtered by organization access. */
+  unfilteredKey: QueryKey;
   setFavoritesError: (message: string | null) => void;
 }) {
   const applyOptimisticFavorites = useCallback(
@@ -227,20 +230,20 @@ export function useFavoritesController({
   );
 
   const readSeededFavorites = useCallback((): string[] | null => {
-    const currentKeyHash = hashKey(currentKey);
-    let fallback: string[] | null = null;
+    // Organization scopes receive only the favorites allowed by that
+    // organization, so treating one as complete would overwrite the user's
+    // other favorites. Only the unfiltered personal scope can seed a
+    // whole-list setFavorites write.
+    const unfilteredKeyHash = hashKey(unfilteredKey);
     for (const [key, data] of queryClient.getQueriesData<FavoritesData>({
       queryKey: queryKeyPrefix,
     })) {
-      if (data) {
-        if (hashKey(key) === currentKeyHash) {
-          return data.favorites;
-        }
-        fallback ??= data.favorites;
+      if (data && hashKey(key) === unfilteredKeyHash) {
+        return data.favorites;
       }
     }
-    return fallback;
-  }, [queryClient, queryKeyPrefix, currentKey]);
+    return null;
+  }, [queryClient, queryKeyPrefix, unfilteredKey]);
 
   const markSupersededResult = useCallback(
     (result: unknown, context: FavoritesContext | undefined) => {

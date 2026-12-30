@@ -189,6 +189,31 @@ describe('useModelPreferences (generation guard)', () => {
     expect(capturedMutations[3]?.scope).toBeUndefined();
   });
 
+  it('falls back to single-item mutations when only an organization scope is seeded', async () => {
+    seed(org1, { favorites: ['org-only'], lastSelected: null });
+    const addFavorite = useSetup('org1')[2];
+    await addFavorite?.mutationFn?.({ model: 'm1' });
+    expect(addFavoriteMutateMock).toHaveBeenCalledWith({ model: 'm1' });
+    expect(setFavoritesMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to single-item mutations for a personal hook with only an organization cache', async () => {
+    seed(org1, { favorites: ['org-only'], lastSelected: null });
+    const addFavorite = useSetup()[2];
+    await addFavorite?.mutationFn?.({ model: 'm1' });
+    expect(addFavoriteMutateMock).toHaveBeenCalledWith({ model: 'm1' });
+    expect(setFavoritesMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('uses unfiltered personal favorites for an organization-scoped coalesced removal', async () => {
+    seed(undefined, { favorites: ['a', 'b'], lastSelected: null });
+    seed(org1, { favorites: ['a'], lastSelected: null });
+    const removeFavorite = useSetup('org1')[3];
+    await removeFavorite?.mutationFn?.({ model: 'a' });
+    expect(setFavoritesMutateMock).toHaveBeenCalledWith({ models: ['b'] });
+    expect(removeFavoriteMutateMock).not.toHaveBeenCalled();
+  });
+
   it('coalesces rapid favorite toggles through setFavorites when a scope is seeded', async () => {
     seed(undefined, { favorites: ['a'], lastSelected: null });
     const addFavorite = useSetup()[2];

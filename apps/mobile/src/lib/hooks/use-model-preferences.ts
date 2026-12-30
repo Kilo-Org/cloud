@@ -88,6 +88,7 @@ export function useModelPreferences(
     queryClient,
     queryKeyPrefix: trpc.modelPreferences.get.queryKey(),
     currentKey: trpc.modelPreferences.get.queryKey(input),
+    unfilteredKey: trpc.modelPreferences.get.queryKey(undefined),
     setFavoritesError,
   });
 
@@ -145,11 +146,12 @@ export function useModelPreferences(
     })
   );
 
-  // Rapid favorite taps replace the whole favorites list. When at least one
-  // cached scope is seeded, coalesce the queued writes into the latest list and
-  // send one setFavorites mutation; without a seeded scope there is no complete
-  // list to send, so fall back to FIFO single-item mutations that cannot wipe
-  // favorites the cache has not seen yet.
+  // Rapid favorite taps replace the whole favorites list. When the unfiltered
+  // personal scope is seeded, coalesce the queued writes into the latest list
+  // and send one setFavorites mutation; organization scopes are filtered and
+  // an unseeded personal scope has no complete list to send, so fall back to
+  // FIFO single-item mutations that cannot wipe favorites the cache has not
+  // seen yet.
   // onError policy: roll back the onMutate snapshot (latest generation only);
   // the caller renders the error inline (no toast).
   const addFavorite = useMutation({

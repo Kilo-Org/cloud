@@ -252,17 +252,17 @@ const TriggerRow = memo(function TriggerRow({
                   !trigger.isActive || trigger.canRun !== true || isInvoking || isInvokeDisabled
                 }
                 title={
-                  !trigger.isActive
-                    ? `Resume ${trigger.triggerId} before invoking it`
-                    : trigger.canRun !== true
-                      ? `You do not have permission to invoke ${trigger.triggerId}`
+                  trigger.canRun !== true
+                    ? `You do not have permission to invoke ${trigger.triggerId}`
+                    : !trigger.isActive
+                      ? `Resume ${trigger.triggerId} before invoking it`
                       : `Invoke ${trigger.triggerId} now`
                 }
                 aria-label={
-                  !trigger.isActive
-                    ? `Resume ${trigger.triggerId} before invoking it`
-                    : trigger.canRun !== true
-                      ? `You do not have permission to invoke ${trigger.triggerId}`
+                  trigger.canRun !== true
+                    ? `You do not have permission to invoke ${trigger.triggerId}`
+                    : !trigger.isActive
+                      ? `Resume ${trigger.triggerId} before invoking it`
                       : `Invoke ${trigger.triggerId} now`
                 }
               >

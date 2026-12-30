@@ -201,6 +201,21 @@ describe('TriggersTable invocation', () => {
     );
   });
 
+  it('reports missing permission rather than resuming when an inactive trigger cannot be run', () => {
+    const container = render({
+      onInvoke: jest.fn(),
+      triggers: [{ ...scheduledTrigger, isActive: false, canRun: false }],
+    });
+    const button = container.querySelector('button');
+    expect(button?.disabled).toBe(true);
+    expect(button?.getAttribute('title')).toBe(
+      'You do not have permission to invoke saved-trigger-id'
+    );
+    expect(button?.getAttribute('aria-label')).toBe(
+      'You do not have permission to invoke saved-trigger-id'
+    );
+  });
+
   it('renders scheduled metadata without Copy URL and shows the cron description', () => {
     const container = render({
       showCopy: true,

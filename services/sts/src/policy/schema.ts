@@ -1638,6 +1638,20 @@ export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
  */
 export type PolicySnapshotEntry = z.input<typeof PolicySnapshotEntrySchema>;
 
+function isWebhookPrReadGrant(policy: Policy, entry: GithubAppTokenGrant): boolean {
+  return (
+    isPinnedKwfGhRunnerIdentity(policy) &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    matchesGithubAppGrant(entry, {
+      installation: 'kwf-readonly',
+      repositories: [KWF_GH_RUNNER_REPOSITORY],
+      permissions: { contents: 'read', pull_requests: 'read' },
+      maxPerHour: 60,
+    })
+  );
+}
+
 /**
  * Dynamic grants (design 6.3): at most one `cloudflare-deploy` and one `db-migration-lease`
  * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` `github-app-token` entries,
@@ -1662,6 +1676,13 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   let seenChecks = false;
   let cloudOnOtherInstallation = false;
   for (const entry of appGrants) {
+    if (
+      appGrants.length === 2 &&
+      isWebhookPrReadGrant(policy, entry) &&
+      appGrants.some(grant => grant.installation === 'kilo-kwf-gh-runner')
+    ) {
+      continue;
+    }
     // Only the separate checks token can share cloud with the default PR grant.
     if (isPublisherChecksGrant(policy, entry)) {
       if (seenChecks) problems.push('dynamic lists the publisher checks grant twice');

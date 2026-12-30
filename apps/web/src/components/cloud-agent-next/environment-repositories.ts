@@ -1,4 +1,4 @@
-import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
+import { canonicalRepoFullName, environmentMembers } from '@kilocode/cloud-agent-profile';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import type {
   EnvironmentIdentityResponse,
@@ -84,32 +84,27 @@ export function entryToRepository(entry: EnvironmentRepositoryEntry): Environmen
 export function repositoriesForEnvironment(
   environment: EnvironmentIdentityResponse
 ): EnvironmentRepository[] {
-  if (environment.repositories !== undefined) {
-    return environment.repositories.map(entryToRepository);
-  }
-  switch (environment.platform) {
-    case 'github':
-      return [{ platform: 'github', fullName: environment.repoFullName }];
-    case 'gitlab':
-      return [
-        {
+  return environmentMembers(environment).map(member => {
+    switch (member.platform) {
+      case 'github':
+        return { platform: 'github', fullName: member.repoFullName };
+      case 'gitlab':
+        return {
           platform: 'gitlab',
-          projectPath: gitlabProjectPath(environment.repoFullName, environment.gitlabCloneUrl),
-        },
-      ];
-    case 'bitbucket':
-      if (!environment.bitbucketWorkspaceUuid || !environment.bitbucketRepositoryUuid) {
-        throw new Error('Environment Bitbucket repository identity is incomplete');
-      }
-      return [
-        {
+          projectPath: gitlabProjectPath(member.repoFullName, member.gitlabCloneUrl),
+        };
+      case 'bitbucket':
+        if (!member.bitbucketWorkspaceUuid || !member.bitbucketRepositoryUuid) {
+          throw new Error('Environment Bitbucket repository identity is incomplete');
+        }
+        return {
           platform: 'bitbucket',
-          fullName: environment.repoFullName,
-          workspaceUuid: environment.bitbucketWorkspaceUuid,
-          repositoryUuid: environment.bitbucketRepositoryUuid,
-        },
-      ];
-  }
+          fullName: member.repoFullName,
+          workspaceUuid: member.bitbucketWorkspaceUuid,
+          repositoryUuid: member.bitbucketRepositoryUuid,
+        };
+    }
+  });
 }
 
 /** Adds a repository at the end. A repository already in the list stays where it is. */

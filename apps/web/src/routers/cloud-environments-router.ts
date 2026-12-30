@@ -21,6 +21,7 @@ import {
   updateEnvironment,
   createEnvironmentBodySchema,
   environmentPlainVarsSchema,
+  environmentRepositorySelectionSchema,
   environmentResponseSchema,
   environmentSecretChangesSchema,
   environmentSummarySchema,
@@ -51,13 +52,13 @@ import {
 export { environmentPlainVarsSchema, environmentSecretChangesSchema };
 
 // The list filter identifies a repository without a display name for Bitbucket.
+const [githubListRepository, gitlabListRepository, bitbucketListRepository] =
+  environmentRepositorySelectionSchema.options;
 const listRepositorySchema = z.discriminatedUnion('platform', [
-  z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
-  z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
-  z.object({
-    platform: z.literal('bitbucket'),
-    workspaceUuid: z.uuid(),
-    repositoryUuid: z.uuid(),
+  githubListRepository,
+  gitlabListRepository,
+  bitbucketListRepository.extend({
+    fullName: bitbucketListRepository.shape.fullName.optional(),
   }),
 ]);
 

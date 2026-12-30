@@ -425,6 +425,8 @@ export {
   isSafeRepositoryLeaf,
   normalizeRepoFullName,
   sameRepositoryIdentity,
+  environmentMembers,
+  type EnvironmentMemberResponse,
   type EnvironmentOwner,
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,

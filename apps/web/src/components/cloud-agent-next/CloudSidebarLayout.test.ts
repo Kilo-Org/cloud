@@ -317,6 +317,7 @@ jest.mock('./hooks/useWorkspaceFolders', () => ({
 jest.mock('./hooks/useSessionDeletion', () => ({
   useSessionDeletion: () => ({
     deleteSession: jest.fn(async () => undefined),
+    deleteWorktree: jest.fn(async () => undefined),
     deletingSessionIds: new Set<string>(),
     deletingWorktreeIds: new Set<string>(),
     isDeleting: false,

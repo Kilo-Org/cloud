@@ -1363,6 +1363,39 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
+  it('treats the guardrails feature-gating refusal as expected but reports another FORBIDDEN on the same procedure', async () => {
+    const procedure = 'organizations.guardrails.get';
+    const responseBody = (message: string) => ({
+      error: {
+        message,
+        code: -32_003,
+        data: { code: 'FORBIDDEN', httpStatus: 403, path: procedure },
+      },
+    });
+
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(responseBody('AI Guardrails is not available for this organization.'), {
+        status: 403,
+      })
+    );
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      `POST /api/trpc/${procedure} -> 403`,
+    ]);
+
+    events = [];
+    breadcrumbs = [];
+    resetNetworkErrorReports();
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(responseBody('denied'), { status: 403 })
+    );
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.403'],
+    ]);
+  });
+
   it.each([
     'cloudAgentNext.sendMessage',
     'organizations.cloudAgentNext.sendMessage',

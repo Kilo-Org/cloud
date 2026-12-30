@@ -3,7 +3,8 @@ import {
   isLatestRunFailureStatus,
   type LatestRunFailureKind,
 } from '@kilocode/session-ingest-contracts';
-import type { SmartFolderPreset } from './workspace-folders';
+import { isValidPositionKey } from '@/lib/todos/position';
+import type { SmartFolderPreset, WorkspaceOrder } from './workspace-folders';
 
 export const WORKSPACE_STALE_STATUS_MS = 3 * 60 * 60_000;
 export const WORKSPACE_FOLDER_LIMIT = 500;
@@ -238,19 +239,139 @@ export function workspaceDestinationKey(destination: WorkspaceDestination): stri
       : 'ungrouped';
 }
 
+/** PostgreSQL's `collate "C"` ordering and JavaScript string ordering agree. */
+export function comparePositionKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export type WorkspaceOrderRoot = {
+  worktreeId: string;
+  createdAt?: string;
+  lastActivityAt: string;
+  sidebarPosition?: string | null;
+};
+
+export type WorkspaceOrderRow = WorkspaceOrderRoot & {
+  createdAt: string;
+  sidebarPosition: string | null;
+};
+
+type WorkspaceOrderGroupShape = {
+  root: WorkspaceOrderRoot;
+  layers: readonly { lastActivityAt: string }[];
+};
+
+type PreparedWorkspaceOrder = {
+  worktreeId: string;
+  sidebarPosition?: string | null;
+  createdAt: number;
+  rootActivity: number;
+  maxActivity: number;
+};
+
+type PreparedWorkspaceOrderGroup<G extends WorkspaceOrderGroupShape> = {
+  group: G;
+  fields: PreparedWorkspaceOrder;
+};
+
+function workspaceTime(value: string | undefined): number {
+  const parsed = value === undefined ? NaN : new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function prepareWorkspaceOrder(
+  root: WorkspaceOrderRoot,
+  layers: readonly { lastActivityAt: string }[],
+  order: WorkspaceOrder
+): PreparedWorkspaceOrder {
+  const createdAt = workspaceTime(root.createdAt);
+  const prepared = {
+    worktreeId: root.worktreeId,
+    sidebarPosition: root.sidebarPosition,
+    createdAt,
+    rootActivity: 0,
+    maxActivity: 0,
+  };
+  if (order === 'manual') return prepared;
+  prepared.rootActivity = workspaceTime(root.lastActivityAt);
+  prepared.maxActivity =
+    order === 'activity'
+      ? layers.reduce(
+          (max, layer) => Math.max(max, workspaceTime(layer.lastActivityAt)),
+          prepared.rootActivity
+        )
+      : 0;
+  return prepared;
+}
+
+function prepareWorkspaceOrderGroup<G extends WorkspaceOrderGroupShape>(
+  group: G,
+  order: WorkspaceOrder
+): PreparedWorkspaceOrderGroup<G> {
+  return { group, fields: prepareWorkspaceOrder(group.root, group.layers, order) };
+}
+
+function compareWorkspaceOrder(
+  a: PreparedWorkspaceOrder,
+  b: PreparedWorkspaceOrder,
+  order: WorkspaceOrder
+): number {
+  if (order === 'manual') {
+    const aPosition = a.sidebarPosition;
+    const bPosition = b.sidebarPosition;
+    const aValid = isValidPositionKey(aPosition);
+    const bValid = isValidPositionKey(bPosition);
+    if (aValid !== bValid) return aValid ? 1 : -1;
+    if (aValid && bValid) {
+      const position = comparePositionKeys(aPosition, bPosition);
+      if (position !== 0) return position;
+    }
+  } else if (order === 'activity') {
+    const activity = b.maxActivity - a.maxActivity || b.rootActivity - a.rootActivity;
+    if (activity !== 0) return activity;
+  }
+  return b.createdAt - a.createdAt || comparePositionKeys(a.worktreeId, b.worktreeId);
+}
+
+export function sortWorkspaceGroups<G extends WorkspaceOrderGroupShape>(
+  groups: readonly G[],
+  order: WorkspaceOrder
+): G[] {
+  return groups
+    .map(group => prepareWorkspaceOrderGroup(group, order))
+    .sort((a, b) => compareWorkspaceOrder(a.fields, b.fields, order))
+    .map(item => item.group);
+}
+
+export function workspaceRowComparator(
+  order: WorkspaceOrder
+): (a: WorkspaceOrderRow, b: WorkspaceOrderRow) => number {
+  const preparedRows = new WeakMap<WorkspaceOrderRow, PreparedWorkspaceOrder>();
+  const prepare = (row: WorkspaceOrderRow): PreparedWorkspaceOrder => {
+    let fields = preparedRows.get(row);
+    if (!fields) {
+      fields = prepareWorkspaceOrder(row, [], order);
+      preparedRows.set(row, fields);
+    }
+    return fields;
+  };
+  return (a, b) => compareWorkspaceOrder(prepare(a), prepare(b), order);
+}
+
 export function selectVisibleWorkspaceGroups<
   T extends {
-    root: { worktreeId: string; lastActivityAt: string; destination: WorkspaceDestination };
+    root: {
+      worktreeId: string;
+      createdAt?: string;
+      lastActivityAt: string;
+      destination: WorkspaceDestination;
+    };
     layers: readonly { lastActivityAt: string }[];
   },
 >(groups: readonly T[]) {
   const totals: Record<string, number> = {};
   const counts = new Map<string, number>();
-  const ordered = [...groups].sort((a, b) => {
-    const activity = (group: T) =>
-      Math.max(...[group.root, ...group.layers].map(row => Date.parse(row.lastActivityAt)));
-    return activity(b) - activity(a) || a.root.worktreeId.localeCompare(b.root.worktreeId);
-  });
+  const ordered = sortWorkspaceGroups(groups, 'activity');
   const visible = ordered.filter(group => {
     const destination = group.root.destination;
     const key = workspaceDestinationKey(destination);

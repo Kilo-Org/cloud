@@ -20,6 +20,7 @@ import {
 } from '../../src/analytics-engine/query';
 import {
   DEFAULT_AE_TIMESTAMP_PREDICATE,
+  aeTimestampPredicate,
   applyAeLimit,
   derivedColumns,
   guardAeSql,
@@ -1504,6 +1505,32 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     ).toBeNull();
   });
 
+  it('treats an unquoted alias named as as an identifier rather than an AS keyword', () => {
+    expect(guardAeSql('SELECT blob1 AS as FROM hidden_dataset')).toBeNull();
+    expect(
+      guardAeSql('SELECT * FROM o11y_api_metrics AS as JOIN hidden_dataset AS h ON 1=1')
+    ).toBeNull();
+    expect(
+      guardAeSql('SELECT 1 AS as UNION ALL SELECT blob1 AS as FROM hidden_dataset')
+    ).toBeNull();
+    expect(guardAeSql('SELECT as FROM hidden_dataset')).toBeNull();
+
+    const aliased = guardAeSql('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5');
+    expect(aliased?.kind).toBe('select');
+    expect(aliased?.target).toBe('o11y_api_metrics');
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5')).toBe(
+      `SELECT blob1 AS as FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5')).toBe(
+      'SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5'
+    );
+    expect(
+      apply('SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() AND as OR 1=1 LIMIT 5')
+    ).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= NOW() AND as OR 1=1) LIMIT 5`
+    );
+  });
+
   it('detects top-level OR after qualified identifiers named case or end', () => {
     const sql =
       "SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS `case`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old' LIMIT 5";
@@ -1567,7 +1594,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     const sql =
       'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
     expect(apply(sql)).toBe(
-      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
     );
 
     const asof =
@@ -1575,7 +1602,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     expect(apply(asof)).toBe(
       asof.replace(
         ' LIMIT 5',
-        " WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+        ` WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
       )
     );
 
@@ -1584,7 +1611,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     expect(apply(unaliased)).toBe(
       unaliased.replace(
         ' LIMIT 5',
-        " WHERE o11y_api_metrics.timestamp >= NOW() - INTERVAL '7' DAY AND o11y_session_metrics.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+        ` WHERE ${aeTimestampPredicate('o11y_api_metrics')} AND ${aeTimestampPredicate('o11y_session_metrics')} LIMIT 5`
       )
     );
   });
@@ -1604,8 +1631,9 @@ describe('Analytics Engine SQL timestamp bounding', () => {
   it('re-emits quoted table aliases verbatim instead of splicing their contents into predicates', () => {
     const quoted = '`1=1 OR b`';
     const sql = `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 LIMIT 5`;
+    expect(aeTimestampPredicate(quoted)).toBe(`\`1=1 OR b\`.${DEFAULT_AE_TIMESTAMP_PREDICATE}`);
     expect(apply(sql)).toBe(
-      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${quoted}.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${aeTimestampPredicate(quoted)} AND ${aeTimestampPredicate('b')} LIMIT 5`
     );
   });
 

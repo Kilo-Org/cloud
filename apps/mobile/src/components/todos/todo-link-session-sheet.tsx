@@ -39,13 +39,34 @@ export function TodoLinkSessionSheet({
   onLink,
   onClose,
 }: Readonly<TodoLinkSessionSheetProps>) {
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      // The body scrolls, so the native sheet's drag would dismiss it on a
+      // scroll and the iOS backdrop tap is gone with it; the title row's close
+      // control and Android Back are this sheet's exits.
+      dismissGestures={false}
+      snapPoints={['70%']}
+    >
+      <TodoLinkSessionSheetContent todo={todo} list={list} onLink={onLink} onClose={onClose} />
+    </Sheet>
+  );
+}
+
+/** The sheet body: mounted only while the Sheet owns a presentation. */
+function TodoLinkSessionSheetContent({
+  todo,
+  list,
+  onLink,
+  onClose,
+}: Readonly<Omit<TodoLinkSessionSheetProps, 'visible'>>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const bottomClearance = useDetailScreenBottomPadding();
   const sessions = useInfiniteQuery(
     buildStoredSessionsQueryOptions(trpc, {
       organizationId: list.organizationId,
-      enabled: visible,
     })
   );
 
@@ -112,22 +133,12 @@ export function TodoLinkSessionSheet({
   }
 
   return (
-    <Sheet
-      visible={visible}
-      onClose={onClose}
-      // The body scrolls, so the native sheet's drag would dismiss it on a
-      // scroll and the iOS backdrop tap is gone with it; the title row's close
-      // control and Android Back are this sheet's exits.
-      dismissGestures={false}
-      snapPoints={['70%']}
-    >
-      {/* The title row takes the under-handle padding itself. */}
-      <View className="flex-1">
-        <SheetTitleRow title={t('todos.linkSession.title')} onClose={onClose} />
-        <ScrollView nestedScrollEnabled contentContainerStyle={{ paddingBottom: bottomClearance }}>
-          {body}
-        </ScrollView>
-      </View>
-    </Sheet>
+    // The title row takes the under-handle padding itself.
+    <View className="flex-1">
+      <SheetTitleRow title={t('todos.linkSession.title')} onClose={onClose} />
+      <ScrollView nestedScrollEnabled contentContainerStyle={{ paddingBottom: bottomClearance }}>
+        {body}
+      </ScrollView>
+    </View>
   );
 }

@@ -544,7 +544,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
 
   it('fails closed if pinnedHttpsRequest is called directly with a non-public IP or HTTP URL', async () => {
     const factory = vi.fn<HttpsRequestFactory>();
-    const lookup = createPinnedLookup(TLS_HOST, [PUBLIC_IPV4]);
 
     await expect(
       pinnedHttpsRequest(
@@ -552,7 +551,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
           url: new URL(`https://${TLS_HOST}/v1`),
           hostname: TLS_HOST,
           addresses: ['127.0.0.1'],
-          lookup,
           method: 'POST',
           headers: new Headers(),
           body: '{}',
@@ -568,7 +566,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
           url: new URL(`http://${TLS_HOST}/v1`),
           hostname: TLS_HOST,
           addresses: [PUBLIC_IPV4],
-          lookup,
           method: 'POST',
           headers: new Headers(),
           body: '{}',
@@ -589,7 +586,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
       url: new URL(`https://${TLS_HOST}:${port}/v1`),
       hostname: TLS_HOST,
       addresses: [PUBLIC_IPV4],
-      lookup: createPinnedLookup(TLS_HOST, [PUBLIC_IPV4]),
       method: 'POST',
       headers: new Headers(),
       body: '{}',
@@ -941,7 +937,6 @@ describe('pinnedHttpsRequest keep-alive agent pool', () => {
       url: new URL(url),
       hostname,
       addresses,
-      lookup: createPinnedLookup(hostname, addresses),
       method: 'POST',
       headers: new Headers(),
       body: '{}',

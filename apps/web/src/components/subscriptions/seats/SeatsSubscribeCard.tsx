@@ -45,7 +45,7 @@ export function SeatsSubscribeCard({
   currentPlan: OrganizationPlan;
   initialUsedSeats?: number;
 }) {
-  const [selectedPlan, setSelectedPlan] = useState<OrganizationPlan>(currentPlan);
+  const [selectedPlanOverride, setSelectedPlanOverride] = useState<OrganizationPlan | null>(null);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [seatCount, setSeatCount] = useState<number | null>(null);
   const seededFromDefaults = useRef(false);
@@ -57,10 +57,6 @@ export function SeatsSubscribeCard({
   const resubscribeDefaultsQuery = useResubscribeDefaults(organizationId);
   const subscriptionLink = useOrganizationSubscriptionLink();
   const usedSeats = initialUsedSeats ?? seatUsageQuery.data?.usedSeats;
-
-  useEffect(() => {
-    setSelectedPlan(currentPlan);
-  }, [currentPlan]);
 
   useEffect(() => {
     if (seededFromDefaults.current) return;
@@ -78,6 +74,7 @@ export function SeatsSubscribeCard({
 
   const defaultSeatCount = clampOrganizationSeatCount(usedSeats ?? MIN_ORGANIZATION_SEATS);
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
+  const selectedPlan = selectedPlanOverride ?? currentPlan;
   const selectedPlanName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
   const annualSavingsPercent = annualDiscountPercent(selectedPlan);
   const isPending = subscriptionLink.isPending;
@@ -169,7 +166,7 @@ export function SeatsSubscribeCard({
             features={TEAMS_FEATURES}
             isSelected={selectedPlan === 'teams'}
             currentPlan={currentPlan}
-            onSelect={() => setSelectedPlan('teams')}
+            onSelect={() => setSelectedPlanOverride('teams')}
           />
 
           <PlanCard
@@ -179,7 +176,7 @@ export function SeatsSubscribeCard({
             features={ENTERPRISE_FEATURES}
             isSelected={selectedPlan === 'enterprise'}
             currentPlan={currentPlan}
-            onSelect={() => setSelectedPlan('enterprise')}
+            onSelect={() => setSelectedPlanOverride('enterprise')}
           />
         </div>
 

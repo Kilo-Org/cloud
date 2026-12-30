@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { RUNTIME_INPUT_PATHS } from './runtime-input-paths.mjs';
+import { RUNTIME_INPUT_PATHS, isRuntimeInputPath } from './runtime-input-paths.mjs';
 import {
   assertRuntimeSourceCandidate,
   resolveRuntimeSourceSha,
@@ -70,6 +70,47 @@ test('treats every shared runtime input path as runtime-affecting', t => {
       encoding: 'utf8',
     }).trim();
     assert.equal(resolveRuntimeSourceSha({ repo, sourceSha: head }), commit, path);
+  }
+});
+
+test('recognizes representative runtime input paths and rejects non-runtime paths', t => {
+  const repo = makeRepo(t);
+  for (const file of [
+    'services/cloud-agent-next/Dockerfile.containers.runtime-free',
+    'services/cloud-agent-next/runtime-targets.json',
+    'services/cloud-agent-next/package.json',
+    'services/cloud-agent-next/wrapper/src/control-plane/main.ts',
+    'services/cloud-agent-next/scripts/publish-runtime.ts',
+    'services/cloud-agent-next/src/shared/runtime-distribution.ts',
+    'services/cloud-agent-next/src/sandbox-control/runtime-release.ts',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'package.json',
+    'patches/example.patch',
+    '.github/workflows/cloud-agent-runtime-publish.yml',
+  ]) {
+    assert.equal(isRuntimeInputPath(file), true, `${file} must be a runtime input`);
+    const commit = commitFile(repo, file, `content ${file}\n`, `change ${file}`);
+    commitFile(repo, 'apps/web/src/non-runtime.ts', `non runtime ${file}\n`, 'non runtime');
+    const head = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+    }).trim();
+    assert.equal(resolveRuntimeSourceSha({ repo, sourceSha: head }), commit, file);
+  }
+
+  for (const file of [
+    'README.md',
+    'apps/web/src/page.tsx',
+    'services/cloud-agent-next/wrapper-extra/main.ts',
+    'services/cloud-agent-next/scripts-extra/a.mjs',
+    'services/cloud-agent-next/src/shared-extra/a.ts',
+    'patches-extra/example.patch',
+    'package.json.bak',
+    undefined,
+    null,
+    123,
+  ]) {
+    assert.equal(isRuntimeInputPath(file), false, `${String(file)} must not be a runtime input`);
   }
 });
 

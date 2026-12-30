@@ -1984,6 +1984,8 @@ export type LinkAccountOptions = {
   noticeRequest?: Awaited<ReturnType<typeof currentSecurityNoticeRequest>>;
   /** The SSO authority resolved while authorizing this link, reused for the audit row. */
   ssoAuthority?: SsoDomainAuthority | null;
+  /** A user record already fetched by the caller, reused when its id matches. */
+  existingUser?: User;
 };
 
 export async function linkAccountToExistingUser(
@@ -1993,7 +1995,11 @@ export async function linkAccountToExistingUser(
   options?: LinkAccountOptions
 ): Promise<Result<{ user: User }, UserSettlementError>> {
   // Verify the existing user exists
-  const existingUser = await findUserById(existingKiloUserId);
+  const prefetchedUser = options?.existingUser;
+  const existingUser =
+    prefetchedUser?.id === existingKiloUserId
+      ? { ...prefetchedUser }
+      : await findUserById(existingKiloUserId);
   if (!existingUser) return failureResult('USER-NOT-FOUND');
 
   const fence = await deletionFenceVerdict({

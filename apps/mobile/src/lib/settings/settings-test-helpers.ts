@@ -48,11 +48,14 @@ const notificationMutation = vi.hoisted(() => {
     spendAlerts: true,
     agentPushEnabled: true,
     notificationPreviews: 'full',
+    capabilities: { pushEnabled: true, liveActivity: true },
   };
   const stored: Record<string, unknown> = { ...defaults };
   const mutate = vi.fn((patch: Record<string, unknown>) => {
     Object.assign(stored, patch);
-    return Promise.resolve();
+    // The mutation returns the full preference row, without capabilities.
+    const { capabilities: _capabilities, ...row } = stored;
+    return Promise.resolve({ ...row });
   });
   const query = vi.fn(() => Promise.resolve({ ...stored }));
   return {
@@ -80,9 +83,18 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
-const queryClientMock = vi.hoisted(() => ({
-  getQueryData: vi.fn(),
-  query: vi.fn(
+const queryClientMock = vi.hoisted(() => {
+  const cache = new Map<string, unknown>();
+  const keyOf = (key: unknown) => JSON.stringify(key);
+  const getQueryData = vi.fn((key: unknown) => cache.get(keyOf(key)));
+  const setQueryData = vi.fn((key: unknown, updater: unknown) => {
+    const previous = cache.get(keyOf(key));
+    const next =
+      typeof updater === 'function' ? (updater as (value: unknown) => unknown)(previous) : updater;
+    cache.set(keyOf(key), next);
+    return next;
+  });
+  const query = vi.fn(
     async ({
       queryFn,
       queryKey,
@@ -90,15 +102,34 @@ const queryClientMock = vi.hoisted(() => ({
       queryFn: (context: { queryKey: unknown }) => Promise<unknown>;
       queryKey: unknown;
     }) => {
+      const key = keyOf(queryKey);
+      if (cache.has(key)) {
+        return cache.get(key);
+      }
       const result = await queryFn({ queryKey });
+      cache.set(key, result);
       return result;
     }
-  ),
-  invalidateQueries: vi.fn().mockResolvedValue(undefined),
-}));
+  );
+  const invalidateQueries = vi.fn().mockResolvedValue(undefined);
+  const reset = () => {
+    cache.clear();
+    getQueryData.mockClear();
+    setQueryData.mockClear();
+    query.mockClear();
+    invalidateQueries.mockClear();
+  };
+  return { cache, getQueryData, query, invalidateQueries, setQueryData, reset };
+});
 vi.mock('@/lib/query-client', () => ({ queryClient: queryClientMock }));
 
-export { appearance, applyLanguagePreference, confirmSettingChange, notificationMutation };
+export {
+  appearance,
+  applyLanguagePreference,
+  confirmSettingChange,
+  notificationMutation,
+  queryClientMock,
+};
 
 export function resetSettingsTestMocks(): void {
   secureStore.getItemAsync.mockClear();
@@ -107,4 +138,5 @@ export function resetSettingsTestMocks(): void {
   confirmSettingChange.mockReset();
   confirmSettingChange.mockReturnValue(Effect.succeed(true));
   notificationMutation.reset();
+  queryClientMock.reset();
 }

@@ -22,7 +22,7 @@ jobs:
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
     # secrets carry the canonical-repo guard.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5
 
     steps:
@@ -61,6 +61,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         id: entry

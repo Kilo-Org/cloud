@@ -12,6 +12,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { decide as decideApp } from './vercel-app-decision.mjs';
+
 const DECISION = fileURLToPath(new URL('./vercel-app-decision.mjs', import.meta.url));
 
 const MANIFESTS = {
@@ -65,23 +67,9 @@ function fixture() {
 
   const base = commit('base');
 
-  /** Runs the decision CLI for one role on the current checkout. */
-  const decide = (role, live, env = {}) => {
-    const result = spawnSync(
-      process.execPath,
-      [DECISION, '--role', role, '--live', live, '--target', git('rev-parse', 'HEAD')],
-      {
-        cwd: directory,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          ...env,
-        },
-      }
-    );
-    assert.equal(result.status, 0, result.stderr);
-    return { ...JSON.parse(result.stdout.trim()), stdout: result.stdout, stderr: result.stderr };
-  };
+  /** Runs the decision for one role on the current checkout. */
+  const decide = (role, live) =>
+    decideApp({ role, live, target: git('rev-parse', 'HEAD'), cwd: directory });
 
   return { directory, git, write, commit, base, decide };
 }
@@ -436,4 +424,54 @@ vars:
     commit('update github-only manifest');
     assert.equal(decide('app', live).deploy, false);
     assert.equal(decide('ai_gateway', live).deploy, false);
+  }));
+
+test('the CLI parses its flags, prints one JSON line on stdout and exits with the documented codes', () =>
+  withFixture(({ directory, write, commit, base }) => {
+    write('apps/web/src/page.ts', 'export const page = 2;\n');
+    const head = commit('web source');
+    const run = args =>
+      spawnSync(process.execPath, [DECISION, ...args], {
+        cwd: directory,
+        encoding: 'utf8',
+      });
+
+    const staged = run(['--role', 'app', '--live', base, '--target', head]);
+    assert.equal(staged.status, 0, staged.stderr);
+    const stagedDecision = {
+      role: 'app',
+      workspace: 'apps/web',
+      deploy: true,
+      reason: 'inputs changed in apps/web',
+    };
+    assert.equal(staged.stdout, `${JSON.stringify(stagedDecision)}\n`);
+    assert.equal(staged.stderr, 'apps/web: stage (inputs changed in apps/web)\n');
+
+    const skipped = run(['--target', head, '--role', 'ai_gateway', '--live', base]);
+    assert.equal(skipped.status, 0, skipped.stderr);
+    const skippedDecision = {
+      role: 'ai_gateway',
+      workspace: 'apps/ai-gateway',
+      deploy: false,
+      reason: `inputs unchanged since ${base}`,
+    };
+    assert.equal(skipped.stdout, `${JSON.stringify(skippedDecision)}\n`);
+    assert.equal(skipped.stderr, `apps/ai-gateway: skip (inputs unchanged since ${base})\n`);
+
+    const unknown = run(['--role', 'other', '--live', base, '--target', head]);
+    assert.equal(unknown.status, 0, unknown.stderr);
+    assert.deepEqual(JSON.parse(unknown.stdout), {
+      role: 'other',
+      workspace: '',
+      deploy: true,
+      reason: 'unknown-role',
+    });
+
+    const usage = run(['--live', base, '--target', head]);
+    assert.equal(usage.status, 2);
+    assert.equal(usage.stdout, '');
+    assert.equal(
+      usage.stderr,
+      'usage: vercel-app-decision.mjs --role <app|ai_gateway> --live <sha> --target <sha>\n'
+    );
   }));

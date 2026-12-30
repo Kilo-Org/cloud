@@ -19,6 +19,38 @@ Local development startup runs `--local` automatically and reads descriptor hash
 `.wrangler/runtime-local-vars.json`. It uses local R2 at `.wrangler/state/v3`, not the remote bucket.
 Restart the Worker after changing the wrapper so the local descriptors are rebuilt and selected.
 
+## Local runtime bundles
+
+A clean local state root can reuse verified runtime inputs without rebuilding the wrapper or
+downloading a CLI. Export a verified local publication once and import it into fresh state roots:
+
+- Export from an existing local publication:
+  `pnpm runtime:bundle:export -- --bundle /tmp/runtime-bundle --sandbox-revision <revision> [--state-root <dir>]`.
+  `pnpm runtime:publish --local --bundle /tmp/runtime-bundle --sandbox-revision <revision>` publishes
+  and exports in one invocation.
+- Import into a fresh state root:
+  `pnpm runtime:bundle:import -- --bundle /tmp/runtime-bundle --state-root /tmp/fresh-state`.
+- Start the Worker from an imported bundle:
+  `RUNTIME_LOCAL_BUNDLE=/tmp/runtime-bundle pnpm dev -- --persist-to /tmp/fresh-state`
+  (omit `--persist-to` to use the default `.wrangler/state` root), or from the repository root
+  `RUNTIME_LOCAL_BUNDLE=/tmp/runtime-bundle pnpm dev:start cloud-agent`.
+
+A bundle is local-only (`lane: local`) and records its selected `sandboxRevision` and per-harness
+version metadata (`cliVersion`, observed CLI version, `wrapperVersion`, `wrapperSdkVersion`,
+`protocol`) independently of any client selection. Its layout is `manifest.json`,
+`releases/<descriptor-sha256>.json`, and `objects/<sha256>` payloads. Export records the current
+`WRAPPER_VERSION`; pass `--wrapper-version` when exporting a state built from another wrapper
+revision. Import verifies the manifest,
+canonical descriptors, metadata agreement, and every payload digest and size before publishing
+objects and descriptors. It writes `<state-root>/runtime-local-vars.json` (and the default
+`.wrangler/runtime-local-vars.json` for the default root) and records the bundle metadata at
+`<state-root>/runtime-local-bundle.json`. Production pins and normal dev startup without
+`RUNTIME_LOCAL_BUNDLE` are unchanged.
+
+After starting the local stack from an imported bundle, `pnpm runtime:bundle:check -- [--state-root <dir>]`
+verifies the observed sandbox runtime versions, completes a deterministic fake-LLM turn, and checks
+ownership-aware fixture teardown.
+
 `Dockerfile.containers.runtime-free` contains generic tools and the initial entrypoint. It has no
 Kilo CLI, wrapper, supervisor or credential helper. Its input identity covers the runtime ABI, Dockerfile and
 `linux/amd64`. The recipe has no COPY or ADD inputs. Adding one requires extending the declared

@@ -1697,6 +1697,37 @@
       "description_other": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárakat nem sikerült beállítani, ezért eltávolítottuk őket a kijelölésedből:",
       "toast_one": "A Kódellenőrző engedélyezve; {{count}} kódtár ki lett kapcsolva. Nézd meg a részleteket alább.",
       "title_one": "A Kódellenőrző engedélyezésekor {{count}} kódtár ki lett kapcsolva"
+    },
+    "compute": {
+      "description": "Válaszd ki, melyik gépen futnak a kódellenőrzések. A Kilo alapértelmezett beállítása a dedikált ellenőrzési számítási kapacitást használja.",
+      "kiloDefaultDescription": "Dedikált ellenőrzési számítási kapacitás",
+      "rowTitle": "Kiosztás",
+      "rowLabel": "Számítási kapacitás: {{value}}",
+      "savedUnavailable": "A mentett számítási kiosztás nem érhető el. Válaszd a Kilo alapértelmezett beállítást vagy egy másik lehetőséget.",
+      "loadFailed": "Nem sikerült betölteni a számítási kapacitás lehetőségeit.",
+      "reason": {
+        "kiloHosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy BYOC-kiosztást.",
+        "unsupportedProvider": "Ez a számítási kapacitás-szolgáltató nem érhető el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy támogatott BYOC-kiosztást.",
+        "disabled": "A számítási kapacitás kiválasztása nincs engedélyezve ebben a szervezetben.",
+        "notOffered": "Ez a számítási kapacitás-kiosztás már nem érhető el."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A kiválasztott számítási kapacitás nem érhető el",
+      "fallbackDefaultReason": "A kiválasztott számítási kapacitás-hozzárendelés nem érhető el.",
+      "fallbackRunsOnDefault": "A kódellenőrzések a Kilo alapértelmezett számítási kapacitásán futnak.",
+      "byocTitle": "A kódellenőrzések a saját felhőd számítási kapacitását használják",
+      "byocDescription": "Minden kódellenőrzés ezen fut: {{compute}}. A felhőszolgáltatód ezt a számítási kapacitást a fiókodra számlázza; a Kilo-kreditek csak a modellhasználatot fedezik.",
+      "errorTitle": "A Cloud Agent árazása nem érhető el",
+      "errorDescription": "A kódellenőrzések Cloud Agenteket használnak. Nem sikerült ellenőrizni a számítási kapacitás számlázását ehhez a fiókhoz.",
+      "policyTitle": "Kódellenőrzés számítási kapacitása",
+      "policyIncluded": "Benne foglalt",
+      "policyRollout": "Díjmentes (bevezetés)",
+      "policyUnavailable": "Nem érhető el kódellenőrzéshez",
+      "paidTitle": "A kódellenőrzések fizetős Cloud Agenteket használnak",
+      "paidDescription": "Minden kódellenőrzés Cloud Agent számítási kapacitást használ, amely fizetős erőforrás.",
+      "paidUsage": "Számítási kapacitás használata: {{rate}}. A számítási kapacitás költségei a Kilo-kreditjeidre kerülnek felszámításra, a modellhasználattól elkülönítve.",
+      "priceUnavailable": "Az ár nem érhető el"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "szolgáltatói hiba",
     "metadataFailureTool": "eszközhiba",
     "metadataStopped": "Az utolsó kör leállítva",
-    "metadataFailureOther": "meghatározatlan hiba"
+    "metadataFailureOther": "meghatározatlan hiba",
+    "capped": "A legutóbbi jelentések láthatók."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nem sikerült megnyitni ezt a keresési találatot"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Triggerek és webhookok",
       "subtitle": "Automatizálja a Cloud Agent futtatásait webhookhívásból vagy ütemezésből.",
+      "capped": "A legutóbbi triggerek láthatók.",
       "new": "Új trigger",
       "create": "Hozzon létre triggert",
       "emptyTitle": "Még nincsenek triggerek",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "Új modellek engedélyezése alapértelmezés szerint",
     "enableNewModelsNote": "A tagok azonnal használhatják az új modelleket, amint egy engedélyezett szolgáltató kínálja azokat.",
     "disableNewModelsNote": "Az új modellek letiltva maradnak, amíg egy adminisztrátor engedélyezi őket a Modellek lapon. Minden új modell szerepel az auditnaplóban.",
-    "newModelsAutoTierRefusal": "Cserélje le az útvonalként vagy tartalékként használt Organization Auto szinteket, mielőtt alapértelmezés szerint letiltaná az új modelleket."
+    "newModelsAutoTierRefusal": "Cserélje le az útvonalként vagy tartalékként használt Organization Auto szinteket, mielőtt alapértelmezés szerint letiltaná az új modelleket.",
+    "providersFilteredEmpty": "Nincs a szűrőknek megfelelő szolgáltató.",
+    "providerFiltersTitle": "Szolgáltatói szűrők",
+    "providerFiltersOpen": "Szűrők",
+    "providerFilterNoTraining": "Nincs tanítás",
+    "providerFilterZdr": "Nulla adatmegőrzés (ZDR)",
+    "providerFilterReported": "Jelentett",
+    "providerFilterNotGuaranteed": "Nem garantált",
+    "providerFilterLocation": "Székhely",
+    "providerFilterLocationEmpty": "Nem áll rendelkezésre székhelyinformáció.",
+    "providerFilterChipNoTraining": "Nincs tanítás: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Hely: {{value}}",
+    "providerFilterRemove": "{{filter}} eltávolítása",
+    "providerMetadataError": "A szolgáltató részleteit nem sikerült betölteni.",
+    "providerMetadataErrorDescription": "Próbálja újra a szabályzati jelvények és a székhely szerinti szűrők megtekintéséhez.",
+    "providerBadgeSafetyOnly": "Csak biztonsági célú",
+    "providerBadgeByokRequired": "BYOK szükséges"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Megújul",
     "attentionPastDue": "A fizetés rendezése szükséges {{date}} előtt.",
     "attentionPendingCancellation": "A hozzáférés {{date}} végéig aktív marad.",
-    "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat."
+    "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat.",
+    "cancelDialogTitle": "Lemondja a(z) {{plan}} csomagot?",
+    "cancelDialogMessage": "A(z) {{plan}} előfizetése {{date}} végéig aktív marad. Ekkor a számlázás leáll, a Kilo törli a telepített {{provider}} kulcsot, ha nem cserélte ki, és visszavonja az ehhez az előfizetéshez kiadott hitelesítő adatot.",
+    "cancelAtPeriodEnd": "Lemondás az időszak végén",
+    "keepSubscription": "Előfizetés megtartása",
+    "cancelled": "A kódolási csomag-előfizetés az időszak végén megszűnik",
+    "detailEmptyTitle": "Az előfizetés nem található",
+    "detailEmptyDescription": "Ez a kódolási csomag-előfizetés már nem elérhető."
   },
   "ssh": {
     "title": "SSH",

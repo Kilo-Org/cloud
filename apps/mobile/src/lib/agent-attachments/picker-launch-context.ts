@@ -1,8 +1,9 @@
+/* eslint-disable max-lines -- the launch-context store owns canonical record mutations, read caching, and the restore handoff in one cohesive module */
 import * as SecureStore from '@/lib/auth/secure-store';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
+import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
 import { PICKER_LAUNCH_CONTEXT_KEY, PICKER_RESTORE_RECORD_KEY } from '@/lib/storage-keys';
 
 import {
@@ -25,7 +26,37 @@ export type { AttachmentSurface, PickerLaunchContext } from './picker-launch-rec
  */
 export const PICKER_LAUNCH_CONTEXT_TTL_MS = 10 * 60 * 1000;
 
+/**
+ * How long one successful launch-context read stays cacheable. Short enough
+ * that an out-of-band store change cannot outlive a single recovery sweep,
+ * while a burst of mounted composers shares one SecureStore read.
+ */
+export const PICKER_LAUNCH_CONTEXT_READ_CACHE_TTL_MS = 1000;
+
 type ReadState = { authEpoch: number; revision: number; launch: number };
+
+type CachedLaunchRead = {
+  authEpoch: number;
+  revision: number;
+  generation: number;
+  value: PickerLaunchContext | null;
+  expiresAt: number;
+};
+
+type LaunchReadOutcome =
+  | { kind: 'value'; value: PickerLaunchContext | null }
+  | { kind: 'failed' }
+  | { kind: 'stale' };
+
+type InFlightLaunchRead = {
+  authEpoch: number;
+  revision: number;
+  generation: number;
+  promise: Promise<LaunchReadOutcome>;
+};
+
+let cachedLaunchRead: CachedLaunchRead | null = null;
+let inFlightLaunchRead: InFlightLaunchRead | null = null;
 
 /**
  * Every canonical-record mutation shares sign-out's per-key chain for the key
@@ -36,6 +67,28 @@ type ReadState = { authEpoch: number; revision: number; launch: number };
  */
 let recordRevision = 0;
 let launchRevision = 0;
+// Bumped synchronously when any canonical-record mutation is scheduled. Reads
+// capture it before awaiting, and both cached and in-flight reads are fenced
+// against it so a read started before a pending write cannot publish the
+// pre-mutation snapshot (even when that write later fails).
+let mutationGeneration = 0;
+
+function invalidateLaunchReadCache(): void {
+  cachedLaunchRead = null;
+}
+
+// Any auth-transition flag change invalidates the cached context immediately,
+// even when no read runs while sign-out is active. Keep the subscription on the
+// global scope so a Fast Refresh module reload tears down the previous one
+// instead of stacking listeners that can never be removed.
+const SIGN_OUT_INVALIDATION_SUBSCRIPTION = Symbol.for(
+  'kilo.pickerLaunchContext.signOutInvalidation'
+);
+const globals = globalThis as Partial<Record<symbol, () => void>>;
+globals[SIGN_OUT_INVALIDATION_SUBSCRIPTION]?.();
+globals[SIGN_OUT_INVALIDATION_SUBSCRIPTION] = subscribeSignOutActive(() => {
+  invalidateLaunchReadCache();
+});
 
 function recordWritesFenced(authEpoch: number): boolean {
   return isSignOutActive() || !isCurrentAuthEpoch(authEpoch);
@@ -45,15 +98,28 @@ async function enqueueRecordMutation(
   authEpoch: number,
   mutation: () => Promise<void>
 ): Promise<void> {
+  // Invalidate when the mutation is scheduled so a read that starts behind a
+  // queued write cannot return the old cached record, including when the
+  // mutation later fails. Advancing the generation fences reads that were
+  // already in flight when the mutation was scheduled.
+  mutationGeneration += 1;
+  invalidateLaunchReadCache();
   if (recordWritesFenced(authEpoch)) {
     return;
   }
-  await chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
-    if (recordWritesFenced(authEpoch)) {
-      return;
-    }
-    await mutation();
-  });
+  try {
+    await chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
+      if (recordWritesFenced(authEpoch)) {
+        return;
+      }
+      await mutation();
+    });
+  } finally {
+    // Settlement invalidates again: the write may have changed the store even
+    // if a later cleanup step failed, and concurrent readers may have populated
+    // the cache while the mutation was in flight.
+    invalidateLaunchReadCache();
+  }
 }
 
 /**
@@ -74,25 +140,123 @@ export async function writePickerLaunchRecords(context: PickerLaunchContext): Pr
     await SecureStore.setItemAsync(PICKER_LAUNCH_CONTEXT_KEY, serializeRecord(record));
     recordRevision += 1;
     launchRevision += 1;
-    try {
-      await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
-    } catch {
-      // Best effort: the canonical record now owns both pending sides.
-    }
+    // Retire the legacy key as best-effort cleanup behind the canonical write
+    // on the same chain: do not delay the launch, but keep later mutations and
+    // reads ordered behind the cleanup so they cannot observe a stale key.
+    void chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
+      try {
+        await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
+      } catch {
+        // Best effort: the canonical record now owns both pending sides.
+      }
+    });
   });
 }
 
-/** Read and parse the stored context. Returns `null` on absence or a bad shape. */
-export async function readPickerLaunchContext(): Promise<PickerLaunchContext | null> {
+async function performLaunchRead(
+  authEpoch: number,
+  revision: number,
+  generation: number
+): Promise<LaunchReadOutcome> {
+  // Wait for scheduled writes/clears before reading so an older read cannot
+  // publish a snapshot that a newer mutation already superseded.
+  await awaitSaveChain(PICKER_LAUNCH_CONTEXT_KEY);
+  if (
+    isSignOutActive() ||
+    !isCurrentAuthEpoch(authEpoch) ||
+    recordRevision !== revision ||
+    mutationGeneration !== generation
+  ) {
+    return { kind: 'stale' };
+  }
   const result = await readRawStoredValue(PICKER_LAUNCH_CONTEXT_KEY);
+  if (
+    isSignOutActive() ||
+    !isCurrentAuthEpoch(authEpoch) ||
+    recordRevision !== revision ||
+    mutationGeneration !== generation
+  ) {
+    return { kind: 'stale' };
+  }
   if (!result.ok) {
-    return null;
+    // A failed SecureStore read is not evidence of absence: leave it uncached
+    // so the next caller retries.
+    return { kind: 'failed' };
   }
   const parsed = parseStoredRecord(result.raw);
-  if (!parsed || !parsed.record.launchPending) {
+  const value = parsed?.record.launchPending ? toPickerLaunchContext(parsed.record) : null;
+  cachedLaunchRead = {
+    authEpoch,
+    revision,
+    generation,
+    value,
+    expiresAt: Date.now() + PICKER_LAUNCH_CONTEXT_READ_CACHE_TTL_MS,
+  };
+  return { kind: 'value', value };
+}
+
+/**
+ * Read and parse the stored context. Returns `null` on absence or a bad shape.
+ * Concurrent callers share one in-flight read, and a successful result is
+ * cached for a short TTL fenced by the auth epoch and record revision.
+ */
+export async function readPickerLaunchContext(): Promise<PickerLaunchContext | null> {
+  if (isSignOutActive()) {
+    invalidateLaunchReadCache();
     return null;
   }
-  return toPickerLaunchContext(parsed.record);
+  const authEpoch = currentAuthEpoch();
+  const revision = recordRevision;
+  const generation = mutationGeneration;
+  const cached = cachedLaunchRead;
+  if (
+    cached?.authEpoch === authEpoch &&
+    cached.revision === revision &&
+    cached.generation === generation
+  ) {
+    if (cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    cachedLaunchRead = null;
+  }
+  let flight = inFlightLaunchRead;
+  if (
+    !flight ||
+    flight.authEpoch !== authEpoch ||
+    flight.revision !== revision ||
+    flight.generation !== generation
+  ) {
+    const promise = performLaunchRead(authEpoch, revision, generation);
+    flight = { authEpoch, revision, generation, promise };
+    inFlightLaunchRead = flight;
+  }
+  const outcome = await flight.promise;
+  if (inFlightLaunchRead === flight) {
+    inFlightLaunchRead = null;
+  }
+  if (isSignOutActive()) {
+    invalidateLaunchReadCache();
+    return null;
+  }
+  if (
+    outcome.kind === 'stale' ||
+    currentAuthEpoch() !== authEpoch ||
+    recordRevision !== revision ||
+    mutationGeneration !== generation
+  ) {
+    return readPickerLaunchContext();
+  }
+  if (outcome.kind === 'failed') {
+    return null;
+  }
+  return outcome.value;
+}
+
+/** Test-only: clear the module-level read cache between store harnesses. */
+export function _resetPickerLaunchContextReadCacheForTests(): void {
+  cachedLaunchRead = null;
+  inFlightLaunchRead = null;
+  mutationGeneration = 0;
 }
 
 /**
@@ -100,15 +264,25 @@ export async function readPickerLaunchContext(): Promise<PickerLaunchContext | n
  * Leaves a still-pending restore side intact; removes the canonical record
  * only once both sides are cleared. Failures propagate so recovery retries.
  */
-export async function clearPickerLaunchContext(): Promise<void> {
+export async function clearPickerLaunchContext(
+  expectedContext?: PickerLaunchContext
+): Promise<void> {
   const authEpoch = currentAuthEpoch();
   await enqueueRecordMutation(authEpoch, async () => {
     const raw = await SecureStore.getItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
-    if (raw === null) {
-      await SecureStore.deleteItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
+    const parsed = parseStoredRecord(raw);
+    if (
+      expectedContext !== undefined &&
+      (!parsed || !isSameLaunch(parsed.record, expectedContext))
+    ) {
+      // A newer launch replaced the recovered record while recovery was
+      // pending; leave that launch side intact.
       return;
     }
-    const parsed = parseStoredRecord(raw);
+    if (raw === null) {
+      // Absence is already the desired state; no delete I/O needed.
+      return;
+    }
     if (!parsed) {
       await SecureStore.deleteItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
       recordRevision += 1;

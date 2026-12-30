@@ -17,6 +17,7 @@ const mockAuditReportCalls: Array<Record<string, unknown>> = [];
 const mockRouterReplace = jest.fn();
 const mockRouterPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
+let mockAuditReportResult: SecurityAgentAuditReport | null = null;
 
 const mockSecurityAgentState = {
   isOrg: false,
@@ -30,7 +31,9 @@ function mockAuditReportProcedure() {
       queryKey: ['mock-getAuditReport', input],
       queryFn: async () => {
         mockAuditReportCalls.push(input);
-        return { status: 'query_failed' };
+        return mockAuditReportResult
+          ? { status: 'ok' as const, report: mockAuditReportResult }
+          : { status: 'query_failed' as const };
       },
     }),
   };
@@ -77,12 +80,19 @@ jest.mock('@/components/security-agent/SecurityAgentActionBar', () => {
 jest.mock('@/components/security-agent/SeverityBadge', () => ({
   SeverityBadge: () => null,
 }));
-jest.mock('@/components/ui/accordion', () => ({
-  Accordion: () => null,
-  AccordionContent: () => null,
-  AccordionItem: () => null,
-  AccordionTrigger: () => null,
-}));
+jest.mock('@/components/ui/accordion', () => {
+  const mockReact = jest.requireActual<typeof React>('react');
+  const Container = ({ children }: { children?: ReactNode }) =>
+    mockReact.createElement('div', null, children);
+  return {
+    Accordion: ({ children }: { children?: ReactNode }) =>
+      mockReact.createElement('div', { 'data-accordion': '' }, children),
+    AccordionContent: Container,
+    AccordionItem: ({ children }: { children?: ReactNode }) =>
+      mockReact.createElement('div', { 'data-accordion-item': '' }, children),
+    AccordionTrigger: Container,
+  };
+});
 jest.mock('@/components/ui/alert', () => {
   const mockReact = jest.requireActual<typeof React>('react');
   const Container = ({ children }: { children?: ReactNode }) =>
@@ -101,12 +111,12 @@ jest.mock('@/components/ui/button', () => {
   return {
     Button: ({
       children,
-      type,
-      onClick,
-      disabled,
-      id,
+      variant: _variant,
+      size: _size,
+      asChild: _asChild,
+      ...props
     }: ComponentProps<'button'> & { variant?: string; size?: string; asChild?: boolean }) =>
-      mockReact.createElement('button', { type, onClick, disabled, id }, children),
+      mockReact.createElement('button', props, children),
   };
 });
 jest.mock('@/components/ui/calendar', () => ({ Calendar: () => null }));
@@ -136,6 +146,8 @@ jest.mock('@/components/ui/tooltip', () => ({
 
 const {
   SecurityAuditReportPage,
+  AUDIT_REPORT_EVENTS_PAGE_SIZE,
+  AUDIT_REPORT_FINDINGS_PAGE_SIZE,
   auditReportControlsReducer,
   buildAuditReportQueryInput,
   buildAuditReportSearchParams,
@@ -150,6 +162,7 @@ const {
   hasSecurityAgentAuditReportOwnerContext,
   isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
+  paginateAuditReportItems,
   parseAuditReportFilters,
   shouldRefetchAuditReportOnSubmit,
   shouldRetryAuditReportQuery,
@@ -991,5 +1004,336 @@ describe('audit report query caching and focus behavior', () => {
       startDate: '2026-06-02',
       endDate: '2026-06-15',
     });
+  });
+});
+
+describe('audit report pagination helper', () => {
+  it('clamps requested pages into the available range and slices page boundaries', () => {
+    const items = Array.from({ length: 120 }, (_, index) => index);
+
+    expect(paginateAuditReportItems(items, -1, 50)).toEqual({
+      items: items.slice(0, 50),
+      page: 0,
+      pageCount: 3,
+      pageSize: 50,
+      total: 120,
+      startIndex: 0,
+      endIndex: 50,
+    });
+    expect(paginateAuditReportItems(items, 99, 50)).toEqual({
+      items: items.slice(100, 120),
+      page: 2,
+      pageCount: 3,
+      pageSize: 50,
+      total: 120,
+      startIndex: 100,
+      endIndex: 120,
+    });
+    expect(paginateAuditReportItems(items, 1.9, 50)).toMatchObject({
+      items: items.slice(50, 100),
+      page: 1,
+      startIndex: 50,
+      endIndex: 100,
+    });
+    expect(paginateAuditReportItems([], 5, 50)).toEqual({
+      items: [],
+      page: 0,
+      pageCount: 1,
+      pageSize: 50,
+      total: 0,
+      startIndex: 0,
+      endIndex: 0,
+    });
+  });
+});
+
+describe('audit report pagination rendering', () => {
+  let activeCleanup: (() => Promise<void>) | undefined;
+
+  beforeEach(() => {
+    mockAuditReportCalls.length = 0;
+    mockAuditReportResult = null;
+    mockRouterReplace.mockClear();
+    mockSearchParams = new URLSearchParams('startDate=2026-06-01&endDate=2026-06-15');
+    mockSecurityAgentState.isOrg = false;
+    mockSecurityAgentState.organizationId = undefined;
+    mockSecurityAgentState.canViewAuditReport = true;
+  });
+
+  afterEach(async () => {
+    if (activeCleanup) await activeCleanup();
+    activeCleanup = undefined;
+    mockAuditReportResult = null;
+  });
+
+  async function settle(predicate: () => boolean, what: string) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (predicate()) return;
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+    throw new Error(`Did not reach ${what}`);
+  }
+
+  async function mountReport() {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { window, document, container, cleanup } = installLinkedom({ globals: { React } });
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.oninput = null;
+    Object.defineProperty(window, 'location', {
+      value: { href: 'https://example.test/', protocol: 'https:' },
+      configurable: true,
+      writable: true,
+    });
+    let root: Root | undefined;
+    const render = async () => {
+      const { createRoot } = await import('react-dom/client');
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(
+          createElement(QueryClientProvider, { client }, createElement(SecurityAuditReportPage))
+        );
+      });
+    };
+    await render();
+    activeCleanup = async () => {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
+        });
+        root = undefined;
+      }
+      client.clear();
+      cleanup();
+    };
+    return {
+      window,
+      container,
+      rerender: async () => {
+        await act(async () => {
+          root?.render(
+            createElement(QueryClientProvider, { client }, createElement(SecurityAuditReportPage))
+          );
+        });
+      },
+      click: async (element: Element) => {
+        await act(async () => {
+          element.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
+        });
+      },
+    };
+  }
+
+  function largeFindings(count: number) {
+    return Array.from({ length: count }, (_, index) =>
+      finding({
+        findingId: `finding-${index + 1}`,
+        severity: 'high',
+        status: 'open',
+        title: `Finding ${index + 1}`,
+      })
+    );
+  }
+
+  it('renders at most one page of findings and navigates between pages', async () => {
+    mockAuditReportResult = report(largeFindings(120));
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 1–50 of 120') === true,
+      'the first findings page'
+    );
+
+    let items = harness.container.querySelectorAll('[data-accordion-item]');
+    expect(items).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
+    expect(items[0]?.textContent).toContain('Finding 1');
+    expect(harness.container.textContent).not.toContain('Finding 51');
+
+    const next = harness.container.querySelector('button[aria-label="Next findings page"]');
+    expect(next).not.toBeNull();
+    await harness.click(next as Element);
+    await settle(
+      () => harness.container.textContent?.includes('Showing 51–100 of 120') === true,
+      'the second findings page'
+    );
+
+    items = harness.container.querySelectorAll('[data-accordion-item]');
+    expect(items).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
+    expect(items[0]?.textContent).toContain('Finding 51');
+
+    await harness.click(
+      harness.container.querySelector('button[aria-label="Next findings page"]') as Element
+    );
+    await settle(
+      () => harness.container.textContent?.includes('Showing 101–120 of 120') === true,
+      'the third findings page'
+    );
+    items = harness.container.querySelectorAll('[data-accordion-item]');
+    expect(items).toHaveLength(20);
+    expect(items[0]?.textContent).toContain('Finding 101');
+    const disabledNext = harness.container.querySelector(
+      'button[aria-label="Next findings page"]'
+    ) as HTMLButtonElement | null;
+    expect(disabledNext?.disabled).toBe(true);
+  });
+
+  it('keeps small finding lists unchanged without pagination controls', async () => {
+    mockAuditReportResult = report(largeFindings(3));
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 3 of 3') === true,
+      'the small findings list'
+    );
+
+    expect(harness.container.querySelectorAll('[data-accordion-item]')).toHaveLength(3);
+    expect(harness.container.querySelector('button[aria-label="Next findings page"]')).toBeNull();
+  });
+
+  it('renders at most one page of events and keeps the connector accurate for the last visible row', async () => {
+    const events = Array.from({ length: 120 }, (_, index) =>
+      event({
+        id: `event-${index + 1}`,
+        action: SecurityAuditLogAction.FindingStatusChange,
+        label: `Event ${index + 1}`,
+      })
+    );
+    mockAuditReportResult = report([
+      finding({
+        findingId: 'finding-with-events',
+        severity: 'high',
+        status: 'open',
+        events,
+      }),
+    ]);
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 1–50 of 120') === true,
+      'the first activity page'
+    );
+
+    let rows = harness.container.querySelectorAll('ol[aria-label="Chronological activity"] > li');
+    expect(rows).toHaveLength(AUDIT_REPORT_EVENTS_PAGE_SIZE);
+    expect(rows[0]?.textContent).toContain('Event 1');
+    expect(rows[49]?.textContent).toContain('Event 50');
+    expect(rows[48]?.querySelector('span.bg-border')).not.toBeNull();
+    expect(rows[49]?.querySelector('span.bg-border')).toBeNull();
+
+    await harness.click(
+      harness.container.querySelector('button[aria-label="Next activity page"]') as Element
+    );
+    await settle(
+      () => harness.container.textContent?.includes('Showing 51–100 of 120') === true,
+      'the second activity page'
+    );
+    rows = harness.container.querySelectorAll('ol[aria-label="Chronological activity"] > li');
+    expect(rows).toHaveLength(AUDIT_REPORT_EVENTS_PAGE_SIZE);
+    expect(rows[0]?.textContent).toContain('Event 51');
+    expect(rows[48]?.querySelector('span.bg-border')).not.toBeNull();
+    expect(rows[49]?.querySelector('span.bg-border')).toBeNull();
+  });
+
+  it('resets the findings page when the report period or counts change', async () => {
+    mockAuditReportResult = report(largeFindings(120));
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 1–50 of 120') === true,
+      'the first findings page'
+    );
+
+    await harness.click(
+      harness.container.querySelector('button[aria-label="Next findings page"]') as Element
+    );
+    await settle(
+      () => harness.container.textContent?.includes('Showing 51–100 of 120') === true,
+      'the second findings page'
+    );
+
+    mockSearchParams = new URLSearchParams('startDate=2026-06-01&endDate=2026-06-15&severity=high');
+    mockAuditReportResult = report(largeFindings(60));
+    await harness.rerender();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 1–50 of 60') === true,
+      'the reset findings page'
+    );
+    const items = harness.container.querySelectorAll('[data-accordion-item]');
+    expect(items).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
+    expect(items[0]?.textContent).toContain('Finding 1');
+  });
+
+  it('uses the filtered finding total for paginated range labels', async () => {
+    const findings = [
+      ...Array.from({ length: 60 }, (_, index) =>
+        finding({
+          findingId: `high-${index + 1}`,
+          severity: 'high',
+          status: 'open',
+          title: `High finding ${index + 1}`,
+        })
+      ),
+      ...Array.from({ length: 140 }, (_, index) =>
+        finding({
+          findingId: `low-${index + 1}`,
+          severity: 'low',
+          status: 'open',
+          title: `Low finding ${index + 1}`,
+        })
+      ),
+    ];
+    mockSearchParams = new URLSearchParams('startDate=2026-06-01&endDate=2026-06-15&severity=high');
+    const filteredFindings = findings.filter(item => item.severity === 'high');
+    mockAuditReportResult = {
+      ...report(filteredFindings),
+      totalFindingCount: findings.length,
+    };
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 1–50 of 60') === true,
+      'the first filtered findings page'
+    );
+
+    await harness.click(
+      harness.container.querySelector('button[aria-label="Next findings page"]') as Element
+    );
+    await settle(
+      () => harness.container.textContent?.includes('Showing 51–60 of 60') === true,
+      'the second filtered findings page'
+    );
+    expect(harness.container.textContent).not.toContain('Showing 51–60 of 200');
+  });
+
+  it('keeps the unfiltered total for single-page filtered finding lists', async () => {
+    const findings = [
+      ...Array.from({ length: 10 }, (_, index) =>
+        finding({
+          findingId: `high-${index + 1}`,
+          severity: 'high',
+          status: 'open',
+          title: `High finding ${index + 1}`,
+        })
+      ),
+      ...Array.from({ length: 190 }, (_, index) =>
+        finding({
+          findingId: `low-${index + 1}`,
+          severity: 'low',
+          status: 'open',
+          title: `Low finding ${index + 1}`,
+        })
+      ),
+    ];
+    mockSearchParams = new URLSearchParams('startDate=2026-06-01&endDate=2026-06-15&severity=high');
+    const filteredFindings = findings.filter(item => item.severity === 'high');
+    mockAuditReportResult = {
+      ...report(filteredFindings),
+      totalFindingCount: findings.length,
+    };
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Showing 10 of 200') === true,
+      'the single-page filtered findings label'
+    );
+
+    expect(harness.container.querySelector('button[aria-label="Next findings page"]')).toBeNull();
   });
 });

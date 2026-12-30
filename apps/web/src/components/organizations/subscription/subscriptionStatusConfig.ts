@@ -1,6 +1,10 @@
 import type { LucideIcon } from 'lucide-react';
 import { CheckCircle, XCircle } from 'lucide-react';
 import type { KnownOrganizationSeatPurchaseSubscriptionStatus } from '@kilocode/app-shared/commerce';
+import {
+  getSubscriptionStatusTone,
+  type SubscriptionStatusTone,
+} from '@/lib/subscriptions/status-metadata';
 
 export type SubscriptionStatus = KnownOrganizationSeatPurchaseSubscriptionStatus;
 
@@ -21,7 +25,7 @@ const subscriptionStatusConfig: Record<SubscriptionStatus, StatusConfig> = {
   canceled: {
     variant: 'destructive' as const,
     icon: XCircle,
-    color: 'text-white-600',
+    color: 'text-status-destructive',
     borderColor: 'border-l-red-600',
   },
   incomplete: {
@@ -68,10 +72,44 @@ const subscriptionStatusConfig: Record<SubscriptionStatus, StatusConfig> = {
   },
 };
 
+const toneConfig: Record<SubscriptionStatusTone, StatusConfig> = {
+  success: {
+    variant: 'secondary-outline',
+    icon: CheckCircle,
+    color: 'text-green-600',
+    borderColor: 'border-l-green-600',
+  },
+  info: {
+    variant: 'secondary-outline',
+    icon: CheckCircle,
+    color: 'text-blue-600',
+    borderColor: 'border-l-blue-600',
+  },
+  warning: {
+    variant: 'secondary',
+    icon: XCircle,
+    color: 'text-yellow-600',
+    borderColor: 'border-l-yellow-600',
+  },
+  danger: {
+    variant: 'secondary',
+    icon: XCircle,
+    color: 'text-red-600',
+    borderColor: 'border-l-red-400',
+  },
+  neutral: {
+    variant: 'secondary',
+    icon: XCircle,
+    color: 'text-gray-600',
+    borderColor: 'border-l-gray-600',
+  },
+};
+
 export function getSubscriptionStatusConfig(status: string): StatusConfig {
-  return (
-    subscriptionStatusConfig[status as SubscriptionStatus] || subscriptionStatusConfig.incomplete
-  );
+  if (Object.hasOwn(subscriptionStatusConfig, status)) {
+    return subscriptionStatusConfig[status as SubscriptionStatus];
+  }
+  return toneConfig[getSubscriptionStatusTone(status)];
 }
 
 export function formatBillingInterval(interval: string | null | undefined): string {

@@ -213,17 +213,28 @@ if (args.config !== undefined) {
     const childEnv = { ...process.env };
     const fromApp = createRequire(join(mobileDir, 'package.json'));
     const fromExpo = createRequire(fromApp.resolve('expo/package.json'));
-    const cliDir = dirname(fromExpo.resolve('@expo/cli/package.json'));
+    const cliPackagePath = fromExpo.resolve('@expo/cli/package.json');
+    const cliDir = dirname(cliPackagePath);
+    const cliPackage = JSON.parse(readFileSync(cliPackagePath, 'utf8'));
+    const cliBin =
+      typeof cliPackage.bin === 'string'
+        ? cliPackage.bin
+        : typeof cliPackage.bin?.expo === 'string'
+          ? cliPackage.bin.expo
+          : Object.values(cliPackage.bin ?? {}).find(entry => typeof entry === 'string');
+    if (typeof cliBin !== 'string') {
+      throw new Error('@expo/cli exposes no CLI entry point');
+    }
     const { getConfigEnvMode, loadEnvFiles } = fromExpo(join(cliDir, 'build/src/utils/nodeEnv.js'));
     loadEnvFiles(mobileDir, { mode: getConfigEnvMode(), silent: true });
-    raw = execFileSync('npx', ['expo', 'config', '--json'], {
+    raw = execFileSync(process.execPath, [join(cliDir, cliBin), 'config', '--json'], {
       cwd: mobileDir,
       encoding: 'utf8',
       env: childEnv,
       stdio: ['ignore', 'pipe', 'inherit'],
     });
   } catch (error) {
-    console.error(`Failed to run "npx expo config --json" from ${mobileDir}: ${error.message}`);
+    console.error(`Failed to run "expo config --json" from ${mobileDir}: ${error.message}`);
     process.exit(2);
   }
 }
@@ -234,7 +245,7 @@ try {
 } catch (error) {
   console.error(
     configPath === undefined
-      ? `"npx expo config --json" returned invalid JSON: ${error.message}`
+      ? `"expo config --json" returned invalid JSON: ${error.message}`
       : `Expo config ${configPath} is not valid JSON: ${error.message}`
   );
   process.exit(2);
@@ -246,7 +257,7 @@ try {
 if (typeof config !== 'object' || config === null || Array.isArray(config)) {
   console.error(
     configPath === undefined
-      ? '"npx expo config --json" returned no config object'
+      ? '"expo config --json" returned no config object'
       : `Expo config ${configPath} holds no config object`
   );
   process.exit(2);

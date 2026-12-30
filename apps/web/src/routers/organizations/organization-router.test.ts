@@ -1,4 +1,10 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
 import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router';
 import { organizationsRouter } from './organization-router';
 import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
@@ -18,6 +24,13 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { User, Organization } from '@kilocode/db/schema';
 import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
+import * as creditExpiration from '@kilocode/web-shared/lib/creditExpiration';
+
+const testRouter = createTRPCRouter({ organizations: organizationsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
   renameAnthropicUserProfile: jest.fn().mockResolvedValue(undefined),
@@ -26,6 +39,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () 
 const mockIsClaudeOperatorConfigured = jest.fn(() => true);
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
   isClaudeOperatorConfigured: () => mockIsClaudeOperatorConfigured(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/creditExpiration', () => ({
+  __esModule: true,
+  ...jest.requireActual('@kilocode/web-shared/lib/creditExpiration'),
 }));
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
@@ -704,6 +722,171 @@ describe('organizations trpc router', () => {
     });
   });
 
+  describe('listSidebar procedure', () => {
+    it('withholds the sidebar procedure from MCP and UTS transports', () => {
+      const procedure = organizationsRouter._def.procedures.listSidebar as unknown as {
+        _def: { meta?: Record<string, unknown> };
+      };
+      expect(procedure._def.meta).toEqual({ mcpExcluded: true });
+    });
+
+    it('refuses delegated callers and returns only the lean sidebar fields in canonical order', async () => {
+      const delegated = organizationsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+        utsPersonalScopeOnly: true,
+      });
+      await expect(delegated.listSidebar()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const caller = await createCallerForUser(regularUser.id);
+      const full = await caller.organizations.list();
+      const sidebar = await caller.organizations.listSidebar();
+
+      expect(sidebar.map(org => org.organizationId)).toEqual(full.map(org => org.organizationId));
+      expect(sidebar).toEqual(
+        full.map(({ organizationId, organizationName, role, inheritedChildren }) => ({
+          organizationId,
+          organizationName,
+          role,
+          inheritedChildren,
+        }))
+      );
+      for (const org of sidebar) {
+        expect(Object.keys(org).sort()).toEqual([
+          'inheritedChildren',
+          'organizationId',
+          'organizationName',
+          'role',
+        ]);
+      }
+    });
+
+    it('orders sales demos first and nests inherited children ordered by name', async () => {
+      const user = await insertTestUser({
+        google_user_email: `sidebar-order-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Order User',
+        is_admin: false,
+      });
+      const childOwner = await insertTestUser({
+        google_user_email: `sidebar-child-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Child Owner',
+        is_admin: false,
+      });
+      const older = await createOrganization('Older Sidebar Org', user.id);
+      const demo = await createOrganization('Sales Demo Sidebar Org', user.id);
+      const childB = await createOrganization('Zeta Sidebar Child', childOwner.id);
+      const childA = await createOrganization('Alpha Sidebar Child', childOwner.id);
+
+      await db
+        .update(organizations)
+        .set({ settings: { is_sales_demo: true }, created_at: '2025-01-02T00:00:00.000Z' })
+        .where(eq(organizations.id, demo.id));
+      await db
+        .update(organizations)
+        .set({ created_at: '2024-01-01T00:00:00.000Z' })
+        .where(eq(organizations.id, older.id));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: older.id })
+        .where(inArray(organizations.id, [childA.id, childB.id]));
+
+      try {
+        const caller = await createCallerForUser(user.id);
+        const list = await caller.organizations.list();
+        const sidebar = await caller.organizations.listSidebar();
+
+        expect(list.map(org => org.organizationId)).toEqual([demo.id, older.id]);
+        expect(sidebar.map(org => org.organizationId)).toEqual([demo.id, older.id]);
+        expect(sidebar[0].inheritedChildren).toEqual([]);
+        expect(sidebar[1].inheritedChildren.map(child => child.organizationName)).toEqual([
+          'Alpha Sidebar Child',
+          'Zeta Sidebar Child',
+        ]);
+        expect(sidebar[1].inheritedChildren.every(child => child.role === 'owner')).toBe(true);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(inArray(organizations.id, [childA.id, childB.id]));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childA.id, childB.id, demo.id, older.id]));
+      }
+    });
+
+    it('inherits children for parent admins and resolves the higher direct child role', async () => {
+      const parentAdmin = await insertTestUser({
+        google_user_email: `sidebar-parent-admin-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Parent Admin',
+        is_admin: false,
+      });
+      const parentBilling = await insertTestUser({
+        google_user_email: `sidebar-parent-billing-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Parent Billing Manager',
+        is_admin: false,
+      });
+      const childOwner = await insertTestUser({
+        google_user_email: `sidebar-effective-child-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Effective Child Owner',
+        is_admin: false,
+      });
+      const parent = await createOrganization('Sidebar Effective Parent', childOwner.id);
+      await addUserToOrganization(parent.id, parentAdmin.id, 'admin');
+      await addUserToOrganization(parent.id, parentBilling.id, 'billing_manager');
+      const inheritedChild = await createOrganization('Sidebar Inherited Child', childOwner.id);
+      const directChild = await createOrganization('Sidebar Direct Child', childOwner.id);
+      await addUserToOrganization(directChild.id, parentBilling.id, 'owner');
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(inArray(organizations.id, [inheritedChild.id, directChild.id]));
+
+      try {
+        const adminCaller = await createCallerForUser(parentAdmin.id);
+        const adminSidebar = await adminCaller.organizations.listSidebar();
+        const adminParent = adminSidebar.find(org => org.organizationId === parent.id);
+        expect(adminParent?.inheritedChildren).toEqual([
+          {
+            organizationId: directChild.id,
+            organizationName: 'Sidebar Direct Child',
+            role: 'admin',
+          },
+          {
+            organizationId: inheritedChild.id,
+            organizationName: 'Sidebar Inherited Child',
+            role: 'admin',
+          },
+        ]);
+
+        const billingCaller = await createCallerForUser(parentBilling.id);
+        const billingSidebar = await billingCaller.organizations.listSidebar();
+        const billingParent = billingSidebar.find(org => org.organizationId === parent.id);
+        expect(billingParent?.role).toBe('billing_manager');
+        expect(billingParent?.inheritedChildren).toEqual([
+          {
+            organizationId: directChild.id,
+            organizationName: 'Sidebar Direct Child',
+            role: 'owner',
+          },
+          {
+            organizationId: inheritedChild.id,
+            organizationName: 'Sidebar Inherited Child',
+            role: 'billing_manager',
+          },
+        ]);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(inArray(organizations.id, [inheritedChild.id, directChild.id]));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [inheritedChild.id, directChild.id, parent.id]));
+      }
+    });
+  });
+
   describe('list procedure', () => {
     it('refuses the organization picker on a personal delegated MCP call', async () => {
       const delegated = organizationsRouter.createCaller({
@@ -852,8 +1035,19 @@ describe('organizations trpc router', () => {
     expect(mockScheduleGitForgeAutoEnroll.mock.calls[0][0].headersList.get('cookie')).toBe(cookie);
 
     mockScheduleGitForgeAutoEnroll.mockClear();
+    await sessionCaller.organizations.listSidebar();
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledTimes(1);
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: regularUser.id }),
+      headersList: expect.any(Headers),
+      webSessionId,
+    });
+
+    mockScheduleGitForgeAutoEnroll.mockClear();
     const bearerCaller = await createCallerForUser(regularUser.id);
     await bearerCaller.organizations.list();
+    expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
+    await bearerCaller.organizations.listSidebar();
     expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
   });
 
@@ -1642,6 +1836,215 @@ describe('organizations trpc router', () => {
           company_domain: 'hacker.com',
         })
       ).rejects.toThrow('You do not have access to this organization');
+    });
+  });
+
+  describe('getSummary and getPaymentSummary procedures', () => {
+    it('allows members to read the narrow summary and rejects non-members', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const member = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Summary ${crypto.randomUUID()}`, owner.id);
+      await addUserToOrganization(org.id, member.id, 'member');
+
+      try {
+        const memberCaller = await createCallerForUser(member.id);
+        await expect(
+          memberCaller.organizations.getSummary({ organizationId: org.id })
+        ).resolves.toMatchObject({
+          id: org.id,
+          name: org.name,
+          plan: 'teams',
+        });
+
+        const nonMemberCaller = await createCallerForUser(nonMemberUser.id);
+        await expect(
+          nonMemberCaller.organizations.getSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('requires billing access for the payment summary', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const member = await insertTestUser({ is_admin: false });
+      const billingManager = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Payment Summary ${crypto.randomUUID()}`, owner.id);
+      await addUserToOrganization(org.id, member.id, 'member');
+      await addUserToOrganization(org.id, billingManager.id, 'billing_manager');
+
+      try {
+        const memberCaller = await createCallerForUser(member.id);
+        await expect(
+          memberCaller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+        const billingCaller = await createCallerForUser(billingManager.id);
+        await expect(
+          billingCaller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).resolves.toEqual({
+          name: org.name,
+          settings: { enable_usage_limits: false, code_indexing_enabled: true },
+          total_microdollars_acquired: 0,
+          microdollars_used: 0,
+        });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it.each(['teams', 'enterprise'] as const)(
+      'filters settings through toClientOrganizationSettings for %s organizations',
+      async plan => {
+        const owner = await insertTestUser({ is_admin: false });
+        const name = `Settings ${plan} ${crypto.randomUUID()}`;
+        const org = await createOrganization(name, owner.id, true, undefined, plan);
+        const settings = {
+          default_model: 'model-x',
+          disable_openrouter: true,
+          data_region: 'us' as const,
+          disable_new_models: true,
+        };
+        await db.update(organizations).set({ settings }).where(eq(organizations.id, org.id));
+
+        try {
+          const caller = await createCallerForUser(owner.id);
+          const expectedSettings =
+            plan === 'enterprise'
+              ? settings
+              : {
+                  default_model: settings.default_model,
+                };
+
+          await expect(
+            caller.organizations.getSummary({ organizationId: org.id })
+          ).resolves.toEqual({
+            id: org.id,
+            name,
+            plan,
+            settings: expectedSettings,
+          });
+          await expect(
+            caller.organizations.getPaymentSummary({ organizationId: org.id })
+          ).resolves.toEqual({
+            name,
+            settings: expectedSettings,
+            total_microdollars_acquired: 0,
+            microdollars_used: 0,
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, org.id));
+        }
+      }
+    );
+
+    it('reconciles due credit expirations in the payment summary', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Expiring ${crypto.randomUUID()}`, owner.id);
+      try {
+        await db
+          .update(organizations)
+          .set({
+            microdollars_used: 3_000_000,
+            total_microdollars_acquired: 10_000_000,
+            microdollars_balance: 7_000_000,
+            next_credit_expiration_at: '2024-01-10T00:00:00Z',
+          })
+          .where(eq(organizations.id, org.id));
+        await db.insert(credit_transactions).values({
+          kilo_user_id: owner.id,
+          organization_id: org.id,
+          amount_microdollars: 10_000_000,
+          is_free: true,
+          expiry_date: '2024-01-10T00:00:00Z',
+          expiration_baseline_microdollars_used: 0,
+          original_baseline_microdollars_used: 0,
+        });
+
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).resolves.toEqual({
+          name: org.name,
+          settings: { enable_usage_limits: false, code_indexing_enabled: true },
+          total_microdollars_acquired: 3_000_000,
+          microdollars_used: 3_000_000,
+        });
+      } finally {
+        await db.delete(credit_transactions).where(eq(credit_transactions.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('rejects soft-deleted organizations with NOT_FOUND', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(`Deleted ${crypto.randomUUID()}`, owner.id);
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, org.id));
+
+      try {
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.getSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        await expect(
+          caller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('rejects with NOT_FOUND when the organization is soft-deleted during expiration reconciliation', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization(
+        `Deleted During Expiry ${crypto.randomUUID()}`,
+        owner.id
+      );
+      const reconcile = creditExpiration.processOrganizationExpirations;
+      const interception = jest
+        .spyOn(creditExpiration, 'processOrganizationExpirations')
+        .mockImplementationOnce(async (organizationId, now, options) => {
+          const result = await reconcile(organizationId, now, options);
+          await db
+            .update(organizations)
+            .set({ deleted_at: new Date().toISOString() })
+            .where(eq(organizations.id, organizationId));
+          return result;
+        });
+
+      try {
+        await db
+          .update(organizations)
+          .set({
+            microdollars_used: 3_000_000,
+            total_microdollars_acquired: 10_000_000,
+            microdollars_balance: 7_000_000,
+            next_credit_expiration_at: '2024-01-10T00:00:00Z',
+          })
+          .where(eq(organizations.id, org.id));
+        await db.insert(credit_transactions).values({
+          kilo_user_id: owner.id,
+          organization_id: org.id,
+          amount_microdollars: 10_000_000,
+          is_free: true,
+          expiry_date: '2024-01-10T00:00:00Z',
+          expiration_baseline_microdollars_used: 0,
+          original_baseline_microdollars_used: 0,
+        });
+
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.getPaymentSummary({ organizationId: org.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        expect(interception).toHaveBeenCalledTimes(1);
+      } finally {
+        interception.mockRestore();
+        await db.delete(credit_transactions).where(eq(credit_transactions.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
     });
   });
 });

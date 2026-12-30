@@ -13,10 +13,16 @@ import {
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { createCallerForUser as CreateCallerForUser } from '@/routers/test-utils';
+import type { RouterCaller } from '@/routers/router-test-caller';
 import type * as EffectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
+import type { spendAlertRouter as SpendAlertRouterType } from './spend-alert-router';
+import type { userRouter as UserRouterType } from './user-router';
 
-let createCallerForUser: typeof CreateCallerForUser;
+type TestCaller = {
+  spendAlerts: RouterCaller<typeof SpendAlertRouterType>;
+  user: RouterCaller<typeof UserRouterType>;
+};
+let createCallerForUser: (userId: string) => Promise<TestCaller>;
 
 type MembershipRecorder = (run: () => Promise<unknown>) => Promise<unknown>;
 
@@ -186,11 +192,14 @@ type SignedCredentialScope = {
 };
 
 async function createScopedCaller(user: User, scope: SignedCredentialScope) {
-  const [{ createCallerFactory }, { rootRouter }] = await Promise.all([
-    import('@kilocode/web-shared/lib/trpc/init'),
-    import('@/routers/root-router'),
-  ]);
-  return createCallerFactory(rootRouter)({ user, ...scope });
+  const [{ createCallerFactory, createTRPCRouter }, { spendAlertRouter }, { userRouter }] =
+    await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('./spend-alert-router'),
+      import('./user-router'),
+    ]);
+  const testRouter = createTRPCRouter({ spendAlerts: spendAlertRouter, user: userRouter });
+  return createCallerFactory(testRouter)({ user, ...scope });
 }
 
 describe('spendAlertRouter', () => {
@@ -201,7 +210,15 @@ describe('spendAlertRouter', () => {
   let organization: Organization;
 
   beforeAll(async () => {
-    ({ createCallerForUser } = await import('@/routers/test-utils'));
+    const [{ createTRPCRouter }, { createCallerForRouter }, { spendAlertRouter }, { userRouter }] =
+      await Promise.all([
+        import('@kilocode/web-shared/lib/trpc/init'),
+        import('./router-test-caller'),
+        import('./spend-alert-router'),
+        import('./user-router'),
+      ]);
+    const testRouter = createTRPCRouter({ spendAlerts: spendAlertRouter, user: userRouter });
+    createCallerForUser = (userId: string) => createCallerForRouter(testRouter, userId);
     const suffix = Date.now();
     owner = await insertTestUser({ google_user_email: `sa-rtr-owner-${suffix}@example.com` });
     billingManager = await insertTestUser({
@@ -263,6 +280,7 @@ describe('spendAlertRouter', () => {
       scopeName: 'Spend alert router org',
       canManage: true,
       enabled: true,
+      hasSettings: true,
     });
     expect(saved.rules?.find(rule => rule.kind === 'threshold')).toMatchObject({
       threshold: 250,
@@ -276,7 +294,12 @@ describe('spendAlertRouter', () => {
     });
 
     const fetched = await caller.spendAlerts.get({ organizationId: organization.id });
-    expect(fetched).toMatchObject({ enabled: true, canManage: true, scope: 'organization' });
+    expect(fetched).toMatchObject({
+      enabled: true,
+      hasSettings: true,
+      canManage: true,
+      scope: 'organization',
+    });
     expect(fetched.spend).toBeDefined();
 
     // Saving a scope's push rules must not create or overwrite the caller's
@@ -315,11 +338,17 @@ describe('spendAlertRouter', () => {
         rules: [{ ...VALID_RULES[0], threshold: 500 }, VALID_RULES[1]],
       });
       expect(saved.enabled).toBe(false);
+      expect(saved.hasSettings).toBe(true);
 
       const fetched = await caller.spendAlerts.get({
         organizationId: casingOrganization.id.toUpperCase(),
       });
-      expect(fetched).toMatchObject({ enabled: false, canManage: true, scope: 'organization' });
+      expect(fetched).toMatchObject({
+        enabled: false,
+        hasSettings: true,
+        canManage: true,
+        scope: 'organization',
+      });
 
       const rows = await db
         .select({ scopeKey: spend_alert_settings.scope_key })
@@ -368,6 +397,7 @@ describe('spendAlertRouter', () => {
 
     expect(result).toMatchObject({ scope: 'organization', canManage: false });
     expect(result.enabled).toBeUndefined();
+    expect(result.hasSettings).toBeUndefined();
     expect(result.rules).toBeUndefined();
     expect(result.spend).toBeUndefined();
     expect(operationIntervals(instrumented.events, 'transaction')).toHaveLength(0);
@@ -504,10 +534,11 @@ describe('spendAlertRouter', () => {
       scopeName: owner.google_user_name,
       canManage: true,
       enabled: true,
+      hasSettings: true,
     });
 
     const fetched = await caller.spendAlerts.get({});
-    expect(fetched).toMatchObject({ scope: 'personal', enabled: true });
+    expect(fetched).toMatchObject({ scope: 'personal', enabled: true, hasSettings: true });
     expect(fetched.rules?.map(rule => rule.kind)).toEqual(['threshold', 'anomaly']);
   });
 

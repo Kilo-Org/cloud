@@ -46,15 +46,15 @@ export function CreditCategoriesTable() {
   });
 
   const sortCreditCategories = useCallback(
-    (
-      categories: GuiCreditCategoryStatistics[],
+    <T extends { category: GuiCreditCategoryStatistics }>(
+      rows: T[],
       sortConfig: CreditCategorySortConfig | null
-    ): GuiCreditCategoryStatistics[] => {
-      if (!sortConfig) return categories;
+    ): T[] => {
+      if (!sortConfig) return rows;
 
-      return [...categories].sort((a, b) => {
-        const aValue = a[sortConfig.field];
-        const bValue = b[sortConfig.field];
+      return [...rows].sort((a, b) => {
+        const aValue = a.category[sortConfig.field];
+        const bValue = b.category[sortConfig.field];
 
         const directionSign = sortConfig.direction === 'asc' ? 1 : -1;
         if (typeof aValue === 'string' && typeof bValue === 'string') {
@@ -71,13 +71,29 @@ export function CreditCategoriesTable() {
   );
 
   const filteredAndSortedData = useMemo(() => {
-    if (!data) return data;
+    if (!data) return [];
 
-    let filteredCategories = data.creditCategories;
+    const now = new Date();
+    let rows = data.creditCategories.map(category => {
+      const hasEnded = Boolean(
+        category.promotion_ends_at && new Date(category.promotion_ends_at) < now
+      );
+      const hasReachedLimit = Boolean(
+        category.total_redemptions_allowed &&
+        category.credit_count >= category.total_redemptions_allowed
+      );
+      return {
+        category,
+        hasEnded,
+        hasReachedLimit,
+        isUnavailable: hasEnded || hasReachedLimit,
+      };
+    });
+
     if (searchTerm.trim()) {
       const searchLower = searchTerm.toLowerCase();
-      filteredCategories = data.creditCategories.filter(
-        category =>
+      rows = rows.filter(
+        ({ category }) =>
           category.credit_category.toLowerCase().includes(searchLower) ||
           category.description?.toLowerCase().includes(searchLower) ||
           category.adminUI_label?.toLowerCase().includes(searchLower)
@@ -85,30 +101,18 @@ export function CreditCategoriesTable() {
     }
 
     if (hideUnavailable) {
-      filteredCategories = filteredCategories.filter(category => {
-        const hasEnded =
-          category.promotion_ends_at && new Date(category.promotion_ends_at) < new Date();
-        const hasReachedLimit =
-          category.total_redemptions_allowed &&
-          category.credit_count >= category.total_redemptions_allowed;
-        return !hasEnded && !hasReachedLimit;
-      });
+      rows = rows.filter(row => !row.isUnavailable);
     }
 
     if (hideObsolete) {
-      filteredCategories = filteredCategories.filter(category => !category.obsolete);
+      rows = rows.filter(({ category }) => !category.obsolete);
     }
 
     if (hideZeroRedemptions) {
-      filteredCategories = filteredCategories.filter(category => category.credit_count > 0);
+      rows = rows.filter(({ category }) => category.credit_count > 0);
     }
 
-    const sortedCategories = sortCreditCategories(filteredCategories, sortConfig);
-
-    return {
-      ...data,
-      creditCategories: sortedCategories,
-    };
+    return sortCreditCategories(rows, sortConfig);
   }, [
     data,
     searchTerm,
@@ -255,7 +259,7 @@ export function CreditCategoriesTable() {
                   </TableCell>
                 </TableRow>
               ))
-            ) : filteredAndSortedData?.creditCategories.length === 0 ? (
+            ) : filteredAndSortedData.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={12} className="py-8 text-center">
                   <div className="text-muted-foreground">
@@ -266,19 +270,10 @@ export function CreditCategoriesTable() {
                 </TableCell>
               </TableRow>
             ) : (
-              filteredAndSortedData?.creditCategories.map(creditCategory => {
-                const tooltipContent = creditCategory.adminUI_label || creditCategory.description;
-
-                const hasEnded =
-                  creditCategory.promotion_ends_at &&
-                  new Date(creditCategory.promotion_ends_at) < new Date();
-
-                const hasReachedLimit =
-                  creditCategory.total_redemptions_allowed &&
-                  creditCategory.credit_count >= creditCategory.total_redemptions_allowed;
-
-                const isUnavailable = hasEnded || hasReachedLimit;
-                const isObsolete = creditCategory.obsolete;
+              filteredAndSortedData.map(row => {
+                const { category, hasEnded, hasReachedLimit, isUnavailable } = row;
+                const tooltipContent = category.adminUI_label || category.description;
+                const isObsolete = category.obsolete;
 
                 const creditCategoryCell = (
                   <code
@@ -286,19 +281,19 @@ export function CreditCategoriesTable() {
                       isUnavailable ? 'bg-muted/50 text-muted-foreground' : 'bg-muted'
                     } ${isObsolete ? 'line-through' : ''}`}
                   >
-                    {creditCategory.credit_category}
+                    {category.credit_category}
                   </code>
                 );
 
                 return (
                   <TableRow
-                    key={creditCategory.credit_category}
+                    key={category.credit_category}
                     className={`cursor-pointer transition-colors ${
                       isUnavailable || isObsolete
                         ? 'hover:bg-muted/30 opacity-60'
                         : 'hover:bg-muted/50'
                     }`}
-                    onClick={() => handleRowClick(creditCategory.credit_category)}
+                    onClick={() => handleRowClick(category.credit_category)}
                   >
                     <TableCell className="font-medium">
                       {tooltipContent ? (
@@ -324,7 +319,7 @@ export function CreditCategoriesTable() {
                       )}
                     </TableCell>
                     <TableCell className="text-center">
-                      {creditCategory.is_user_selfservicable && (
+                      {category.is_user_selfservicable && (
                         <User
                           className={`mx-auto h-4 w-4 ${
                             isUnavailable || isObsolete ? 'text-blue-600/50' : 'text-blue-600'
@@ -333,12 +328,12 @@ export function CreditCategoriesTable() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.promotion_ends_at ? (
+                      {category.promotion_ends_at ? (
                         <span
-                          title={format(new Date(creditCategory.promotion_ends_at), 'PPpp')}
+                          title={format(new Date(category.promotion_ends_at), 'PPpp')}
                           className={`cursor-help ${hasEnded ? 'text-destructive/70' : ''}`}
                         >
-                          {formatDistanceToNow(new Date(creditCategory.promotion_ends_at), {
+                          {formatDistanceToNow(new Date(category.promotion_ends_at), {
                             addSuffix: true,
                           })}
                         </span>
@@ -347,12 +342,12 @@ export function CreditCategoriesTable() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.user_count.toLocaleString()}
+                      {category.user_count.toLocaleString()}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.blocked_user_count > 0 ? (
+                      {category.blocked_user_count > 0 ? (
                         <span className="text-destructive">
-                          {creditCategory.blocked_user_count.toLocaleString()}
+                          {category.blocked_user_count.toLocaleString()}
                         </span>
                       ) : (
                         <span className="text-muted-foreground">—</span>
@@ -360,34 +355,34 @@ export function CreditCategoriesTable() {
                     </TableCell>
                     <TableCell className="text-right">
                       <span className={hasReachedLimit ? 'text-destructive/70' : ''}>
-                        {creditCategory.credit_count.toLocaleString()}
-                        {creditCategory.total_redemptions_allowed && (
+                        {category.credit_count.toLocaleString()}
+                        {category.total_redemptions_allowed && (
                           <span className="text-muted-foreground">
                             {' / '}
-                            {creditCategory.total_redemptions_allowed.toLocaleString()}
+                            {category.total_redemptions_allowed.toLocaleString()}
                           </span>
                         )}
                       </span>
                     </TableCell>
                     <TableCell className="text-right">
-                      ${creditCategory.total_dollars.toFixed(2)}
+                      ${category.total_dollars.toFixed(2)}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.user_count_last_week.toLocaleString()}
+                      {category.user_count_last_week.toLocaleString()}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.credit_count_last_week.toLocaleString()}
+                      {category.credit_count_last_week.toLocaleString()}
                     </TableCell>
                     <TableCell className="text-right">
-                      ${creditCategory.total_dollars_last_week.toFixed(2)}
+                      ${category.total_dollars_last_week.toFixed(2)}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.first_used_at ? (
+                      {category.first_used_at ? (
                         <span
-                          title={format(new Date(creditCategory.first_used_at), 'PPpp')}
+                          title={format(new Date(category.first_used_at), 'PPpp')}
                           className="cursor-help"
                         >
-                          {formatDistanceToNow(new Date(creditCategory.first_used_at), {
+                          {formatDistanceToNow(new Date(category.first_used_at), {
                             addSuffix: true,
                           })}
                         </span>
@@ -396,12 +391,12 @@ export function CreditCategoriesTable() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      {creditCategory.last_used_at ? (
+                      {category.last_used_at ? (
                         <span
-                          title={format(new Date(creditCategory.last_used_at), 'PPpp')}
+                          title={format(new Date(category.last_used_at), 'PPpp')}
                           className="cursor-help"
                         >
-                          {formatDistanceToNow(new Date(creditCategory.last_used_at), {
+                          {formatDistanceToNow(new Date(category.last_used_at), {
                             addSuffix: true,
                           })}
                         </span>

@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/command';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { useUser } from '@/hooks/useUser';
+import { extractOrganizationIdFromPathname } from '@/lib/organizations/organization-pathname';
 import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useKilospeedShortcut } from './useKilospeedShortcut';
 import { createActionRegistry, filterRegistry } from './action-registry';
@@ -23,14 +24,6 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 
 // Build version - using a constant for now, could be injected at build time
 const BUILD_VERSION = 'dev';
-
-/**
- * Extract organization ID from pathname
- */
-function extractOrganizationId(pathname: string): string | null {
-  const match = pathname.match(/\/organizations\/([^/]+)/);
-  return match ? match[1] : null;
-}
 
 /**
  * AdminOmniboxContent Component
@@ -50,7 +43,7 @@ export function AdminOmniboxContent() {
   const { data: user } = useUser();
   const { setAssumedRole, assumedRole, originalRole } = useRoleTesting();
 
-  const organizationId = extractOrganizationId(pathname);
+  const organizationId = extractOrganizationIdFromPathname(pathname);
 
   // Handle role change
   const handleRoleChange = useCallback(

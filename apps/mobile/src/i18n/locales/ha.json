@@ -1697,6 +1697,37 @@
       "description_other": "An kunna Mai Bitar Lambar Shirin don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyoyin da ke ƙasa ba kuma an cire su daga zaɓinka:",
       "toast_one": "An kunna Mai bitar lambar shiri; an kashe {{count}} ma'ajiya. Duba cikakken bayani a ƙasa.",
       "title_one": "Yayin kunna Mai bitar lambar shiri, an kashe {{count}} ma'ajiya"
+    },
+    "compute": {
+      "description": "Zaɓi na'urar da kowane bitar lambar shirin ke gudana a kanta. Tsohon Kilo yana amfani da keɓaɓɓen sarrafawar bita.",
+      "kiloDefaultDescription": "Keɓaɓɓen sarrafawar bita",
+      "rowTitle": "Rarraba",
+      "rowLabel": "Sarrafawa: {{value}}",
+      "savedUnavailable": "Rabon lissafin da aka ajiye ba ya samuwa. Zaɓi tsoho na Kilo ko wani zaɓi.",
+      "loadFailed": "An kasa loda zaɓuɓɓukan sarrafawa.",
+      "reason": {
+        "kiloHosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC.",
+        "unsupportedProvider": "Wannan mai bayar da sarrafawa ba ya samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC da ake tallafawa.",
+        "disabled": "Ba a kunna zaɓin sarrafawa ba don wannan ƙungiyar.",
+        "notOffered": "Ba a ƙara ba da wannan rabon sarrafawa ba."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Zaɓaɓɓen albarkatun lissafi ba ya samuwa",
+      "fallbackDefaultReason": "Rarraba albarkatun lissafi da aka zaɓa ba ya samuwa.",
+      "fallbackRunsOnDefault": "Bitar lambar shiri tana amfani da lissafin tsoho na Kilo.",
+      "byocTitle": "Bitar lambar shiri tana amfani da albarkatun lissafi na girgije naka",
+      "byocDescription": "Kowane bitar lambar shiri yana gudana a kan {{compute}}. Mai samar da girgijeka yana lissafin wannan lissafin zuwa asusunka; kiredit na Kilo suna rufe amfani da samfurin kawai.",
+      "errorTitle": "Farashin Cloud Agent ba ya samuwa",
+      "errorDescription": "Bitar lambar shiri tana amfani da Cloud Agents. Ba mu iya tabbatar da lissafin kuɗin lissafi don wannan asusu ba.",
+      "policyTitle": "Lissafin bitar lambar shiri",
+      "policyIncluded": "An haɗa shi",
+      "policyRollout": "Babu caji (ɗaddamarwa)",
+      "policyUnavailable": "Ba ya samuwa don bitar lambar shiri",
+      "paidTitle": "Bitar lambar shiri tana amfani da Cloud Agents masu biyan kuɗi",
+      "paidDescription": "Kowane bitar lambar shiri yana amfani da albarkatun lissafi na Cloud Agent, albarkatu mai biyan kuɗi.",
+      "paidUsage": "Amfani da lissafi: {{rate}}. Ana cajin kuɗin lissafi zuwa kiredit ɗinka na Kilo, daban da amfani da samfurin.",
+      "priceUnavailable": "Farashi babu"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "kuskuren mai bayarwa",
     "metadataFailureTool": "kuskuren kayan aiki",
     "metadataStopped": "An dakatar da turmako na ƙarshe",
-    "metadataFailureOther": "kuskure mara bayani"
+    "metadataFailureOther": "kuskure mara bayani",
+    "capped": "Ana nuna rahotannin baya-bayan nan."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ba a iya buɗe wannan sakamakon binciken ba"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Masu jawowa da kiran yanar gizo",
       "subtitle": "Sarrafa ayyukan Cloud Agent ta atomatik daga kiran yanar gizo ko jadawali.",
+      "capped": "Ana nuna masu jawowa na baya-bayan nan.",
       "new": "Sabon mai jawowa",
       "create": "Ƙirƙiri mai jawowa",
       "emptyTitle": "Babu masu jawowa tukuna",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "Kunna sabbin samfura ta tsoho",
     "enableNewModelsNote": "Mambobi za su iya amfani da sabbin samfura da zaran wani mai bayarwa da aka kunna ya ba da su.",
     "disableNewModelsNote": "Sabbin samfura za su kasance a kashe har sai mai gudanarwa ya kunna su a shafin Samfura. Ana jera kowane sabon samfuri a cikin rajistan bincike.",
-    "newModelsAutoTierRefusal": "Maye gurbin kowane matakin Auto na Ƙungiya da ake amfani da shi azaman hanya ko madadi kafin kashe sabbin samfura ta tsoho."
+    "newModelsAutoTierRefusal": "Maye gurbin kowane matakin Auto na Ƙungiya da ake amfani da shi azaman hanya ko madadi kafin kashe sabbin samfura ta tsoho.",
+    "providersFilteredEmpty": "Babu masu bayarwa da suka dace da waɗannan matattara.",
+    "providerFiltersTitle": "Matattarar masu bayarwa",
+    "providerFiltersOpen": "Matattara",
+    "providerFilterNoTraining": "Babu horo",
+    "providerFilterZdr": "Babu adana bayanai (ZDR)",
+    "providerFilterReported": "An ruwaito",
+    "providerFilterNotGuaranteed": "Ba a tabbatar ba",
+    "providerFilterLocation": "Hedkwata",
+    "providerFilterLocationEmpty": "Babu bayanin hedkwata da ke samuwa.",
+    "providerFilterChipNoTraining": "Babu horo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Wuri: {{value}}",
+    "providerFilterRemove": "Cire {{filter}}",
+    "providerMetadataError": "Ba a iya loda bayanan mai bayarwa ba.",
+    "providerMetadataErrorDescription": "Sake gwadawa don ganin alamun manufofi da matattarar hedkwata.",
+    "providerBadgeSafetyOnly": "Aminci kawai",
+    "providerBadgeByokRequired": "Ana buƙatar BYOK"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Ana sabunta shi a",
     "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
     "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
-    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
+    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba.",
+    "cancelDialogTitle": "A soke {{plan}}?",
+    "cancelDialogMessage": "Rajistar ku ta {{plan}} za ta kasance tana aiki har zuwa {{date}}. A wannan lokacin, za a daina biyan kuɗi, Kilo zai share maɓallin {{provider}} da aka shigar idan ba ku maye gurbinsa ba, kuma zai soke takardar shaidar da aka bayar don wannan rajista.",
+    "cancelAtPeriodEnd": "Soke a ƙarshen lokaci",
+    "keepSubscription": "Riƙe rajista",
+    "cancelled": "Za a soke rajistan Tsare-tsaren Coding a ƙarshen lokaci",
+    "detailEmptyTitle": "Ba a sami rajista ba",
+    "detailEmptyDescription": "Wannan rajistan Tsare-tsaren Coding ba ta samuwa kuma."
   },
   "ssh": {
     "title": "SSH",

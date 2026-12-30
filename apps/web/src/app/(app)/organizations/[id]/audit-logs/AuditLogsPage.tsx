@@ -17,6 +17,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { AlertTriangle } from 'lucide-react';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
+import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { canViewOrganizationAuditLogs } from '@kilocode/app-shared/organizations';
 
 type Props = {
   organizationId: string;
@@ -31,9 +33,11 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
     onFiltersChange: pagination.reset,
   });
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const currentPlan = organizationData?.plan ?? organizationPlan;
 
   // Check if user can view audit logs based on role testing and organization settings
-  const canViewAuditLogs = currentRole === 'owner' && organizationPlan === 'enterprise';
+  const canViewAuditLogs = canViewOrganizationAuditLogs(currentRole, currentPlan);
 
   // Fetch audit logs
   const auditLogsQuery = useQuery({
@@ -159,6 +163,7 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
           onPrevious={handlePrevious}
           currentPage={pagination.currentPageNumber}
           totalEvents={summaryQuery.data?.totalEvents}
+          pageSize={auditLogsQuery.data.pageSize}
         />
       )}
     </div>
